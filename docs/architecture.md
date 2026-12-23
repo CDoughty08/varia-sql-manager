@@ -1147,6 +1147,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     shares, NT device paths, ADS, Windows reserved device names, and `.git`. External sibling `.dtproj` paths require explicit
     user authorization and open Untrusted. `.ispac` unpacking enforces per-entry Zip-Slip containment, allowlisted extensions,
     `.git` refusal, and a 256 MiB streaming uncompressed cap.
+  - **Saves never replace outside changes unasked.** Every load of a package or `.conmgr` returns the file's SHA-256, the
+    editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
+    file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
+    behind Varia's own writes through. In the renderer every such save goes through `saveUnlessChanged`; a new editor of a
+    package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on `onDidReloadPackage`.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
     `profilePathsRefused(smokeProfile)`. Newly opened workspaces default to Restricted Mode, blocking script builds, Test

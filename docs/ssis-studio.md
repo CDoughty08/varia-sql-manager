@@ -140,6 +140,14 @@ The docked **Properties** pane inspects and edits properties across projects, pa
 - **Persistence & dirty guard:** Edits on targets belonging to an open package apply live to the designer's Undo/Redo stack (`Ctrl+Z` / `Ctrl+Y`) and save with `Ctrl+S`; a package open in a designer is always edited through the designer rather than overwritten directly on disk. Disk-backed targets (`.dtproj`, `.conmgr`, and closed `.dtsx` files) buffer edits with an explicit **Save / Revert** footer and dirty close/switch guard.
 - **Project `ProtectionLevel` cascade:** Upgrading a project's `ProtectionLevel` to a password-encrypted mode (`EncryptSensitiveWithPassword` or `EncryptAllWithPassword`) prompts for a write-only password (with optional OS Vault storage) and cascades the protection change consistently across member packages, connection managers, and `Project.params`.
 
+### Packages changed outside Varia
+
+Every editor of a package (designer, Data Flow, Variables, Properties and connection managers) remembers the version of the file it was read from, so a save never silently replaces what a Git pull, a text editor or Visual Studio wrote meanwhile:
+
+- **On save:** Varia asks whether to **Overwrite** the outside change, **Reload** the file and lose your unsaved edits to it, or **Cancel**. An answer covers the version it was asked about; a further change asks again. Varia's own saves from another pane never ask. Connection manager (`.conmgr`) files are guarded the same way.
+- **When the window gets focus:** changed open packages ask whether to reload, with **Yes to All** and **No to All** when there are several. A deleted package keeps its tab and shows a notice.
+- **Options:** both follow **Tools › Options › Environment › Documents**: **Detect when file is changed outside the environment**, and **Reload modified files unless there are unsaved changes** to reload clean packages without asking.
+
 ---
 
 ## Project Parameters, Scoped Variables & Expression Editor

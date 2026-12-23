@@ -415,7 +415,9 @@ export default function ConnectionManagerEditor({
         connectionString: computedConnectionString,
         ...(clearPassword ? { clearPassword: true } : {}),
         ...(hasTypedPassword ? { secretSlotOwnerId: draftSlotId } : {}),
-        propertyExpressions: expressions
+        propertyExpressions: expressions,
+        ...(mode === 'edit' && initialConnection?.fileSha256 && initialConnection.scope === scope && (scope === 'project' || initialConnection.packageId === packageId)
+          ? { baseSha256: initialConnection.fileSha256 } : {})
       }, hasTypedPassword ? passwordInput : undefined)
       if (!aliveRef.current) return
       stagedDraftSecretRef.current = false

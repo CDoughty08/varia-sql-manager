@@ -60,7 +60,7 @@
 
 #### SSIS Studio
 
-<!-- ui-fixes:ssisfiles -->
+- **Packages keep outside changes:** Saving an SSIS package, its variables, properties, data flows or connection managers no longer silently replaces what another program wrote to the file. Varia asks whether to overwrite, reload or cancel, and also checks open packages when the window gets focus.
 
 <!-- ui-fixes:ssisdesign -->
 

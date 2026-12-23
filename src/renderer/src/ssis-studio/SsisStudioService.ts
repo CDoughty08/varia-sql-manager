@@ -83,6 +83,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private readonly contextStore: SsisContextStore
   private stagedLaunchIspac: SsisPickedIspacFile | null = null
   private readonly deactivateListeners = new Set<() => void>()
+  private readonly packageReloadListeners = new Set<(packageId: string) => void>()
   private readonly solutionClosedListeners = new Set<(event: SsisSolutionClosedEvent) => void>()
 
   private readonly execReducer: SsisExecutionEventReducer
@@ -100,7 +101,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   constructor(
     private readonly api: SsisStudioConfirmApi,
     private readonly workspace?: Pick<WorkspaceService, 'switchTo'> & { readonly ssisEnabled?: boolean },
-    private readonly events?: { emit(event: WorkbenchEvent): void }
+    private readonly events?: { emit(event: WorkbenchEvent): void },
+    options: { readonly detectExternalChanges?: () => boolean } = {}
   ) {
     super(initialSsisStudioSnapshot(api.platform))
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false, hasDirty: false })
@@ -119,6 +121,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       bumpRestoreSeq: () => this.lifecycleCtrl.bumpRestoreSeq(),
       syncDirtyList: () => this.syncDirtyList(),
       syncContextStore: (open, trusted, dirty) => this.syncContextStore(open, trusted, dirty),
+      detectExternalChanges: options.detectExternalChanges ?? (() => true),
+      discardDirtyDocument: id => this.dirtyPanelsCtrl.discardDirtyDocument(id),
+      emitPackageReload: id => { for (const listener of [...this.packageReloadListeners]) listener(id) },
       confirmDirty: (scope, opts) => this.dirtyPanelsCtrl.confirmDirty(scope, opts),
       confirmDirtyDocs: (docs, opts) => this.dirtyPanelsCtrl.confirmDirtyDocs(docs, opts),
       confirmActiveExecutions: scope => this.executionCtrl.confirmActiveExecutions(scope),
@@ -393,6 +398,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   setActivePanel(panelId: string | null): void { this.dirtyPanelsCtrl.setActivePanel(panelId) }
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable { return this.dirtyPanelsCtrl.registerPanelCloseHandler(handler) }
   registerActivePropertiesTargetProvider(provider: () => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null): Disposable { return this.dirtyPanelsCtrl.registerActivePropertiesTargetProvider(provider) }
+  /** Fires when an open package is to be read from disk again, before its designer reloads. */
+  onDidReloadPackage(listener: (packageId: string) => void): Disposable {
+    this.packageReloadListeners.add(listener)
+    return { dispose: () => { this.packageReloadListeners.delete(listener) } }
+  }
+  checkExternalChanges(...args: Parameters<SsisConnectionsAndPackagesController['checkExternalChanges']>) { return this.connPkgCtrl.checkExternalChanges(...args) }
   onDidDiscardDirtyDocument(listener: (docId: string) => void): Disposable { return this.dirtyPanelsCtrl.onDidDiscardDirtyDocument(listener) }
   canSaveActive(): boolean { return this.dirtyPanelsCtrl.canSaveActive() }
   saveActive(): Promise<boolean> { return this.dirtyPanelsCtrl.saveActive() }

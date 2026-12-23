@@ -117,6 +117,7 @@ import {
   type PackageCanvasSelectionSnapshot
 } from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
+import { saveFailureText } from '../services/changed-files'
 
 export type { PackageSubTab }
 
@@ -658,6 +659,8 @@ export default function PackageDesignerTab({
     }
   }, [durableStore, packageId, ssisStudio])
 
+  /** The package version a tab without the session store was read from; the store keeps its own. */
+  const fileSha256Ref = useRef<string | undefined>(undefined)
   // Load package graph from backend via SsisStudioService
   const reloadPackageGraph = useCallback(async () => {
     scopeMutationGenRef.current += 1
@@ -676,9 +679,11 @@ export default function PackageDesignerTab({
       dtsId: loaded.dtsId,
       refId: loaded.refId,
       protectionLevel: loaded.protectionLevel,
-      packageProperties: loaded.packageProperties
+      packageProperties: loaded.packageProperties,
+      ...(loaded.fileSha256 ? { fileSha256: loaded.fileSha256 } : {})
     }
     const nextHistory = new ControlFlowHistory(nextModel)
+    fileSha256Ref.current = loaded.fileSha256
     authoritativeLayoutRef.current = loaded.layout
     historyRef.current = nextHistory
     setLoadError('')
@@ -779,9 +784,11 @@ export default function PackageDesignerTab({
         dtsId: loaded.dtsId,
         refId: loaded.refId,
         protectionLevel: loaded.protectionLevel,
-        packageProperties: loaded.packageProperties
+        packageProperties: loaded.packageProperties,
+        ...(loaded.fileSha256 ? { fileSha256: loaded.fileSha256 } : {})
       }
       const nextHistory = new ControlFlowHistory(initial)
+      fileSha256Ref.current = loaded.fileSha256
       authoritativeLayoutRef.current = loaded.layout
       historyRef.current = nextHistory
       const dfTasks = collectDataFlowTasks(loaded.executables, loaded.eventHandlers)
@@ -897,8 +904,10 @@ export default function PackageDesignerTab({
           precedenceConstraints: cur.precedenceConstraints,
           eventHandlers: cur.eventHandlers,
           layout: mergedLayout,
-          cleanGitMode: !mergedLayout.seededFromDesignTime
+          cleanGitMode: !mergedLayout.seededFromDesignTime,
+          ...(fileSha256Ref.current ? { baseSha256: fileSha256Ref.current } : {})
         })
+        if (savedResult.fileSha256) fileSha256Ref.current = savedResult.fileSha256
         if (!mountedRef.current) return true
         if (effectivePackageProps) {
           const nextProtection = savedResult.protectionLevel ?? effectivePackageProps.protectionLevel
@@ -921,7 +930,7 @@ export default function PackageDesignerTab({
       } catch (error) {
         if (mountedRef.current) {
           setSaving(false)
-          setSaveError(error instanceof Error ? error.message : 'Could not save SSIS package.')
+          setSaveError(saveFailureText(error, 'Could not save SSIS package.'))
         }
         return false
       }

@@ -51,6 +51,7 @@ import type {
   SsisSaveProjectPropertiesInput,
   SsisSaveProjectPropertiesResult
 } from '../../../../shared/ssis-studio/properties'
+import { isPackageDirtyDoc, saveUnlessChanged } from './changed-files'
 import { unwrap, type SsisConnectionEditorState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot } from './workspace-collection'
 
@@ -60,6 +61,10 @@ import { activeWorkspacesFromSnapshot } from './workspace-collection'
  */
 export class SsisConnectionsAndPackagesController {
   private connectionsRefreshSeq = 0
+  /** The outside version of a package the user last answered about, and whether a save may replace it. */
+  private readonly answeredVersions = new Map<string, { readonly sha256: string; readonly overwrite: boolean }>()
+  /** Packages already reported as deleted, so each focus does not repeat the notice. */
+  private readonly missingPackages = new Set<string>()
 
   constructor(private readonly host: SsisServiceHost) {}
 
@@ -294,7 +299,21 @@ export class SsisConnectionsAndPackagesController {
         value: pendingPassword
       }))
     }
-    const saved = unwrap(await ssis.saveConnection(input))
+    const { baseSha256, ...edit } = input
+    const file = edit.scope === 'package' && edit.packageId
+      ? { packageId: edit.packageId }
+      : { projectId: edit.projectId, connectionManagerId: edit.originalId ?? '' }
+    const saved = await saveUnlessChanged(this.host, file, baseSha256, base => ssis.saveConnection!({ ...edit, ...base }), {
+      ...this.changeActions(edit.packageId),
+      reload: () => {
+        this.closeConnectionEditor()
+        if (edit.packageId) this.reloadPackage(edit.packageId)
+        else {
+          if (edit.originalId) this.host.discardDirtyDocument(`ssis-props:conn:${edit.projectId}:${edit.originalId}`)
+          void this.refreshConnections(edit.projectId)
+        }
+      }
+    })
     if (!this.host.isDisposed()) {
       await this.refreshConnections(input.projectId)
       this.host.patch({ notice: `Saved connection manager "${saved.name}".` })
@@ -427,6 +446,7 @@ export class SsisConnectionsAndPackagesController {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
     const loaded = unwrap(await ssis.loadPackageGraph(packageId))
+    this.answeredVersions.delete(packageId)
     if (!this.host.isDisposed()) {
       this.host.indexPackageExecutablesMeta(packageId, loaded)
     }
@@ -436,7 +456,8 @@ export class SsisConnectionsAndPackagesController {
   async savePackageGraph(input: SsisSavePackageGraphInput): Promise<SsisSavePackageGraphResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
-    const saved = unwrap(await ssis.savePackageGraph(input))
+    const { baseSha256, ...graph } = input
+    const saved = await saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => ssis.savePackageGraph({ ...graph, ...base }), this.changeActions(input.packageId))
     if (!this.host.isDisposed()) {
       this.host.indexPackageExecutablesMeta(input.packageId, { executables: input.executables })
       this.host.markValidationStale(input.packageId)
@@ -459,7 +480,8 @@ export class SsisConnectionsAndPackagesController {
   async saveDataFlow(input: SsisSaveDataFlowInput): Promise<SsisSaveDataFlowResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.saveDataFlow) throw new Error('SSIS Studio Data Flow IPC is unavailable.')
-    const saved = unwrap(await ssis.saveDataFlow(input))
+    const { baseSha256, ...edit } = input
+    const saved = await saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => ssis.saveDataFlow!({ ...edit, ...base }), this.changeActions(input.packageId))
     if (!this.host.isDisposed()) this.host.markValidationStale(input.packageId)
     return saved
   }
@@ -509,7 +531,8 @@ export class SsisConnectionsAndPackagesController {
   async savePackageVariables(input: SsisSavePackageVariablesInput): Promise<SsisPackageVariablesSnapshot> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
-    return unwrap(await ssis.savePackageVariables(input))
+    const { baseSha256, ...edit } = input
+    return saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => ssis.savePackageVariables({ ...edit, ...base }), this.changeActions(input.packageId))
   }
 
   async evaluateExpression(input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> {
@@ -566,7 +589,82 @@ export class SsisConnectionsAndPackagesController {
     if (open || this.host.dirtyMap.has(`pkg:${input.packageId}`)) {
       throw new Error(`${open?.name ?? 'This package'} is open in a designer. Edit its properties there and save the package with Ctrl+S.`)
     }
-    return unwrap(await ssis.savePackageProperties(input))
+    const { baseSha256, ...edit } = input
+    return saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => ssis.savePackageProperties!({ ...edit, ...base }), this.changeActions(input.packageId))
+  }
+
+  private changeActions(packageId: string | undefined): Parameters<typeof saveUnlessChanged>[4] {
+    return {
+      reload: () => { if (packageId) this.reloadPackage(packageId) },
+      accepted: () => {
+        const answered = packageId ? this.answeredVersions.get(packageId) : undefined
+        return answered?.overwrite ? answered.sha256 : undefined
+      },
+      overwritten: sha256 => { if (packageId) this.answeredVersions.set(packageId, { sha256, overwrite: true }) }
+    }
+  }
+
+  /** Reads a package again in every open editor, losing their unsaved edits to it. */
+  reloadPackage(packageId: string): void {
+    this.answeredVersions.delete(packageId)
+    for (const { doc } of [...this.host.dirtyMap.values()]) {
+      if (isPackageDirtyDoc(doc.id, packageId)) this.host.discardDirtyDocument(doc.id)
+    }
+    this.host.emitPackageReload(packageId)
+    const seqs = this.host.getSnapshot().packageReloadSeqByPackage
+    this.host.patch({ packageReloadSeqByPackage: { ...seqs, [packageId]: (seqs[packageId] ?? 0) + 1 } })
+    const owner = this.host.solutionForPackage(packageId)
+    void this.refreshConnections(owner?.projects.find(project => project.packages.some(pkg => pkg.id === packageId))?.id ?? packageId)
+  }
+
+  /**
+   * Visual Studio's check when the window gets focus: asks about each open package another program changed, or reloads
+   * it silently when it has no unsaved edits and `autoReload` is on. A package kept as it is is asked about again only
+   * when its file changes again, and its next save asks first.
+   */
+  async checkExternalChanges(
+    open: readonly { readonly packageId: string; readonly name: string; readonly known: readonly string[] }[],
+    options: { readonly autoReload: boolean; readonly deleted: (name: string) => void }
+  ): Promise<void> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.checkPackageFiles || !ssis.confirmPackageReload || open.length === 0) return
+    const checks = unwrap(await ssis.checkPackageFiles({
+      packages: open.map(({ packageId, known }) => {
+        const answered = this.answeredVersions.get(packageId)
+        return { packageId, known: answered ? [answered.sha256] : known }
+      })
+    }))
+    const names = new Map(open.map(item => [item.packageId, item.name]))
+    for (const check of checks) {
+      if (check.state !== 'missing') this.missingPackages.delete(check.packageId)
+      else if (!this.missingPackages.has(check.packageId)) {
+        this.missingPackages.add(check.packageId)
+        options.deleted(names.get(check.packageId) ?? 'The package')
+      }
+    }
+    const isDirty = (packageId: string) => [...this.host.dirtyMap.keys()].some(id => isPackageDirtyDoc(id, packageId))
+    const silent = (packageId: string) => options.autoReload && !isDirty(packageId)
+    const changed = checks.filter(check => check.state === 'changed')
+    let all: 'yes' | 'no' | undefined
+    for (const [index, { packageId, fileSha256 }] of changed.entries()) {
+      if (this.host.isDisposed()) return
+      let reload = silent(packageId) || all === 'yes'
+      if (!reload && !all) {
+        const more = changed.slice(index + 1).some(later => !silent(later.packageId))
+        const ask = async (dirty: boolean) => {
+          const answer = unwrap(await ssis.confirmPackageReload!({ packageId, dirty, more: more && !all }))
+          if (answer === 'yesToAll') all = 'yes'
+          if (answer === 'noToAll') all = 'no'
+          return answer === 'yes' || answer === 'yesToAll'
+        }
+        const dirty = isDirty(packageId)
+        reload = await ask(dirty)
+        // An edit made in another window while the question was open was not part of it.
+        if (reload && !dirty && isDirty(packageId)) reload = await ask(true)
+      }
+      if (reload) this.reloadPackage(packageId)
+      else if (fileSha256) this.answeredVersions.set(packageId, { sha256: fileSha256, overwrite: false })
+    }
   }
 
   /** Asks open designers of a project's packages to reload after a cascade rewrote their files. */

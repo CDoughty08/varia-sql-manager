@@ -54,6 +54,7 @@ import type { SsisHostMetadataClient } from '../ssis-host/metadata-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import { registerSsisConnectionsIpc, type SsisConnectionsService } from './connections'
 import { registerSsisStudioGraphIpc } from './graph'
+import { registerSsisStudioPackageFilesIpc, type SsisFileChangePrompts } from './package-files'
 import { registerSsisStudioWinFormsIpc, type SsisWinFormsService } from './winforms'
 import { registerSsisStudioDataFlowIpc } from './dataflow'
 import { registerSsisStudioExecutionIpc, type SsisExecutionService } from './execution'
@@ -90,6 +91,7 @@ export interface SsisStudioIpcDeps {
   readonly bundledSdkDir?: string
   readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'> & Partial<Pick<SsisHostMetadataClient, 'supportsMetadataRefresh'>>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
+  readonly fileChangePrompts?: SsisFileChangePrompts
   readonly onWorkspaceChanged?: (snapshot: SsisWorkspaceSnapshot) => void
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
 }
@@ -585,6 +587,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     registerSsisConnectionsIpc({ register, connections: deps.connections })
   }
   registerSsisStudioGraphIpc(deps)
+  registerSsisStudioPackageFilesIpc(deps)
   if (deps.winforms) {
     registerSsisStudioWinFormsIpc({ ipcMain, trusted, winforms: deps.winforms })
   }

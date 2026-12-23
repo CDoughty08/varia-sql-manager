@@ -22,6 +22,7 @@ import type {
 import { SnapshotStore } from '../../core/store'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import { SsisSaveDeclinedError } from '../services/changed-files'
 
 /** One entry in the pane's Object Picker. */
 export interface SsisPropertyObjectOption {
@@ -540,12 +541,14 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       try {
         const saved = await this.host.savePackageProperties({
           packageId: target.packageId,
-          packageProperties: pkgDraft.value.properties
+          packageProperties: pkgDraft.value.properties,
+          ...(pkgDraft.value.fileSha256 ? { baseSha256: pkgDraft.value.fileSha256 } : {})
         })
         if (this.disposed) return true
         const nextSnap: SsisPackagePropertiesSnapshot = {
           ...pkgDraft.value,
-          properties: saved.properties
+          properties: saved.properties,
+          ...(saved.fileSha256 ? { fileSha256: saved.fileSha256 } : {})
         }
         this.setDraft<SsisPackagePropertiesSnapshot>({
           targetKey,
@@ -564,6 +567,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
         return true
       } catch (err) {
         if (this.disposed) return false
+        if (err instanceof SsisSaveDeclinedError) return this.keepDraftUnsaved(targetKey)
         const msg = err instanceof Error ? err.message : 'Could not save package properties.'
         const latest = this.draft<SsisPackagePropertiesSnapshot>(targetKey) ?? pkgDraft
         this.setDraft<SsisPackagePropertiesSnapshot>({ ...latest, saving: false, error: msg })
@@ -592,7 +596,8 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
           retainSameConnection: conn.retainSameConnection,
           connectionString: conn.sanitizedConnectionString,
           secretSlotOwnerId: conn.secretSlotOwnerId,
-          propertyExpressions: conn.propertyExpressions
+          propertyExpressions: conn.propertyExpressions,
+          ...(conn.fileSha256 ? { baseSha256: conn.fileSha256 } : {})
         }, pendingPwd)
         this.pendingConnPasswords.delete(targetKey)
         if (this.disposed) return true
@@ -613,6 +618,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
         return true
       } catch (err) {
         if (this.disposed) return false
+        if (err instanceof SsisSaveDeclinedError) return this.keepDraftUnsaved(targetKey)
         const msg = err instanceof Error ? err.message : 'Could not save connection manager.'
         const latest = this.draft<SsisConnectionManagerView>(targetKey) ?? connDraft
         this.setDraft<SsisConnectionManagerView>({ ...latest, saving: false, error: msg })
@@ -622,6 +628,13 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     }
 
     return true
+  }
+
+  /** After a declined save: the draft stays as it was, unless the user chose Reload, which dropped it. */
+  private keepDraftUnsaved(targetKey: string): false {
+    const draft = this.drafts.get(targetKey)
+    if (draft) this.setDraft({ ...draft, saving: false })
+    return false
   }
 
   /**

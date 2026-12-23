@@ -86,6 +86,8 @@ export interface SsisConnectionManagerView {
   readonly propertyExpressions: readonly SsisPropertyExpressionView[]
   readonly isSqlServerTarget: boolean
   readonly relativePath?: string
+  /** The version of the package or `.conmgr` this was read from. */
+  readonly fileSha256?: string
 }
 
 export interface SsisSaveConnectionManagerInput {
@@ -103,6 +105,7 @@ export interface SsisSaveConnectionManagerInput {
   readonly clearPassword?: boolean
   readonly secretSlotOwnerId?: string
   readonly propertyExpressions: readonly SsisPropertyExpressionView[]
+  readonly baseSha256?: string
   readonly requestId?: string
 }
 
@@ -199,6 +202,7 @@ export interface BackendSsisConnectionDetailDto {
   readonly secretSlotOwnerId: string
   readonly propertyExpressions: readonly SsisPropertyExpressionView[]
   readonly relativePath?: string
+  readonly fileSha256?: string
 }
 
 export interface BackendSsisListConnectionsResult {
@@ -260,6 +264,7 @@ export interface SsisStudioConnectionMainMethods {
       readonly clearPassword?: boolean
       readonly secretSlotOwnerId?: string
       readonly propertyExpressions: readonly SsisPropertyExpressionView[]
+      readonly baseSha256?: string
     }
     result: BackendSsisSaveConnectionResult
   }

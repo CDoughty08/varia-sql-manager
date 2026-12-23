@@ -45,6 +45,7 @@ internal static class SsisStudioChecks
         await CheckPathGuardDefenseInDepthAsync(check, json);
         await CheckConnectionsAndTestServiceAsync(check, json);
         await CheckPackageGraphAndCleanGitSeparationAsync(check, json);
+        await CheckOutsideChangesAsync(check, json);
         await CheckWinFormsPackageXmlHandlersAsync(check, json);
         await CheckNativeEditorXmlRoundTripAsync(check, json);
         await CheckSortingAndPackageCrudAsync(check, json);
@@ -863,6 +864,93 @@ internal static class SsisStudioChecks
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    /// <summary>Every save of a package refuses to replace another program's change, and only that.</summary>
+    private static async Task CheckOutsideChangesAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-outside-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+            var pkgPath = Path.Combine(tempDir, "Sales.dtsx");
+            const string dtsx = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:CreationName="Microsoft.Package" DTS:DTSID="{10000000-0000-0000-0000-000000000011}" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="Sales" DTS:ProtectionLevel="0">
+                  <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+                  <DTS:ConnectionManagers>
+                    <DTS:ConnectionManager DTS:refId="Package.ConnectionManagers[Files]" DTS:CreationName="FILE" DTS:DTSID="{50000000-0000-0000-0000-000000000011}" DTS:ObjectName="Files">
+                      <DTS:ObjectData><DTS:ConnectionManager DTS:ConnectionString="data" /></DTS:ObjectData>
+                    </DTS:ConnectionManager>
+                  </DTS:ConnectionManagers>
+                  <DTS:Executables>
+                    <DTS:Executable DTS:refId="Package\Load" DTS:CreationName="Microsoft.Pipeline" DTS:DTSID="{20000000-0000-0000-0000-000000000011}" DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="Load">
+                      <DTS:ObjectData><pipeline version="1" /></DTS:ObjectData>
+                    </DTS:Executable>
+                  </DTS:Executables>
+                </DTS:Executable>
+                """;
+            File.WriteAllText(pkgPath, dtsx, new System.Text.UTF8Encoding(false));
+
+            async Task<T> Send<T>(string method, object args) =>
+                (T)await dispatcher.DispatchAsync(method, JsonSerializer.SerializeToElement(args, args.GetType(), json), json, CancellationToken.None);
+            async Task<string> Refusal(string method, object args)
+            {
+                var before = File.ReadAllBytes(pkgPath);
+                try { await Send<object>(method, args); return "saved"; }
+                catch (RequestException error) { return File.ReadAllBytes(pkgPath).SequenceEqual(before) ? error.Code : "changed the file"; }
+            }
+
+            var graph = await Send<SsisStudioLoadPackageGraphResult>("ssisStudio.loadPackageGraph", new SsisStudioLoadPackageGraphArgs(tempDir, pkgPath));
+            var variables = await Send<SsisStudioPackageVariablesResult>("ssisStudio.getPackageVariables", new { solutionSessionId = "s", rootPath = tempDir, packagePath = pkgPath });
+            var opened = graph.FileSha256;
+            check(opened is { Length: 64 } && variables.FileSha256 == opened, "loads of a package return the version they read");
+
+            object Graph(string? version) => new SsisStudioSavePackageGraphArgs(tempDir, pkgPath, graph.Executables, graph.PrecedenceConstraints, graph.EventHandlers, BaseSha256: version);
+            object Variables(string? version) => new { solutionSessionId = "s", rootPath = tempDir, packagePath = pkgPath, variables = Array.Empty<object>(), baseSha256 = version };
+            object Properties(string? version) => new { rootPath = tempDir, packagePath = pkgPath, packageProperties = graph.PackageProperties, baseSha256 = version };
+            object DataFlow(string? version) => new { rootPath = tempDir, packagePath = pkgPath, taskId = "{20000000-0000-0000-0000-000000000011}", components = Array.Empty<object>(), paths = Array.Empty<object>(), baseSha256 = version };
+            object Connection(string? version) => new
+            {
+                solutionSessionId = "s", rootPath = tempDir, projectPath = pkgPath, projectKey = "k", isStandalone = true, scope = "package", packageRelativePath = "Sales.dtsx",
+                originalDtsId = "{50000000-0000-0000-0000-000000000011}", name = "Files", creationName = "FILE", delayValidation = false, retainSameConnection = false,
+                connectionString = "data", propertyExpressions = Array.Empty<object>(), baseSha256 = version
+            };
+            var saves = new (string Method, Func<string?, object> Args)[]
+            {
+                ("ssisStudio.savePackageGraph", Graph), ("ssisStudio.savePackageVariables", Variables), ("ssisStudio.savePackageProperties", Properties),
+                ("ssisStudio.saveDataFlow", DataFlow), ("ssisStudio.saveConnection", Connection)
+            };
+
+            var saved = await Send<SsisStudioSavePackageGraphResult>("ssisStudio.savePackageGraph", Graph(opened));
+            check(saved.FileSha256 == SsisFileRevisions.HashFile(pkgPath), "a save returns the version it wrote");
+            var own = new List<string>();
+            foreach (var (method, args) in saves) own.Add(await Refusal(method, args(opened)));
+            check(own.TrueForAll(result => result == "saved"), $"editors still on an earlier version save over Varia's own writes without a conflict (got {string.Join(", ", own)})");
+
+            var latest = SsisFileRevisions.HashFile(pkgPath)!;
+            async Task<SsisStudioPackageFileStateDto> State(params string[] known) =>
+                (await Send<SsisStudioCheckPackageFilesResult>("ssisStudio.checkPackageFiles", new SsisStudioCheckPackageFilesArgs([new(tempDir, pkgPath, [.. known])]))).Files[0];
+            check((await State(opened!, latest)).State == "unchanged", "Varia's own saves are not an outside change");
+
+            File.WriteAllText(pkgPath, File.ReadAllText(pkgPath).Replace("ObjectName=\"Files\"", "ObjectName=\"Files edited outside\"", StringComparison.Ordinal), new System.Text.UTF8Encoding(false));
+            var outside = await State(latest);
+            check(outside.State == "changed" && outside.FileSha256 == SsisFileRevisions.HashFile(pkgPath), "an outside change is reported with the version on disk");
+            foreach (var (method, args) in saves)
+            {
+                var result = await Refusal(method, args(latest));
+                check(result == "SSIS_FILE_CHANGED", $"{method} refuses to replace an outside change and writes nothing (got {result})");
+            }
+            check(await Refusal("ssisStudio.savePackageGraph", Graph(outside.FileSha256)) == "saved", "a save based on the version the user was asked about replaces it");
+            check((await State(outside.FileSha256!)).State == "unchanged" && (await State(latest)).State == "changed",
+                "after an overwrite the replaced version counts as known, and the one before the outside change does not");
+            check(await Refusal("ssisStudio.savePackageGraph", Graph(null)) == "saved", "a save that names no version is not checked");
+
+            File.Delete(pkgPath);
+            check((await State(latest)).State == "missing", "a deleted package is reported as missing");
+        }
+        finally { try { Directory.Delete(tempDir, true); } catch { } }
     }
 
     private static async Task CheckPackageGraphAndCleanGitSeparationAsync(Action<bool, string> check, JsonSerializerOptions json)

@@ -6,6 +6,7 @@ import type {
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import { saveFailureText } from '../services/changed-files'
 
 export interface EditableVariableRow {
   readonly localKey: string
@@ -65,6 +66,7 @@ export interface VariablesStoreHost {
     readonly projectId?: string
     readonly packageId: string
     readonly variables: readonly SsisVariableSaveItem[]
+    readonly baseSha256?: string
   }): Promise<SsisPackageVariablesSnapshot>
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
   markDocumentClean(id: string): void
@@ -333,7 +335,8 @@ export class VariablesSessionStore implements Disposable {
       const saved = await saver({
         ...(session.projectId ? { projectId: session.projectId } : {}),
         packageId,
-        variables: items
+        variables: items,
+        ...(session.snapshot?.fileSha256 ? { baseSha256: session.snapshot.fileSha256 } : {})
       })
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
@@ -346,7 +349,7 @@ export class VariablesSessionStore implements Disposable {
       return true
     } catch (err) {
       if (!this.disposed && !session.disposed) {
-        session.error = err instanceof Error ? err.message : 'Could not save package variables.'
+        session.error = saveFailureText(err, 'Could not save package variables.')
         this.notify(packageId)
       }
       return false
@@ -433,6 +436,20 @@ export class VariablesSessionStore implements Disposable {
     if (!session || session.disposed || session.error === error) return
     session.error = error
     this.notify(packageId)
+  }
+
+  /** The file version the package's variables were read from or last wrote. */
+  fileVersion(packageId: string): string | undefined {
+    return this.sessions.get(packageId)?.snapshot?.fileSha256
+  }
+
+  /** Reads the package's variables from disk again in place, losing unsaved edits. */
+  async reload(packageId: string): Promise<void> {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed) return
+    session.dirty = false
+    this.syncDirty(session)
+    await this.load(session.projectId, packageId, session.packageName, { force: true })
   }
 
   /** Discards unsaved variable edits for `packageId` without clearing `boundTarget` (e.g. pane Discard or Reload+Discard). */

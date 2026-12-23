@@ -50,6 +50,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   private diffCounter = 1
   private prevSolutionIds = new Set<string>()
   private readonly suppressedAutoOverviewKeys = new Set<string>()
+  private checking: Promise<void> | undefined
   private disposed = false
 
   constructor(private readonly deps: SsisDocumentServiceDeps) {
@@ -81,10 +82,40 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       const disp = ssisStudio.onDidDiscardDirtyDocument(docId => this.properties.discardByDirtyDocId(docId))
       this.unsubscribers.push(() => disp.dispose())
     }
+    if (ssisStudio.onDidReloadPackage) {
+      const disp = ssisStudio.onDidReloadPackage(packageId => {
+        this.packages.discardEdits(packageId)
+        this.properties.clearDraft(`package:${packageId}`)
+        void this.variables.reload(packageId)
+      })
+      this.unsubscribers.push(() => disp.dispose())
+    }
     if (ssisStudio.registerActivePropertiesTargetProvider) {
       const disp = ssisStudio.registerActivePropertiesTargetProvider(() => this.properties.activeTargetSaveDescriptor())
       this.unsubscribers.push(() => disp.dispose())
     }
+  }
+
+  /** Compares open packages with their files when the window gets focus, one check at a time. */
+  checkExternalChanges(): Promise<void> {
+    this.checking ??= this.reviewPackageChanges().catch((error: unknown) => {
+      this.deps.notify?.({ key: 'ssis:external-check', severity: 'error', message: error instanceof Error ? error.message : 'The open packages could not be checked for changes.' })
+    }).finally(() => { this.checking = undefined })
+    return this.checking
+  }
+
+  private async reviewPackageChanges(): Promise<void> {
+    const names = new Map(this.getSnapshot().documents.flatMap(doc => doc.kind === 'package' && doc.packageId ? [[doc.packageId, doc.name] as const] : []))
+    for (const packageId of this.variables.listPackageIds()) if (!names.has(packageId)) names.set(packageId, this.variables.get(packageId)!.packageName)
+    const open = [...names].flatMap(([packageId, name]) => {
+      const variables = this.variables.fileVersion(packageId)
+      const known = [...new Set([...this.packages.fileVersions(packageId), ...variables ? [variables] : []])]
+      return known.length ? [{ packageId, name, known }] : []
+    })
+    await this.deps.ssisStudio.checkExternalChanges?.(open, {
+      autoReload: this.deps.autoReload?.() ?? false,
+      deleted: name => this.deps.notify?.({ key: `ssis:deleted:${name}`, severity: 'warning', message: `${name} was deleted or moved outside Varia SQL Manager. Its tab shows the version that was open.` })
+    })
   }
 
   get(id: string): SsisDocument | undefined { return this.getSnapshot().documents.find(doc => doc.id === id) }

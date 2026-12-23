@@ -237,7 +237,8 @@ export class SsisPackageOps {
       packagePath: target.packagePath,
       ...(target.projectPath ? { projectPath: target.projectPath } : {}),
       ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-      variables: input.variables
+      variables: input.variables,
+      ...(input.baseSha256 ? { baseSha256: input.baseSha256 } : {})
     }, input.requestId)
     this.host.secretStaging.reconcilePackageVariableSecretsAfterSave(target.ownerProjectId, input.variables, saved)
     return saved
@@ -380,7 +381,8 @@ export class SsisPackageOps {
       rootPath: target.canonicalRoot,
       packagePath: target.canonicalPath,
       packageProperties: input.packageProperties,
-      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {})
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+      ...(input.baseSha256 ? { baseSha256: input.baseSha256 } : {})
     }, input.requestId)
     this.host.updatePackageMetadata(target.packageId, {
       protectionLevel: saved.properties.protectionLevel

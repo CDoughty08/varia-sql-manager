@@ -659,6 +659,28 @@ async function askChanged(path: string): Promise<boolean> {
   return response === 0
 }
 
+/** File changed, before an SSIS Studio save replaces a change another program made to a package or connection manager. */
+async function askSsisOverwrite(path: string): Promise<'overwrite' | 'reload' | 'cancel'> {
+  const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
+    type: 'warning', title: 'File changed', message: `The file ${path} was changed outside Varia SQL Manager.`,
+    detail: 'Overwrite saves your version over those changes. Reload reads the file again and loses your unsaved edits to it.',
+    buttons: ['Overwrite', 'Reload', 'Cancel'], defaultId: 2, cancelId: 2, noLink: true, signal
+  }), { response: 2, checkboxChecked: false }, true)
+  return response === 0 ? 'overwrite' : response === 1 ? 'reload' : 'cancel'
+}
+
+/** Visual Studio's question about an open file another program changed; the "All" answers cover the rest of one check. */
+async function askReload(path: string, dirty: boolean, more: boolean): Promise<ReloadAnswer> {
+  const answers: ReloadAnswer[] = more ? ['yes', 'yesToAll', 'no', 'noToAll'] : ['yes', 'no']
+  const no = more ? 2 : 1
+  const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
+    type: 'question', title: 'File changed', message: path,
+    detail: dirty ? 'This file has been modified outside of the source editor. Do you want to reload it and lose the changes made in the source editor?' : 'This file has been modified outside of the source editor. Do you want to reload it?',
+    buttons: more ? ['Yes', 'Yes to All', 'No', 'No to All'] : ['Yes', 'No'], defaultId: 0, cancelId: no, noLink: true, signal
+  }), { response: no, checkboxChecked: false }, true)
+  return answers[response] ?? 'no'
+}
+
 /** Why a file did not open, in a sentence rather than the system's wording, which repeats the path. */
 function openError(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | undefined)?.code
@@ -1649,7 +1671,8 @@ app.whenReady().then(async () => {
     buildRunner: ssisScriptBuildRunner,
     bundledSdkDir: ssisBundledSdkDir,
     hostMetadata: ssisHostMetadata,
-    providerOfConnection: id => backend.providerOf(id)
+    providerOfConnection: id => backend.providerOf(id),
+    fileChangePrompts: { overwrite: askSsisOverwrite, reload: askReload }
   })
   ssisDeployCoordinator = deployCoordinator
   registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })
@@ -2377,17 +2400,10 @@ app.whenReady().then(async () => {
   handle('varia:files-check', () => files.check())
   handle('varia:files-reload', value => files.reload(z.uuid().parse(value)))
   handle('varia:files-keep', value => { files.keep(z.uuid().parse(value)) })
-  // Visual Studio's question, naming the file by main's registration; the "All" answers apply to the rest of one check.
+  // The question names the file by main's registration.
   handle('varia:confirm-reload', async value => {
-    const { fileId, dirty, more } = reloadPromptSchema.parse(value), path = files.get(fileId).path
-    const answers: ReloadAnswer[] = more ? ['yes', 'yesToAll', 'no', 'noToAll'] : ['yes', 'no']
-    const no = more ? 2 : 1
-    const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
-      type: 'question', title: 'File changed', message: path,
-      detail: dirty ? 'This file has been modified outside of the source editor. Do you want to reload it and lose the changes made in the source editor?' : 'This file has been modified outside of the source editor. Do you want to reload it?',
-      buttons: more ? ['Yes', 'Yes to All', 'No', 'No to All'] : ['Yes', 'No'], defaultId: 0, cancelId: no, noLink: true, signal
-    }), { response: no, checkboxChecked: false }, true)
-    return answers[response] ?? 'no'
+    const { fileId, dirty, more } = reloadPromptSchema.parse(value)
+    return askReload(files.get(fileId).path, dirty, more)
   })
   // AutoRecover. Main adds the path from its own registration of the query's file; nothing is written while AutoRecover is
   // off (settings that cannot be read leave it on, as Options shows), or once the window is closing or replaced.

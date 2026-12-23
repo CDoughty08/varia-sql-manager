@@ -1286,6 +1286,7 @@ internal sealed class LoadPackageGraphHandler(SsisStudioWorkspaceState state) : 
         var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
+        var fileSha256 = SsisFileRevisions.HashFile(resolvedPkg);
         var (package, _) = PackageGraphMapper.LoadPackageForEditing(
             state,
             canonicalRoot,
@@ -1304,7 +1305,8 @@ internal sealed class LoadPackageGraphHandler(SsisStudioWorkspaceState state) : 
             Executables: package.Executables.Select(PackageGraphMapper.ToExecutableDto).ToList(),
             PrecedenceConstraints: package.PrecedenceConstraints.Select(PackageGraphMapper.ToConstraintDto).ToList(),
             EventHandlers: package.EventHandlers.Select(PackageGraphMapper.ToEventHandlerDto).ToList(),
-            Layout: PackageGraphMapper.ToLayoutDto(sidecar));
+            Layout: PackageGraphMapper.ToLayoutDto(sidecar),
+            FileSha256: fileSha256);
 
         return result;
     }
@@ -1360,6 +1362,7 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
             ? VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg)
             : null;
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+        PackageFileGuard.RequireUnchanged(resolvedPkg, args.BaseSha256);
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(
             state,
@@ -1428,6 +1431,7 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
             Saved: true,
             LayoutSaved: layoutSaved,
             ExecutableCount: package.Executables.Count,
-            ProtectionLevel: package.ProtectionLevel.ToString());
+            ProtectionLevel: package.ProtectionLevel.ToString(),
+            FileSha256: SsisFileRevisions.HashText(xml));
     }
 }

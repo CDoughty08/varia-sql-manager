@@ -74,6 +74,8 @@ export interface SsisDocumentServiceDeps {
     | 'onDidDeactivate'
     | 'onSolutionClosed'
     | 'onDidDiscardDirtyDocument'
+    | 'onDidReloadPackage'
+    | 'checkExternalChanges'
     | 'registerActivePropertiesTargetProvider'
     | 'saveProjectProperties'
     | 'savePackageProperties'
@@ -86,6 +88,8 @@ export interface SsisDocumentServiceDeps {
   readonly scriptApi?: ScriptStoreApi & Pick<Partial<SsisStudioApi>, 'openScript'>
   readonly getModelOptions?: () => Monaco.editor.ITextModelUpdateOptions
   readonly canPopOutDocument?: (doc: SsisDocument) => boolean
+  /** Reload modified files unless there are unsaved changes. */
+  readonly autoReload?: () => boolean
   readonly notify?: (input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }) => void
 }
 

@@ -298,6 +298,10 @@ export interface SsisServiceHost {
   bumpRestoreSeq(): void
   syncDirtyList(): void
   syncContextStore(solutionOpen?: boolean, trusted?: boolean, hasDirty?: boolean): void
+  /** Tools › Options: whether files are compared with their disk version when the window gets focus and on Save. */
+  detectExternalChanges(): boolean
+  discardDirtyDocument(docId: string): void
+  emitPackageReload(packageId: string): void
   confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
   confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean>
   confirmActiveExecutions(scope?: { readonly projectId?: string; readonly projectIds?: ReadonlySet<string>; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>

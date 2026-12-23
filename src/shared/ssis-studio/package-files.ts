@@ -1,0 +1,74 @@
+import { z } from 'zod'
+
+/**
+ * Guards saves against changes other programs made. An editor keeps the hash of the file version it was read from and
+ * sends it back with its save; the backend refuses with `SSIS_FILE_CHANGED` when the file holds anything else, unless
+ * only Varia itself wrote it since.
+ */
+export const ssisFileChangedCode = 'SSIS_FILE_CHANGED'
+
+export const ssisPackageFileLimits = {
+  /** Packages compared in one check. */
+  maxFiles: 256,
+  /** Versions of one package its editors can hold: the designer, its data flows, Variables and Properties. */
+  maxKnownPerFile: 256
+} as const
+
+export const ssisFileSha256Schema = z.string().regex(/^[0-9a-f]{64}$/)
+
+export type SsisPackageFileState = 'unchanged' | 'changed' | 'missing'
+
+export interface SsisCheckPackageFilesInput {
+  readonly packages: readonly { readonly packageId: string; readonly known: readonly string[] }[]
+}
+
+export interface SsisPackageFileCheck {
+  readonly packageId: string
+  readonly state: SsisPackageFileState
+  readonly fileSha256?: string
+}
+
+/** The file a refused save was for: a package, or a project connection manager's own `.conmgr`. */
+export type SsisChangedFileRef =
+  | { readonly packageId: string }
+  | { readonly projectId: string; readonly connectionManagerId: string }
+
+/** `fileSha256` is the version the user was asked about, so an overwrite never covers a later change. */
+export interface SsisFileOverwriteAnswer {
+  readonly answer: 'overwrite' | 'reload' | 'cancel'
+  readonly fileSha256?: string
+}
+
+export interface SsisPackageReloadPrompt {
+  readonly packageId: string
+  readonly dirty: boolean
+  /** More changed packages follow, so the question offers Yes to All and No to All. */
+  readonly more: boolean
+}
+
+export interface SsisStudioPackageFileMainMethods {
+  'ssisStudio.checkPackageFiles': {
+    params: { readonly files: readonly { readonly rootPath: string; readonly packagePath: string; readonly known: readonly string[] }[] }
+    result: { readonly files: readonly { readonly state: SsisPackageFileState; readonly fileSha256?: string }[] }
+  }
+}
+
+const opaqueId = z.uuid()
+
+export const ssisCheckPackageFilesSchema = z.object({
+  packages: z.array(z.object({
+    packageId: opaqueId,
+    known: z.array(ssisFileSha256Schema).max(ssisPackageFileLimits.maxKnownPerFile)
+  }).strict()).max(ssisPackageFileLimits.maxFiles)
+}).strict()
+
+export const ssisChangedFileRefSchema = z.union([
+  z.object({ packageId: opaqueId }).strict(),
+  z.object({ projectId: opaqueId, connectionManagerId: z.string().min(1).max(512) }).strict()
+])
+
+export const ssisPackageReloadPromptSchema = z.object({
+  packageId: opaqueId,
+  dirty: z.boolean(),
+  more: z.boolean()
+}).strict()

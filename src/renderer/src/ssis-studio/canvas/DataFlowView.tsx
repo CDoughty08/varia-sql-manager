@@ -114,6 +114,7 @@ import SchemaPropagationDrawer from '../SchemaPropagationDrawer'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../BlueprintInstantiateModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
+import { saveFailureText } from '../services/changed-files'
 
 const emptyControlFlowScene: ControlFlowScene = {
   nodes: [],
@@ -755,7 +756,8 @@ export default function DataFlowView({
           scale: loaded.taskLayout.viewport.zoom
         }
       } : {}),
-      unsavedNewTask: false
+      unsavedNewTask: false,
+      ...(loaded.fileSha256 ? { fileSha256: loaded.fileSha256 } : {})
     }
     taskSessionsRef.current.set(loaded.taskId, sess)
     activateSession(loaded.taskId, sess)
@@ -1112,10 +1114,12 @@ export default function DataFlowView({
           components: toComponentEdits(cur.components),
           paths: toPathEdits(cur.paths),
           taskLayout: cur.layout,
-          cleanGitMode: !auth.seededFromDesignTime
+          cleanGitMode: !auth.seededFromDesignTime,
+          ...(liveSess.fileSha256 ? { baseSha256: liveSess.fileSha256 } : {})
         })
         if (!mountedRef.current) return true
         liveSess.unsavedNewTask = false
+        liveSess.fileSha256 = updated.dataFlow.fileSha256
         if (updated.dataFlow.taskRefId) {
           liveSess.taskMeta = {
             taskId: updated.dataFlow.taskId || liveSess.taskMeta.taskId,
@@ -1153,7 +1157,7 @@ export default function DataFlowView({
       } catch (error) {
         if (mountedRef.current) {
           setSaving(false)
-          setSaveError(error instanceof Error ? error.message : 'Could not save Data Flow pipeline.')
+          setSaveError(saveFailureText(error, 'Could not save Data Flow pipeline.'))
         }
         return false
       }
