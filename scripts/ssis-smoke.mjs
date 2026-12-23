@@ -261,6 +261,19 @@ try {
   await clonePanel.getByRole('textbox').first().press('Escape')
   await expect(clonePanel).toHaveCount(0)
   await expect(cloneButton).toBeFocused()
+  // A write says what it does in the toolbar without moving the form it came from.
+  const addButton = frame('Test').getByRole('button', { name: 'Add variable', exact: true })
+  await addButton.click()
+  const newName = frame('Test').getByRole('group', { name: 'Add environment variable', exact: true }).getByRole('textbox', { name: 'Name', exact: true })
+  await newName.fill('BatchSizeForTheNightlyReload')
+  const resting = (await newName.boundingBox()).y
+  await writeFile(join(control, 'hold', 'ssis.execute'), '')
+  await newName.press('Enter')
+  await expect(frame('Test').getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  expect((await newName.boundingBox()).y).toBe(resting)
+  await rm(join(control, 'hold', 'ssis.execute'))
+  await expect(newName).toHaveCount(0)
+  await expect(addButton).toBeFocused()
   // From Object Explorer's menu with the document already open, the form has focus too, not the document's own first control.
   const opensFocused = async (path, item, title, form) => {
     await chooseExplorerMenuItem(page, path, item)
@@ -273,6 +286,19 @@ try {
   }
   await opensFocused([...finance, 'Environments', 'Test'], 'Clone Environment…', 'Test', 'Clone environment')
   await opensFocused(finance, 'New Environment…', 'Finance', 'New environment')
+  // A form that opens once a slow read ends leaves the keys with the palette opened meanwhile.
+  await writeFile(join(control, 'hold', 'ssis.describe'), '')
+  await chooseExplorerMenuItem(page, catalog, 'New Folder…')
+  await expect(tab('Catalog Properties - SSISDB')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('F1')
+  await expect(quickInputRows(page).first()).toBeVisible()
+  await rm(join(control, 'hold', 'ssis.describe'))
+  await expect(frame('SSISDB').getByRole('group', { name: 'New folder', exact: true })).toBeVisible()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(quickInputRows(page).first()).toBeVisible()
+  expect(await focusIn('SSISDB')).toBe(false)
+  await page.keyboard.press('Escape')
+  await closeDocumentButton(page, 'Catalog Properties - SSISDB').click()
   await chooseExplorerMenuItem(page, catalog, 'Properties')
   await expect(frame('SSISDB').getByRole('button', { name: 'New folder…', exact: true })).toBeEnabled()
   await opensFocused(catalog, 'New Folder…', 'SSISDB', 'New folder')

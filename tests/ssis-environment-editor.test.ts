@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ssisLimits } from '../src/shared/ssis/catalog'
 import type { SsisCatalogModel, SsisEnvironmentModel, SsisFolderModel, SsisProjectModel } from '../src/shared/ssis/schema'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -332,12 +333,12 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     }
   }
   type View = 'environment' | 'project' | 'folder' | 'catalog'
-  async function openEditor(view: View) {
+  async function openEditor(view: View, environmentModel = environment) {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
-    const model = { environment, project, folder, catalog }[view]
+    const model = { environment: environmentModel, project, folder, catalog }[view]
     fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model, elapsedMs: 1 } })
     fixture.api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [{ status: 'done', title: 'Done' }], elapsedMs: 1 } })
     const kind = ({ environment: 'ssisEnvironment', project: 'ssisProject', folder: 'ssisFolder', catalog: 'ssisCatalog' } as const)[view]
@@ -345,17 +346,21 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const documentId = (view === 'catalog' ? fixture.ssisCatalogProperties : fixture.ssisProperties)
       .open({ id: 1, connectionId: 'c1', lost: false, kind, label: model.name, ref: { type: 'object', object: { kind, ...owner, name: model.name } } })
     await settled()
-    const names = view === 'environment' ? environment.variables.map(item => item.name) : view === 'project' ? project.parameters.map(item => item.name) : []
+    const names = view === 'environment' ? environmentModel.variables.map(item => item.name) : view === 'project' ? project.parameters.map(item => item.name) : []
     const props = { documentId, label: 'List', table: listTable(names, [{ title: 'Name', value: name => name }]), empty: 'None', suggestedName: 'List', state: gridState() }
-    const { container } = mount(createElement(WorkbenchProvider, {
+    const page = (projectModel = project) => createElement(WorkbenchProvider, {
       workbench: fixture as unknown as Workbench,
-      children: view === 'environment' ? createElement(SsisEnvironmentEditor, { ...props, model: environment })
-        : view === 'project' ? createElement(SsisParameterBindings, { ...props, model: project })
+      children: view === 'environment' ? createElement(SsisEnvironmentEditor, { ...props, model: environmentModel })
+        : view === 'project' ? createElement(SsisParameterBindings, { ...props, model: projectModel })
           : view === 'folder' ? createElement(SsisFolderActions, { documentId, model: folder }) : createElement(CatalogProperties, { documentId })
-    }))
+    })
+    const { container, root } = mount(page())
+    // The editors draw inside a document's frame; Catalog Properties draws its own.
+    if (view !== 'catalog') container.dataset.documentFrame = documentId
+    const refresh = (projectModel: SsisProjectModel) => act(() => { root.render(page(projectModel)) })
     const choose = (name: string) => act(() => { [...container.querySelectorAll<HTMLButtonElement>('[data-row-index]')].find(item => item.textContent === name)!.click() })
     const open = (command: string) => { const trigger = button(container, command); act(() => { trigger.focus(); trigger.click() }); return trigger }
-    return { fixture, documentId, container, choose, open }
+    return { fixture, documentId, container, choose, open, refresh }
   }
 
   it.each([
@@ -393,7 +398,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     nav.tabIndex = 0
     const frames: (() => void)[] = []
     const focuser = ssisFocuser(fixture.ssisProperties, {
-      root: () => container, activeElement: () => document.activeElement, body: () => document.body, focusHeld: () => false, frame: callback => { frames.push(callback); return () => {} }
+      root: () => container, activeElement: () => document.activeElement, body: () => document.body, focusHeld: () => false, input: () => 0, frame: callback => { frames.push(callback); return () => {} }
     })
     const show = () => { focuser.focus(documentId); frames.splice(0).forEach(frame => frame()) }
     show()
@@ -423,7 +428,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const { fixture, container, open } = await openEditor(view)
     const write = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
     fixture.api.executeSsis.mockReturnValueOnce(write.promise)
-    open(command)
+    const opener = open(command)
     const form = container.querySelector('form')!, field = form.querySelector('input')!
     act(() => { setInputValue(field, 'Nightly') })
     act(() => { button(form, submit).focus(); button(form, submit).click() })
@@ -433,6 +438,84 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     expect(document.activeElement).toBe(field)
     await act(async () => { write.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Done' }], elapsedMs: 1 } }); await settled() })
     expect(container.querySelector('form')).toBeNull()
+    // The write had disabled the button that opened the form: focus is back on it now that it is enabled again.
+    expect(document.activeElement).toBe(opener)
+  })
+
+  // A read can take long enough for the user to go elsewhere before the form it opens is drawn.
+  it('leaves focus where the user went when a form opens after a slow read, and takes it when they are nowhere', async () => {
+    const { fixture, documentId, container } = await openEditor('folder')
+    const elsewhere = (className: string) => { const input = document.body.appendChild(document.createElement('div')).appendChild(document.createElement('input')); input.parentElement!.className = className; return input }
+    const opens = async () => {
+      await act(async () => { fixture.ssisProperties.requestPanel(documentId, 'newEnvironment'); await settled() })
+      expect(container.querySelector('form[aria-label="New environment"]')).not.toBeNull()
+    }
+    for (const place of [elsewhere('quick-input'), elsewhere('explorer-tree')]) {
+      place.focus()
+      await opens()
+      expect(document.activeElement).toBe(place)
+      act(() => { button(container, 'Cancel').click() })
+    }
+    ;(document.activeElement as HTMLElement).blur()
+    // A dialog over the page keeps the keys wherever its focus is.
+    const dialog = document.body.appendChild(document.createElement('div'))
+    dialog.setAttribute('aria-modal', 'true')
+    await opens()
+    expect(document.activeElement).toBe(document.body)
+    act(() => { button(container, 'Cancel').click() })
+    dialog.remove()
+    ;(document.activeElement as HTMLElement).blur()
+    await opens()
+    expect(document.activeElement?.closest('form')).not.toBeNull()
+    act(() => { button(container, 'Cancel').click() })
+    // Another document is shown now, with focus nowhere in particular.
+    ;(document.activeElement as HTMLElement).blur()
+    act(() => { fixture.documents.newQuery() })
+    await opens()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('shows the project with focus in its References form when the palette runs the command', async () => {
+    const { fixture, documentId } = await openEditor('project')
+    const focused = vi.spyOn(fixture.documents, 'focusActive')
+    await act(async () => { await fixture.commands.execute('ssis.addReference', { tabId: documentId }, 'palette') })
+    expect(fixture.ssisProperties.get(documentId)?.references.adding).toBe(true)
+    expect(focused).toHaveBeenCalled()
+  })
+
+  it('keeps a place for a write\'s status in each toolbar, so a write that starts adds nothing to it', async () => {
+    for (const [view, command] of [['environment', 'Delete environment'], ['folder', 'New folder…'], ['project', 'Edit binding…']] as const) {
+      const { fixture, documentId, container } = await openEditor(view)
+      const bar = container.querySelector('[role="toolbar"]')!, items = () => [...bar.children].map(item => item.tagName === 'DIV' ? item.className : item.textContent)
+      const before = items()
+      expect(before).toContain('ssis-env-status')
+      expect(before).toContain(command)
+      fixture.api.executeSsis.mockReturnValueOnce(deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>().promise)
+      act(() => { void fixture.ssisProperties.runCatalogAction(documentId, { verb: 'createFolder', folder: 'Nightly' }, 'Create folder Nightly') })
+      expect(button(bar, 'Stop')).toBeDefined()
+      expect(items()).toEqual(before)
+    }
+  })
+
+  it('says in one line why a clone is too large, and clones nothing', async () => {
+    const variables = (count: number, value: string): SsisEnvironmentModel['variables'] => Array.from({ length: count }, (_, index) => ({ name: `V${index}`, type: 'String', sensitive: false, value }))
+    const clone = async (model: SsisEnvironmentModel) => {
+      const { container, open } = await openEditor('environment', model)
+      open('Clone Environment…')
+      const panel = container.querySelector<HTMLElement>('form[aria-label="Clone environment"]')!
+      const status = () => [...panel.children].filter(item => item.matches('.ssis-exec-table-wrap ~ .ssis-properties-note')).map(item => item.textContent)
+      return { panel, status, submit: button(panel, 'Clone environment') }
+    }
+    const many = await clone({ ...environment, variables: variables(ssisLimits.cloneVariables + 1, '1') })
+    expect(many.submit.disabled).toBe(false)
+    act(() => { [...many.panel.querySelectorAll<HTMLInputElement>('tbody tr td:first-child input')].at(-1)!.click() })
+    expect(many.status()).toEqual([`Select at most ${ssisLimits.cloneVariables} variables before cloning (currently ${ssisLimits.cloneVariables + 1}).`])
+    expect(many.submit.disabled).toBe(true)
+    // Three bytes a character as the request sends it.
+    const long = '€'.repeat(ssisLimits.value)
+    const large = await clone({ ...environment, variables: variables(ssisLimits.cloneVariables, long) })
+    expect(large.status()).toEqual([expect.stringMatching(/^Estimated request payload \(\d\.\d\d MiB\) exceeds the 4 MiB request frame limit/)])
+    expect(large.submit.disabled).toBe(true)
   })
 
   it('moves focus from a question\'s answer to Cancel while its write runs', async () => {
@@ -483,5 +566,21 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       expect(question()).toBeNull()
     }
     expect(fixture.api.executeSsis).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops the Reset question and its script when a refresh finds the parameter or its stored value gone', async () => {
+    const { fixture, documentId, container, choose, open, refresh } = await openEditor('project')
+    const gone = [project.parameters.filter(item => item.name !== 'Password'), project.parameters.map(item => item.name === 'Password' ? { ...item, valueSet: false } : item)]
+    for (const parameters of gone) {
+      choose('Password')
+      open('Reset to default')
+      expect(fixture.ssisProperties.get(documentId)?.catalogEditor?.scriptAction).toMatchObject({ verb: 'clearObjectParameterValue', parameterName: 'Password' })
+      refresh({ ...project, parameters })
+      expect(container.querySelector('[role="alertdialog"]')).toBeNull()
+      expect(fixture.ssisProperties.get(documentId)?.catalogEditor?.scriptAction).toBeUndefined()
+      // The value coming back does not ask again by itself.
+      refresh(project)
+      expect(container.querySelector('[role="alertdialog"]')).toBeNull()
+    }
   })
 })

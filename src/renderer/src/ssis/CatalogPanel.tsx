@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { focusHeld } from '../core/modal'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { panelTarget } from './focus'
 
@@ -23,7 +24,11 @@ export function usePanelToolbar(open: boolean, ready: boolean) {
   return { barRef, triggerRef, opener }
 }
 
-/** Shows a panel whole and puts focus in it, unless the user has moved to another document while this one was being read. */
+/**
+ * Shows a panel whole and puts focus in it when the user is in its document (its toolbar opened it) or nowhere. A command
+ * from elsewhere (the tree's menu, the palette) shows the document, whose focus goes to the panel (ssisFocuser): a panel that
+ * opens once a slow read ends must not take the keys from the palette, the tree or another document.
+ */
 function usePanelFocus(documentId: string, opened: unknown) {
   const { documents } = useWorkbench()
   const panelRef = useRef<HTMLElement | null>(null)
@@ -31,8 +36,8 @@ function usePanelFocus(documentId: string, opened: unknown) {
     const panel = panelRef.current
     if (!panel) return
     panel.scrollIntoView?.({ block: 'nearest' })
-    const frame = panel.closest('[data-document-frame]')
-    if (documents.getSnapshot().activeId !== documentId && !frame?.contains(panel.ownerDocument.activeElement)) return
+    const active = panel.ownerDocument.activeElement, nowhere = !active || active === panel.ownerDocument.body
+    if (focusHeld() || !(nowhere ? documents.getSnapshot().activeId === documentId : panel.closest('[data-document-frame]')?.contains(active))) return
     panelTarget(panel)?.focus({ preventScroll: true })
   // Only opening moves focus: a render while the user types never does.
   // eslint-disable-next-line react-hooks/exhaustive-deps

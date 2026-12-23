@@ -110,4 +110,18 @@ describe('Execute Package missing values', () => {
     act(() => { fixture.ssisExecute.setOverride(documentId, parameterOverrideKey(20, 'CM.Warehouse.Password'), 'secret') })
     expect(chip()!.textContent).toBe('1 required')
   })
+
+  it('keeps a preset secret\'s badge once its value is typed or skipped, so its row never loses a line', async () => {
+    const key = parameterOverrideKey(20, 'CM.Warehouse.Password')
+    const { fixture, documentId, container } = await open([key])
+    act(() => { fixture.ssisExecute.setActiveTab(documentId, 'connections') })
+    act(() => { [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.textContent!.includes('Warehouse'))!.click() })
+    const badges = () => [...container.querySelectorAll<HTMLElement>('.ssis-exec-table .ssis-exec-badge')].map(item => [item.textContent, item.dataset.tone])
+    expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', 'critical']])
+    act(() => { fixture.ssisExecute.setOverride(documentId, key, 's') })
+    expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', undefined]])
+    await loadPreset(fixture, documentId, [key])
+    act(() => { [...container.querySelectorAll<HTMLButtonElement>('.ssis-exec-table button')].find(item => item.textContent === 'Use default')!.click() })
+    expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', undefined]])
+  })
 })

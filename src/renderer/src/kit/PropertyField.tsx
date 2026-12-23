@@ -72,7 +72,7 @@ export function FieldHints({ children, resetKey }: { readonly children: ReactNod
 /**
  * The strip that shows the hovered or focused field's whole description. Its place is its own, between the document's
  * content and the Script drawer, and as tall whether or not it has something to say: showing a description never moves a
- * row under the pointer and never covers the field it describes. A page without a described field has no strip. Screen
+ * row under the pointer and never covers the field it describes. A page or tab without a described field has no strip. Screen
  * readers have each description as its control's description already, so the strip is hidden from them.
  */
 export function FieldHintStrip(props: { readonly hint?: FieldHint }) {

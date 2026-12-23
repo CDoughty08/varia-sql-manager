@@ -182,6 +182,12 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{ flex: none; max-height: [^;]+; overflow: auto;/)
     expect(css).toMatch(/\.ssis-exec-panel > \.ssis-exec-table-wrap, \.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{ flex: 1 1 0;[^}]*max-height: none;/)
     expect(css).toMatch(/\.properties-table > \.ssis-exec-table \{ table-layout: fixed;/)
+    // The source gives way first where the table is narrow, so the last column's button or Skip stays in view.
+    expect(css).toMatch(/\n\.ssis-exec-table-wrap \{[^}]*container-type: inline-size;/)
+    expect(css).toMatch(/\.ssis-exec-table th\[data-column="source"\] \{ width: max\(\d+em, \d+cqw - \d+em\); \}/)
+    // A catalog toolbar's place for a write's status is one line at any width, and what does not fit is cut, not wrapped.
+    expect(css).toMatch(/\n\.ssis-env-status \{[^}]*min-width: 0; height: var\(--varia-control\);/)
+    expect(css).toMatch(/\n\.ssis-env-status-text \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/)
     // Its scrollbar comes and goes with a filter, and its fields shrink with their column rather than run under its edge.
     expect(css).toMatch(/\.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{[^}]*scrollbar-gutter: stable;/)
     expect(css).toMatch(/\.ssis-exec-input \{ width: 100%; min-width: 0; \}/)

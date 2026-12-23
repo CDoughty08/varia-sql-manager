@@ -50,6 +50,12 @@ function ParameterValueInput({ id, parameter, displayValue, overrideValue, missi
     onChange={event => onChange(event.target.value)} />
 }
 
+/** Marks a value the loaded preset leaves out. It stays once the value is typed or skipped, only losing its red, as Required does: a badge that went could take a line of the row with it. */
+function PresetSecretBadge({ needed }: { readonly needed: boolean }) {
+  return <span className="ssis-exec-badge" data-tone={needed ? 'critical' : undefined}
+    title={needed ? 'The preset leaves this secret out; enter it before executing, or use the default' : 'The preset leaves this secret out'}>Preset secret</span>
+}
+
 /** A value the run still needs: a required parameter with none, or a secret a loaded preset left out. */
 interface NeededValue {
   readonly key: string
@@ -141,7 +147,7 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
               <th scope="col">Parameter</th>
               <th scope="col" data-wrap="never" data-column="word">Type</th>
               <th scope="col">Value</th>
-              <th scope="col">Source</th>
+              <th scope="col" data-column="source">Source</th>
               <th scope="col" data-wrap="never" data-column="action">Action</th>
             </tr>
           </thead>
@@ -161,7 +167,7 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
                   <label htmlFor={inputId} className="ssis-exec-param-name"><bdi>{displayText(parameter.name)}</bdi></label>
                   {parameter.required && <span className="ssis-exec-badge" data-tone={resolved.missingRequired ? 'critical' : undefined}>Required</span>}
                   {parameter.sensitive && <span className="ssis-exec-badge" title="Sensitive parameter"><Icon name="lock" />Sensitive</span>}
-                  {needsSecret && <span className="ssis-exec-badge" data-tone="critical" title="Omitted from saved preset; enter secret value before executing">Secret required</span>}
+                  {state.presetSecrets.includes(key) && <PresetSecretBadge needed={needsSecret} />}
                 </div></td>
                 <td data-wrap="never">{parameter.dataType}</td>
                 <td>
@@ -172,8 +178,8 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
                 <td data-wrap="never">
                   {needsSecret
                     ? <button type="button" className="ssis-tool" disabled={state.executing}
-                        title="Skip secret override and keep the catalog/default value"
-                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Skip / Use default</button>
+                        title="Skip the preset's secret and keep the catalog or default value"
+                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Use default</button>
                     : <button type="button" className="ssis-tool" disabled={!overridden || state.executing} onClick={() => service.setOverride(state.id, key, undefined)}>Reset</button>}
                 </td>
               </tr>
@@ -219,7 +225,7 @@ function ConnectionManagersTab({ state, model, service, groups, reference, revea
               <th scope="col">Property</th>
               <th scope="col" data-wrap="never" data-column="word">Scope</th>
               <th scope="col">Value</th>
-              <th scope="col">Source</th>
+              <th scope="col" data-column="source">Source</th>
               <th scope="col" data-wrap="never" data-column="action">Action</th>
             </tr>
           </thead>
@@ -237,7 +243,7 @@ function ConnectionManagersTab({ state, model, service, groups, reference, revea
                 <td><div className="ssis-exec-name">
                   <label htmlFor={inputId} className="ssis-exec-param-name"><bdi>{displayText(propertyName)}</bdi></label>
                   {parameter.sensitive && <span className="ssis-exec-badge"><Icon name="lock" />Sensitive</span>}
-                  {needsSecret && <span className="ssis-exec-badge" data-tone="critical" title="Omitted from saved preset; enter secret value before executing">Secret required</span>}
+                  {state.presetSecrets.includes(key) && <PresetSecretBadge needed={needsSecret} />}
                 </div></td>
                 <td data-wrap="never">{objectType === 20 ? 'Project' : 'Package'}</td>
                 <td>
@@ -248,8 +254,8 @@ function ConnectionManagersTab({ state, model, service, groups, reference, revea
                 <td data-wrap="never">
                   {needsSecret
                     ? <button type="button" className="ssis-tool" disabled={state.executing}
-                        title="Skip secret override and keep the catalog/default value"
-                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Skip / Use default</button>
+                        title="Skip the preset's secret and keep the catalog or default value"
+                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Use default</button>
                     : <button type="button" className="ssis-tool" disabled={!overridden || state.executing} onClick={() => service.setOverride(state.id, key, undefined)}>Reset</button>}
                 </td>
               </tr>

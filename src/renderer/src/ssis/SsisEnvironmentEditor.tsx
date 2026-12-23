@@ -54,23 +54,35 @@ function StepResultsList({ steps }: { readonly steps: readonly ActionStep[] }) {
   </ul>
 }
 
+/** Whether an ended write left steps to look at: a Clone Environment's, or a target it left incomplete. */
+const hasSteps = (notice: CatalogWriteNotice | undefined) => (notice?.steps?.length ?? 0) > 1 || !!notice?.partialCloneTarget
+
 /**
- * Zero-shift toolbar status chip + floating popover for in-flight catalog writes (with Stop) and multi-step Clone
- * Environment per-step summaries (with optional cleanup of a partial clone target). Outcomes themselves go to
- * NotificationService toasts only, never in-flow above the toolbar or grid.
+ * A catalog toolbar's place for what a write is doing: a status chip with a floating popover, for a write in flight (with
+ * Stop) and for the steps of a Clone Environment (with optional cleanup of a partial clone target). The place is there from
+ * the start, so a write that starts under an open form never wraps the toolbar and moves the form; words that do not fit are
+ * cut, and whole in the popover. Outcomes themselves go to NotificationService toasts only, never in-flow above the toolbar
+ * or grid.
  */
-function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: {
+function CatalogWriteStatus({ readOnly, ...props }: WriteStatusProps & { readonly readOnly?: string }) {
+  if (readOnly && !props.writing && !hasSteps(props.notice)) return <span className="ssis-properties-note">{readOnly}</span>
+  return <div className="ssis-env-status"><CatalogWriteStatusChip {...props} /></div>
+}
+
+interface WriteStatusProps {
   readonly documentId: string
   readonly notice?: CatalogWriteNotice
   readonly writing?: { readonly requestId: string; readonly text: string; readonly stopping?: boolean }
   readonly canWrite: boolean
-}) {
+}
+
+function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: WriteStatusProps) {
   const { ssisProperties: service } = useWorkbench()
   const [open, setOpen] = useState(false)
-  const hasSteps = (notice?.steps?.length ?? 0) > 1 || !!notice?.partialCloneTarget
+  const summary = hasSteps(notice)
   useEffect(() => {
-    if (!writing && !hasSteps) setOpen(false)
-  }, [writing, hasSteps])
+    if (!writing && !summary) setOpen(false)
+  }, [writing, summary])
 
   if (writing) {
     return <>
@@ -83,7 +95,7 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: {
         autoFocusOnKeyboard
         triggerClassName="ssis-tool ssis-env-status-chip"
         triggerAriaLabel={`Catalog write in progress: ${writing.text}`}
-        triggerContent={<><Icon name="loading" spin /><span>{writing.stopping ? 'Stopping…' : `${writing.text}…`}</span></>}
+        triggerContent={<><Icon name="loading" spin /><span className="ssis-env-status-text">{writing.stopping ? 'Stopping…' : `${writing.text}…`}</span></>}
         popoverAriaLabel="Catalog write status"
       >
         <div className="ssis-env-status-popover">
@@ -96,7 +108,7 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: {
     </>
   }
 
-  if (!notice || !hasSteps) return null
+  if (!notice || !summary) return null
   const steps = notice.steps ?? []
   const doneCount = steps.filter(step => step.status === 'done').length
   const label = notice.tone === 'success'
@@ -112,7 +124,7 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: {
     autoFocusOnKeyboard
     triggerClassName="ssis-tool ssis-env-status-chip"
     triggerAriaLabel={label}
-    triggerContent={<><Icon name={notice.tone === 'error' ? 'error' : 'pass'} /><span>{label}</span></>}
+    triggerContent={<><Icon name={notice.tone === 'error' ? 'error' : 'pass'} /><span className="ssis-env-status-text">{label}</span></>}
     popoverAriaLabel="Catalog write step results"
   >
     <div className="ssis-env-status-popover">
@@ -431,8 +443,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
         triggerRef.current = event.currentTarget
         setPanel({ kind: 'deleteEnv' })
       }}><Icon name="trash" />Delete environment</button>
-      <CatalogWriteStatusChip documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} />
-      {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
+      <CatalogWriteStatus documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} readOnly={readOnly} />
     </div>
 
     {panel.kind === 'addVar' && <CatalogPanel documentId={documentId} label="Add environment variable" title="Add environment variable" opened={panel}
@@ -704,8 +715,7 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
     <div className="ssis-references-bar" role="toolbar" aria-label="Folder actions" tabIndex={-1} ref={barRef}>
       <button type="button" data-opens="newEnvironment" disabled={!canWrite} onClick={event => openPanel('environment', event.currentTarget)}><Icon name="add" />New environment…</button>
       <button type="button" data-opens="newFolder" disabled={!canWrite} onClick={event => openPanel('folder', event.currentTarget)}><Icon name="folder-library" />New folder…</button>
-      <CatalogWriteStatusChip documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} />
-      {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
+      <CatalogWriteStatus documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} readOnly={readOnly} />
     </div>
     {mode === 'environment' && <CatalogPanel documentId={documentId} label="New environment" title={<>New environment in {displayText(model.name)}</>} opened={opened}
       onClose={close} onSubmit={() => void submit(`Create environment ${envName.trim()}`)} submitLabel="Create environment" submitDisabled={!canWrite || envName.trim().length === 0}>
@@ -933,8 +943,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
     <div className="ssis-references-bar" role="toolbar" aria-label="Parameter bindings" tabIndex={-1} ref={barRef}>
       <button type="button" data-opens="editBinding" disabled={!canWrite || !selectedParam} onClick={event => openEditor(event.currentTarget)}><Icon name="edit" />Edit binding…</button>
       <button type="button" disabled={!canWrite || !selectedParam?.valueSet} onClick={event => void resetToDefault(event.currentTarget)}><Icon name="discard" />Reset to default</button>
-      <CatalogWriteStatusChip documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} />
-      {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
+      <CatalogWriteStatus documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} readOnly={readOnly} />
     </div>
 
     {resettingParam && <CatalogQuestion documentId={documentId} label="Reset to default" opened={opened}

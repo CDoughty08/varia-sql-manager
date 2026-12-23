@@ -2182,6 +2182,7 @@ function ssisExecute(params) {
     ssisReferences.splice(at, 1)
     return { steps: [{ status: 'done', title: 'Remove the environment reference' }], elapsedMs: 1 }
   }
+  if (action.verb === 'createEnvironmentVariable') return { steps: [{ status: 'done', title: 'Create the variable' }], elapsedMs: 1 }
   const operationId = params.action.operationId, subject = `Operation ${operationId}`
   const error = (code, message) => ({ steps: [], elapsedMs: 1, error: { code, message, retryable: false } })
   const catalog = ssisCatalogOf(params.connectionId)
