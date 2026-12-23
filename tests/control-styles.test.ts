@@ -2,7 +2,7 @@ import { globSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { outcomeChartColor } from '../src/renderer/src/agent/JobHistory'
 import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
-import { compare, selectorAlternatives, specificity } from './fixtures/css-cascade'
+import { compare, selectorAlternatives, selectorParts, specificity } from './fixtures/css-cascade'
 import { cssRules, stylesheetRules } from './fixtures/css-rules'
 
 const rules = [...stylesheetRules(), ...cssRules(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8'))]
@@ -21,19 +21,39 @@ describe('shared control styles', () => {
     expect(own.flatMap(({ selector, declarations }) => declarations.filter(({ property }) => /^(?:font|background|border|color)/.test(property)).map(({ property }) => `${selector} ${property}`))).toEqual([])
   })
 
-  it('draws one focus ring: the accent on everything, inside icon buttons, and outside a button filled with the accent', () => {
-    const ring = '2px solid var(--varia-focusBorder)'
+  it('draws one focus ring in the accent, inside every control but those with no room for it or an accent fill', () => {
+    const ring = '2px solid var(--varia-focusBorder)', controls = 'button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible'
     // The zero-weight rule replaces the browser's ring wherever no rule of ours applies, and hides none that is set.
-    expect(value(':where(:focus-visible)', 'outline')).toBe(ring)
-    expect(value('button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible', 'outline')).toBe(ring)
-    expect(value('.icon-button:focus-visible, .workspace-switch-btn:focus-visible', 'outline-offset')).toBe('-2px')
-    expect(value('.ssis-start-card:focus-visible', 'outline-offset')).toBe('-2px')
-    expect(value('.ui-button.primary:focus-visible', 'outline-offset')).toBe('var(--varia-space-0)')
-    expect(value('.bq-job-btn-primary:focus-visible', 'outline-offset')).toBe('1px')
-    expect(value('.connect-sources-pane :is(.connection-choice, .discovered-server, summary):focus-visible', 'outline-offset')).toBe('-2px')
+    for (const selector of [':where(:focus-visible)', controls]) expect([value(selector, 'outline'), value(selector, 'outline-offset')], selector).toEqual([ring, '-2px'])
+    const offsets = allRules.filter(({ at, selector }) => !at.length && /:focus-(?:visible|within)/.test(selector)).flatMap(({ selector, declarations }) => declarations.filter(({ property }) => property === 'outline-offset').map(({ value }) => ({ selector, inside: /^(?:-|calc\(-)/.test(value) })))
+    const [shared, ...others] = offsets.filter(({ inside }) => !inside).map(({ selector }) => selector)
+    expect(shared).toMatch(/^input:where\(\[type="checkbox"\], \[type="radio"\], \[type="range"\]\):focus-visible, summary:focus-visible,/)
+    expect(others.map(selector => selector.replace(':focus-visible', ''))).toEqual(['.ui-button.primary', '.bq-job-btn-primary', '.quick-input-message-link', '.live-chart-canvas', '.property-value',
+      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.qh-item-select', '.agent-job-history-canvas'])
     // A rule of its own may move the ring, not thin it. The current row or cell of a focused grid is no focused control.
     const thin = allRules.filter(({ selector, declarations }) => /:focus-(?:visible|within)\)?(?:::after)?(?:,|$)/.test(selector) && declarations.some(({ property, value }) => property === 'outline' && value === '1px solid var(--varia-focusBorder)'))
     expect(thin.map(({ selector }) => selector)).toEqual([])
+  })
+
+  it('draws the ring outside every button that its accent fill would hide it in, or whose bare text it would touch', () => {
+    const source = globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n')
+    const buttons = new Set([...source.matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
+    const plain = allRules.filter(({ at }) => !at.length).map(({ selector, declarations }) => ({ parts: selectorAlternatives(selector).filter(part => !/:hover|::/.test(part)), get: (name: string) => declarations.find(({ property }) => property === name)?.value }))
+    const isButton = (part: string) => /(?:^|\s)button\S*$/.test(part) || (/\.[\w-]+(?:\.is-\w+)?$/.test(part) && buttons.has(/\.([\w-]+?)(?:\.is-\w+)?$/.exec(part)![1]!))
+    const filled = plain.filter(({ get }) => get('background') === 'var(--varia-button-background)').flatMap(({ parts }) => parts).filter(isButton)
+    const text = plain.filter(({ get }) => /^0(?:$| .* 0$)/.test(get('padding') ?? '') && !get('height') && !['width', 'min-width'].some(name => /^[1-9].*(?:px|em)$|-control\)$/.test(get(name) ?? ''))).flatMap(({ parts }) => parts).filter(isButton)
+      // What fills these is a tile or a bar with padding of its own.
+      .filter(part => !['.ssis-tile', '.agent-tile', '.ratio-bar.flat'].includes(part))
+    const outside = base.find(({ selector }) => selector.startsWith('input:where(') && selector.includes('summary:focus-visible'))!.selector
+    // One with an offset of its own has been placed on purpose.
+    const moved = base.filter(({ declarations }) => declarations.some(({ property }) => property === 'outline-offset')).map(({ selector }) => selector)
+    expect([filled.length > 8, text.length > 15]).toEqual([true, true])
+    const placed = (part: string) => { const name = /button(?:\[aria-pressed.*)?$/.test(part) ? part.split(' ')[0]! : /((?:\.[\w-]+)+)$/.exec(part)?.[1] ?? part; return outside.includes(name) || moved.some(selector => selector.includes(`${name}:focus-visible`)) }
+    expect([...filled, ...text].filter(part => !placed(part))).toEqual([])
+  })
+
+  it('keeps Compare in place while Close beside it turns into Cancel', () => {
+    expect(value('.compare-foot > button:last-child', 'min-inline-size')).toBe('64px')
   })
 
   it('colors a succeeded run the same in SQL Server Agent and SSIS history', () => {
@@ -179,6 +199,18 @@ describe('forced colors', () => {
     expect([...selected, ...studio].filter(selector => !having(selector, 'background', 'Highlight') || !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
   })
 
+  it('fills the chosen page and cards of Options with the selection color, also right after a click', () => {
+    // The rules that apply to a focused, selected page; the list's own weight only adds to what is counted here.
+    const row = ['[role="treeitem"]', '[aria-selected="true"]', ':focus']
+    const applies = (selector: string) => selector.startsWith('.options-pages ') && (selector.slice(15).match(/\[[^\]]*\]|:[\w-]+(?:\([^)]*\))?/g) ?? []).join('') === selector.slice(15) && (selector.slice(15).match(/\[[^\]]*\]|:[\w-]+/g) ?? []).every(part => row.includes(part))
+    const winner = (property: string) => rules.filter(({ at }) => !at.length || at.includes('@media (forced-colors: active)')).flatMap(({ selector, declarations }) => selectorAlternatives(selector).map(part => part.trim()).filter(applies)
+      .flatMap(part => declarations.filter(item => item.property === property).map(item => ({ value: item.value, weight: specificity(part) })))).reduce<{ value: string; weight: [number, number, number] } | undefined>((best, item) => best && compare(item.weight, best.weight) < 0 ? best : item, undefined)?.value
+    expect(['background', 'color', 'forced-color-adjust'].map(winner)).toEqual(['Highlight', 'HighlightText', 'none'])
+    for (const card of ['.options-theme-card[aria-checked="true"]', '.tab-style-card.is-active', '.ssis-rhost-mode-card.is-selected']) expect([having(card, 'background', 'Highlight'), having(card, 'color', 'HighlightText')], card).toEqual([true, true])
+    // The small pictures of the themes are what is chosen from, and keep their colors.
+    expect(having('.options-theme-preview', 'forced-color-adjust', 'none')).toBe(true)
+  })
+
   it('underlines only the open tab of every strip whose closed tabs hide a transparent border', () => {
     const strips = base.filter(({ selector, declarations }) => /(?:tab|tabs > button|\[role="tab"\])$/.test(selector) && declarations.some(({ property, value }) => property === 'border-bottom' && value === '2px solid transparent')).map(({ selector }) => selector)
     expect(strips).toEqual(expect.arrayContaining(['.connection-tabs > button', '.inspector-tab', '.deadlock-inspector-tabs > [role="tab"]', '.ssis-ed-tab']))
@@ -190,6 +222,15 @@ describe('forced colors', () => {
     const outcomes = ['succeeded', 'failed', 'canceled'].map(outcome => forced.find(({ selector }) => selector.startsWith(':is(.agent-job-history-legend') && selector.includes(`"${outcome}"`))?.declarations[0].value)
     expect(new Set(outcomes).size).toBe(3)
     expect(outcomes).not.toContain(undefined)
+    // The SSIS key and its bars: each outcome's own rule, which the theme's rule for that outcome would otherwise outrank.
+    const background = (selector: string) => forced.filter(rule => selectorParts(rule.selector).includes(selector)).flatMap(rule => rule.declarations).filter(({ property }) => property === 'background').at(-1)?.value
+    const bar = '.ssis-history-plot > .ssis-history-bar[data-outcome'
+    for (const outcome of ['succeeded', 'failed', 'canceled', 'running']) {
+      const key = background(`.ssis-history-legend i[data-outcome="${outcome}"]`)
+      expect(key, outcome).toBeDefined()
+      expect(key, outcome).toBe(background(`${bar}="${outcome}"]`) ?? background(`${bar}]`))
+    }
+    expect(background('.ssis-history-legend .ssis-history-key-warnings')).toBe(background('.ssis-history-bar[data-warnings]::after'))
   })
 
   it('draws the deadlock graph in the system colors alone', () => {

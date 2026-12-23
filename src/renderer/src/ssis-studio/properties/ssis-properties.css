@@ -784,11 +784,6 @@
   filter: brightness(1.08);
 }
 
-.ssis-protection-pill-btn:focus-visible {
-  outline: 2px solid var(--varia-focusBorder);
-  outline-offset: 1px;
-}
-
 @media (forced-colors: active) {
   :is(.ssis-props-sort-btn.is-active, .ssis-props-chip.is-active, .ssis-props-fx-btn.has-expr):is(*, :hover:not(:disabled)) {
     forced-color-adjust: none;

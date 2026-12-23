@@ -194,6 +194,8 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const chipBtn = container.querySelector<HTMLButtonElement>('.ssis-env-status-chip')!
     expect(chipBtn.textContent).toContain('Clone incomplete (1/2)')
     act(() => { chipBtn.click() })
+    // Each step says its outcome in words, as every other run does, never the raw status.
+    expect([...document.body.querySelectorAll('ul[aria-label="Step results"] .ssis-env-step-status')].map(status => status.textContent)).toEqual(['Done', 'Stopped'])
     const deletePartialBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Delete partial target'))
     expect(deletePartialBtn).toBeDefined()
   })

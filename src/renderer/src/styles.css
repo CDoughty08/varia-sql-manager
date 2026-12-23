@@ -34,7 +34,15 @@ button:where(:has(> .codicon)) > .codicon { flex: none; }
 button:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease), border-color var(--varia-motion-fast) var(--varia-motion-ease); }
 /* Whatever takes focus without a rule of its own (a tree, a pane, a dialog) still gets Varia's ring, not the browser's. */
 :where(:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
-button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+/* Outside, where a ring inside would touch what it surrounds (check boxes, sliders, disclosures and buttons that are only text
+   or a color) or vanish in the button's own accent fill. */
+input:where([type="checkbox"], [type="radio"], [type="range"]):focus-visible, summary:focus-visible,
+button:where(.link-button, .mouse-link, .shortcuts-link, .shortcuts-group-toggle, .options-back-link, .index-status-text, .rg-strip-link, .activity-job-link, .agent-schedules-row, .agent-schedules-link.inline, .deadlock-matrix-link, .table-inspector-dep-link, .ssis-exec-log-src.is-jumpable, .ssis-lineage-clear-link, .ssis-prop-hop-comp-btn, .ssis-props-desc-toggle, .ssis-conn-tile-name, .ssis-run-section-toggle, .agent-step-fold, .status-scripting-notice, .document-section-title > button):focus-visible,
+button:where(.connect-swatch-btn, .tab-studio-swatch, .ssis-gantt-bar):focus-visible,
+button:where(.primary, .qs-btn-primary, .bq-profile-run-btn, .intellisense-popover-primary, .live-grid-new-rows, .ssis-inline-pill.is-accent, .ssis-tier-btn.is-active, .help-sample-controls > [aria-pressed="true"], .help-ssis-inline-toggle > [aria-pressed="true"]):focus-visible { outline-offset: 2px; }
+/* The text color shows on the button's fill, whether that is the canvas or the selection color. */
+@media (forced-colors: active) { button:focus-visible { outline-color: currentColor; } }
 button:disabled { opacity: .4; cursor: default; }
 button.primary { color: var(--varia-button-foreground); background: var(--varia-button-background); font-weight: 600; }
 /* The plain hover rule would otherwise give a primary button the secondary hover text colour. */
@@ -57,8 +65,6 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
    one, so the stroke follows the system colour of the text around it. :root outranks every rule that colours an icon. */
 @media (forced-colors: active) { :root svg.icon { color: inherit; } }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 4px; }
-/* Icon buttons and the workspace tabs sit edge to edge in their bars, so the ring stays inside the button. */
-.icon-button:focus-visible, .workspace-switch-btn:focus-visible { outline-offset: -2px; }
 .app { display: flex; flex-direction: column; height: 100vh; min-width: 900px; }
 /* The header: one row of menus, the search box and the Standard toolbar, beside the native window controls. */
 .title-bar { height: var(--varia-header); flex-shrink: 0; background: var(--varia-titleBar-activeBackground); border-bottom: 1px solid var(--varia-titleBar-border); user-select: none; }
@@ -324,7 +330,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-toolbar .icon-button[aria-pressed="true"], .explorer-toolbar .icon-button[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 @media (forced-colors: active) {
   .explorer-toolbar .icon-button[aria-pressed="true"], .explorer-toolbar .icon-button[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .explorer-toolbar .icon-button[aria-pressed="true"]:focus-visible { outline-color: CanvasText; }
+  .explorer-toolbar .icon-button[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
 }
 .explorer-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* Object Explorer's search row (SearchPanel's pane layout) and disconnected fallback bar: locked to --varia-bar so Row 2 aligns flush with QueryBar across the splitter. */
@@ -840,7 +846,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) {
   .chip.options-monaco-preview-toggle[aria-expanded="true"],
   .chip.options-monaco-preview-toggle[aria-expanded="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .chip.options-monaco-preview-toggle[aria-expanded="true"]:focus-visible { outline-color: CanvasText; }
+  .chip.options-monaco-preview-toggle[aria-expanded="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
   .monaco-preview-live-dot, .monaco-preview-ruler, .monaco-preview-tick, .monaco-preview-caret, .monaco-preview-caret.is-block, .monaco-preview-mm-bar, .monaco-preview-mm-bar.is-kw { forced-color-adjust: none; background: CanvasText; opacity: 1; }
   .monaco-preview-caret.is-block-outline { background: transparent; box-shadow: none; outline: 1px solid CanvasText; outline-offset: -1px; }
   .monaco-preview-sel { forced-color-adjust: none; background: Highlight; color: HighlightText; }
@@ -886,9 +892,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .options-staged { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .options-staged.is-saved { color: var(--varia-statusPill-successForeground); font-weight: 600; }
 @media (forced-colors: active) {
-  .options-pages [aria-selected="true"], .options-row[data-focused], .options-form-row[data-focused] { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .options-row[data-focused], .options-form-row[data-focused] { outline: 1px solid CanvasText; outline-offset: -1px; }
   .options-row-dot, .options-pages [role="treeitem"][data-modified]::before { background: CanvasText; forced-color-adjust: none; }
-  .options-theme-card[aria-checked="true"], .ssis-rhost-mode-card.is-selected { border-color: Highlight; outline: 1px solid Highlight; outline-offset: -1px; }
+  .options-pages [role="treeitem"][data-modified][aria-selected="true"]::before { background: HighlightText; }
+  .options-theme-preview { forced-color-adjust: none; }
   .options-row:not([data-parent]):has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field), .options-form-row[data-disabled] { color: GrayText; }
   .options-dialog mark { color: Highlight; }
 }
@@ -1032,7 +1039,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shell-failure-actions button:not(.primary) { border-color: var(--varia-button-border); }
 .shell-failure-actions [role="status"] { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .shell-failure-details { margin: 0; padding: 12px; max-height: 50vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: var(--varia-size-sm)/1.5 var(--varia-font-mono); background: var(--varia-panel-background); color: var(--varia-foreground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
-.shell-failure-details:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
+.shell-failure-details:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 /* Peek (PeekCard): a non-modal card beside Object Explorer, above the workbench, below toasts. */
 .peek-card { position: fixed; z-index: 13000; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .peek-card:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -1775,7 +1782,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .profile-ghosts { position: absolute; inset: 0 0 auto 0; height: 0; pointer-events: none; }
 .profile-card-ghost { position: absolute; margin: 0; }
 .profile-card { position: relative; isolation: isolate; margin-bottom: 6px; padding: 6px 8px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
-.profile-card:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; }
+.profile-card:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 /* The selection's highlight is colour only: the same 1px border recoloured with a tint behind (selected), and a shade for the
    active cell's column (current), each an overlay layer cross-faded by opacity, so the compositor animates it. */
 .profile-card::before, .profile-card::after { content: ''; position: absolute; inset: -1px; z-index: -1; border-radius: var(--varia-radius-sm); pointer-events: none; opacity: 0; transition: opacity var(--varia-motion-move) var(--varia-motion-ease); }
@@ -3735,7 +3742,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .chip { border-color: ButtonText; }
   /* Kept out of forcing, an on chip and the live dot must set every colour they show, hovered and focused too. */
   .chip[aria-pressed="true"], .chip[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .chip[aria-pressed="true"]:focus-visible { outline-color: CanvasText; }
+  .chip[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
   .live-dot, .skeleton-row::before { forced-color-adjust: none; background: CanvasText; }
   /* The pulse ring is the theme colour, so the dot holds still: its word still says it is live. */
   .live-pill[data-state="live"] .live-dot { animation: none; }
@@ -3904,7 +3911,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .agent-step-banner-text { flex: 1; }
 .agent-step-body { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: var(--varia-space-4); align-items: start; }
 .agent-step-list { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
-.agent-step-list [role="listbox"] { display: flex; flex-direction: column; gap: 1px; outline-offset: 2px; }
+.agent-step-list [role="listbox"] { display: flex; flex-direction: column; gap: 1px; }
 .agent-step-item { display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto; grid-template-areas: "no name tags" "no flow flow"; gap: var(--varia-space-0) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); cursor: default; border-top: 2px solid transparent; }
 .agent-step-item:hover { background: var(--varia-list-hoverBackground); }
 .agent-step-item[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
@@ -4158,7 +4165,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .document-nav-item[aria-current="location"] > .codicon { color: HighlightText; }
   .document-nav-item[aria-current="location"]:focus-visible { outline: 2px solid HighlightText; outline-offset: -2px; }
   .document-verb[aria-pressed="true"], .document-verb[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .document-verb[aria-pressed="true"]:focus-visible { outline-color: CanvasText; }
+  .document-verb[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
   .document-script-splitter { background: CanvasText; forced-color-adjust: none; }
   .document-script-splitter:hover, .document-script-splitter:focus-visible { background: Highlight; outline: 2px solid Highlight; }
   .object-search-splitter { background: CanvasText; forced-color-adjust: none; }
@@ -4295,7 +4302,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .restore-source-choice { margin-bottom: var(--varia-space-2); }
 .restore-grid-title { margin: 0 0 var(--varia-space-1); }
 .restore-sets { overflow-x: auto; }
-.restore-sets:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
+.restore-sets:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .restore-sets > .object-dialog-grid { width: max-content; min-width: 100%; }
 .object-dialog-grid tr[data-problem] td { color: var(--varia-descriptionForeground); }
 .restore-plan-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); margin-top: var(--varia-space-2); }
@@ -4379,13 +4386,12 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .segmented { display: inline-flex; max-width: 100%; min-height: var(--varia-control); padding: 1px; gap: 1px; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
 .segmented-option { flex: 0 1 auto; min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; border-radius: var(--varia-radius-sm); }
 .segmented-option[aria-checked="true"], .segmented-option[aria-checked="true"]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); font-weight: 600; transition: none; }
-.segmented-option:focus-visible { outline-offset: 0; }
 .segmented[data-changed] { border-color: var(--varia-chip-activeBorder); }
 @media (forced-colors: active) {
   .segmented { border-color: ButtonText; }
   .segmented-option { border-style: none; }
   .segmented-option[aria-checked="true"], .segmented-option[aria-checked="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; box-shadow: none; }
-  .segmented-option[aria-checked="true"]:focus-visible { outline: 2px solid CanvasText; }
+  .segmented-option[aria-checked="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
   .segmented-option[aria-checked="true"]:disabled { background: Canvas; color: GrayText; outline: 1px solid GrayText; outline-offset: -1px; }
   .switch { forced-color-adjust: none; border-color: ButtonText; background: Canvas; }
   .switch::before { background: ButtonText; }
@@ -4569,7 +4575,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .object-search-bar { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; }
 .object-search-bar > .object-search-field { flex: 1 1 0; min-width: 0; }
 .object-search-field { display: flex; align-items: center; gap: var(--varia-space-1); max-width: 720px; height: var(--varia-control); padding: 0 var(--varia-space-1) 0 var(--varia-space-2); color: var(--varia-input-placeholderForeground); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
-.object-search-field:has(input:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
+.object-search-field:has(input:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .object-search-field input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }
 .object-search-field input:focus-visible { outline: none; }
 .object-search-toggle { width: 22px; height: 22px; color: var(--varia-objectExplorer-actionForeground); }
@@ -5591,7 +5597,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-nav-button { display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: none; background: none; color: var(--varia-foreground); }
 .ssis-nav-button:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }
 .ssis-nav-button:disabled { opacity: .4; }
-.ssis-crumbs { display: flex; flex: 1; align-items: center; gap: var(--varia-space-1); min-width: 0; margin: 0 0 0 var(--varia-space-2); padding: 0; list-style: none; overflow: hidden; white-space: nowrap; }
+.ssis-crumbs { display: flex; flex: 1; align-items: center; gap: var(--varia-space-1); min-width: 0; margin: 0 0 0 var(--varia-space-2); padding: 0; list-style: none; overflow: clip; overflow-clip-margin: 4px; white-space: nowrap; }
 .ssis-crumbs > li { display: inline-flex; min-width: 0; color: var(--varia-descriptionForeground); }
 .ssis-crumbs > li:last-child { flex: none; }
 .ssis-crumb { overflow: hidden; text-overflow: ellipsis; }
@@ -5946,7 +5952,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
   .ssis-history-this { forced-color-adjust: none; background: Canvas; color: CanvasText; }
   .ssis-history-band { background: none; opacity: 1; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
   .ssis-history-legend { forced-color-adjust: none; color: CanvasText; }
-  .ssis-history-legend i, .ssis-history-legend .ssis-history-key-warnings { background: Highlight; opacity: 1; }
+  .ssis-history-legend i, .ssis-history-legend i[data-outcome="succeeded"] { background: Highlight; opacity: 1; }
+  .ssis-history-legend .ssis-history-key-warnings { background: CanvasText; }
   .ssis-history-legend i[data-outcome="failed"] { background: Mark; }
   .ssis-history-legend i[data-outcome="canceled"] { background: GrayText; }
   .ssis-history-legend i[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); box-shadow: none; }
@@ -6646,7 +6653,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-overview .agent-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .agent-overview-tile { display: flex; width: 100%; min-width: 0; cursor: pointer; }
 .agent-overview-tile > .tile { flex: 1; }
-.agent-overview-tile:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; transition: none; }
+.agent-overview-tile:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .ov-group { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .ov-group-head { display: flex; align-items: baseline; gap: var(--varia-space-2); }
 .ov-group-head .agent-eyebrow { margin: 0; }
@@ -6902,7 +6909,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-operators-cell { width: auto; min-width: 34px; min-height: 20px; padding: 0 var(--varia-space-1); display: inline-grid; place-items: center; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 600; }
 .agent-operators-cell[data-set] { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); }
 .agent-operators-grid td[data-changed] .agent-operators-cell { border-color: var(--varia-warningForeground); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-weight: 600; }
-.agent-operators-cell:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; transition: none; }
+.agent-operators-cell:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .agent-operators-side { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); border-left: 0; background: var(--varia-sideBar-background); }
 .agent-operators-side-head { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .agent-operators-side-head > h3 { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin: 0; font-size: var(--varia-size-md); font-weight: 600; min-width: 0; }
@@ -7122,7 +7129,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 @container ssis-start (width < 800px) { .ssis-start-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container ssis-start (width < 400px) { .ssis-start-actions { grid-template-columns: minmax(0, 1fr); } }
 .ssis-start-card { display: flex; overflow-wrap: anywhere; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); border: 1px solid var(--varia-editorWidget-border); text-align: left; white-space: normal; }
-.ssis-start-card:focus-visible { outline-offset: -2px; }
 .ssis-start-card:hover:not(:disabled) { border-color: var(--varia-focusBorder); background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .ssis-start-card-icon { width: 28px; height: 28px; border-radius: var(--varia-radius-sm); display: grid; place-items: center; flex: none; }
 .ssis-start-card-icon.tone-accent { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
@@ -13862,7 +13868,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
     border-width: 2px;
   }
   .query-bar-action.query-lock-button:focus-visible {
-    outline-color: CanvasText;
+    outline-color: currentColor;
   }
 }
 .safety-readonly-popover-head {
@@ -14091,7 +14097,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
     color: Highlight;
   }
   .plan-tools .plan-missing-index-chip:focus-visible {
-    outline-color: CanvasText;
+    outline-color: currentColor;
   }
   .plan-tools .plan-missing-index-chip[aria-expanded="true"],
   .plan-tools .plan-missing-index-chip[aria-expanded="true"]:hover:not(:disabled) {
@@ -14181,6 +14187,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 @media (max-width: 760px) { .tab-studio-split-grid { grid-template-columns: 1fr; } .tab-studio-split-group + .tab-studio-split-group { border-left: 0; border-top: 1px solid var(--varia-editorGroup-border); } }
 @media (forced-colors: active) {
   .tab-style-card.is-active, button.tab-style-card.is-active:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .tab-style-card.is-active:focus-visible { outline-color: HighlightText; }
   .tab-style-card.is-active .tab-style-card-top, .tab-style-card.is-active .tab-style-card-sub { color: HighlightText; }
   .tab-studio-live-dot { forced-color-adjust: none; background: CanvasText; }
 }
@@ -15053,13 +15060,16 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .deadlock-recent-item[aria-selected="true"],
     .deadlock-matrix tbody tr[data-selected],
     .qs-plan-legend-pill.is-selected,
-    .connection-list-row.selected
+    .connection-list-row.selected,
+    .options-pages [aria-selected="true"],
+    .options-theme-card[aria-checked="true"],
+    .ssis-rhost-mode-card.is-selected
   ) {
     &:is(*, :hover:not(:disabled)) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; }
     /* Clear of the edge, where the page beside it has the ring's color. */
     &:focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
     /* What is inside inherits the opt-out, and with it the theme's own colours, which rules of any weight set. */
-    & :not(.connection-swatch, .connect-live-dot) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
+    & :not(.connection-swatch, .connect-live-dot, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
   }
   .connection-list-row.selected .connect-live-dot { outline-color: HighlightText; }
   :is(.column-filter-item, .column-filter-action).active { outline-color: HighlightText; }

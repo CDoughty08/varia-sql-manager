@@ -277,8 +277,11 @@ bidirectional-text characters are removed from names, and the window chrome only
   `kit/Summary.tsx`, which draws the chevron.
 - The interface uses US spelling (**Canceled**, **color**) and an ellipsis character (…) for a command that asks for more
   and for work under way. `tests/ui-source.test.ts` checks both, the button order and the disclosures.
-- Focus is one 2 px ring in `focusBorder`, inside a control, or outside one filled with the accent (a `primary` button),
-  where it would not show. The current row or cell inside a focused list or grid has a 1 px outline. A selected or pressed
+- Focus is one 2 px ring in `focusBorder`, drawn inside a control's edge, where no bar, list or pane can cut it. It lies
+  outside only where a ring inside would touch what it surrounds (check boxes, sliders, color swatches, disclosures,
+  plain text and links, chart plots and their bars, notifications) or vanish in the accent (a `primary` button): the rule
+  for shared controls at the top of `styles.css` lists those buttons, so add a new one there. The current row or cell
+  inside a focused list or grid has a 1 px outline. A selected or pressed
   state drawn with a fill, border or shadow also needs a rule under forced colors, which repaint them: add its selector to
   the list at the end of `styles.css`, which gives it `Highlight` with `HighlightText`, or an outline where what is inside
   has states or colors of its own. A color key keeps its color with `forced-color-adjust: none`.
