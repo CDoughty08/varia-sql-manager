@@ -279,7 +279,7 @@ public sealed class PipelineExecutor
                         // Fail the task and wake sibling producers that have no reader left.
                         var failure = ex is OperationCanceledException
                             ? new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed,
-                                $"Data Flow component '{node.Component.Name}' cancelled its operation.", ex)
+                                $"Data Flow component '{node.Component.Name}' canceled its operation.", ex)
                             : ex;
                         lock (errorGate)
                         {

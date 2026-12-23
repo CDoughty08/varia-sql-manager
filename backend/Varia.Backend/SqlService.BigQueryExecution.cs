@@ -860,7 +860,7 @@ internal sealed partial class SqlService
             if (childFailed && sent && !complete)
             {
                 bigQuery.CancelJob(connection, project, jobId, location, reportSettled: Volatile.Read(ref reportSettled));
-                messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + ", whose results could not be read. Cancelling is best-effort: BigQuery may still bill work done before the job stopped.");
+                messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + ", whose results could not be read. Canceling is best-effort: BigQuery may still bill work done before the job stopped.");
             }
             if (currentSet is not null) currentSet.Incomplete = true;
             // A job this run did not see through to its marks (Stop, a lost connection, a tab closed or left running, a failed read)
@@ -917,12 +917,12 @@ internal sealed partial class SqlService
                 var sentence = stopRequested ? CancelledSentence : TimedOutSentence;
                 messages.Add(sentence, MessageKind.Error);
                 if (unconfirmedCancel)
-                    messages.Add("Varia could not confirm that BigQuery job " + JobName(project, location, jobId) + " was started by this account, so it was not cancelled; it may still be running. Check it in BigQuery's job history.");
+                    messages.Add("Varia could not confirm that BigQuery job " + JobName(project, location, jobId) + " was started by this account, so it was not canceled; it may still be running. Check it in BigQuery's job history.");
                 else if (cancelFailed)
                     messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + " but could not confirm the request reached BigQuery; it may still be running. Check it in BigQuery's job history.");
                 else if (running.UserCancelled && !complete && sent)
                     messages.Add((created ? "Varia asked BigQuery to cancel job " : "If BigQuery received job ") + JobName(project, location, jobId)
-                        + (created ? "" : ", Varia asked it to cancel the job") + ". Cancelling is best-effort: BigQuery may still bill work done before the job stopped.");
+                        + (created ? "" : ", Varia asked it to cancel the job") + ". Canceling is best-effort: BigQuery may still bill work done before the job stopped.");
                 failure = new(stopRequested ? "CANCELLED" : "TIMEOUT", sentence, 1, 1);
             }
             else

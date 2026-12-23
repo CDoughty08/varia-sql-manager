@@ -755,7 +755,7 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         {
             // Observe any eventual background fault to prevent UnobservedTaskException.
             _ = workTask.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-            throw new OperationCanceledException("Connection test timed out or was cancelled.", token);
+            throw new OperationCanceledException("Connection test timed out or was canceled.", token);
         }
 
         return await workTask.ConfigureAwait(false);

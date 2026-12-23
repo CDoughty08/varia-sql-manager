@@ -214,7 +214,7 @@ public sealed class SsisEngineExecutor
             if (cancellationToken.IsCancellationRequested || bodyOutcome.Status == SsisExecutionStatus.Cancelled)
             {
                 status = SsisExecutionStatus.Cancelled;
-                finalMessage = $"Package '{package.ObjectName}' was cancelled.";
+                finalMessage = $"Package '{package.ObjectName}' was canceled.";
             }
             else if (bodyOutcome.Status == SsisExecutionStatus.Failed || state.IsPackageMarkedFailed)
             {
@@ -230,7 +230,7 @@ public sealed class SsisEngineExecutor
         catch (OperationCanceledException)
         {
             status = SsisExecutionStatus.Cancelled;
-            finalMessage = $"Package '{package.ObjectName}' was cancelled.";
+            finalMessage = $"Package '{package.ObjectName}' was canceled.";
             telemetry.EmitLog("warning", package.ObjectName, finalMessage);
         }
         catch (Exception ex)
@@ -359,7 +359,7 @@ public sealed class SsisEngineExecutor
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
-                    return new ContainerOutcome(SsisExecutionStatus.Cancelled, containerErrors, "Execution cancelled.");
+                    return new ContainerOutcome(SsisExecutionStatus.Cancelled, containerErrors, "Execution canceled.");
                 }
 
                 // Evaluate readiness (and cache any newly completed incoming edges) across ALL unstarted nodes
@@ -475,7 +475,7 @@ public sealed class SsisEngineExecutor
 
         if (cancellationToken.IsCancellationRequested)
         {
-            return new ContainerOutcome(SsisExecutionStatus.Cancelled, containerErrors, "Execution cancelled.");
+            return new ContainerOutcome(SsisExecutionStatus.Cancelled, containerErrors, "Execution canceled.");
         }
 
         // SSIS MaximumErrorCount rule: 0 means unlimited errors allowed; otherwise failing when containerErrors >= maximumErrorCount.
@@ -708,7 +708,7 @@ public sealed class SsisEngineExecutor
         catch (OperationCanceledException)
         {
             status = SsisExecutionStatus.Cancelled;
-            errorMessage = $"Executable '{exec.ObjectName}' was cancelled.";
+            errorMessage = $"Executable '{exec.ObjectName}' was canceled.";
         }
         catch (Exception ex)
         {
