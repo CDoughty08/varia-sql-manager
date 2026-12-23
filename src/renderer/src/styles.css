@@ -7544,10 +7544,15 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .ssis-dock-bar > .ssis-toolbar-field > span { display: none; }
   .ssis-dock-bar .ssis-compact-select { max-width: 120px; }
 }
-/* The pane's tab says Variables too. */
-@container ssis-variables (width < 680px) { .ssis-dock-title-group > .ssis-dock-title { display: none; } }
 .ssis-toolbar-search { flex: 0 1 170px; min-width: 120px; max-width: 190px; }
 .ssis-dock-search { flex: 0 1 150px; min-width: 110px; max-width: 165px; }
+/* The pane's tab says Variables too, and the two filters give way before Save has to. */
+@container ssis-variables (width < 680px) {
+  .ssis-dock-title-group > .ssis-dock-title { display: none; }
+  .ssis-dock-bar > .ssis-toolbar-field { flex: 0 1 auto; min-width: 72px; }
+  .ssis-dock-bar .ssis-compact-select { min-width: 0; }
+  .ssis-dock-bar > .ssis-dock-search { min-width: 72px; }
+}
 .ssis-sys-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); cursor: pointer; white-space: nowrap; }
 .ssis-pill.error { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
 
