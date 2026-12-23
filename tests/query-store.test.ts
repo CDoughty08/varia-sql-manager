@@ -571,6 +571,11 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
 
     // The page can change the server's plans, so the server is in its text, not only in a tooltip.
     expect(host.querySelector('.qs-db-badge')?.textContent).toBe('SQL2016/LegacyDb')
+    // The filters scroll in a narrow pane; the state and Refresh stay beside them.
+    const scrolling = host.querySelector('.qs-toolbar .scroll-strip-viewport')!, pinned = host.querySelector('.qs-toolbar .scroll-strip-end')!
+    expect([scrolling.querySelector('.qs-db-badge'), scrolling.querySelector('[aria-label="Query Store view"]')]).not.toContain(null)
+    expect([...pinned.querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['Query Store status: Read Write', 'Refresh'])
+    expect(scrolling.contains(pinned)).toBe(false)
     expect(host.textContent).toContain('Read Write')
     expect(host.textContent).toContain('32 MB')
     expect(service.availableMetrics(docId)).not.toContain('waitTime')

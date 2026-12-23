@@ -1,7 +1,7 @@
 // Resource Waits and Data File I/O (docs/activity-monitor.md, Panes): the resources probe's three tables, each in a live
 // grid (LiveGridPane, no React per row) with the pane's own states, a toolbar and a status line. Both panes read the same
 // sample, so showing both runs the probe's SQL once. Resource Waits shows its categories or its types (both come in every
-// sample, so the choice sends nothing); Hide benign waits and Data File I/O's view chip and latency thresholds are the
+// sample, so the choice sends nothing); Hide benign waits and Data File I/O's view and latency thresholds are the
 // backend's filter (live.update args).
 import { fileViewNotes, fileViews, fileViewTitles, probeSpecs, tableSpecs, waitToggles, type ActivityTable, type FileView } from '../../../../shared/activity/catalog'
 import { liveProbes, type LiveTone } from '../../../../shared/live/catalog'

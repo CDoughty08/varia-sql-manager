@@ -121,11 +121,14 @@ try {
   // Exercise the same overflow affordance with mixed filters and actions at the minimum window size.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
   await controls.getByLabel('Query Store view', { exact: true }).selectOption('tracked')
-  for (const [toolbar, last] of [[controls, 'Refresh'], [planActions, 'Script']]) {
+  // Status and Refresh stay in view beside the filters that scroll.
+  const pinned = [controls.getByRole('button', { name: /^Query Store status/ }), controls.getByRole('button', { name: 'Refresh', exact: true })]
+  for (const [toolbar, last] of [[controls, 'Find'], [planActions, 'Script']]) {
     const right = toolbar.getByRole('button', { name: /Scroll .* right$/ })
     const left = toolbar.getByRole('button', { name: /Scroll .* left$/ })
     await expect(right).toBeEnabled()
     await expect(left).toBeDisabled()
+    for (const control of pinned) await expect(control).toBeInViewport({ ratio: 1 })
     await right.click()
     await expect(left).toBeEnabled()
     if (await right.isEnabled()) await right.click()

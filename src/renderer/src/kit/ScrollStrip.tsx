@@ -7,22 +7,25 @@ interface ScrollStripProps {
   readonly label: string
   readonly className: string
   readonly children: ReactNode
+  /** Controls after the scrolling ones, always in view. */
+  readonly end?: ReactNode
   readonly role?: 'toolbar' | 'group'
 }
 
 /** A single row of mixed controls. Keep the original inputs, popovers and tab order intact at any width. */
-export default function ScrollStrip({ label, className, children, role = 'toolbar' }: ScrollStripProps) {
+export default function ScrollStrip({ label, className, children, end, role = 'toolbar' }: ScrollStripProps) {
   const strip = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
+  const pinned = useRef<HTMLDivElement>(null)
   const [clip, setClip] = useState({ overflow: false, start: false, end: false })
 
   const measure = useCallback(() => {
     const bar = strip.current, view = viewport.current, row = content.current
     if (!bar || !view || !row) return
-    // Measure against the entire bar so widening it can remove both arrows in one step.
+    // Measure against the entire bar, less what stays in view, so widening it can remove both arrows in one step.
     const { start, end } = stripClipState(view)
-    const overflow = row.offsetWidth > bar.clientWidth + 1
+    const overflow = row.offsetWidth > bar.clientWidth - (pinned.current?.offsetWidth ?? 0) + 1
     setClip(prev => prev.start === start && prev.end === end && prev.overflow === overflow ? prev : { start, end, overflow })
   }, [])
 
@@ -55,5 +58,6 @@ export default function ScrollStrip({ label, className, children, role = 'toolba
       <div ref={content} className="scroll-strip-content">{children}</div>
     </div>
     {clip.overflow && arrow(1)}
+    {end && <div ref={pinned} className="scroll-strip-end">{end}</div>}
   </div>
 }

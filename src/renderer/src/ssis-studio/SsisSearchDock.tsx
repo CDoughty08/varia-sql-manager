@@ -336,11 +336,6 @@ export default function SsisSearchDock({
 
   return <section className="ssis-search-dock" aria-label="SSIS Solution Search">
     <form className="ssis-dock-bar ssis-search-toolbar" onSubmit={handleSubmit}>
-      <div className="ssis-dock-title-group">
-        <Icon name={mode === 'references' ? 'references' : 'search'} />
-        <span className="ssis-dock-title">{mode === 'references' ? 'Find All References' : 'Find in Solution'}</span>
-      </div>
-
       <Segmented id={modeId} label="Search mode" value={mode} segments={searchModes} onChange={next => {
         onOptionsChange({ mode: next as SsisSearchDockProps['mode'] })
         if (query.trim()) onRunSearch()
@@ -410,21 +405,6 @@ export default function SsisSearchDock({
         </div>}
       </SearchField>
 
-      {mode === 'references' && <label className="ssis-toolbar-field">
-        <span>Kind</span>
-        <select
-          className="ui-field ssis-compact-select"
-          aria-label="Reference symbol kind"
-          value={symbolKind}
-          onChange={e => {
-            onOptionsChange({ symbolKind: e.target.value as SsisSymbolKind })
-            if (query.trim()) onRunSearch()
-          }}
-        >
-          {ssisSymbolKinds.map(kind => <option key={kind} value={kind}>{symbolKindLabels[kind]}</option>)}
-        </select>
-      </label>}
-
       {workspaces && workspaces.length > 1 && <label className="ssis-toolbar-field">
         <span>Solution</span>
         <select
@@ -464,7 +444,7 @@ export default function SsisSearchDock({
 
       <button type="submit" className="ui-button primary ssis-search-submit" disabled={loading || !query.trim()}>
         <Icon name={loading ? 'loading' : 'search'} spin={loading} />
-        <span>{mode === 'references' ? 'Find Refs' : 'Search'}</span>
+        <span>Find</span>
       </button>
 
       <button
@@ -515,21 +495,37 @@ export default function SsisSearchDock({
       </span>}
     </div>}
 
-    {mode === 'references' && activeResult && <div className="ssis-search-categories">
-      <span className="ssis-pill accent">
-        <Icon name="references" />
-        <span>{activeResult.normalizedSymbol || executedQuery}</span>
-      </span>
-      {activeResult.symbolKind && <span className="ssis-pill neutral">{symbolKindLabels[activeResult.symbolKind]}</span>}
-      <span className="ssis-toolbar-grow" />
-      <span className="ssis-search-stats" role="status">
-        {activeResult.totalMatches} {activeResult.totalMatches === 1 ? 'reference' : 'references'}
-        {activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
-        {' · '}
-        {activeResult.filesIndexed} {activeResult.filesIndexed === 1 ? 'file' : 'files'}
-        {activeResult.fromCache ? ' · cached' : ''}
-        {` · ${activeResult.elapsedMs} ms`}
-      </span>
+    {mode === 'references' && <div className="ssis-search-categories" role="group" aria-label="Reference filters">
+      <label className="ssis-toolbar-field">
+        <span>Kind</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Reference symbol kind"
+          value={symbolKind}
+          onChange={e => {
+            onOptionsChange({ symbolKind: e.target.value as SsisSymbolKind })
+            if (query.trim()) onRunSearch()
+          }}
+        >
+          {ssisSymbolKinds.map(kind => <option key={kind} value={kind}>{symbolKindLabels[kind]}</option>)}
+        </select>
+      </label>
+      {activeResult && <>
+        <span className="ssis-pill accent">
+          <Icon name="references" />
+          <span>{activeResult.normalizedSymbol || executedQuery}</span>
+        </span>
+        {activeResult.symbolKind && <span className="ssis-pill neutral">{symbolKindLabels[activeResult.symbolKind]}</span>}
+        <span className="ssis-toolbar-grow" />
+        <span className="ssis-search-stats" role="status">
+          {activeResult.totalMatches} {activeResult.totalMatches === 1 ? 'reference' : 'references'}
+          {activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
+          {' · '}
+          {activeResult.filesIndexed} {activeResult.filesIndexed === 1 ? 'file' : 'files'}
+          {activeResult.fromCache ? ' · cached' : ''}
+          {` · ${activeResult.elapsedMs} ms`}
+        </span>
+      </>}
     </div>}
 
     {error && <div className="ssis-inline-banner is-error" role="alert">

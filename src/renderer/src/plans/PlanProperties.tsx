@@ -156,47 +156,49 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
   }
 
   return <>
-    <h3>{node?.physicalOp ?? 'Statement properties'}</h3>
-    {statement && <>
-      <details><summary>Statement SQL</summary><p className="plan-statement-text">{statement.text.trim() ? statement.text : 'SQL text unavailable'}</p></details>
-      <Facts values={[
-        ...statement.batchLabel ? [['Position', statement.batchLabel] as const] : [],
-        ['Plan data', statement.captureLabel ?? (statement.partial ? liveRunning ? 'Live (partial)' : 'Partial live snapshot' : statement.nodes.some(n => [n.actualRows, n.cpuMs, n.elapsedMs, n.executions].some(value => value !== null) || n.diagnostics?.threads.length) ? 'Actual' : 'Estimated')],
-        ['Statement estimated cost', amount(statement.estimatedCost)],
-        ['Statement batch cost share · optimizer estimate', formatCostPercent(batchCostShare)],
-        ['Degree of parallelism', amount(data?.degreeOfParallelism)]
-      ]} />
-      <p className="plan-diagnostic-note">Costs are optimizer estimates, including in actual plans. Operator times may overlap and include child work; do not add them to obtain query time.</p>
-      {statement.warnings.map((warning, index) => <p className="plan-warning" key={index}>{warning}</p>)}
-      <Details title="Statement warning details" items={data?.warnings} />
-      <details><summary>Parameters ({data?.parameters.length ?? 0})</summary>{data?.parameters.length ? data.parameters.map((parameter, index) => <div key={index} className="plan-diagnostic-detail"><strong>{parameter.name || 'Unavailable'}</strong><Facts values={[
-        ['Data type', parameter.dataType], ['Compiled value', parameter.compiledValue === '' ? '(empty)' : parameter.compiledValue ?? 'Unavailable'], ['Runtime value', parameter.runtimeValue === '' ? '(empty)' : parameter.runtimeValue ?? 'Unavailable']
-      ]} /></div>) : <p>Parameter values unavailable in this view.</p>}</details>
-      <details><summary>Memory grant</summary>{data?.memoryGrant.length ? <><p className="plan-diagnostic-note">Memory amounts are KiB; GrantWaitTime is milliseconds. Other attributes retain their XML names and values.</p><Attributes properties={data.memoryGrant} /></> : <p>{statement.partial ? 'Grant details require captured actual XML.' : 'Unavailable in this view.'}</p>}</details>
-      <details><summary>Missing indexes ({missingIndexes.length})</summary>{missingIndexes.length ? <>
-        <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
-        {missingIndexEntries.length > 1 && <div className="plan-missing-index-batch">
-          <button type="button" onClick={() => copyScript(batchScript, missingIndexEntries.length)}>Copy All</button>
-          <button type="button" onClick={() => openScript(batchScript, { database: resolveMissingIndexBatchDatabase(missingIndexEntries, database), title: 'Missing Indexes.sql' })}>Open All in Query</button>
-        </div>}
-        {missingIndexEntries.map((entry, position) => {
-          const index = entry.missingIndex
-          const hasKeyColumns = entry.equalityColumns.length > 0 || entry.inequalityColumns.length > 0
-          return <div key={position} className="plan-diagnostic-detail">
-            <strong>{entry.displayTarget || entry.table}</strong>
-            <div className="plan-missing-index-actions">
-              <button type="button" onClick={() => openScript(entry.sql, { database: entry.database || undefined, title: `${entry.indexName}.sql` })}>Script Missing Index…</button>
-              <button type="button" onClick={() => copyScript(entry.sql, 1)}>Copy Script</button>
+    <div>
+      <h3>{node?.physicalOp ?? 'Statement properties'}</h3>
+      {statement && <>
+        <details><summary>Statement SQL</summary><p className="plan-statement-text">{statement.text.trim() ? statement.text : 'SQL text unavailable'}</p></details>
+        <Facts values={[
+          ...statement.batchLabel ? [['Position', statement.batchLabel] as const] : [],
+          ['Plan data', statement.captureLabel ?? (statement.partial ? liveRunning ? 'Live (partial)' : 'Partial live snapshot' : statement.nodes.some(n => [n.actualRows, n.cpuMs, n.elapsedMs, n.executions].some(value => value !== null) || n.diagnostics?.threads.length) ? 'Actual' : 'Estimated')],
+          ['Statement estimated cost', amount(statement.estimatedCost)],
+          ['Statement batch cost share · optimizer estimate', formatCostPercent(batchCostShare)],
+          ['Degree of parallelism', amount(data?.degreeOfParallelism)]
+        ]} />
+        <p className="plan-diagnostic-note">Costs are optimizer estimates, including in actual plans. Operator times may overlap and include child work; do not add them to obtain query time.</p>
+        {statement.warnings.map((warning, index) => <p className="plan-warning" key={index}>{warning}</p>)}
+        <Details title="Statement warning details" items={data?.warnings} />
+        <details><summary>Parameters ({data?.parameters.length ?? 0})</summary>{data?.parameters.length ? data.parameters.map((parameter, index) => <div key={index} className="plan-diagnostic-detail"><strong>{parameter.name || 'Unavailable'}</strong><Facts values={[
+          ['Data type', parameter.dataType], ['Compiled value', parameter.compiledValue === '' ? '(empty)' : parameter.compiledValue ?? 'Unavailable'], ['Runtime value', parameter.runtimeValue === '' ? '(empty)' : parameter.runtimeValue ?? 'Unavailable']
+        ]} /></div>) : <p>Parameter values unavailable in this view.</p>}</details>
+        <details><summary>Memory grant</summary>{data?.memoryGrant.length ? <><p className="plan-diagnostic-note">Memory amounts are KiB; GrantWaitTime is milliseconds. Other attributes retain their XML names and values.</p><Attributes properties={data.memoryGrant} /></> : <p>{statement.partial ? 'Grant details require captured actual XML.' : 'Unavailable in this view.'}</p>}</details>
+        <details><summary>Missing indexes ({missingIndexes.length})</summary>{missingIndexes.length ? <>
+          <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
+          {missingIndexEntries.length > 1 && <div className="plan-missing-index-batch">
+            <button type="button" onClick={() => copyScript(batchScript, missingIndexEntries.length)}>Copy All</button>
+            <button type="button" onClick={() => openScript(batchScript, { database: resolveMissingIndexBatchDatabase(missingIndexEntries, database), title: 'Missing Indexes.sql' })}>Open All in Query</button>
+          </div>}
+          {missingIndexEntries.map((entry, position) => {
+            const index = entry.missingIndex
+            const hasKeyColumns = entry.equalityColumns.length > 0 || entry.inequalityColumns.length > 0
+            return <div key={position} className="plan-diagnostic-detail">
+              <strong>{entry.displayTarget || entry.table}</strong>
+              <div className="plan-missing-index-actions">
+                <button type="button" onClick={() => openScript(entry.sql, { database: entry.database || undefined, title: `${entry.indexName}.sql` })}>Script Missing Index…</button>
+                <button type="button" onClick={() => copyScript(entry.sql, 1)}>Copy Script</button>
+              </div>
+              <Facts values={[
+                ['Estimated impact (%)', amount(index.impact)],
+                ...!hasKeyColumns ? [['Key columns', 'No key columns specified'] as const] : [],
+                ...index.columns.map(column => [column.usage || 'Usage unavailable', column.name] as const)
+              ]} />
             </div>
-            <Facts values={[
-              ['Estimated impact (%)', amount(index.impact)],
-              ...!hasKeyColumns ? [['Key columns', 'No key columns specified'] as const] : [],
-              ...index.columns.map(column => [column.usage || 'Usage unavailable', column.name] as const)
-            ]} />
-          </div>
-        })}
-      </> : <p>No structured suggestions retained. Inspect the XML source for complete information.</p>}</details>
-    </>}
+          })}
+        </> : <p>No structured suggestions retained. Inspect the XML source for complete information.</p>}</details>
+      </>}
+    </div>
     {node ? <>
       <Facts values={[
         ['Node ID', node.nodeId], ['Logical operation', node.logicalOp], ['Object', node.object],

@@ -181,7 +181,47 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   return (
     <div className="qs-root document-frame" data-query-store="">
       {/* Single-row zero-shift toolbar */}
-      <ScrollStrip className="qs-toolbar" label="Query Store controls">
+      <ScrollStrip className="qs-toolbar" label="Query Store controls" end={<>
+        <StateChipPopover
+          open={statusPopoverOpen}
+          onOpenChange={setStatusPopoverOpen}
+          tone={doc.disconnected ? 'info' : stateTone(doc.options?.actualState)}
+          placement="below"
+          align="end"
+          triggerAriaLabel={`Query Store status: ${modeLabel}`}
+          triggerContent={
+            <StatusPill
+              tone={doc.disconnected ? 'neutral' : doc.options?.actualState === 2 ? 'success' : doc.options?.actualState === 1 ? 'warning' : doc.options?.actualState === 3 ? 'critical' : 'neutral'}
+              label={modeLabel}
+              size="small"
+            />
+          }
+          popoverAriaLabel="Query Store status details"
+        >
+          <div className="qs-status-popover">
+            <strong>{queryStoreSource(doc.serverLabel, doc.database)}</strong>
+            <p>Mode: {doc.options?.actualStateDesc ?? modeLabel}</p>
+            {doc.options && (
+              <p>Storage: {doc.options.currentStorageSizeMb.toLocaleString()} / {doc.options.maxStorageSizeMb.toLocaleString()} MB</p>
+            )}
+            {doc.capabilities && !doc.capabilities.supportsWaitStats && (
+              <p>Wait Time statistics are unavailable on SQL Server 2016 (requires SQL Server 2017+ or Azure SQL).</p>
+            )}
+            {writeReason && <p>{writeReason}</p>}
+          </div>
+        </StateChipPopover>
+
+        <button
+          type="button"
+          className="document-verb"
+          onClick={() => void queryStore.refresh(documentId)}
+          disabled={doc.disconnected || doc.loadingOverview || doc.loadingRanked}
+          title={doc.disconnected ? 'Connection lost' : 'Refresh Query Store data'}
+        >
+          <Icon name="refresh" />
+          <span className="document-verb-label">Refresh</span>
+        </button>
+      </>}>
         <div className="qs-toolbar-group">
           {/* First, so a narrow pane that scrolls the controls still opens on the server they act on. */}
           <span className="qs-db-badge" title={`${doc.serverLabel} / ${doc.database}`}>
@@ -263,48 +303,6 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
               <button type="submit" className="qs-btn">Find</button>
             </form>
           )}
-        </div>
-
-        <div className="qs-toolbar-end">
-          <StateChipPopover
-            open={statusPopoverOpen}
-            onOpenChange={setStatusPopoverOpen}
-            tone={doc.disconnected ? 'info' : stateTone(doc.options?.actualState)}
-            placement="below"
-            align="end"
-            triggerAriaLabel={`Query Store status: ${modeLabel}`}
-            triggerContent={
-              <StatusPill
-                tone={doc.disconnected ? 'neutral' : doc.options?.actualState === 2 ? 'success' : doc.options?.actualState === 1 ? 'warning' : doc.options?.actualState === 3 ? 'critical' : 'neutral'}
-                label={modeLabel}
-                size="small"
-              />
-            }
-            popoverAriaLabel="Query Store status details"
-          >
-            <div className="qs-status-popover">
-              <strong>{queryStoreSource(doc.serverLabel, doc.database)}</strong>
-              <p>Mode: {doc.options?.actualStateDesc ?? modeLabel}</p>
-              {doc.options && (
-                <p>Storage: {doc.options.currentStorageSizeMb.toLocaleString()} / {doc.options.maxStorageSizeMb.toLocaleString()} MB</p>
-              )}
-              {doc.capabilities && !doc.capabilities.supportsWaitStats && (
-                <p>Wait Time statistics are unavailable on SQL Server 2016 (requires SQL Server 2017+ or Azure SQL).</p>
-              )}
-              {writeReason && <p>{writeReason}</p>}
-            </div>
-          </StateChipPopover>
-
-          <button
-            type="button"
-            className="document-verb"
-            onClick={() => void queryStore.refresh(documentId)}
-            disabled={doc.disconnected || doc.loadingOverview || doc.loadingRanked}
-            title={doc.disconnected ? 'Connection lost' : 'Refresh Query Store data'}
-          >
-            <Icon name="refresh" />
-            <span>Refresh</span>
-          </button>
         </div>
       </ScrollStrip>
 

@@ -2570,6 +2570,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Its facts select as text, so Copy and Copy Value can take the ones selected, as Peek's do. */
 .plan-properties-pane dl { user-select: text; }
 .plan-properties-pane:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+/* The empty state centres in what its pane has left; the panes stay blocks otherwise, so the margins of their facts collapse. */
+:is(.plan-properties-pane, .deadlock-inspector-body, .bq-jobs-details-body):has(> .empty-state) { display: flex; flex-direction: column; }
 .plan-statement-text { white-space: pre-wrap; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .plan-warning, .plan-notice { color: var(--varia-warningForeground); font-size: var(--varia-size-xs); }
 .plan-notice { flex: 0 0 auto; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); }
@@ -4483,10 +4485,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @container (max-width: 960px) { .activity-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @container (max-width: 560px) { .activity-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* A narrow monitor shows its verbs as their icons, their names kept in the tooltip and for assistive technology, so the
-   title and its state keep their room in the one header row (a 1,280 px window's document included). */
+   title and its state keep their room in the one header row (a 1,280 px window's document included). Query Store's Refresh
+   does too, for its filters. */
 @container (max-width: 1040px) {
-  .document-frame[data-activity-monitor] .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
-  .document-frame[data-activity-monitor] .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .document-frame[data-activity-monitor] .document-verb, .qs-toolbar .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .document-frame[data-activity-monitor] .document-verb-label, .qs-toolbar .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 /* Narrower still (a 1,024 px window), the controls take a row of their own under the title, always, so the header's height
    never follows the state's words. */
@@ -8463,6 +8466,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 .ssis-search-categories {
   flex: none;
+  /* As high with the pills of one mode as with the list of the other. */
+  min-height: 33px;
   display: flex;
   align-items: center;
   gap: var(--varia-space-1);
@@ -13902,6 +13907,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .scroll-strip-viewport { flex: 1; min-width: 0; scroll-padding-inline: var(--varia-space-4); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .scroll-strip-content { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); width: max-content; min-width: 100%; padding: var(--varia-space-1) var(--varia-space-3); white-space: nowrap; }
 .scroll-strip-content > * { flex-shrink: 0; }
+.scroll-strip-end { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding-inline: var(--varia-space-2) var(--varia-space-3); white-space: nowrap; }
 
 /* Local Query Execution History (QueryHistoryPanel.tsx & QueryHistoryOptionsSection.tsx). */
 .qh-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
@@ -13970,15 +13976,16 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 }
 /* Query Store Dashboard (QOL-18) — Calm Pro zero-shift layout */
 .qs-root { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: hidden; }
-.qs-toolbar .scroll-strip-content, .qs-plan-bar .scroll-strip-content, .qs-chart-header .scroll-strip-content { justify-content: space-between; }
-.qs-toolbar-group, .qs-toolbar-end { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
+.qs-plan-bar .scroll-strip-content, .qs-chart-header .scroll-strip-content { justify-content: space-between; }
+.qs-toolbar-group { display: flex; flex: 1 0 auto; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); }
 .qs-control { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); flex-shrink: 0; }
 .qs-control select, .qs-compare-picker select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .qs-control-label { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-search-form { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
 .qs-search-field { width: 200px; }
-.qs-db-badge { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
-.qs-db-badge > span { max-width: 20em; overflow: hidden; text-overflow: ellipsis; }
+/* Long names give their room back to the controls before the strip scrolls: the badge asks for 13em at most and grows to its whole text when the row has the space. */
+.qs-db-badge { display: inline-flex; flex: 1 0 auto; width: calc-size(max-content, min(size, 13em)); max-width: max-content; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
+.qs-db-badge > span { min-width: calc-size(max-content, min(size, 5em)); max-width: 20em; overflow: hidden; text-overflow: ellipsis; }
 .qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .qs-btn:disabled { opacity: 0.5; cursor: default; }

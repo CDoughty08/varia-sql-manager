@@ -40,7 +40,8 @@ The docked **Script** drawer previews the exact T-SQL (`actions.script`). When t
 drawer replaces the previous SQL with a **Force Plan** or **Unforce Plan** preview for the new plan.
 You can copy, save or open the script in a query window once the new preview is ready. After a plan
 change, scripts and further plan changes wait for updated details. If the refresh fails, choose **Refresh**.
-Use the arrows at either end of a crowded toolbar to reach additional filters or plan actions.
+Use the arrows at either end of a crowded toolbar to reach additional filters or plan actions. The Query Store status and
+**Refresh** stay in view beside the filters.
 
 ## Native Pixi Plan Comparison
 

@@ -21,8 +21,9 @@
   Execute Package, a package run, job comparisons, Column Lineage, the SSIS editors and SSIS Remote Execution Hosts share one size and
   style, and selecting a tab no longer shifts the ones beside it.
 - **Matching header buttons:** Refresh and its neighbours look the same at the top of the Deadlock Graph Viewer, Query Store
-  and Query History, and Query History shows only their icons when the pane is narrow. Table Properties now says Discard
-  Changes, as Database Properties does.
+  and Query History, and Query Store and Query History show only their icons when the pane is narrow. Query Store's
+  status and Refresh stay in view while its filters scroll. Table Properties now says Discard Changes, as Database
+  Properties does.
 - **Red only when something failed:** the summary tiles on the SQL Server Agent and Integration Services pages stay plain
   at zero, and a count of failures is red, with a red outline and an icon. The SSIS solution overview uses the
   same tiles.

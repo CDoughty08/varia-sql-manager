@@ -368,6 +368,15 @@ describe('empty states', () => {
     expect(notes.length).toBeGreaterThan(3)
     expect(notes.filter(({ name }) => !new RegExp(`\\.${name}(?![\\w-])`).test(css))).toEqual([])
   })
+  it('centre in a pane that otherwise lays its details out as blocks', () => {
+    const panes = [['plans/PlanProperties.tsx', 'plan-properties-pane'], ['deadlocks/DeadlockViewer.tsx', 'deadlock-inspector-body'], ['bigquery/JobHistory.tsx', 'bq-jobs-details-body']] as const
+    const centred = rules.find(rule => rule.selector.endsWith(':has(> .empty-state)') && rule.selector.includes(panes[0][1]))
+    for (const [file, pane] of panes) {
+      expect(without([file], `className="${pane}"`)).toEqual([])
+      expect(centred?.selector).toContain(`.${pane}`)
+    }
+    expect(centred?.declarations.map(({ property, value }) => `${property}: ${value}`)).toEqual(['display: flex', 'flex-direction: column'])
+  })
 })
 
 describe('header verbs', () => {
@@ -375,8 +384,8 @@ describe('header verbs', () => {
     expect(without(['deadlocks/RecentDeadlocksDocument.tsx', 'query-store/QueryStoreDocument.tsx', 'history/QueryHistoryPanel.tsx'], /className="document-verb"[^<]*<Icon name="refresh" \/>\s*<span(?: className="document-verb-label")?>Refresh<\/span>/)).toEqual([])
   })
 
-  it('keep their names when a narrow Query History shows only their icons', () => {
-    const narrow = rules.filter(rule => rule.at.some(at => at.startsWith('@container')) && rule.selector === '.qh-header-actions .document-verb-label')
+  it.each(['.qh-header-actions', '.qs-toolbar'])('keep their names when a narrow %s shows only their icons', bar => {
+    const narrow = rules.filter(rule => rule.at.some(at => at.startsWith('@container')) && selectorParts(rule.selector).includes(`${bar} .document-verb-label`))
     expect(narrow.map(rule => rule.declarations.map(entry => entry.property))).toEqual([expect.arrayContaining(['clip-path'])])
     expect(narrow[0].declarations.some(entry => entry.property === 'display' || entry.property === 'visibility')).toBe(false)
   })
