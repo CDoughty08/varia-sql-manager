@@ -44,7 +44,7 @@ try {
   await outputView(page, /^Execution plan/).click()
   const viewer = planViewer(page), canvas = planCanvas(page)
   await expect(canvas.locator('canvas')).toHaveCount(1)
-  await expect(viewer.getByRole('button', { name: 'Live', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(viewer.getByRole('radio', { name: 'Live', exact: true })).toHaveAttribute('aria-checked', 'true')
   await page.screenshot({ path: resolve('artifacts/live-plan-running.png') })
   step = 'selecting the live operator'
   const operator = viewer.getByRole('treeitem').filter({ hasText: /Nested Loops/ }).first()
@@ -73,7 +73,7 @@ try {
   await expect(viewer.getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(zoom)
   step = 'actual completion'
   await expect(outputStatus(page)).toContainText(/^Completed/, { timeout: 60_000 })
-  await expect(viewer.getByRole('button', { name: 'Actual', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(viewer.getByRole('radio', { name: 'Actual', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(page.locator(`[id="${selected}"]`)).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator(`[id="${selected}"]`)).toHaveAttribute('aria-expanded', 'false')
   await expect(viewer.getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(zoom)
@@ -86,8 +86,8 @@ try {
   console.log('Live Plan: actual capture preserved canvas, selection and zoom.')
   const origin = await documentTabs(page).getByRole('tab', { selected: true }).getAttribute('aria-label')
   await viewer.getByRole('button', { name: 'Go to XML', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'XML source', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await page.getByRole('button', { name: 'Graph', exact: true }).click()
+  await expect(page.getByRole('radio', { name: 'XML source', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await page.getByRole('radio', { name: 'Graph', exact: true }).click()
   await expect(planViewer(page).getByRole('treeitem', { selected: true })).toContainText('Nested Loops')
   await documentTabs(page).getByRole('tab', { name: origin, exact: true }).click()
   step = 'client statistics'
@@ -101,7 +101,7 @@ try {
   step = 'cancelling repeated batches'
   await sql("SET STATISTICS XML OFF; SELECT TOP (1) name AS before_live FROM sys.all_objects ORDER BY object_id;\nGO 2\n" + aggregate.replace('CROSS JOIN source b', 'CROSS JOIN source b CROSS JOIN source c'))
   await outputView(page, /^Execution plan/).click()
-  await expect(planViewer(page).getByRole('button', { name: 'Live', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(planViewer(page).getByRole('radio', { name: 'Live', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   await queryBarButton(page, 'Cancel').click()
   await expect(outputStatus(page)).toContainText(/^Cancelled/, { timeout: 30_000 })
@@ -115,13 +115,13 @@ try {
   await clickQueryPlanOption(page, 'Display Estimated Plan')
   await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated')
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
-  await expect(planViewer(page).getByRole('button', { name: 'Live', exact: true })).toHaveCount(0)
+  await expect(planViewer(page).getByRole('radio', { name: 'Live', exact: true })).toHaveCount(0)
   await expect(queryPlanButton(page)).toHaveText('Live Plan')
   await sql('SELECT name AS executed_after_estimate FROM sys.databases WHERE database_id = 1;')
   await expect(outputStatus(page)).toContainText(/^Completed/)
   await outputView(page, /^Execution plan/).click()
   await expect(outputPane(page).locator('[data-estimated-plan]')).toHaveCount(0)
-  await expect(planViewer(page).getByRole('button', { name: 'Actual', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(planViewer(page).getByRole('radio', { name: 'Actual', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(planViewer(page).getByRole('combobox', { name: 'Plan statement' }).getByRole('option')).toHaveCount(1)
   expect(errors).toEqual([])
   step = 'backend loss and collector recovery'

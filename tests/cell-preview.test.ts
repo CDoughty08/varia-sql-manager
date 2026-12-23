@@ -214,7 +214,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     facts: () => container.querySelector('.profile-facts')?.textContent,
     stats: () => container.querySelector('.cell-preview-stat')?.textContent,
     pretty: () => act(() => { container.querySelector<HTMLButtonElement>('button[title="Pretty-print JSON or XML"]')!.click() }),
-    options: () => ({ language: language().value, raw: pressed(raw()), wrap: pressed(button('Word Wrap')), whitespace: pressed(button('Show White Space')) }),
+    options: () => ({ language: language().value, raw: raw().getAttribute('aria-checked') === 'true', wrap: pressed(button('Word Wrap')), whitespace: pressed(button('Show White Space')) }),
     customize: () => {
       act(() => { language().value = 'json'; language().dispatchEvent(new Event('change', { bubbles: true })) })
       act(() => { raw().click() })
@@ -369,7 +369,10 @@ describe('CellPreviewPanel remounts', () => {
     const panel = previewFixture()
     panel.render(true)
     await panel.answer(0, '{"x":"' + 'x'.repeat(previewWorkerThreshold) + '"}')
+    // Raw can be picked while the value is still being formatted.
+    expect(panel.options().raw).toBe(false)
     panel.raw()
+    expect(panel.options().raw).toBe(true)
     expect(panel.canPin()).toBe(false)
     await panel.answer(1, '{ "x": "formatted" }')
     expect(panel.canPin()).toBe(true)

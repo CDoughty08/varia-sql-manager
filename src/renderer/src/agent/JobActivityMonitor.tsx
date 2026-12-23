@@ -23,6 +23,7 @@ import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
 import Tile, { failureTone, tileName } from '../kit/Tile'
 import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { LocalGrid } from '../grid/LocalGrid'
 import { gridLimits } from '../grid/constants'
 import { isHiddenColumn } from '../grid/hidden-columns'
@@ -421,8 +422,8 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
   return <section className="agent-last-run" aria-label={`${label} of ${expanded.name}`}>
     <div className="agent-last-run-head">
       <div className="agent-run-switch" role="group" aria-label="Job run">
-        <button type="button" className="activity-tool" aria-pressed={current && shown?.running !== false} onClick={() => service.showRun(documentId, true)}>Current run</button>
-        <button type="button" className="activity-tool" aria-pressed={!current && !moved} onClick={() => service.showRun(documentId, false)}>Last run</button>
+        <button type="button" className="activity-tool" aria-pressed={current && shown?.running !== false} onClick={() => service.showRun(documentId, true)}><TabLabel text="Current run" /></button>
+        <button type="button" className="activity-tool" aria-pressed={!current && !moved} onClick={() => service.showRun(documentId, false)}><TabLabel text="Last run" /></button>
       </div>
       <strong title={`${expanded.name} · ${label}${run ? ' #' + run.instance : ''}`}>{expanded.name}{run && <span className="agent-mono"> · #{run.instance}</span>}</strong>
       <div className="agent-last-run-actions">

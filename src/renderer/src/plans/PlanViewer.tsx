@@ -24,6 +24,7 @@ import { outlineCopyText } from './plan-copy'
 import { PlanPropertiesPane, type PlanMissingIndexTarget } from './PlanProperties'
 import StateChipPopover from '../kit/StateChipPopover'
 import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
@@ -369,7 +370,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   sourceRef.current = sources
   const preparedSources = useRef<{ generation: number; sources: readonly PlanSource[] } | undefined>(undefined)
   const sourceKey = useMemo(() => JSON.stringify(sources.map(({ key, revision }) => [key, revision])), [sources])
-  const labelId = useId()
+  const labelId = useId(), modeId = useId()
   useLayoutEffect(() => () => {
     const view = { ...latest.current, camera: camera.current, consumedXml: consumedXml.current,
       scroll: restoreOutline.current ?? outlineScroll.current }
@@ -728,8 +729,10 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   }}>
     <div className="plan-tools" role="toolbar" aria-label="Plan navigation">
       {live && <>
-        <button type="button" aria-pressed={mode === 'live'} onClick={() => setMode('live')} disabled={released}>Live</button>
-        <button type="button" aria-pressed={mode === 'actual' && !noCapture} onClick={() => setMode('actual')} disabled={noCapture || live.running && !sources.length}>Actual</button>
+        <Segmented id={modeId} label="Plan shown" manual value={mode === 'actual' && noCapture ? '' : mode} onChange={next => setMode(next as typeof mode)} segments={[
+          { value: 'live', label: 'Live', disabled: released },
+          { value: 'actual', label: 'Actual', disabled: noCapture || live.running && !sources.length }
+        ]} />
         <span className="plan-tools-fact">{live.running ? 'Query running' : 'Query ended'}</span>
       </>}
       <button ref={outlineButton} type="button" aria-pressed={outline} onClick={() => void settings.toggle('queryResults.plan.outline')}>Outline</button>

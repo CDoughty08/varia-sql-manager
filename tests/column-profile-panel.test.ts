@@ -788,9 +788,14 @@ describe('column profile selection peek', () => {
     expect(view.asked.length).toBe(1)
     view.panel.select(undefined)
     expect(view.cards()).toEqual([])
-    expect(view.container.textContent).toContain('Select cells or columns in the grid to see their profiles here.')
+    const empty = view.container.querySelector('.column-profile > .empty-state')!
+    expect([empty.querySelector('.empty-state-title')?.textContent, empty.querySelector('.empty-state-detail')?.textContent])
+      .toEqual(['No columns selected', 'Select cells or columns in the grid to see their profiles here.'])
+    // The empty list takes no room, so the message stands in the middle of the panel.
+    expect(view.container.querySelector<HTMLElement>('.profile-cards')!.hidden).toBe(true)
     await act(async () => { view.container.querySelector<HTMLButtonElement>('.profile-strip-action')!.click() })
     expect(view.cards()).toHaveLength(6)
+    expect(view.container.querySelector<HTMLElement>('.profile-cards')!.hidden).toBe(false)
     expect(view.strip()).toBeUndefined()
     view.unmount()
   })

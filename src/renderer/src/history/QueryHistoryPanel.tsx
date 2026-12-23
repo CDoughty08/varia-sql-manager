@@ -693,7 +693,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       >
         <div className="qh-detail-pane">
           {!selectedEntry ? (
-            <EmptyState icon="file-code" title="Select a history entry" detail="Choose an executed query on the left to inspect, open, insert, copy, or diff its SQL." />
+            <EmptyState icon="file-code" title="No history entry selected" detail="Choose an executed query on the left to inspect, open, insert, copy, or diff its SQL." />
           ) : (
             <>
               <ScrollStrip className="qh-detail-toolbar" label="Query History actions">

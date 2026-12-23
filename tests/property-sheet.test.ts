@@ -234,7 +234,7 @@ describe('property sheet styles', () => {
     expect(declared('.switch:focus-visible', 'outline-color', forced)).toBe('CanvasText')
   })
   it('greys every disabled property control the same way, under forced colors in GrayText', () => {
-    for (const selector of ['.property-input:disabled', '.property-browse:disabled', '.segmented-option:disabled', '.switch:disabled', '.switch:disabled + .switch-state']) expect(declared(selector, 'opacity'), selector).toBe('.5')
+    for (const selector of ['.property-input:disabled', '.property-browse:disabled', '.segmented-option:disabled', '.segmented-option[aria-disabled="true"]', '.switch:disabled', '.switch:disabled + .switch-state']) expect(declared(selector, 'opacity'), selector).toBe('.5')
     const chosen = computed(['button', '.segmented-option', '[aria-checked="true"]', ':disabled'], true)
     expect([chosen.get('background-color'), chosen.get('color'), chosen.get('outline-color')]).toEqual(['Canvas', 'GrayText', '1px solid GrayText'])
     expect(computed(['.switch', ':disabled'], true).get('border-color')).toBe('GrayText')

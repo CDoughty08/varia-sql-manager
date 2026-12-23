@@ -365,7 +365,7 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
       sources = [input]
       await show({ ...released, running: false })
     }
-    expect(button('Actual').getAttribute('aria-pressed')).toBe('true')
+    expect(button('Actual').getAttribute('aria-checked')).toBe('true')
     expect(localHost.querySelector('[role="treeitem"]')?.textContent).toContain('Scan')
     if (prepared) expect(pending).toHaveLength(2)
     else {
@@ -766,7 +766,7 @@ it('uses a single Load action for live plus actual and restores a finished query
     await act(async () => mocks.observe?.(true, false))
     expect(resumed).toHaveBeenCalledOnce()
     expect(replace.isPaused()).toBe(true)
-    expect(button('Live').getAttribute('aria-pressed')).toBe('true')
+    expect(button('Live').getAttribute('aria-checked')).toBe('true')
     expect(preparation.mounted.stats.nodes).toBe(2)
     expect(document.activeElement).toBe(button('Outline'))
   } finally {

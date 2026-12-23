@@ -11,9 +11,11 @@
 - **One search box:** search and filter boxes across pages, panels and dialogs now have the same look, with a magnifier, a
   button that clears them, and Escape to empty them. A second Escape then closes the dialog or menu as before.
 - **Choices look like choices:** where a page asks for one of a few options, such as the server type in the Connect window,
-  what Resource Waits, Data File I/O and TempDB & Memory show, the engine in Query History, or the script tier, comparison mode
-  and list filters in SSIS Studio, the options sit together in one control and move with the arrow keys. Picking one no
-  longer shifts the controls beside it.
+  what Resource Waits, Data File I/O and TempDB & Memory show, the engine in Query History, Graph or XML source for a plan or
+  deadlock, Pretty or Raw in Cell Preview, a BigQuery tab's session mode, or the script tier, comparison mode and list filters
+  in SSIS Studio, the options sit together in one control and move with the arrow keys. Picking one no longer shifts the
+  controls beside it. Where a change saves files or restarts something, such as the script tier, the arrow keys only move and
+  Enter or Space picks.
 - **Consistent page tabs:** tabs in properties pages, Activity Monitor, the Deadlock Graph Viewer, the Connect window,
   Execute Package, a package run, job comparisons, Column Lineage, the SSIS editors and SSIS Remote Execution Hosts share one size and
   style, and selecting a tab no longer shifts the ones beside it.
@@ -26,8 +28,8 @@
 - **The same zoom buttons on every graph:** execution plans, deadlock graphs, job flows and the SSIS package comparison all
   offer zoom out, the current percentage, zoom in and fit, in that order. Choose the percentage to go back to 100%.
 - **Clear messages when nothing is selected:** schedules, job runs and compared steps, search results, BigQuery jobs and plan
-  stages, plan operators, table columns, Integration Services messages, SSIS comparisons and Cell Preview all say what is
-  missing and what to choose, in the same style. A schedule filter that matches nothing offers to clear it.
+  stages, plan operators, table columns, Integration Services messages, SSIS comparisons, deadlocks, Query Store, Query
+  History, Column Profile and Cell Preview all say what is missing and what to choose, in the same style. A schedule filter that matches nothing offers to clear it.
 - **Query Store says which server it is on:** its tab names the database and then the server, and the start of its toolbar names
   both, so the same database on two servers is easy to tell apart. Its chart tooltip is now the same size as Activity Monitor's.
 - **Tab icons that differ:** Deadlocks, Query Store, Activity Monitor and Integration Services Operations each have their own

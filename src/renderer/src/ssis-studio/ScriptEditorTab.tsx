@@ -1570,7 +1570,7 @@ export default function ScriptEditorTab({
         <span className="ssis-script-title-icon" aria-hidden="true"><Icon name="ssis-script" /></span>
         <strong className="ssis-script-title">{session.scriptName}</strong>
         <span className="ssis-pill neutral">{session.kind === 'scriptComponent' ? 'Script Component' : 'Script Task'}</span>
-        <Segmented id={`${choiceId}-tier`} label="Script execution tier" scroll value={session.tier} disabled={switchingTier || building}
+        <Segmented id={`${choiceId}-tier`} label="Script execution tier" scroll manual value={session.tier} busy={switchingTier || building}
           onChange={next => { void handleSetTier(next as SsisScriptTier, next === 'tierB' ? deliveryMode : undefined) }} segments={[
             { value: 'tierA', label: 'Tier A · net472', title: 'Tier A: Native .NET Framework 4.7.2 assembly bundled with embedded AssemblyResolve' },
             { value: 'tierB', label: `Tier B · ${defaultTierBDisplayName} Proxy`, title: `Tier B: Out-of-process ${defaultTierBDisplayName} Script Proxy over CurrentUser-DACL Named Pipe (10k-row batching)` }
@@ -1587,7 +1587,7 @@ export default function ScriptEditorTab({
           <Icon name={deliveryMode === 'proxyPath' ? 'workspace-trusted' : 'lock'} />
           <span>{deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache (SHA-256)'}</span>
         </button>}
-        {session.tier === 'tierB' && <Segmented id={`${choiceId}-runtime`} label="Tier B runtime deployment" scroll value={runtimeDeployment} disabled={switchingTier || building}
+        {session.tier === 'tierB' && <Segmented id={`${choiceId}-runtime`} label="Tier B runtime deployment" scroll manual value={runtimeDeployment} busy={switchingTier || building}
           onChange={next => { void handleSetTier('tierB', deliveryMode, next as SsisRuntimeDeploymentMode) }} segments={[
             { value: 'frameworkDependent', label: 'Framework-Dependent', title: `Framework-Dependent: lightweight worker .dll using ${tierBDisplayName} runtime installed on the SQL Server host` },
             { value: 'selfContained', label: 'Self-Contained (win-x64)', title: 'Self-Contained (win-x64): publishes a single-file worker .exe — zero .NET runtime required on the SQL Server host' }

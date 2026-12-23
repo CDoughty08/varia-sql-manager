@@ -115,7 +115,7 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   if (savedFile) {
     // Editing and saving the source after Compare must not mutate either frozen comparison input.
     await selectOpenDocument(page, 'original.sqlplan')
-    await page.getByRole('button', { name: 'XML source', exact: true }).click()
+    await page.getByRole('radio', { name: 'XML source', exact: true }).click()
     await editor().focus(); await page.keyboard.press(`${mod}+End`); await page.keyboard.insertText('\ncomparison source edited after freeze')
     await page.keyboard.press(`${mod}+s`)
     await expect.poll(() => readFile(savedFile, 'utf8')).toContain('comparison source edited after freeze')

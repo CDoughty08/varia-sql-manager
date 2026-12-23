@@ -8,6 +8,8 @@ import { ZoomControls, ZoomStore } from '../src/renderer/src/kit/GraphZoom'
 import Tile, { failureTone, tileName } from '../src/renderer/src/kit/Tile'
 import SemanticDiffView from '../src/renderer/src/ssis-studio/SemanticDiffView'
 import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import BigQuerySessionChip from '../src/renderer/src/BigQuerySessionChip'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { kindInfo } from '../src/renderer/src/documents'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -188,15 +190,19 @@ describe('a choice of one', () => {
     const pressed = sources.filter(({ text }) => {
       const values = new Map<string, Set<string>>()
       for (const button of buttonsOf(text)) for (const [, name, value] of button.matchAll(/aria-(?:pressed|checked|selected)=\{([\w.]+) === '([\w-]+)'/g)) values.set(name!, (values.get(name!) ?? new Set()).add(value!))
-      return [...values.values()].some(set => set.size > 1) && buttonsOf(text).some(button => /aria-(?:pressed|checked)=\{[\w.]+ === '/.test(button))
+      if ([...values.values()].some(set => set.size > 1) && buttonsOf(text).some(button => /aria-(?:pressed|checked)=\{[\w.]+ === '/.test(button))) return true
+      // A pair on one flag: one button pressed while it is on, the other while it is off. The kit's own segments are no switch of a page's.
+      const own = buttonsOf(text).filter(button => !button.includes('segmented-option')).join('\n')
+      return [...own.matchAll(/aria-(?:pressed|checked)=\{!([\w.]+)/g)].some(([, flag]) => new RegExp(`aria-(?:pressed|checked)=\\{${flag!.replaceAll('.', '\\.')}(?![\\w.])`).test(own))
     }).map(({ file }) => file).sort()
     expect(pressed).toEqual([
       'CrossEngineEditor.tsx', // toolbar toggles beside its other icon buttons
       'agent/FleetJobActivity.tsx', // summary tiles
+      'agent/JobActivityMonitor.tsx', // each press looks for that run again, and neither is pressed once the run ends
       'designer/TableDesigner.tsx', // icons only
+      'help/Samples.tsx', // a guide's sample
       'help/SsisGuideVisuals.tsx', // a guide's sample
       'history/QueryHistoryPanel.tsx', // five statuses
-      'plans/PlanViewer.tsx', // one of the two can be unavailable
       'settings/SsisRemoteHostSection.tsx', // cards with a description
       'ssis-studio/RemoteHostsModal.tsx', // cards with a description
       'ssis-studio/canvas/ControlFlowCanvasView.tsx', // icons only
@@ -205,7 +211,70 @@ describe('a choice of one', () => {
       'ssis-studio/properties/SsisPropertyGrid.tsx' // icons only
     ])
     expect(without(['ssis-studio/ScriptEditorTab.tsx', 'ssis-studio/ConnectionManagersTab.tsx', 'ssis-studio/SemanticDiffView.tsx', 'ssis-studio/ExecutionOutputLog.tsx', 'ssis-studio/ProblemsPanel.tsx', 'ssis-studio/SchemaPropagationDrawer.tsx', 'ssis-studio/properties/SsisPropertyGrid.tsx',
-      'ssis-studio/RemoteWinFormsModal.tsx', 'ssis-studio/ImportSsisdbModal.tsx', 'ssis-studio/NewProjectModal.tsx', 'ssis-studio/editors/ScriptTaskEditor.tsx', 'ssis-studio/editors/ScriptComponentEditor.tsx', 'ssis-studio/editors/SelectScriptComponentTypeModal.tsx'], '<Segmented')).toEqual([])
+      'ssis-studio/RemoteWinFormsModal.tsx', 'ssis-studio/ImportSsisdbModal.tsx', 'ssis-studio/NewProjectModal.tsx', 'ssis-studio/editors/ScriptTaskEditor.tsx', 'ssis-studio/editors/ScriptComponentEditor.tsx', 'ssis-studio/editors/SelectScriptComponentTypeModal.tsx',
+      'BigQuerySessionChip.tsx', 'results/CellPreviewPanel.tsx', 'plans/PlanDocument.tsx', 'plans/PlanViewer.tsx', 'deadlocks/DeadlockDocument.tsx'], '<Segmented')).toEqual([])
+  })
+  const options = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>('.segmented-option')]
+  const press = (key: string) => act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+  const three = [{ value: 'a', label: 'A' }, { value: 'b', label: 'B', disabled: true }, { value: 'c', label: 'C' }]
+  it('is made as the arrow keys move, passing over a value that is unavailable', () => {
+    const chosen = vi.fn(), host = mount(createElement(Segmented, { id: 'x', label: 'X', value: 'a', onChange: chosen, segments: three }))
+    act(() => { options(host)[0]!.focus() })
+    press('ArrowRight')
+    expect(chosen.mock.calls).toEqual([['c', true]])
+    expect(document.activeElement).toBe(options(host)[2])
+    expect(options(host).map(option => option.disabled)).toEqual([false, true, false])
+    const off = mount(createElement(Segmented, { id: 'y', label: 'Y', value: 'b', onChange: chosen, segments: three }))
+    expect(options(off).map(option => option.tabIndex)).toEqual([0, -1, -1])
+  })
+  it('waits for Enter, Space or a click where it is costly: the arrows only move focus, and the tab stop with it', () => {
+    const chosen = vi.fn(), host = mount(createElement(Segmented, { id: 'x', label: 'X', manual: true, value: 'a', onChange: chosen, segments: three }))
+    act(() => { options(host)[0]!.focus() })
+    press('ArrowRight')
+    expect(document.activeElement).toBe(options(host)[2])
+    expect([chosen.mock.calls.length, options(host).map(option => option.tabIndex)]).toEqual([0, [-1, -1, 0]])
+    press('ArrowRight')
+    expect(document.activeElement).toBe(options(host)[0])
+    press('End')
+    act(() => { options(host)[2]!.click() })
+    expect(chosen.mock.calls).toEqual([['c', true]])
+    act(() => { options(host)[2]!.blur() })
+    expect(options(host).map(option => option.tabIndex)).toEqual([0, -1, -1])
+  })
+  it('keeps focus and ignores a pick while one is being applied', () => {
+    const chosen = vi.fn(), host = mount(createElement(Segmented, { id: 'x', label: 'X', busy: true, value: 'a', onChange: chosen, segments: three }))
+    act(() => { options(host)[0]!.focus() })
+    press('ArrowRight')
+    act(() => { options(host)[2]!.click() })
+    expect([chosen.mock.calls.length, document.activeElement === options(host)[0], options(host)[0]!.disabled, options(host)[0]!.getAttribute('aria-disabled')]).toEqual([0, true, false, 'true'])
+    expect(declared('.segmented-option[aria-disabled="true"]', 'opacity')).toBe('.5')
+  })
+  it('is one stop in the BigQuery session popover, where a pick from the keyboard returns focus to the chip', () => {
+    const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+    const connection = { id: 'bq', providerId: 'bigquery', options: { provider: 'bigquery', project: 'billing' } }
+    const setMode = vi.fn(async () => {})
+    const workbench = {
+      documents: store({ documents: [{ id: 't', connectionId: 'bq', provider: 'bigquery', database: 'sales' }], busy: false }), queries: store({}), connections: store([connection]),
+      settings: store({ values: { 'queryExecution.bigQuery.queryMode': 'session' } }), commands: { execute: vi.fn() }, targets: { setBigQueryMode: setMode }
+    }
+    const host = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(BigQuerySessionChip, { tabId: 't' }) }))
+    const chip = host.querySelector<HTMLButtonElement>('.bigquery-session-chip')!
+    act(() => { chip.focus(); chip.click() })
+    const popover = document.querySelector<HTMLElement>('.bigquery-session-popover')!
+    expect(document.activeElement).toBe(options(popover)[0])
+    press('Tab')
+    expect(document.activeElement?.textContent).toBe('Close')
+    press('Tab')
+    press('ArrowRight')
+    expect([document.activeElement === options(popover)[1], setMode.mock.calls.length]).toEqual([true, 0])
+    act(() => { options(popover)[1]!.click() })
+    expect(setMode).toHaveBeenCalledWith('t', 'fresh')
+    expect([document.querySelector('.bigquery-session-popover'), document.activeElement]).toEqual([null, chip])
+  })
+  it('waits for a deliberate pick wherever it writes files, asks a server or rebuilds a graph', () => {
+    const quick = ['ssis-studio/ScriptEditorTab.tsx', 'ssis-studio/RemoteWinFormsModal.tsx', 'BigQuerySessionChip.tsx', 'plans/PlanDocument.tsx', 'plans/PlanViewer.tsx', 'deadlocks/DeadlockDocument.tsx']
+      .filter(file => [...sources.find(source => source.file === file)!.text.matchAll(/<Segmented [^]*?onChange/g)].some(([tag]) => !/ manual /.test(tag)))
+    expect(quick).toEqual([])
   })
   it('keeps the room of its bold label, so a pick moves nothing beside it', () => {
     const room = '.segmented-option[data-label]::after'
@@ -245,11 +314,13 @@ describe('empty states', () => {
     const titles = sources.flatMap(({ file, text }) => [...text.matchAll(/<EmptyState\b[^]*?\/>/g)].flatMap(([element]) => [...element.matchAll(/title=(?:"([^"]*)"|\{[`']([^`']*)[`']\})/g)].map(match => ({ file, title: match[1] ?? match[2]! }))))
     expect(titles.length).toBeGreaterThan(50)
     expect(titles.filter(({ title }) => title.endsWith('.'))).toEqual([])
+    // The title says what is missing; what to do about it is the detail's.
+    expect(titles.filter(({ title }) => /^(?:Select|Choose|Pick|Click)\b/.test(title))).toEqual([])
   })
   it('say that nothing is selected on every page with a detail pane', () => {
     expect(without(['agent/SchedulesDocument.tsx', 'agent/JobSchedules.tsx', 'search/SearchDetails.tsx', 'bigquery/JobHistory.tsx', 'plans/PlanProperties.tsx', 'designer/TableDesigner.tsx', 'ssis-studio/properties/SsisPropertiesPane.tsx',
       'agent/JobHistory.tsx', 'agent/JobDiffDocument.tsx', 'agent/SsisCandidate.tsx', 'bigquery/BigQueryPlanViewer.tsx', 'ssis/SsisOperations.tsx', 'ssis-studio/SemanticDiffView.tsx', 'ssis-studio/BlueprintUpdateModal.tsx',
-      'results/CellPreviewPanel.tsx'], /<EmptyState[^]*?title="No \w+( \w+)? selected"/)).toEqual([])
+      'results/CellPreviewPanel.tsx', 'results/ColumnProfilePanel.tsx', 'deadlocks/DeadlockViewer.tsx', 'deadlocks/RecentDeadlocksDocument.tsx', 'history/QueryHistoryPanel.tsx', 'query-store/QueryStoreDocument.tsx'], /<EmptyState[^]*?title="No \w+( \w+)? selected"/)).toEqual([])
   })
   it('stand in the middle of the pane they fill', () => {
     expect(['flex', 'justify-content', 'align-items'].map(property => declared('.empty-state', property))).toEqual(['1', 'center', 'center'])

@@ -281,7 +281,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
                 onSelectProcess={selectAndReveal}
               />
             ) : (
-              <EmptyState icon="info" title="Select a node" detail="Click a process or resource on the canvas to inspect its SQL, execution stack, and locks." />
+              <EmptyState icon="info" title="No node selected" detail="Click a process or resource on the canvas to inspect its SQL, execution stack, and locks." />
             )
           ) : (
             <LockMatrix graph={graph} procById={procById} resById={resById} selectedId={selectedId} onSelect={selectAndReveal} />

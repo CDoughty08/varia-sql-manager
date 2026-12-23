@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { planLimits } from '../../../shared/plans'
 import { useWorkbench } from '../core/WorkbenchContext'
+import Segmented from '../kit/Segmented'
 import PlanHistoryButton from './PlanHistoryButton'
 import PlanViewer from './PlanViewer'
 import type { PlanMissingIndexTarget } from './PlanProperties'
@@ -75,23 +76,29 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
     return () => { clearTimeout(timer); changed?.dispose() }
   }, [documents, documentId, model, planPreparation])
   const sources = useMemo(() => version === undefined ? [] : [{ key: documentId, revision: version, label: 'Execution plan', read: async () => model?.getValue() ?? '' }], [documentId, model, version])
+  const viewId = useId()
+  const showGraph = () => {
+    if (source && locations) {
+      const position = xmlPosition(), previous = kept.preserve ? kept.entry : undefined
+      // A view switch preserves independent editor and graph positions. Moving the XML caret,
+      // editing XML, or explicitly navigating to XML supplies a new graph target.
+      const moved = !previous || position?.offset !== previous.offset || position?.revision !== previous.revision
+      setNavigation(moved && position ? targetAtXmlOffset(locations(), position.offset) : undefined)
+    }
+    if (!documents.isFilling(documentId)) setVersion(model?.getVersionId() ?? 0)
+    onSource(false)
+  }
+  const showXml = () => {
+    if (!source) { kept.preserve = true; kept.entry = xmlPosition() }
+    onSource(true)
+  }
   return <>
     <div className="plan-document-tools" role="group" aria-label="Execution plan document views">
-      <button type="button" aria-pressed={!source && !tooLargeForGraph} disabled={tooLargeForGraph || version === undefined || documents.isFilling(documentId)}
-        title={tooLargeForGraph ? 'Showplan XML exceeds the 8 MiB graph parser limit; showing XML source.' : undefined} onClick={() => {
-        if (source && locations) {
-          const position = xmlPosition(), previous = kept.preserve ? kept.entry : undefined
-          // A view switch preserves independent editor and graph positions. Moving the XML caret,
-          // editing XML, or explicitly navigating to XML supplies a new graph target.
-          const moved = !previous || position?.offset !== previous.offset || position?.revision !== previous.revision
-          setNavigation(moved && position ? targetAtXmlOffset(locations(), position.offset) : undefined)
-        }
-        if (!documents.isFilling(documentId)) setVersion(model?.getVersionId() ?? 0); onSource(false)
-      }}>Graph</button>
-      <button type="button" aria-pressed={source || tooLargeForGraph} onClick={() => {
-        if (!source) { kept.preserve = true; kept.entry = xmlPosition() }
-        onSource(true)
-      }}>XML source</button>
+      <Segmented id={viewId} label="View" manual value={source || tooLargeForGraph ? 'xml' : 'graph'} onChange={view => { if (view === 'graph') showGraph(); else showXml() }} segments={[
+        { value: 'graph', label: 'Graph', disabled: tooLargeForGraph || version === undefined || documents.isFilling(documentId),
+          title: tooLargeForGraph ? 'Showplan XML exceeds the 8 MiB graph parser limit; showing XML source.' : undefined },
+        { value: 'xml', label: 'XML source' }
+      ]} />
       <PlanHistoryButton />
     </div>
     {!source && !tooLargeForGraph && <PlanViewer key={documentId} sources={sources} identity={'document:' + documentId} scope={documentId} xmlNavigation={navigation}

@@ -732,7 +732,7 @@ export default function RemoteWinFormsModal({
             {session.frameCount} {session.frameCount === 1 ? 'frame' : 'frames'}
           </span>}
         </div>
-        {session.availableModes.length > 1 && onSwitchMode && <Segmented id={modeId} label="Remote WinForms transport mode" value={session.mode} disabled={cancelling} onChange={next => onSwitchMode(next as typeof session.mode)}
+        {session.availableModes.length > 1 && onSwitchMode && <Segmented id={modeId} label="Remote WinForms transport mode" manual value={session.mode} busy={cancelling} onChange={next => onSwitchMode(next as typeof session.mode)}
           segments={session.availableModes.map(mode => ({ value: mode, label: mode === 'embedded-stream' ? 'Embedded Stream' : 'RDS RemoteApp' }))} />}
       </div>
 

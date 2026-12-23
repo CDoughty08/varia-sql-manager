@@ -244,7 +244,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
             actions={[{ label: 'Refresh list', run: () => void deadlocks.refresh(documentId) }]}
           />
         ) : (
-          <EmptyState icon="deadlock" title="Select a deadlock" detail="Choose an event from the list to inspect its deadlock graph." />
+          <EmptyState icon="deadlock" title="No deadlock selected" detail="Choose an event from the list to inspect its deadlock graph." />
         )}
       </div>
     </div>

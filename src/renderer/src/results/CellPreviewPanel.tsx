@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import type { PreviewOptions, TargetCell } from './CellPreviews'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -14,6 +14,7 @@ import type { GridSelection } from '../grid/selection'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import { SplitSash } from '../kit/ResizableSplit'
+import Segmented from '../kit/Segmented'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
@@ -532,6 +533,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const isFormattingCell = formatPending && formatMode === 'pretty'
   const pretty = currentLoaded?.pretty
   const canFormat = !!pretty?.formatted && pretty.lang === resolvedLang
+  const formatId = useId()
   const showingPretty = canFormat && formatMode === 'pretty'
   const displayText = isFormattingCell ? '' : (showingPretty ? pretty.text : rawText)
   const displayed = useMemo(() => showingPretty ? inspectPreviewText(displayText) : stats, [showingPretty, displayText, stats])
@@ -684,12 +686,10 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
         {stats.eol && <span className="cell-preview-eol" title="Line endings stored in this cell">{stats.eol}</span>}
       </>}
       <div className="cell-preview-actions">
-        <div className="cell-preview-seg" role="group" aria-label="Display format">
-          <button type="button" aria-pressed={showingPretty} disabled={!canFormat} title={canFormat ? 'Pretty-print JSON or XML' : 'Value cannot be pretty-printed'}
-            onClick={() => change({ formatMode: 'pretty' })}>Pretty</button>
-          <button type="button" aria-pressed={!showingPretty} title="Show exact stored characters"
-            onClick={() => change({ formatMode: 'raw' })}>Raw</button>
-        </div>
+        <Segmented id={formatId} label="Display format" value={showingPretty || isFormattingCell ? 'pretty' : 'raw'} onChange={mode => change({ formatMode: mode as 'pretty' | 'raw' })} segments={[
+          { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : 'Value cannot be pretty-printed' },
+          { value: 'raw', label: 'Raw', title: 'Show exact stored characters' }
+        ]} />
         <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
           <option value="auto">Auto ({languageLabels[autoLang]})</option>
           <option value="json">JSON</option>

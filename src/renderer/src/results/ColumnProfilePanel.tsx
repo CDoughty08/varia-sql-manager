@@ -15,6 +15,7 @@ import { measureCards, playCardMoves, revealCard, type CardPlace } from './profi
 import { formatCount, plural } from './status'
 import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { diffKeyFlags } from '../grid/diff-gutter'
+import EmptyState from '../kit/EmptyState'
 import { SplitSash } from '../kit/ResizableSplit'
 import { clampSplitWidth } from '../kit/resizable-split'
 import { cellPreviewWidthBounds } from './cell-preview'
@@ -473,6 +474,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     // A drag that ends where it began, or is cancelled, falls back to a width still being saved, not the older saved one.
     onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }} onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }} onCommit={saveWidth}
     onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.columnProfileWidth', profileWidthBounds.defaultWidth) }} />
+  const nothingSelected = !!held && list.only && list.columns.length === 0
+  const noColumns = <EmptyState icon="graph" title="No columns selected" detail="Select cells or columns in the grid to see their profiles here." />
   return <aside ref={panelRef} className={'profile-panel column-profile' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={enabled && shown?.loading || undefined}
     onPointerMove={event => profilePeek.pointer(tabId, gestures.matches('output.profilePeekHover', event))} onPointerLeave={() => profilePeek.pointer(undefined)}>
     {!docksLeft && sash}
@@ -497,8 +500,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     </div>}
     {sizes && needProfile && <div className="profile-note">{sizes}</div>}
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
-      : isRemoteBigQuery && entry && handle ? (list.only && list.columns.length === 0
-        ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div>
+      : isRemoteBigQuery && entry && handle ? (nothingSelected
+        ? noColumns
         : paneVisible ? <WindowedProfileView
           key={`${handle.key.generation}:${handle.key.resultId}`}
           connectionId={results.connectionForResult?.(tabId, entry.descriptor.resultId) ?? tabFallbackConnectionId}
@@ -512,8 +515,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
           onPickColumn={pick}
         /> : null)
       : needProfile && shown?.error ? <div className="profile-note error" role="status">The profile could not be computed: {shown.error}</div>
-      : list.only && list.columns.length === 0 ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div> : null}
-    {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} onKeyDown={cardKeys}
+      : nothingSelected ? noColumns : null}
+    {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} hidden={nothingSelected} onKeyDown={cardKeys}
       onFocus={() => { hadFocus.current = true }}
       onBlur={event => { if (!scroller.current?.contains(event.relatedTarget as Node | null)) hadFocus.current = false }}>
       <div className="profile-ghosts" ref={ghosts} aria-hidden="true" />

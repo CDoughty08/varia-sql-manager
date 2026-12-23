@@ -457,7 +457,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             <section className="qs-detail-pane" aria-label="Selected query plans and execution plan">
               {doc.selectedQueryId === undefined ? (
                 <div className="qs-empty-surface">
-                  <EmptyState icon="execution-plan" title="Select a query" detail="Choose a query from the ranked list to inspect its execution plans, timeline, and force plan controls." />
+                  <EmptyState icon="execution-plan" title="No query selected" detail="Choose a query from the ranked list to inspect its execution plans, timeline, and force plan controls." />
                 </div>
               ) : doc.detailError ? (
                 <div className="qs-empty-surface">
