@@ -21,7 +21,7 @@ import type { StatusTone } from '../../../shared/theme/tones'
 import type { ExternalStore } from '../core/types'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { ChartView, chartColor, type ChartBarsConfig, type ChartSeries } from '../live/ChartView'
+import { ChartView, chartColor, type ChartBarPattern, type ChartBarsConfig, type ChartSeries } from '../live/ChartView'
 import { formatClock } from '../live/chart-format'
 import type { LiveSnapshot } from '../live/LiveService'
 import { MetricRing, type RingReader } from '../live/ring'
@@ -146,7 +146,8 @@ export const outcomeChartColor: Readonly<Record<JobHistoryOutcomeKind, ChartSeri
   retry: 'charts.orange',
   canceled: 'charts.gray',
   running: 'charts.yellow',
-  unknown: 'charts.purple'
+  // Drawn hollow, which tells it from Canceled: a hue would read as an outcome.
+  unknown: 'charts.gray'
 }
 const outcomePriority: Readonly<Record<JobHistoryOutcomeKind, number>> = {
   succeeded: 0,
@@ -156,13 +157,14 @@ const outcomePriority: Readonly<Record<JobHistoryOutcomeKind, number>> = {
   running: 4,
   failed: 5
 }
-const outcomePattern: Readonly<Record<JobHistoryOutcomeKind, 'solid' | 'hatched' | 'hollow'>> = {
+/** The bars' patterns under forced colors; the style sheet draws the same in the legend and the step bars. */
+export const outcomePattern: Readonly<Record<JobHistoryOutcomeKind, ChartBarPattern>> = {
   succeeded: 'solid',
   failed: 'hatched',
-  retry: 'hatched',
+  retry: 'lined',
   canceled: 'hollow',
-  running: 'hollow',
-  unknown: 'hollow'
+  running: 'dashed',
+  unknown: 'dotted'
 }
 const dayOfStamp = (stamp?: string) => stamp ? stamp.trim().slice(0, 10) : ''
 
@@ -291,6 +293,7 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
     colorAt: index => outcomeChartColor[bars[index]?.outcome ?? 'succeeded'],
     priorityAt: index => outcomePriority[bars[index]?.outcome ?? 'succeeded'],
     stripedAt: index => bars[index]?.outcome === 'running',
+    hollowAt: index => bars[index]?.outcome === 'unknown',
     patternAt: index => outcomePattern[bars[index]?.outcome ?? 'succeeded'],
     revision: dataSig
   }), [bars, band, median, selectedIdx, active, axis, dataSig])

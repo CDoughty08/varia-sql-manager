@@ -23,6 +23,8 @@ button, select { user-select: none; }
 button, input, select, textarea { font: inherit; }
 /* A value or placeholder wider than its field ends in an ellipsis, not mid-letter. */
 input { text-overflow: ellipsis; }
+/* A check box or option button beside its text is centered on it; a label with a rule of its own keeps that. */
+:where(label:has(> input:is([type="checkbox"], [type="radio"]):first-child)) { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 button { color: var(--varia-button-secondaryForeground); background: transparent; border: 1px solid transparent; border-radius: var(--varia-radius-sm); cursor: pointer; padding: 6px 9px; font-size: var(--varia-size-sm); line-height: 16px; white-space: nowrap; }
 button:where(:has(> .codicon)), button:where(:has(> .icon)) { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 button:where(:has(> .codicon)) > .codicon { flex: none; }
@@ -1209,17 +1211,22 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active .tab-multi-summary { color: var(--varia-tab-unfocusedActiveForeground); }
 .editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active::before { opacity: 0; }
 .editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active::after { box-shadow: inset 0 2px 0 var(--tab-accent, transparent); opacity: 0.28; }
-/* Forced colours: the active group's shown tab is marked with Highlight, another group's with GrayText. */
+/* Forced colours: the active group's shown tab is marked with Highlight, another group's with GrayText. A transparent bar would be
+   painted too, on every tab. */
 @media (forced-colors: active) {
+  .editor-groups:not([data-tab-style]) .query-tab { border-top-color: Canvas; }
+  .editor-groups:not([data-tab-style]) .query-tab.active { border-top-color: Highlight; }
+  /* A docked panel's open tab. */
+  .varia-dock .dv-tab.dv-active-tab .pane-tab::before { content: ''; position: absolute; inset: 0 0 auto; height: 2px; background: Highlight; forced-color-adjust: none; pointer-events: none; }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab,
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active),
-  .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { border-top: 2px solid transparent; box-shadow: none; opacity: 1; background: transparent; color: CanvasText; }
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { border-top: 2px solid Canvas; box-shadow: none; opacity: 1; background: transparent; color: CanvasText; }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab::before,
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab::after { display: none; box-shadow: none; background: transparent; opacity: 0; }
   .editor-groups[data-tab-style] .dv-tabs-container .dv-tab { padding: 0; }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab { border-radius: 0; }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab[data-tab-accent] { border-top-color: CanvasText; }
-  .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active { border-top-color: Highlight; background: transparent; color: CanvasText; box-shadow: none; forced-color-adjust: none; }
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active { border-top-color: Highlight; background: transparent; color: CanvasText; box-shadow: none; }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-sid,
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-multi-summary { color: CanvasText; }
   .editor-groups .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active { border-top-color: GrayText; background: transparent; color: CanvasText; opacity: 1; box-shadow: none; }
@@ -5312,6 +5319,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-copy-command { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40em; }
 .agent-copy-preview ul { margin: 0; padding: 0; list-style: none; max-height: 16em; overflow: auto; }
 .agent-copy-preview li label { display: flex; align-items: baseline; gap: var(--varia-space-2); padding: var(--varia-space-0) 0; }
+.agent-copy-preview li label > input { align-self: center; }
 .agent-copy-where { flex: 0 0 16em; color: var(--varia-descriptionForeground); }
 .agent-copy-context { overflow-wrap: anywhere; }
 .agent-copy-context del { color: var(--varia-errorForeground); }
@@ -14493,15 +14501,20 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .agent-job-history-legend i[data-outcome="retry"], .agent-step-track > i[data-outcome="retry"] { background: var(--varia-charts-orange); }
 .agent-job-history-legend i[data-outcome="canceled"], .agent-step-track > i[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
 .agent-job-history-legend i[data-outcome="running"], .agent-step-track > i[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-charts-yellow) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-charts-yellow); }
-.agent-job-history-legend i[data-outcome="unknown"], .agent-step-track > i[data-outcome="unknown"] { background: var(--varia-charts-purple); }
+.agent-job-history-legend i[data-outcome="unknown"], .agent-step-track > i[data-outcome="unknown"] { background: none; box-shadow: inset 0 0 0 1px var(--varia-descriptionForeground); }
 .agent-job-history-legend .agent-job-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-charts-foreground); border-radius: 0; }
 .agent-job-history-legend .agent-job-history-key-band { background: var(--varia-charts-succeeded); opacity: .28; }
 /* Under forced colours the chart tells the outcomes apart by pattern (JobHistory's outcomePattern), so its key and the step bars do too. */
 @media (forced-colors: active) {
-  :is(.agent-job-history-legend, .agent-step-track) i { forced-color-adjust: none; border: 1px solid CanvasText; }
-  :is(.agent-job-history-legend, .agent-step-track) i[data-outcome="succeeded"] { background: CanvasText; }
-  :is(.agent-job-history-legend, .agent-step-track) i:is([data-outcome="failed"], [data-outcome="retry"]) { background: repeating-linear-gradient(135deg, CanvasText 0 1px, Canvas 1px 3px); }
-  :is(.agent-job-history-legend, .agent-step-track) i:is([data-outcome="canceled"], [data-outcome="running"], [data-outcome="unknown"]) { background: Canvas; box-shadow: none; }
+  .agent-job-history-legend, .agent-step-track { --outcome-mark: CanvasText; --outcome-ground: Canvas; }
+  .agent-job-history-steps tr[aria-selected="true"] .agent-step-track { --outcome-mark: HighlightText; --outcome-ground: Highlight; }
+  :is(.agent-job-history-legend, .agent-step-track) i { forced-color-adjust: none; border: 1px solid var(--outcome-mark); }
+  :is(.agent-job-history-legend, .agent-step-track) i[data-outcome="succeeded"] { background: var(--outcome-mark); }
+  :is(.agent-job-history-legend, .agent-step-track) i[data-outcome="failed"] { background: repeating-linear-gradient(135deg, var(--outcome-mark) 0 1px, var(--outcome-ground) 1px 3px); }
+  :is(.agent-job-history-legend, .agent-step-track) i[data-outcome="retry"] { background: repeating-linear-gradient(0deg, var(--outcome-mark) 0 1px, var(--outcome-ground) 1px 3px); }
+  :is(.agent-job-history-legend, .agent-step-track) i[data-outcome="canceled"] { background: var(--outcome-ground); }
+  :is(.agent-job-history-legend, .agent-step-track) i[data-outcome="running"] { background: var(--outcome-ground); border-style: dashed; box-shadow: none; }
+  :is(.agent-job-history-legend, .agent-step-track) i[data-outcome="unknown"] { background: repeating-linear-gradient(90deg, var(--outcome-ground) 0 2px, transparent 2px 3px), repeating-linear-gradient(0deg, var(--outcome-mark) 0 1px, var(--outcome-ground) 1px 3px); box-shadow: none; }
   .agent-job-history-legend .agent-job-history-key-median { border-width: 1px 0 0; border-style: dashed; }
   .agent-job-history-legend .agent-job-history-key-band { background: Canvas; border-color: GrayText; opacity: 1; }
 }
@@ -15069,7 +15082,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     /* Clear of the edge, where the page beside it has the ring's color. */
     &:focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
     /* What is inside inherits the opt-out, and with it the theme's own colours, which rules of any weight set. */
-    & :not(.connection-swatch, .connect-live-dot, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
+    & :not(.connection-swatch, .connect-live-dot, .ssis-sol-color-dot, .agent-step-track > i, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
   }
   .connection-list-row.selected .connect-live-dot { outline-color: HighlightText; }
   :is(.column-filter-item, .column-filter-action).active { outline-color: HighlightText; }
@@ -15082,6 +15095,8 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
   .deadlock-fallback-card[data-selected], .ssis-gantt-row.is-selected, .ssis-diff-prop-tr.is-selected, .agent-several-table tr[aria-selected="true"], .cross-engine-pane.is-active > .cross-engine-pane-header { outline: 2px solid Highlight; outline-offset: -2px; }
   /* The colours a person picks from are the content, and stay. */
   .connect-swatch-btn, .tab-studio-swatch { forced-color-adjust: none; border-color: CanvasText; }
+  /* Their text color is the theme's, and the ring lies on the page. */
+  .connect-swatch-btn:focus-visible, .tab-studio-swatch:focus-visible { outline-color: CanvasText; }
   .tab-studio-swatch.is-active { box-shadow: 0 0 0 2px Canvas, 0 0 0 4px CanvasText; }
   .deadlock-legend-line { forced-color-adjust: none; }
   .deadlock-legend-line[data-kind="owner"] { background: CanvasText; }

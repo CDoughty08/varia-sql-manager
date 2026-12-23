@@ -4,7 +4,7 @@ import { liveUnits, type LiveProbeId } from '../src/shared/live/catalog'
 import { chartSeriesColors } from '../src/shared/theme/charts'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { chartLabel, formatAgo, formatChartValue, formatClock, formatSpan, niceCeiling } from '../src/renderer/src/live/chart-format'
-import { ChartLink, ChartView, chartColor, chartColumnsWiden, chartLimits, chartTable, forcedColorsDashes, probeCurrent, type ChartSeries, type ChartViewOptions } from '../src/renderer/src/live/ChartView'
+import { ChartLink, ChartView, chartColor, chartColumnsWiden, chartLimits, chartTable, forcedColorsDashes, probeCurrent, type ChartBarPattern, type ChartSeries, type ChartViewOptions } from '../src/renderer/src/live/ChartView'
 import type { LiveSnapshot, PageVisibility } from '../src/renderer/src/live/LiveService'
 import { MetricRing, ringGap } from '../src/renderer/src/live/ring'
 import { FakeCanvas, FakeChartEnvironment, fakeOwner, type FakeElement } from './fixtures/fake-canvas'
@@ -855,6 +855,44 @@ describe('ChartView', () => {
     expect(canvas.getAttribute('aria-roledescription')).toBe('chart')
     expect(canvas.getAttribute('aria-describedby')).toBe(view.keysId)
     view.dispose()
+  })
+  it('draws a hollow bar as an outline, and as a broken column where the bars are too narrow for one', () => {
+    const drawn = (count: number) => {
+      const ring = new MetricRing(count, 1)
+      for (let i = 0; i < count; i++) ring.push(i, [30], 0)
+      const { view, canvas, env } = chart({
+        ringValue: ring, width: 300, height: 104, variant: 'bars', labels: 'axes',
+        series: [{ index: 0, label: 'Duration', color: 'charts.blue' }], scale: { unit: 'seconds', min: 0, max: 60 }, window: { spanMs: count - 1, end: count - 1 },
+        bars: { colorAt: () => 'charts.gray', hollowAt: () => true, revision: 'hollow' }
+      })
+      env.flush()
+      const filled = canvas.context.fills.filter(fill => fill.style === dark['charts.gray']).length
+      const dashes = new Set(canvas.context.strokes.filter(stroke => stroke.style === dark['charts.gray']).map(stroke => stroke.dash.join()))
+      view.dispose()
+      return { filled, dashes: [...dashes] }
+    }
+    // The last count shares pixel columns between bars.
+    expect([10, 200, 1000].map(drawn)).toEqual([{ filled: 0, dashes: [''] }, { filled: 0, dashes: ['2,2'] }, { filled: 0, dashes: ['2,2'] }])
+  })
+  it('gives each bar pattern a drawing of its own under forced colors', () => {
+    const drawing = (pattern: ChartBarPattern) => {
+      const ring = new MetricRing(1, 1)
+      ring.push(0, [30], 0)
+      const { view, canvas, env } = chart({
+        ringValue: ring, width: 60, height: 104, variant: 'bars', labels: 'none',
+        series: [{ index: 0, label: 'Duration', color: 'charts.blue' }], scale: { unit: 'seconds', min: 0, max: 60 }, window: { spanMs: 1, end: 0 },
+        bars: { colorAt: () => 'charts.blue', patternAt: () => pattern, revision: pattern }
+      })
+      env.forced = true
+      env.forcedListener?.()
+      env.flush()
+      const text = env.palette.text
+      const drawn = JSON.stringify([canvas.context.fills.filter(fill => fill.style === text).length, canvas.context.strokes.filter(stroke => stroke.style === text)])
+      view.dispose()
+      return drawn
+    }
+    const patterns: ChartBarPattern[] = ['solid', 'hatched', 'lined', 'dotted', 'hollow', 'dashed']
+    expect(new Set(patterns.map(drawing)).size).toBe(patterns.length)
   })
   it('M5: differentiates bar outcomes by pattern and draws surface backdrop halos under forced colors', () => {
     const ring = new MetricRing(3, 1)

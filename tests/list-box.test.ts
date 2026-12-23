@@ -5,7 +5,7 @@ import { act, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ListBox, { type ListBoxItem } from '../src/renderer/src/kit/ListBox'
-import { listBoxMove, listBoxPress, listBoxSelection } from '../src/renderer/src/kit/list-box'
+import { listBoxDrag, listBoxDragged, listBoxMove, listBoxPress, listBoxSelection } from '../src/renderer/src/kit/list-box'
 import { stylesheetRules } from './fixtures/css-rules'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -34,6 +34,15 @@ describe('list box keys', () => {
     expect(listBoxSelection(values, ['d'], { index: 0, select: 'toggle' }, 3)).toEqual(['a', 'd'])
     expect(listBoxSelection(values, ['a', 'd'], { index: 0, select: 'toggle' }, 0)).toEqual(['d'])
     expect(listBoxSelection(values, ['a'], { index: 2, select: 'move' }, 0)).toEqual(['a'])
+  })
+
+  it('keeps the earlier choices while a Ctrl press is dragged, and lets them go while a plain one is', () => {
+    const values = ['a', 'b', 'c', 'd', 'e', 'f']
+    const added = listBoxDrag(values, ['a', 'b'], { index: 4, select: 'toggle' }), removed = listBoxDrag(values, ['a', 'b', 'c', 'f'], { index: 1, select: 'toggle' })
+    expect([5, 2, 4].map(index => listBoxDragged(values, added, 4, index))).toEqual([['a', 'b', 'e', 'f'], ['a', 'b', 'c', 'd', 'e'], ['a', 'b', 'e']])
+    // A row toggled off takes the rows it is dragged over with it.
+    expect(listBoxDragged(values, removed, 1, 2)).toEqual(['a', 'f'])
+    for (const select of ['one', 'range'] as const) expect(listBoxDragged(values, listBoxDrag(values, ['a', 'b'], { index: 4, select }), 4, 5)).toEqual(['e', 'f'])
   })
 })
 
@@ -92,6 +101,13 @@ describe('ListBox', () => {
     expect([box.active(), box.selected()]).toEqual(['reporting', ['reporting', 'sales', 'sysadmin']])
     box.press('Home')
     expect(box.selected()).toEqual(['AppUser'])
+    // A slip onto the next row while Ctrl+clicking drops none of the rows chosen before, and going back undoes it.
+    box.mouse('mousedown', 'sa', { ctrlKey: true })
+    box.mouse('mousemove', 'sales', { ctrlKey: true })
+    expect(box.selected()).toEqual(['AppUser', 'sa', 'sales'])
+    box.mouse('mousemove', 'sa', { ctrlKey: true })
+    box.mouse('mouseup', 'sa')
+    expect(box.selected()).toEqual(['AppUser', 'sa'])
     box.press('a', { ctrlKey: true })
     expect(box.selected()).toHaveLength(5)
   })

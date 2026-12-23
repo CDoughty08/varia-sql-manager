@@ -36,6 +36,19 @@ export function listBoxSelection(values: readonly string[], selected: readonly s
   return values.filter(item => chosen.has(item))
 }
 
+/** What a held press started from: a Ctrl (⌘) press keeps the rows selected before it and gives the rows it is dragged over the state its own row
+ *  got; any other press let the rest go. */
+export interface ListBoxDrag { readonly before: readonly string[]; readonly on: boolean }
+export const listBoxDrag = (values: readonly string[], selected: readonly string[], { index, select }: ListBoxMove): ListBoxDrag =>
+  select === 'toggle' ? { before: selected, on: !selected.includes(values[index]!) } : { before: [], on: true }
+
+/** The selected values while a press on row `anchor` is dragged to row `index`: the rows between take the state the press gave its
+ *  row, and every other row the one it had before. */
+export function listBoxDragged(values: readonly string[], { before, on }: ListBoxDrag, anchor: number, index: number): readonly string[] {
+  const kept = new Set(before), from = Math.min(anchor < 0 ? index : anchor, index), to = Math.max(anchor, index)
+  return values.filter((value, at) => at >= from && at <= to ? on : kept.has(value))
+}
+
 /** The option a type-ahead prefix reaches: the next one after `from` whose name starts with it (one letter typed again cycles). */
 export function typeAheadMatch(options: readonly { readonly label: string }[], prefix: string, from: number): number | undefined {
   const lower = prefix.toLowerCase(), cycling = [...lower].every(letter => letter === lower[0])

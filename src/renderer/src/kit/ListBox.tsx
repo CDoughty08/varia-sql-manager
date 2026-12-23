@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { TypeAheadBuffer } from '../explorer/tree-model'
-import { listBoxMove, listBoxPress, listBoxSelection, typeAheadMatch, type ListBoxMove } from './list-box'
+import { listBoxDrag, listBoxDragged, listBoxMove, listBoxPress, listBoxSelection, typeAheadMatch, type ListBoxDrag, type ListBoxMove } from './list-box'
 
 export interface ListBoxItem {
   readonly value: string
@@ -32,7 +32,7 @@ const Row = memo(function Row({ id, index, label, selected, active }: { id: stri
  * browser's own colors while it has the focus, whatever the theme says, so a dialog's list is this instead.
  */
 export default function ListBox({ id, labelledBy, items, selected, multiple = false, rows = 9, onChange, onActivate }: Props) {
-  const list = useRef<HTMLDivElement>(null), typed = useRef<TypeAheadBuffer>(undefined), dragging = useRef(false)
+  const list = useRef<HTMLDivElement>(null), typed = useRef<TypeAheadBuffer>(undefined), dragging = useRef<ListBoxDrag>(undefined)
   const values = useMemo(() => items.map(item => item.value), [items])
   const groups = useMemo(() => {
     const found: { readonly label?: string; readonly from: number; readonly items: ListBoxItem[] }[] = []
@@ -44,8 +44,8 @@ export default function ListBox({ id, labelledBy, items, selected, multiple = fa
   const [at, setAt] = useState<string>()
   const active = values.indexOf(at !== undefined && (multiple || chosen.has(at)) ? at : selected[0] ?? '')
   const anchor = useRef<string>(undefined)
-  const apply = (move: ListBoxMove) => {
-    const next = listBoxSelection(values, selected, move, values.indexOf(anchor.current ?? selected[0] ?? ''))
+  const anchorIndex = () => values.indexOf(anchor.current ?? selected[0] ?? '')
+  const apply = (move: ListBoxMove, next = listBoxSelection(values, selected, move, anchorIndex())) => {
     if (move.select === 'one' || move.select === 'toggle') anchor.current = values[move.index]
     setAt(values[move.index])
     if (next.length !== selected.length || next.some((value, index) => value !== selected[index])) onChange(next)
@@ -79,19 +79,21 @@ export default function ListBox({ id, labelledBy, items, selected, multiple = fa
   const press = (event: MouseEvent<HTMLDivElement>) => {
     const index = rowAt(event)
     if (event.button !== 0 || index === undefined) return
-    dragging.current = true
-    apply({ index, select: listBoxPress(event, multiple) })
+    const move = { index, select: listBoxPress(event, multiple) }
+    dragging.current = listBoxDrag(values, selected, move)
+    apply(move)
   }
   // The button held down selects as the pointer crosses rows, as a native list box does; a release elsewhere ends it.
   const drag = (event: MouseEvent<HTMLDivElement>) => {
-    if (!(event.buttons & 1)) dragging.current = false
-    if (!dragging.current) return
-    const index = rowAt(event)
-    if (index !== undefined && index !== active) apply({ index, select: multiple ? 'range' : 'one' })
+    if (!(event.buttons & 1)) dragging.current = undefined
+    const held = dragging.current, index = rowAt(event)
+    if (!held || index === undefined || index === active) return
+    if (multiple) apply({ index, select: 'range' }, listBoxDragged(values, held, anchorIndex(), index))
+    else apply({ index, select: 'one' })
   }
   return <div ref={list} id={id} className="list-box" role="listbox" tabIndex={0} aria-labelledby={labelledBy} aria-multiselectable={multiple || undefined}
     aria-activedescendant={active >= 0 ? `${id}-${active}` : undefined} style={{ '--list-box-rows': rows } as CSSProperties}
-    onKeyDown={keyDown} onMouseDown={press} onMouseMove={drag} onMouseUp={() => { dragging.current = false }} onDoubleClick={event => { if (rowAt(event) !== undefined) onActivate?.() }}>
+    onKeyDown={keyDown} onMouseDown={press} onMouseMove={drag} onMouseUp={() => { dragging.current = undefined }} onDoubleClick={event => { if (rowAt(event) !== undefined) onActivate?.() }}>
     {groups.map(group => {
       const options = group.items.map((item, offset) => {
         const index = group.from + offset

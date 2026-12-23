@@ -1,7 +1,9 @@
 import { globSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { outcomeChartColor } from '../src/renderer/src/agent/JobHistory'
+import { outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
 import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
+import { deltaEOK, hexColor } from '../src/shared/theme/color'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { compare, selectorAlternatives, selectorParts, specificity } from './fixtures/css-cascade'
 import { cssRules, stylesheetRules } from './fixtures/css-rules'
 
@@ -10,6 +12,8 @@ const base = rules.filter(({ at }) => !at.length)
 const allRules = globSync('src/renderer/src/**/*.css').flatMap(file => cssRules(readFileSync(file, 'utf8')))
 /** The value a selector's own rules give a property outside at-rules, the last one winning. */
 const value = (selector: string, property: string) => base.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+/** The class names the source gives a <button>. */
+const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
 
 describe('shared control styles', () => {
   it('sets the base text size on the document and gives text areas the font and box of the other inputs', () => {
@@ -36,8 +40,6 @@ describe('shared control styles', () => {
   })
 
   it('draws the ring outside every button that its accent fill would hide it in, or whose bare text it would touch', () => {
-    const source = globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n')
-    const buttons = new Set([...source.matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
     const plain = allRules.filter(({ at }) => !at.length).map(({ selector, declarations }) => ({ parts: selectorAlternatives(selector).filter(part => !/:hover|::/.test(part)), get: (name: string) => declarations.find(({ property }) => property === name)?.value }))
     const isButton = (part: string) => /(?:^|\s)button\S*$/.test(part) || (/\.[\w-]+(?:\.is-\w+)?$/.test(part) && buttons.has(/\.([\w-]+?)(?:\.is-\w+)?$/.exec(part)![1]!))
     const filled = plain.filter(({ get }) => get('background') === 'var(--varia-button-background)').flatMap(({ parts }) => parts).filter(isButton)
@@ -61,6 +63,24 @@ describe('shared control styles', () => {
     const succeeded = base.filter(({ selector }) => /history|agent-step-track/.test(selector) && selector.includes('[data-outcome="succeeded"]'))
     expect(succeeded.map(({ selector }) => selector.split(' ')[0])).toEqual(['.ssis-history-legend', '.agent-job-history-legend'])
     for (const { declarations } of succeeded) expect(declarations).toEqual([{ property: 'background', value: 'var(--varia-charts-succeeded)' }])
+  })
+
+  it('keeps the outcomes of a run history apart in both themes, and draws the unknown one hollow', () => {
+    // An unknown run shares Canceled's gray, as an outline.
+    const outcomes = (Object.keys(outcomeChartColor) as (keyof typeof outcomeChartColor)[]).filter(outcome => outcome !== 'unknown')
+    for (const type of ['dark', 'light'] as const) {
+      const { colors } = resolveBuiltin(type)
+      for (const outcome of outcomes) for (const other of [...outcomes, 'unknown' as const].filter(item => item !== outcome && !(outcome === 'canceled' && item === 'unknown')))
+        expect(deltaEOK(hexColor(colors[outcomeChartColor[outcome]]), hexColor(colors[outcomeChartColor[other]])), `${type} ${outcome} and ${other}`).toBeGreaterThanOrEqual(0.09)
+    }
+    const unknown = base.find(({ selector }) => selector.startsWith('.agent-job-history-legend') && selector.includes('"unknown"'))!
+    expect(unknown.selector).toContain('.agent-step-track > i[data-outcome="unknown"]')
+    expect(unknown.declarations).toEqual([{ property: 'background', value: 'none' }, { property: 'box-shadow', value: 'inset 0 0 0 1px var(--varia-descriptionForeground)' }])
+  })
+
+  it('centers a check box on the text of its label wherever the label has no rule of its own', () => {
+    const label = ':where(label:has(> input:is([type="checkbox"], [type="radio"]):first-child))'
+    expect(['display', 'align-items', 'gap'].map(property => value(label, property))).toEqual(['inline-flex', 'center', 'var(--varia-space-1)'])
   })
 
   it('fills every check box, option button and slider with one accent', () => {
@@ -219,9 +239,10 @@ describe('forced colors', () => {
 
   it('keeps the keys and swatches that carry a color, and tells run outcomes apart by the pattern the chart draws', () => {
     expect(['.status-dot', '.connect-live-dot', '.connection-swatch', '.connect-swatch-btn', '.tab-studio-swatch', '.deadlock-legend-line', '.agent-job-history-legend'].filter(selector => !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
-    const outcomes = ['succeeded', 'failed', 'canceled'].map(outcome => forced.find(({ selector }) => selector.startsWith(':is(.agent-job-history-legend') && selector.includes(`"${outcome}"`))?.declarations[0].value)
-    expect(new Set(outcomes).size).toBe(3)
+    const outcomes = Object.keys(outcomePattern).map(outcome => JSON.stringify(forced.find(({ selector }) => selector.startsWith(':is(.agent-job-history-legend') && selector.includes(`"${outcome}"`))?.declarations.filter(({ property }) => property !== 'box-shadow')))
+    expect(new Set(outcomes).size).toBe(outcomes.length)
     expect(outcomes).not.toContain(undefined)
+    expect(new Set(Object.values(outcomePattern)).size).toBe(outcomes.length)
     // The SSIS key and its bars: each outcome's own rule, which the theme's rule for that outcome would otherwise outrank.
     const background = (selector: string) => forced.filter(rule => selectorParts(rule.selector).includes(selector)).flatMap(rule => rule.declarations).filter(({ property }) => property === 'background').at(-1)?.value
     const bar = '.ssis-history-plot > .ssis-history-bar[data-outcome'
@@ -231,6 +252,33 @@ describe('forced colors', () => {
       expect(key, outcome).toBe(background(`${bar}="${outcome}"]`) ?? background(`${bar}]`))
     }
     expect(background('.ssis-history-legend .ssis-history-key-warnings')).toBe(background('.ssis-history-bar[data-warnings]::after'))
+  })
+
+  it('keeps the bars and color dots inside a selected row, in colors that show on its fill', () => {
+    const cleared = forced.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'background-color' && value === 'transparent !important'))
+    expect(cleared).toHaveLength(1)
+    expect(/:not\(([^()]*)\)$/.exec(cleared[0].selector)?.[1].split(', ')).toEqual(expect.arrayContaining(['.connection-swatch', '.ssis-sol-color-dot', '.agent-step-track > i']))
+    const marks = (selector: string) => forced.find(rule => rule.selector === selector)?.declarations.map(({ value }) => value)
+    expect(marks('.agent-job-history-legend, .agent-step-track')).toEqual(['CanvasText', 'Canvas'])
+    expect(marks('.agent-job-history-steps tr[aria-selected="true"] .agent-step-track')).toEqual(['HighlightText', 'Highlight'])
+  })
+
+  it('never takes the ring of a button that keeps its own colors from the theme', () => {
+    const own = forced.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'forced-color-adjust' && value === 'none') && !declarations.some(({ property }) => property === 'color'))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).map(selector => /\.([\w-]+)(?:\[[^\]]*\])*$/.exec(selector)?.[1]).filter(name => name !== undefined && buttons.has(name))
+    expect(own).toEqual(expect.arrayContaining(['connect-swatch-btn', 'tab-studio-swatch']))
+    const system = /(?:^| )(?:CanvasText|Highlight|HighlightText|ButtonText)$/
+    expect(own.filter(name => !forced.some(({ selector, declarations }) => selector.includes(`.${name}:focus-visible`) && declarations.some(({ property, value }) => /^outline(?:-color)?$/.test(property) && system.test(value))))).toEqual([])
+  })
+
+  it('marks only the open one of the document and panel tabs', () => {
+    const top = (selector: string) => forced.find(rule => rule.selector === selector)?.declarations.find(({ property }) => property === 'border-top-color')?.value
+    expect([top('.editor-groups:not([data-tab-style]) .query-tab'), top('.editor-groups:not([data-tab-style]) .query-tab.active')]).toEqual(['Canvas', 'Highlight'])
+    // Forced colors paint a transparent border too.
+    expect(forced.filter(({ selector, declarations }) => selector.includes('.query-tab') && declarations.some(({ property, value }) => property.startsWith('border-top') && value.includes('transparent'))).map(({ selector }) => selector)).toEqual([])
+    expect(having('.varia-dock .dv-tab.dv-active-tab .pane-tab::before', 'background', 'Highlight')).toBe(true)
+    // An opt-out would leave the open tab's icon and close button in the theme's colors.
+    expect(having('.query-tab.active', 'forced-color-adjust', 'none')).toBe(false)
   })
 
   it('draws the deadlock graph in the system colors alone', () => {
