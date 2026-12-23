@@ -96,16 +96,23 @@ export function agentAvailability(sample: AgentServiceSample | undefined): Agent
 }
 
 export interface AgentBanner { readonly text: string; readonly start: boolean }
+/** Where the banner's text shows: beside the job list with its Next Run column, the job history, or the overview's checks. */
+export type AgentBannerSurface = 'jobs' | 'history' | 'overview'
+const stoppedBannerText: Record<AgentBannerSurface, string> = {
+  jobs: 'SQL Server Agent is not running, so no job starts on schedule. Last outcomes are from msdb; Next Run is not current while Agent is stopped.',
+  history: 'SQL Server Agent is not running, so no new job history is written.',
+  overview: 'SQL Server Agent is not running, so no job starts on schedule.'
+}
 /**
- * Job Activity Monitor's warning banner while Agent cannot run jobs (never an error), worded by the service's state; Start
+ * The warning while Agent cannot run jobs (never an error), worded by the service's state and by what the surface shows; Start
  * Agent… only for sysadmin on Windows (the service rules decide, `canStart`) and never for a Disabled service.
  */
-export function agentBanner(availability: AgentAvailability, sample: AgentServiceSample | undefined, canStart: boolean, linux: boolean): AgentBanner | undefined {
+export function agentBanner(availability: AgentAvailability, sample: AgentServiceSample | undefined, canStart: boolean, linux: boolean, surface: AgentBannerSurface = 'jobs'): AgentBanner | undefined {
   const configure = linux ? 'mssql-conf' : 'sp_configure'
   switch (availability) {
     case 'stopped': return sample?.startupType === startupDisabled
       ? { text: 'SQL Server Agent is not running and its service is Disabled, so it cannot be started from Varia. A Windows administrator sets its startup type in SQL Server Configuration Manager.', start: false }
-      : { text: 'SQL Server Agent is not running, so no job starts on schedule. Last outcomes are from msdb; Next Run is not current while Agent is stopped.', start: canStart }
+      : { text: stoppedBannerText[surface], start: canStart }
     case 'xpsOff': return { text: `The Agent XPs option is 0, so msdb's Agent procedures cannot run while SQL Server Agent is running. A sysadmin turns it on with ${configure}; this view resumes by itself when it is on.`, start: false }
     case 'unknown': return { text: 'SQL Server Agent is stopped or the Agent XPs option is 0, so job state cannot be read. This login cannot read the service state, so no Start is offered; this view resumes by itself when Agent can be used again.', start: false }
     default: return undefined

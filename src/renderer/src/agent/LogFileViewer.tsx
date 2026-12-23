@@ -749,7 +749,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const runs = handle?.table(agentHistoryProbe, 0)
   const rows = runs?.descriptor.rowsAvailable
   const end = state.hasAgent ? service.ended(documentId) : undefined
-  const banner = state.hasAgent ? agentBanner(service.availability(documentId), state.service, false, false) : undefined
+  const banner = state.hasAgent ? agentBanner(service.availability(documentId), state.service, false, false, 'history') : undefined
   const historyError = probe?.error?.tables?.includes(0) ? probe.error : undefined
   const failure = state.hasAgent && !end && probe?.error && !probe.error.tables && probe.error.code !== 'AGENT_DISABLED' && (probe.state === 'failing' || probe.state === 'stale') ? probe.error : undefined
   const unavailable = probe?.state === 'unavailable' ? probe.note ?? 'The Log File Viewer is not available on this server.' : undefined

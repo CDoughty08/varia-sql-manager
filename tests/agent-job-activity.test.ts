@@ -79,6 +79,8 @@ describe("agent.jobs' shared rules", () => {
     expect(agentBanner('running', undefined, true, false)).toBeUndefined()
     expect(agentBanner('stopped', { agentXps: 0, serviceState: 1, startupType: 4 }, true, false)).toMatchObject({ start: false, text: expect.stringContaining('Disabled') })
     expect(agentBanner('xpsOff', undefined, false, true)?.text).toContain('mssql-conf')
+    // Only the job list has a Next Run column to explain.
+    expect(agentBanner('stopped', { agentXps: 0, serviceState: 1 }, true, false)?.text).toContain('Next Run is not current')
     expect(agentStatusOverride('stopped')).toBe('Agent stopped')
     expect(agentStatusOverride('running')).toBeUndefined()
   })

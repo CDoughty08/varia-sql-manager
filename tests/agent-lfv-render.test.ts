@@ -10,6 +10,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { agentHistoryProbe } from '../src/shared/agent/history'
+import { agentServiceProbe } from '../src/shared/agent/jobs'
 import { agentErrorLogProbe } from '../src/shared/agent/error-log'
 import { liveProbes } from '../src/shared/live/catalog'
 import type { FakeLiveHandle } from './fixtures/live-handle'
@@ -303,6 +304,22 @@ describe('LogFileViewer Option A', () => {
     expect(items.map(item => [item.textContent, item.disabled])).toEqual([['Agent log…', false], ['SQL Server log…', false]])
     await act(async () => items[0]!.click())
     expect(fixture.logViewer.get(id)?.recycle).toEqual({ running: false })
+  })
+
+  it('says what a stopped Agent means for job history, and drops the banner once Agent runs', async () => {
+    const { fixture, host } = await mountViewer()
+    const service = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.jobs')!
+    const sample = async (seq: number, agentXps: number, serviceState: number) => {
+      await act(async () => {
+        service.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: agentServiceProbe, costMs: 1, effectiveIntervalMs: 15_000,
+          status: [{ id: 'agentXps', value: agentXps }, { id: 'serviceState', value: serviceState }, { id: 'startupType', value: 2 }] }] })
+        await settled()
+      })
+    }
+    await sample(1, 0, 1)
+    expect(host.querySelector('.agent-banner[role="status"]')?.textContent).toBe('SQL Server Agent is not running, so no new job history is written.')
+    await sample(2, 1, 4)
+    expect(host.querySelector('.agent-banner')).toBeNull()
   })
 
   it("words Delete History for one job as one job's", async () => {

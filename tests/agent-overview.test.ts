@@ -83,7 +83,7 @@ describe("the Agent overview's checks", () => {
   it('flags a stopped Agent, offering Start only to sysadmin on Windows and never for a Disabled service', () => {
     expect(serviceCheck(facts())).toBeUndefined()
     const stopped = serviceCheck(facts({ serviceState: 1, agentXps: 0 }))!
-    expect(stopped).toMatchObject({ id: 'service', severity: 'error', title: 'SQL Server Agent is not running', fix: { action: { kind: 'startAgent' } } })
+    expect(stopped).toMatchObject({ id: 'service', severity: 'error', title: 'SQL Server Agent is not running', detail: 'SQL Server Agent is not running, so no job starts on schedule.', fix: { action: { kind: 'startAgent' } } })
     expect(serviceCheck(facts({ serviceState: 1, agentXps: 0, startupType: 4 }))!.fix).toBeUndefined()
     expect(serviceCheck(facts({ serviceState: 1, agentXps: 0, sysadmin: false }))!.fix).toBeUndefined()
     expect(serviceCheck(facts({ serviceState: 1, agentXps: 0, platform: 'linux' }))!.fix).toBeUndefined()

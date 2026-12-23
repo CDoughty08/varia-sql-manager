@@ -191,7 +191,7 @@ export function serviceCheck(facts: OverviewFacts): OverviewCheck | undefined {
   // A failed state read says nothing about Agent: the check says it was not read rather than that Agent is down.
   if (!readOk(facts, 'state')) return unread('service', facts, 'state', 'SQL Server Agent\'s state')
   const canStart = facts.sysadmin === true && facts.platform === 'windows' && facts.startupType !== startupDisabled
-  const banner = agentBanner(availability, facts, canStart, facts.platform === 'linux')
+  const banner = agentBanner(availability, facts, canStart, facts.platform === 'linux', 'overview')
   return {
     id: 'service', severity: 'error', title: availability === 'stopped' ? 'SQL Server Agent is not running' : 'SQL Server Agent cannot run jobs now', detail: banner?.text ?? '', objects: [],
     ...banner?.start ? { fix: { label: 'Start SQL Server Agent…', action: { kind: 'startAgent' } } } : {}
