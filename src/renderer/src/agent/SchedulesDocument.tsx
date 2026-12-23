@@ -3,7 +3,7 @@
 // schedule's editor (the job document's ScheduleEditor), the jobs that use it with Attach and Detach, and "Save · n changes"; or, with
 // Timeline chosen (AG-14), SchedulesTimeline: when the jobs run over the next 24 hours or 7 days. SchedulesService keeps every state; this
 // only draws it.
-import { memo, useDeferredValue, useMemo, useState } from 'react'
+import { memo, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { scheduleFieldsOf, type AgentScheduleRecord, type AgentSchedulesModel } from '../../../shared/actions/agent-schedule.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { agentNextRun, formatRun, freq, nextRuns, scheduleProblems, scheduleWhen, type AgentMoment } from '../../../shared/agent/schedule.ts'
@@ -191,6 +191,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   const timelineRead = useMemo(() => model && timelineFiltered(model, timelineFilter), [model, timelineFilter])
   const jobNames = useMemo(() => scheduleJobNames(model, state?.scheduleJobs), [model, state?.scheduleJobs])
   const refreshVerbs = useHeaderVerbs([{ command: 'agentSchedules.refresh', args: { tabId: documentId }, label: 'Refresh' }])
+  const filterBox = useRef<HTMLInputElement>(null)
   if (!state) return null
   const counts = { all: model?.schedules.length ?? 0, unused: model?.schedules.filter(record => record.jobCount === 0).length ?? 0, disabled: model?.schedules.filter(record => !record.enabled).length ?? 0 }
   const viewId = `agent-schedules-view-${documentId}`
@@ -214,7 +215,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   </>
   const body = <div className="document-body agent-schedules-doc">
     <div className="activity-pane-tools one-row agent-schedules-tools" role="toolbar" aria-label="Schedules">
-      <SearchField id={filterId} className="activity-filter-box" label="Filter schedules or jobs" placeholder="Filter schedules or jobs…" maxLength={agentLimits.nameChars} value={state.filter}
+      <SearchField id={filterId} inputRef={filterBox} className="activity-filter-box" label="Filter schedules or jobs" placeholder="Filter schedules or jobs…" maxLength={agentLimits.nameChars} value={state.filter}
         data-agent-schedules-focus onChange={text => service.setFilter(documentId, text)} />
       {!timeline && <>
         <span id={viewId} className="visually-hidden">Show</span>
@@ -240,7 +241,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
             service={service} model={model} operatorRole={!!state.operatorRole} jobNames={jobNames} />
           {!rows.length && (model.schedules.length
             ? <EmptyState icon="agent-schedule" title="No schedules match the filters" detail="Clear the filter box and choose All to see every schedule."
-              actions={[{ label: 'Clear filters', run: () => { service.setFilter(documentId, ''); service.setView(documentId, 'all') }, primary: true }]} />
+              actions={[{ label: 'Clear filters', run: () => { service.setFilter(documentId, ''); service.setView(documentId, 'all'); filterBox.current?.focus() }, primary: true }]} />
             : <EmptyState icon="agent-schedule" title="No schedules yet" detail="This server has no shared schedule. Make one with New schedule." />)}
         </div>
       </ResizableSplit>}
