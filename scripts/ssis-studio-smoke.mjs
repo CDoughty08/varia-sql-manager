@@ -885,7 +885,7 @@ try {
   })).toBeGreaterThanOrEqual(24)
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
-  await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()
+  await lineageInspector.getByRole('tab', { name: /^Lineage/ }).click()
   // Verify Data Flow right dock pairs Properties | Column Lineage as tabs that can switch cleanly and support split/popout.
   const propsRightTab = ssisPaneTab(page, 'properties')
   const lineageRightTab = ssisPaneTab(page, 'columnLineage')

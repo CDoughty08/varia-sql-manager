@@ -133,6 +133,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
     aria-label="Column Lineage Inspector"
     style={width !== undefined ? { width: `${width}px` } : undefined}
   >
+    {/* No icons and short names: both tabs, with their counts, fit the dock at its narrowest, so choosing one never scrolls them. */}
     <div className="ssis-lineage-header">
       <div className="ssis-lineage-tabs" role="tablist" aria-label="Data Flow inspector tabs">
         <button
@@ -142,7 +143,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
           className="page-tab"
           onClick={() => setPanelTab('lineage')}
         >
-          <TabLabel text="Column Lineage" />
+          <TabLabel text="Lineage" />
           <span className="ssis-sub-tab-count">{Object.keys(tracesByLineageId).length}</span>
         </button>
         <button
