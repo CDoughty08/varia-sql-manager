@@ -1081,15 +1081,15 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const modeSelect = host.querySelector<HTMLSelectElement>('#ssis-ext-prop-Mode')!
     expect(modeSelect.value).toBe('LegacyCustom')
 
-    // Filtering clears is-active on category tabs; clicking a tab clears filter & activates that tab
+    // Filtering deselects the category tabs; clicking a tab clears filter & activates that tab
     const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter extension properties"]')!
     act(() => { setFieldValue(filterInput, 'Batch') })
     expect(host.querySelector('[data-testid="ssis-ext-cross-tab-badge"]')).not.toBeNull()
-    expect(host.querySelectorAll('[role="tab"].is-active').length).toBe(0)
+    expect(host.querySelectorAll('[role="tab"][aria-selected="true"]').length).toBe(0)
     const advTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Advanced'))!
     act(() => { advTab.click() })
     expect(filterInput.value).toBe('')
-    expect(advTab.classList.contains('is-active')).toBe(true)
+    expect(advTab.getAttribute('aria-selected')).toBe('true')
 
     // Dirty close prompts confirmation
     const batchInput = host.querySelector<HTMLInputElement>('#ssis-ext-prop-BatchSize')!
