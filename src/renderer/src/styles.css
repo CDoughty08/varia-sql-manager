@@ -3714,10 +3714,11 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
    is, its name and state, its controls and verbs), a fact line, sections with their list, and the Script drawer. */
 .document-frame { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; background: var(--varia-editor-background); color: var(--varia-foreground); }
 /* One row wherever the document is wider than the narrow layout: a live document's pill changes its words while people
-   read, so the header's height must not follow them. The crumbs give way first, then the subtitle, then the title. */
+   read, so the header's height must not follow them. The crumbs give way first, then the subtitle, then the title:
+   the crumbs by so much more that the others lose no fraction of a pixel, which would cut their last letters. */
 .document-header { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); flex: none; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-2); }
 .document-heading { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--varia-space-0) var(--varia-space-2); flex: 1 1 0; min-width: 0; }
-.document-crumbs { flex: 0 100 auto; min-width: 0; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
+.document-crumbs { flex: 0 1000000 auto; min-width: 0; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
 /* Each chevron sits as far from the crumb before it as from what follows it, the title included. */
 .document-crumbs ol { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: var(--varia-space-0); margin: 0; padding: 0; list-style: none; }
 .document-crumbs li { display: inline-flex; align-items: center; gap: var(--varia-space-0); min-width: 0; max-width: 32ch; color: var(--varia-breadcrumb-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -5850,13 +5851,19 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-exec-launch-detail { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-exec-launch-actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-top: var(--varia-space-2); }
 .ssis-exec-launch-actions > button { white-space: normal; overflow-wrap: anywhere; }
-.ssis-exec-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow: hidden auto; }
-/* The state's words change as values are typed, and must not move the page: below its header's one row the state has a line
-   of its own, whatever its width; beside the title it has room for its longest words, which only gives way once the path has;
-   and the count of overrides, the last fact, has room for its digits. */
+.ssis-exec-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) calc(var(--varia-space-4) - 8px) var(--varia-space-3) var(--varia-space-4); overflow: hidden auto; scrollbar-gutter: stable; }
+/* The state's words change as values are typed, and must not move the page: where the path, the title and its
+   longest words do not all fit, the state has a line of its own, whatever its width, and the path keeps the room; beside the
+   title it has room for those words, which only gives way once the path has; and the count of overrides, the last fact, has room for its digits. */
 .ssis-exec-state { flex: 0 10 192px; align-self: center; display: flex; align-items: center; min-width: max-content; height: 20px; }
 @container (max-width: 640px) {
   .document-frame[data-ssis-execute] .document-heading, .ssis-exec-state { flex: 1 0 100%; min-width: 0; }
+}
+/* Out of the row's flow, which still cuts the path and a long title on one line. */
+@container (640px < width <= 960px) {
+  .document-frame[data-ssis-execute] .document-heading:has(> .ssis-exec-state) { position: relative; padding-bottom: calc(20px + var(--varia-space-1)); }
+  .document-frame[data-ssis-execute] .document-actions { align-self: flex-start; }
+  .ssis-exec-state { position: absolute; bottom: 0; left: 0; }
 }
 .document-frame[data-ssis-execute] .document-facts > :last-child dd { min-width: 4ch; }
 /* Focused only by script (as the form opens or is prepared again); its first field is one Tab away. */
@@ -5874,12 +5881,13 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Among other content (a panel's form, the Advanced page) the table is as tall as its rows, to a limit; where it is what the
    page is for, it takes the height that is left. */
 .ssis-exec-table-wrap { flex: none; max-height: calc(var(--varia-row) * 14); overflow: auto; container-type: inline-size; scroll-padding-top: calc(var(--varia-row) + var(--varia-space-1)); }
-.ssis-exec-panel > .ssis-exec-table-wrap, .ssis-exec-cm-detail > .ssis-exec-table-wrap { flex: 1 1 0; min-height: calc((var(--varia-control) + var(--varia-space-2)) * 5); max-height: none; scrollbar-gutter: stable; }
+.ssis-exec-panel > .ssis-exec-table-wrap, .ssis-exec-cm-detail > .ssis-exec-table-wrap { flex: 1 1 0; min-height: calc((var(--varia-control) + var(--varia-space-2)) * 5); max-height: none; }
+:is(.ssis-exec-panel, .ssis-exec-cm-detail, .ssis-exec-advanced) .ssis-exec-table-wrap { scrollbar-gutter: stable; }
 /* The bottom edge of what shows: over the last row's own line, or where the rows run on below. */
 .ssis-exec-table-wrap::after { content: ''; display: block; position: sticky; bottom: 0; left: 0; height: 0; margin-top: -1px; border-bottom: 1px solid var(--varia-resultsGrid-gridlines); pointer-events: none; }
 /* Fixed column widths, so a value's source, an environment's names or a filter never move the Value column: the names and
    values share what the others leave. The source, cut with its whole text in a tooltip, is a third where there is room and
-   gives way first, so the last column's button or Skip stays in view. Narrower than they need, the wrapper scrolls; where the table fills the page, room is kept for its scrollbar, which a filter can take away. */
+   gives way first, so the last column's button or Skip stays in view. Narrower than they need, the wrapper scrolls; room is kept for its scrollbar where a filter can take it away or a new row bring it. */
 .properties-table > .ssis-exec-table { table-layout: fixed; width: 100%; min-width: 41em; }
 .properties-table > .ssis-exec-table:has(th:nth-child(6)) { min-width: 52em; }
 /* The header stays while the rows scroll. Each cell draws its own right and bottom line: collapsed lines are the table's and
@@ -5917,9 +5925,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-exec-cm-detail { min-width: 0; display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .ssis-exec-cm-detail > .properties-group-title { overflow-wrap: anywhere; }
 .ssis-exec-advanced :is(.checkbox-label, .property-field-label) { font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.ssis-exec-advanced { flex: 1 1 0; min-height: calc((var(--varia-control) + var(--varia-space-2)) * 5); overflow: auto; display: flex; flex-direction: column; gap: var(--varia-space-4); padding-bottom: var(--varia-space-4); }
+.ssis-exec-advanced { flex: 1 1 0; min-height: calc((var(--varia-control) + var(--varia-space-2)) * 5); overflow: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: var(--varia-space-4); padding-bottom: var(--varia-space-4); }
 .ssis-exec-section { display: flex; flex-direction: column; gap: var(--varia-space-2); }
-.ssis-exec-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+/* Its button ends where the table below it does, before the room for the table's scrollbar. */
+.ssis-exec-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding-right: 8px; }
 .ssis-exec-presets { position: relative; display: inline-flex; align-items: center; }
 /* One width with or without a preset's name, so choosing one moves nothing after it and wraps nothing. */
 .ssis-exec-presets-trigger { display: inline-flex; align-items: center; gap: var(--varia-space-1); width: 200px; }

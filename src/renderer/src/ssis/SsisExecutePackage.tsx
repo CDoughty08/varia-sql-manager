@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type UIEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { catalogDatabase, loggingLevels, ssisLimits } from '../../../shared/ssis/catalog.ts'
@@ -490,12 +490,16 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
       const width = 340
       const left = Math.max(8, Math.min(rect.left, Math.max(8, win.innerWidth - width - 8)))
       const top = Math.min(rect.bottom + 4, Math.max(8, win.innerHeight - 260))
-      setPopoverPos({ top, left })
+      setPopoverPos(current => current?.top === top && current.left === left ? current : { top, left })
     }
     updatePosition()
     const win = trigger.ownerDocument.defaultView ?? window
     win.addEventListener('resize', updatePosition)
-    return () => { win.removeEventListener('resize', updatePosition) }
+    win.addEventListener('scroll', updatePosition, true)
+    return () => {
+      win.removeEventListener('resize', updatePosition)
+      win.removeEventListener('scroll', updatePosition, true)
+    }
   }, [presetsOpen])
 
   useEffect(() => {
@@ -509,6 +513,17 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     ownerDoc.addEventListener('pointerdown', onPointerDown)
     return () => { ownerDoc.removeEventListener('pointerdown', onPointerDown) }
   }, [presetsOpen])
+
+  // An option's popover follows its button as a short page scrolls, and goes once the button is out of the page.
+  const onPageScroll = ({ currentTarget: page }: UIEvent<HTMLElement>) => {
+    const trigger = page.querySelector<HTMLElement>('.ssis-exec-quickbar button[aria-expanded="true"]')
+    if (!trigger) return
+    const view = page.getBoundingClientRect(), box = trigger.getBoundingClientRect()
+    if (box.bottom > view.top && box.top < view.bottom) return
+    if (page.ownerDocument.activeElement?.closest('.state-chip-popover')) trigger.focus({ preventScroll: true })
+    setPresetsOpen(false)
+    setPresetAlertOpen(false)
+  }
 
   const needed = useMemo(() => state ? neededValues(state, missing, partitioned.parameters, partitioned.connectionManagers) : [], [state, missing, partitioned])
 
@@ -660,7 +675,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   const missingEnvironment = state.draft.useEnvironment && !reference
   const onRevealed = () => setReveal(undefined)
   const envId = `${documentId}-env-select`
-  const body = <div className="ssis-exec-body" tabIndex={-1} aria-label="Package settings" data-ssis-execute={documentId}>
+  const body = <div className="ssis-exec-body" tabIndex={-1} aria-label="Package settings" data-ssis-execute={documentId} onScroll={onPageScroll}>
     {!model ? (state.loading ? <Skeleton rows={8} label={`Loading ${state.package}`} /> : <EmptyState icon="play" title="Package details unavailable" detail={state.error?.message ?? 'Refresh to load package parameters.'} />) : <>
       <div className="ssis-exec-quickbar" role="group" aria-label="Execution options">
         <label className="checkbox-label">

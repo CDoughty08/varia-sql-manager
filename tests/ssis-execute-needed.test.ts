@@ -100,6 +100,36 @@ describe('Execute Package missing values', () => {
     expect(document.activeElement?.id).toBe(`${documentId}-cm-20-CM.Warehouse.Password`)
   })
 
+  it('leaves the list open under an Enter still held from opening it, instead of choosing its first value', async () => {
+    const { chip } = await open()
+    act(() => { chip()!.click() })
+    const first = document.querySelector<HTMLButtonElement>('.ssis-exec-needed button')!
+    const takesEnter = (repeat: boolean) => first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true }))
+    expect([takesEnter(true), takesEnter(false)]).toEqual([false, true])
+  })
+
+  it('keeps an option\'s popover at its button while the page scrolls, and closes it once the button has left the page', async () => {
+    const { container, chip } = await open()
+    const page = container.querySelector<HTMLElement>('.ssis-exec-body')!, trigger = container.querySelector<HTMLButtonElement>('.ssis-exec-presets-trigger')!
+    const popover = () => document.querySelector<HTMLElement>('.ssis-exec-presets-popover')
+    page.getBoundingClientRect = () => new DOMRect(0, 100, 800, 300)
+    let top = 120
+    trigger.getBoundingClientRect = () => new DOMRect(40, top, 200, 26)
+    const scrollTo = (next: number) => { top = next; act(() => { page.dispatchEvent(new Event('scroll')) }) }
+    await act(async () => { trigger.click() })
+    expect(popover()!.style.top).toBe('150px')
+    act(() => { popover()!.querySelector('input')!.focus() })
+    scrollTo(90)
+    expect(popover()!.style.top).toBe('120px')
+    scrollTo(60)
+    expect(popover()).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    // The header's own list is not in the page, so it stays.
+    act(() => { chip()!.click() })
+    scrollTo(120)
+    expect(document.querySelector('.ssis-exec-needed')).not.toBeNull()
+  })
+
   it('goes to a preset\'s property override on the Advanced tab, and does not come back open once it has gone', async () => {
     const { fixture, documentId, container, chip, choose } = await open()
     const path = '\\Package.Properties[Password]'

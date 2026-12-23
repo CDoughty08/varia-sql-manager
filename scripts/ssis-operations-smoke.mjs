@@ -594,11 +594,23 @@ try {
   })
   await expect(form.getByRole('button', { name: '1 required', exact: true })).toBeVisible()
   const waiting = await places()
+  // Beside the title or below it, the path gives way alone: the package's name is never cut.
+  expect(new Set(waiting.filter(([width]) => width > 640).map(([, , , width]) => width.toFixed(2))).size).toBe(1)
   // In a short, narrow document with the Script drawer open, the page scrolls to keep rows in view: the list of missing
   // values goes to a field that shows, from another tab too.
   await size(1024, 640)
   await form.evaluate(document => { document.style.maxWidth = '500px' })
   await form.getByRole('button', { name: 'Script', exact: true }).click()
+  // The Presets popover stays at its button as the page scrolls, and goes with it.
+  const presets = form.getByRole('button', { name: 'Presets', exact: true }), saved = page.getByRole('dialog', { name: 'Parameter presets', exact: true })
+  await presets.click()
+  const gap = async () => { const button = await presets.boundingBox(); return Math.round((await saved.boundingBox()).y - button.y - button.height) }
+  const resting = [await gap(), (await presets.boundingBox()).y]
+  const settings = form.getByLabel('Package settings', { exact: true })
+  await settings.evaluate(element => { element.scrollTop = 12 })
+  await expect.poll(async () => [await gap(), (await presets.boundingBox()).y]).toEqual([resting[0], resting[1] - 12])
+  await settings.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expect(saved).toHaveCount(0)
   await form.getByRole('tab', { name: 'Advanced', exact: true }).click()
   await form.getByRole('button', { name: '1 required', exact: true }).click()
   await page.getByRole('dialog', { name: 'Values needed', exact: true }).getByRole('button', { name: /^Ledger/ }).click()

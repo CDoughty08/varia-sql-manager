@@ -237,11 +237,6 @@ SSISDB properties tabs also edit folders, environments, environment variables, a
 through the single `ssis.execute` write path (`SsisActionService`), with a live docked **Script** drawer that emits
 unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 
-Each command opens its form below the toolbar with the first field focused, also when Object Explorer or the command palette
-runs it, unless you have gone elsewhere while the page was read. Choosing the command again goes back to that field with what you typed, also while another section of the page has a form open;
-choosing it for another variable or parameter starts over. Enter submits it (one still held from opening it does not) and Escape closes it, back to its button.
-Questions (delete, remove, reset) open with **Cancel** focused.
-
 - **Folder Properties**: **New folder…** (`createFolder`) and **New environment…** (`createEnvironment`).
 - **Environment Properties › Variables**: **Add variable** (`createEnvironmentVariable`), **Edit value**
   (`setEnvironmentVariableValue`, write-only password input for sensitive variables), **Edit property**
@@ -258,6 +253,12 @@ Questions (delete, remove, reset) open with **Cancel** focused.
 - Box-server SQL Server logins remain blocked before connecting (`WINDOWS_AUTH_REQUIRED`, error 27123), while Azure SQL
   Database (`EngineEdition = 5`) and Azure SQL Managed Instance (`EngineEdition = 8`) hosting an Azure-SSIS integration
   runtime remain permitted.
+
+Each command opens its form below the toolbar with the first field focused, also when Object Explorer or the command palette
+runs it, unless you have gone elsewhere while the page was read. Choosing the command again goes back to that field with what
+you typed, also while another section of the page has a form open; choosing it for another variable or parameter starts over.
+Enter submits the form (one still held from opening it does not) and Escape closes it, back to its button. Questions (delete,
+remove, reset) open with **Cancel** focused.
 
 ## Execution comparison and SSIS Studio deep link
 

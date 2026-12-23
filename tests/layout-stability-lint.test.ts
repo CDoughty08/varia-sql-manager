@@ -182,7 +182,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{ flex: none; max-height: [^;]+; overflow: auto;/)
     expect(css).toMatch(/\.ssis-exec-panel > \.ssis-exec-table-wrap, \.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{ flex: 1 1 0; min-height: calc\(\(var\(--varia-control\) \+ var\(--varia-space-2\)\) \* 5\); max-height: none;/)
     // A short page scrolls as a whole instead of taking the last of a tab's rows, and a long list of managers never makes it.
-    expect(css).toMatch(/\n\.ssis-exec-body \{[^}]*overflow: hidden auto; \}/)
+    expect(css).toMatch(/\n\.ssis-exec-body \{[^}]*overflow: hidden auto;/)
     expect(css).toMatch(/\n\.ssis-exec-tab-body \{ flex: 1 0 auto; display: flex; flex-direction: column; \}/)
     expect(css).toMatch(/\n\.ssis-exec-panel \{ flex: 1 0 auto;/)
     expect(css).toMatch(/\n\.ssis-exec-cm \{ flex: 1 0 auto;/)
@@ -195,8 +195,11 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // A catalog toolbar's place for a write's status is one line at any width, and what does not fit is cut, not wrapped.
     expect(css).toMatch(/\n\.ssis-env-status \{[^}]*min-width: 0; height: var\(--varia-control\);/)
     expect(css).toMatch(/\n\.ssis-env-status-text \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/)
-    // Its scrollbar comes and goes with a filter, and its fields shrink with their column rather than run under its edge.
-    expect(css).toMatch(/\.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{[^}]*scrollbar-gutter: stable;/)
+    // A scrollbar comes and goes with a filter, an added override or the Script drawer, always in room kept for it, and
+    // fields shrink with their column rather than run under its edge.
+    expect(css).toMatch(/\n:is\(\.ssis-exec-panel, \.ssis-exec-cm-detail, \.ssis-exec-advanced\) \.ssis-exec-table-wrap \{ scrollbar-gutter: stable; \}/)
+    expect(css).toMatch(/\n\.ssis-exec-advanced \{[^}]*scrollbar-gutter: stable;/)
+    expect(css).toMatch(/\n\.ssis-exec-body \{[^}]*scrollbar-gutter: stable;/)
     expect(css).toMatch(/\.ssis-exec-input \{ width: 100%; min-width: 0; \}/)
     // Every control of a row is centred in it, whatever a name wraps to, and every checkbox is the shared one.
     expect(css).toMatch(/\.ssis-exec-table td > \.checkbox-label \{ display: flex; \}/)
@@ -218,6 +221,10 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     const page = read('src', 'renderer', 'src', 'ssis', 'SsisExecutePackage.tsx')
     expect(page).toContain('state={<span className="ssis-exec-state">{headerState}</span>}')
     expect(css).toMatch(/@container \(max-width: 640px\) \{\s*\.document-frame\[data-ssis-execute\] \.document-heading, \.ssis-exec-state \{ flex: 1 0 100%; min-width: 0; \}/)
+    // Where the path and the longest state do not both fit, the state goes below them and the path keeps the room; and the
+    // path gives way without taking a fraction of the title's last letter with it.
+    expect(css).toMatch(/@container \(640px < width <= 960px\) \{[^@]*\.document-heading:has\(> \.ssis-exec-state\) \{ position: relative; padding-bottom: [^@]*\.ssis-exec-state \{ position: absolute; bottom: 0; left: 0; \}/)
+    expect(css).toMatch(/\n\.document-crumbs \{ flex: 0 1000000 auto;/)
     expect(css).toMatch(/\n\.ssis-exec-state \{ flex: 0 10 \d+px;[^}]*min-width: max-content;/)
     expect(sliceBetween(page, 'const facts: Fact[]', '] : []', 'SsisExecutePackage.tsx').trimEnd()).toMatch(/\{ label: 'Overrides', value: `\$\{overrideCount\}` \}$/)
     expect(css).toMatch(/\.document-frame\[data-ssis-execute\] \.document-facts > :last-child dd \{ min-width: \dch; \}/)
@@ -229,6 +236,16 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/\n\.ssis-references-remove > div \{ flex: 1; min-width: 0; overflow-wrap: anywhere; \}/)
     expect(css).toMatch(/\n\.ssis-references-panel h3 \{[^}]*overflow-wrap: anywhere; \}/)
     expect(css).toMatch(/\n\.ssis-exec-cm-detail > \.properties-group-title \{ overflow-wrap: anywhere; \}/)
+  })
+
+  it('puts a catalog page\'s problem in its middle, and draws a critical badge and a refused password in the error colour', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    expect(css).toMatch(/\n\.ssis-catalog-problem \{ display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: safe center;[^}]* height: 100%;/)
+    expect(css).toMatch(/\n\.ssis-catalog-problem > \.inline-error \{ flex-direction: column; align-items: center;[^}]*text-align: center; \}/)
+    expect(css).toMatch(/\n\.ssis-catalog-problem \.inline-error-actions \{ justify-content: center; \}/)
+    expect(css).toMatch(/\n\.create-catalog-dialog input\[aria-invalid="true"\] \{ border-color: var\(--varia-errorForeground\); \}/)
+    expect(css).toMatch(/\n\.ssis-exec-badge \{[^}]*border: 1px solid var\(--varia-panel-border\);/)
+    expect(css).toMatch(/\n\.ssis-exec-badge\[data-tone="critical"\] \{ border-color: var\(--varia-errorForeground\); color: var\(--varia-errorForeground\); \}/)
   })
 
   it('keeps Create Catalog one height with room for its answers, and greys every option that cannot change the same way', () => {

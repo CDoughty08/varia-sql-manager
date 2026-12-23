@@ -137,6 +137,10 @@ describe('Create Catalog refusing a password', () => {
       expect(invalid()).toEqual([null, 'true'])
       expect(document.activeElement).toBe(retype)
     }
+    // Typing in the field it marks takes this one back too.
+    type(retype, 'one more')
+    expect(alert()).toBeNull()
+    expect(invalid()).toEqual([null, null])
     expect(vi.mocked(fixture.api.executeSsis)).not.toHaveBeenCalled()
   })
 
