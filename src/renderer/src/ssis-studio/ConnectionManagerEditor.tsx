@@ -482,11 +482,11 @@ export default function ConnectionManagerEditor({
         <Icon name="warning" />
         <span>You have unsaved changes. Closing this editor will discard them.</span>
         <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setConfirmDiscard(false)}>
-          Keep Editing
-        </button>
         <button type="button" className="ui-button primary" onClick={close}>
           Discard &amp; Close
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setConfirmDiscard(false)}>
+          Keep Editing
         </button>
       </div>}
 
@@ -783,7 +783,7 @@ export default function ConnectionManagerEditor({
               type="text"
               value={rawOverride}
               disabled={saving}
-              placeholder="Service Document Url=https://..."
+              placeholder="Service Document Url=https://…"
               onChange={event => setRawOverride(event.target.value)}
             />
           </div>

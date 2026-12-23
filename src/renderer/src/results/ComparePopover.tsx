@@ -660,14 +660,14 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
       <div className="compare-foot">
         <label className="compare-exact" title="Case and trailing spaces count"><input type="checkbox" checked={picker.exact} onChange={event => compare.setExact(tabId, event.target.checked)} /> Exact text</label>
         <span className="compare-gap" />
-        {running && sides
-          ? <button type="button" onClick={() => compare.cancel(tabId, sides.oldSide.id, sides.newSide.id)}>Cancel</button>
-          : <button type="button" onClick={dismiss}>Close</button>}
         {/* Only aria-disabled while its comparison runs, so the keyboard focus stays on it and a failure is met there. */}
         <button ref={button} type="submit" className="primary" disabled={!sides} aria-disabled={running || undefined}
           title={sides ? update ? `Updates “${shown ? entryName(shown) : title}” to compare text ${picker.exact ? 'exactly' : 'by collation'}` : `${shown ? 'Shows' : 'Opens'} “${title}”, a copy that stays when its inputs close` : undefined}>
           {running ? <><Icon name="loading" spin /> Comparing…</> : update ? 'Update' : shown ? 'Show It' : 'Compare'}
         </button>
+        {running && sides
+          ? <button type="button" onClick={() => compare.cancel(tabId, sides.oldSide.id, sides.newSide.id)}>Cancel</button>
+          : <button type="button" onClick={dismiss}>Close</button>}
       </div>
     </form>, host)}
   </>

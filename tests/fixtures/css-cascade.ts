@@ -16,6 +16,16 @@ export function selectorParts(list: string): string[] {
   }
   return [...parts, part.trim()]
 }
+/** The plain selectors a list stands for: its parts, with every `:is()` replaced by each of its own (`*` by nothing). */
+export function selectorAlternatives(list: string): string[] {
+  return selectorParts(list).flatMap(part => {
+    const start = part.indexOf(':is(')
+    if (start < 0) return [part]
+    let end = start + 4
+    for (let depth = 1; depth > 0; end++) depth += part[end] === '(' ? 1 : part[end] === ')' ? -1 : 0
+    return selectorParts(part.slice(start + 4, end - 1)).flatMap(inner => selectorAlternatives(part.slice(0, start) + (inner === '*' ? '' : inner) + part.slice(end)))
+  })
+}
 /** Specificity of a compound selector, enough for styles.css: ids; classes, attributes and pseudo-classes (`:not()` counts its argument); types and pseudo-elements. */
 export function specificity(selector: string): [number, number, number] {
   let a = 0, b = 0, c = 0

@@ -546,11 +546,11 @@ export default function RemoteExtensionEditorModal({
               : `You have ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}. Discard changes and close?`}
           </span>
           <div className="ssis-ed-spacer" />
-          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
-            Keep Editing
-          </button>
           <button type="button" className="ui-button primary" onClick={confirmPendingAction}>
             {pendingAction === 'winforms' ? 'Discard & Open WinForms' : 'Discard & Close'}
+          </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
+            Keep Editing
           </button>
         </div>}
         {inspect.warnings && inspect.warnings.length > 0 && <div className="ssis-rhost-banner is-info" role="note">

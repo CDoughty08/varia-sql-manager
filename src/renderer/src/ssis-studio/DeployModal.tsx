@@ -453,8 +453,8 @@ export default function DeployModal({
     setActiveRequestId(reqId)
     setPhase(mode === 'ispac' ? 'build' : 'export')
     setStatusMessage(mode === 'ispac'
-      ? `Building deterministic ${selectedProject.name}.ispac into bin/...`
-      : `Exporting Package Deployment bundle (.dtsx + .dtsConfig) into bin/...`)
+      ? `Building deterministic ${selectedProject.name}.ispac into bin/…`
+      : `Exporting Package Deployment bundle (.dtsx + .dtsConfig) into bin/…`)
     setError('')
     setDeployResult(null)
     try {

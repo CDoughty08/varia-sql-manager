@@ -553,7 +553,7 @@ export default function DataViewerPanel({
         findMatchIndex={findMatchIndex}
         findCaseSensitive={findCaseSensitive}
         emptyMessage={executionActive
-          ? `Waiting for rows on path "${activeEntry.pathName}"...`
+          ? `Waiting for rows on path "${activeEntry.pathName}"…`
           : `Data Viewer attached to "${activeEntry.pathName}". Run the package locally to stream live rows here.`}
         stripText={stripText}
         onFindMatchCountChange={setFindMatchCount}

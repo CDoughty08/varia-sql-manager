@@ -669,6 +669,8 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       favCheckbox.click()
     })
     expect(host.querySelector('.ssis-appearance-preview-name')?.textContent).toBe('Finance Prod')
+    // The chosen color alone holds a check mark, its only visible sign.
+    expect(presetButtons.filter(button => button.querySelector('[data-icon="check"]'))).toEqual([presetButtons[1]])
 
     await act(async () => {
       host.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))

@@ -281,15 +281,15 @@ export default function SsisEditorModal({
               : 'You have unsaved changes. Closing this editor will discard them.'}
         </span>
         <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
-          Keep Editing
-        </button>
         <button type="button" className="ui-button primary" onClick={confirmPendingAction}>
           {pendingAction === 'toggleView'
             ? 'Discard & Switch'
             : pendingAction === 'openWinForms'
               ? 'Discard & Open WinForms'
               : 'Discard & Close'}
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
+          Keep Editing
         </button>
       </div>}
 

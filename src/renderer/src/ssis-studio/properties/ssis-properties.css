@@ -785,7 +785,7 @@
 }
 
 .ssis-protection-pill-btn:focus-visible {
-  outline: 1px solid var(--varia-focusBorder);
+  outline: 2px solid var(--varia-focusBorder);
   outline-offset: 1px;
 }
 

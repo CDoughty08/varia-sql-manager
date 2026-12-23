@@ -627,7 +627,7 @@ export default function PortabilityDrawer({
                   onClick={() => handleRemediationClick(rem, finding)}
                 >
                   <Icon name={isMigratingThis ? 'loading' : 'ssis-script'} spin={isMigratingThis} />
-                  <span>{isMigratingThis ? 'Analyzing C#...' : rem.label}</span>
+                  <span>{isMigratingThis ? 'Analyzing C#…' : rem.label}</span>
                 </button>}
 
                 {canSwitch && rem && <button

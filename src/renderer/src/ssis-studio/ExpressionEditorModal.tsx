@@ -450,11 +450,11 @@ export default function ExpressionEditorModal({
         <Icon name="warning" />
         <span>You have unsaved expression changes. Closing will discard them.</span>
         <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setConfirmDiscard(false)}>
-          Keep Editing
-        </button>
         <button type="button" className="ui-button primary" onClick={onCancel}>
           Discard &amp; Close
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setConfirmDiscard(false)}>
+          Keep Editing
         </button>
       </div>}
 

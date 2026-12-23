@@ -3176,8 +3176,8 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     const rules = stylesheetRules()
     const stmtFocus = rules.find(rule => rule.selector.split(',').map(part => part.trim()).includes('.rt-stmt-tab:focus-visible'))
     expect(stmtFocus?.declarations).toEqual(expect.arrayContaining([
-      { property: 'outline', value: '1px solid var(--varia-focusBorder)' },
-      { property: 'outline-offset', value: '-1px' }
+      { property: 'outline', value: '2px solid var(--varia-focusBorder)' },
+      { property: 'outline-offset', value: '-2px' }
     ]))
   })
 
@@ -4241,7 +4241,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
       { property: 'outline-offset', value: '-2px' }
     ]))
     expect(rules.find(r => r.selector.includes('.rt-stmt-select:focus-visible'))?.declarations).toEqual(expect.arrayContaining([
-      { property: 'outline-offset', value: '-1px' }
+      { property: 'outline-offset', value: '-2px' }
     ]))
     expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector === 'button.messages-filter-pill[aria-pressed="true"] .messages-filter-err')?.declarations)
       .toEqual(expect.arrayContaining([
@@ -4321,7 +4321,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     // #1, #4, #5: CSS inset focus rings, forced-colors pressed outlines, target chip truncation, and guard button min-height: 0.
     const rules = stylesheetRules()
     expect(rules.find(r => r.selector.includes('.rs-stmt-btn:focus-visible') && r.selector.includes('.messages-filter-pill:focus-visible'))?.declarations)
-      .toEqual(expect.arrayContaining([{ property: 'outline-offset', value: '-1px' }]))
+      .toEqual(expect.arrayContaining([{ property: 'outline-offset', value: '-2px' }]))
     expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector.includes('.rs-stmt-btn[aria-pressed="true"]:focus-visible') && r.selector.includes('.messages-filter-pill[aria-pressed="true"]:focus-visible'))?.declarations)
       .toEqual(expect.arrayContaining([{ property: 'outline-color', value: 'HighlightText' }]))
     expect(rules.find(r => r.selector === '.multi-exec-target-chip')?.declarations).toEqual(expect.arrayContaining([

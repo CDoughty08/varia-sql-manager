@@ -270,17 +270,19 @@ bidirectional-text characters are removed from names, and the window chrome only
   selection of a native `select` with several rows in its own blue.
 - Dialog headings, bodies and footers start `--varia-space-4` from the edge. Give a dialog's width in a
   `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width. In every group of actions the
-  button that acts comes first and **Cancel**, **Close** or **Back** last; give it `data-autofocus` where a popover should
-  start on it. A dialog over another dims the page by a third of the scrim more, not by a second whole one.
+  button that acts comes first and the one that backs out (**Cancel**, **Close**, **Back** or **Keep Editing**) last; give
+  it `data-autofocus` where a popover should start on it. A dialog over another dims the page by a third of the scrim more, not by a second whole one.
 - The headings of groups inside a page, document or editor share one rule in `styles.css`, in sentence case: add the
   selector there. Capitals are for the headers of menus and pickers, for tags and for pills. The heading of a `<details>` is
   `kit/Summary.tsx`, which draws the chevron.
 - The interface uses US spelling (**Canceled**, **color**) and an ellipsis character (…) for a command that asks for more
   and for work under way. `tests/ui-source.test.ts` checks both, the button order and the disclosures.
 - Focus is one 2 px ring in `focusBorder`, inside a control, or outside one filled with the accent (a `primary` button),
-  where it would not show. A selected or pressed state drawn with a fill also needs a rule under forced colors, which
-  removes fills: `Highlight` with `HighlightText`, and a color key keeps its color with `forced-color-adjust: none`.
-  `tests/control-styles.test.ts` checks both; list a new surface's selected state there. A chosen color swatch shows a check
+  where it would not show. The current row or cell inside a focused list or grid has a 1 px outline. A selected or pressed
+  state drawn with a fill, border or shadow also needs a rule under forced colors, which repaint them: add its selector to
+  the list at the end of `styles.css`, which gives it `Highlight` with `HighlightText`, or an outline where what is inside
+  has states or colors of its own. A color key keeps its color with `forced-color-adjust: none`.
+  `tests/control-styles.test.ts` checks the ring and finds states without such a rule. A chosen color swatch shows a check
   mark, or a neutral ring where a mark would not stand out, so it cannot be taken for the focused one. Editors use Monaco's
   own high-contrast themes under forced colors.
 - Icons come from the registry in `src/shared/icons.ts` ([`icons.md`](../icons.md)): codicons, plus Varia's own stroke

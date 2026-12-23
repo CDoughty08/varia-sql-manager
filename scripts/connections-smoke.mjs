@@ -304,6 +304,9 @@ try {
   const redSwatch = dialog.getByRole('button', { name: 'Red connection color', exact: true })
   await redSwatch.click()
   await expect(redSwatch).toHaveAttribute('aria-pressed', 'true')
+  // The chosen swatch alone holds a check mark, its only visible sign.
+  const swatches = dialog.getByRole('button', { name: / connection color$/ })
+  expect(await swatches.evaluateAll(items => items.filter(item => item.querySelector('[data-icon="check"]')).map(item => item.getAttribute('aria-label')))).toEqual(['Red connection color'])
   const expectedRedHex = await redSwatch.evaluate(el => {
     const match = /^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/i.exec(getComputedStyle(el).backgroundColor)
     if (!match) return ''

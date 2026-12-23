@@ -503,7 +503,7 @@ export default function RemoteHostsModal({
                 className="ui-field"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="varia-pair://10.0.1.25:47921?fp=...&token=..."
+                placeholder="varia-pair://10.0.1.25:47921?fp=…&token=…"
                 value={pairingUri}
                 disabled={isBusy}
                 onChange={e => setPairingUri(e.target.value)}

@@ -76,11 +76,12 @@ describe('DialogFooter', () => {
     expect(footer?.getAttribute('role')).toBe('alert')
     expect(footer?.textContent).toContain('You have 2 unsaved changes. Discard changes?')
     const buttons = [...view.host.querySelectorAll('button')]
-    expect(buttons.map(btn => btn.textContent)).toEqual(['Keep Editing', 'Discard Changes'])
-    expect(document.activeElement).toBe(buttons[0])
+    expect(buttons.map(btn => btn.textContent)).toEqual(['Discard Changes', 'Keep Editing'])
+    expect(document.activeElement).toBe(buttons[1])
 
-    buttons[0].click()
     buttons[1].click()
+    expect(onDiscard).not.toHaveBeenCalled()
+    buttons[0].click()
     expect(onKeep).toHaveBeenCalledTimes(1)
     expect(onDiscard).toHaveBeenCalledTimes(1)
   })

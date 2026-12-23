@@ -48,11 +48,11 @@ export default function DialogFooter({ leading, status, trailing, children, wrap
   if (confirm) {
     return <div className={classes} role="alert">
       <span className="dialog-footer-message">{confirm.message}</span>
-      <button ref={keepRef} type="button" className="ui-button" data-control-variant="secondary" autoFocus disabled={confirm.disabled} onClick={confirm.onKeep}>
-        {confirm.keepLabel ?? 'Keep Editing'}
-      </button>
       <button type="button" className="ui-button primary" disabled={confirm.disabled} onClick={confirm.onDiscard}>
         {confirm.discardLabel ?? 'Discard Changes'}
+      </button>
+      <button ref={keepRef} type="button" className="ui-button" data-control-variant="secondary" autoFocus disabled={confirm.disabled} onClick={confirm.onKeep}>
+        {confirm.keepLabel ?? 'Keep Editing'}
       </button>
     </div>
   }

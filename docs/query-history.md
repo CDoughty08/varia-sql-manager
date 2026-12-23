@@ -45,5 +45,5 @@ In a narrow pane, use the arrows at either end of the filter, action or details 
     - **Record executed queries** (`environment.queryHistory.enabled`, default `false`)
     - **Maximum history entries** (`environment.queryHistory.maxEntries`, `100`–`5,000`, default `1,000`)
     - **Maximum SQL payload size** (`environment.queryHistory.maxPayloadMiB`, `16`–`256` MiB, default `64` MiB)
-    - **Record failed and cancelled queries** (`environment.queryHistory.recordFailedQueries`, default `true`)
+    - **Record failed and canceled queries** (`environment.queryHistory.recordFailedQueries`, default `true`)
   - Whenever either bound is reached, the oldest **unpinned** entries and their `.bin` files are evicted automatically.

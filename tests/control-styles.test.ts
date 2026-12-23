@@ -2,7 +2,7 @@ import { globSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { outcomeChartColor } from '../src/renderer/src/agent/JobHistory'
 import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
-import { compare, specificity } from './fixtures/css-cascade'
+import { compare, selectorAlternatives, specificity } from './fixtures/css-cascade'
 import { cssRules, stylesheetRules } from './fixtures/css-rules'
 
 const rules = [...stylesheetRules(), ...cssRules(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8'))]
@@ -31,6 +31,9 @@ describe('shared control styles', () => {
     expect(value('.ui-button.primary:focus-visible', 'outline-offset')).toBe('var(--varia-space-0)')
     expect(value('.bq-job-btn-primary:focus-visible', 'outline-offset')).toBe('1px')
     expect(value('.connect-sources-pane :is(.connection-choice, .discovered-server, summary):focus-visible', 'outline-offset')).toBe('-2px')
+    // A rule of its own may move the ring, not thin it. The current row or cell of a focused grid is no focused control.
+    const thin = allRules.filter(({ selector, declarations }) => /:focus-(?:visible|within)\)?(?:::after)?(?:,|$)/.test(selector) && declarations.some(({ property, value }) => property === 'outline' && value === '1px solid var(--varia-focusBorder)'))
+    expect(thin.map(({ selector }) => selector)).toEqual([])
   })
 
   it('colors a succeeded run the same in SQL Server Agent and SSIS history', () => {
@@ -74,10 +77,10 @@ describe('shared control styles', () => {
   })
 
   it('starts a dialog\'s title, text and buttons at one left edge', () => {
-    const start = (selector: string) => { const sides = value(selector, 'padding')?.split(' ') ?? []; return sides[3] ?? sides[1] }
+    const start = (selector: string) => { const sides = (value(selector, 'padding') ?? value(selector, 'margin'))?.split(' ') ?? []; return sides[3] ?? sides[1] }
     const starts = ['.connection-heading', '.connection-scroll', '.connection-footer', '.sub-dialog-body', '.dialog-titlebar',
       '.object-dialog-caption', '.object-dialog-pages > button', '.object-dialog-box dl', '.object-dialog-progress', '.object-dialog-toolbar', '.object-dialog-page',
-      '.options-heading', '.options-form', '.options-dialog .options-list', '.options-description', '.connect-sources-pane']
+      '.options-heading', '.options-form', '.options-dialog .options-list', '.options-description', '.options-nav-top', '.options-empty', '.options-note', '.options-dialog .options-error', '.tab-studio', '.connect-sources-pane']
     expect(starts.filter(selector => start(selector) !== 'var(--varia-space-4)')).toEqual([])
     // Their right edge meets the footer's last button.
     for (const selector of ['.object-dialog-toolbar', '.object-dialog-page']) expect(value(selector, 'padding')?.split(' ')[1], selector).toBe('var(--varia-space-4)')
@@ -138,10 +141,37 @@ describe('forced colors', () => {
   const forced = rules.filter(({ at }) => at.includes('@media (forced-colors: active)'))
   const having = (selector: string, property: string, expected: string) => forced.some(rule => rule.selector.includes(selector) && rule.declarations.some(item => item.property === property && item.value === expected))
 
+  /** The state a selector's last element is in and the class that names the element, its own or its nearest ancestor's. */
+  const stateOf = (selector: string) => {
+    const elements = selector.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').replaceAll("'", '"').split(/[\s>+~]+/).filter(Boolean)
+    const state = /\.(?:is-(?:selected|active|pressed|current|open|on|following)|active|selected|current)(?![\w-])|\[(?:aria-(?:selected|pressed|checked)="true"|aria-current(?:="\w+")?|data-selected)\]/.exec(elements.at(-1) ?? '')?.[0]
+    if (!state) return []
+    const classes = (element: string) => element.replace(state, '').match(/\.[\w-]+/g) ?? []
+    const own = classes(elements.at(-1)!), names = own.length ? own : elements.slice(0, -1).flatMap(classes).slice(-1)
+    return names.map(name => `${name}${own.length ? '' : ' *'}${state}`)
+  }
+
+  it('marks every state that a theme fill or border shows, since forced colors repaint both', () => {
+    const marked = new Set(allRules.filter(({ at, declarations }) => at.includes('@media (forced-colors: active)') && declarations.some(({ value }) => /Highlight|CanvasText/.test(value)))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).flatMap(stateOf))
+    const shownOtherwise = new Set([
+      '.plan-menu-item[aria-checked="true"]', // a check mark
+      '.monaco-preview-indent.is-active', // a picture of the editor's indentation guide
+      '.ssis-port-badge-btn.is-pressed', // also an .ssis-run-btn.is-pressed
+      '.title-bar-menus *.active' // marked by its aria-expanded
+    ])
+    const drawn = allRules.filter(({ at, declarations }) => !at.includes('@media (forced-colors: active)')
+      && declarations.some(({ property, value }) => /^(?:background|border|box-shadow|outline)/.test(property) && value.includes('var(--varia-')))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => stateOf(selector).length)
+    expect(drawn.length).toBeGreaterThan(150)
+    expect([...new Set(drawn.filter(selector => !stateOf(selector).some(state => marked.has(state) || shownOtherwise.has(state))))]).toEqual([])
+  })
+
   it('marks what is selected or switched on with the system selection colors', () => {
     const selected = ['button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]', '.plan-document-tools button[aria-pressed="true"]',
       '.deadlock-recent-item[aria-selected="true"]', '.deadlock-node-chip[aria-selected="true"]', '.deadlock-matrix tbody tr[data-selected]', '.qs-plan-legend-pill.is-selected',
-      '.ssis-tree-row.is-selected', '.ssis-sub-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active', '.ssis-props-chip.is-active']
+      '.ssis-tree-row.is-selected', '.ssis-sub-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active', '.ssis-props-chip.is-active',
+      '.ssis-dv-tab.is-active', '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']
     // SSIS Studio lists its pressed buttons once, for their hover; each needs the system colors too.
     const studio = base.filter(({ selector }) => selector.includes('button.ssis-sub-tab.is-active:hover') || selector.includes('button.ssis-tier-btn.is-active:hover'))
       .flatMap(({ selector }) => [...selector.matchAll(/button(\.ssis-[\w-]+\.is-\w+):hover/g)].map(match => match[1]))

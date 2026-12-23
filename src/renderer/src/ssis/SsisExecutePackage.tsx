@@ -313,7 +313,7 @@ function AdvancedTab({ state, model, service }: {
                 return <tr key={row.id} data-problem={needsSecret ? true : undefined}>
                 <td>
                   <input type="text" className="property-input ssis-exec-input" spellCheck={false} maxLength={ssisLimits.propertyPath} disabled={state.executing}
-                    placeholder="\Package\..." aria-label="Property path" value={row.path}
+                    placeholder="\Package\…" aria-label="Property path" value={row.path}
                     onChange={event => service.updatePropertyOverride(state.id, row.id, { path: event.target.value })} />
                 </td>
                 <td>
@@ -489,10 +489,10 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
               onClick={() => setWarning(pending.requestId)}>Prepare another execution…</button>
           </>}
           {warn && <>
-            <button type="button" className="ssis-tool" onClick={() => setWarning(undefined)}>Go back</button>
             <button type="button" className="ssis-tool" disabled={state.disconnected} onClick={prepare}>
               {pending ? 'Discard values and prepare' : 'Leave start unconfirmed'}
             </button>
+            <button type="button" className="ssis-tool" onClick={() => setWarning(undefined)}>Go back</button>
           </>}
           {state.lastExecutionId && <button type="button" className="primary" disabled={state.disconnected}
             onClick={() => openRun(state.lastExecutionId)}>View run</button>}

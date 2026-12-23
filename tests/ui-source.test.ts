@@ -22,7 +22,8 @@ function visit(value: unknown, see: (node: Node) => void): void {
 }
 const wordsOf = (node: Node): string | undefined => {
   if (node.type === 'JSXText' || node.type === 'Literal' && typeof node.value === 'string') return node.value as string
-  return node.type === 'TemplateElement' ? (node.value as { readonly cooked?: string }).cooked : undefined
+  // A template is one text, its values left out, so what follows a value is not taken for a text of its own.
+  return node.type === 'TemplateLiteral' ? (node.quasis as Node[]).map(({ value }) => (value as { readonly cooked?: string }).cooked).join('0') : undefined
 }
 const at = ({ file, text }: Source, start: number) => `${file}:${text.slice(0, start).split('\n').length}`
 
@@ -32,7 +33,7 @@ describe('the words of the interface', () => {
     visit(source.program, node => {
       const words = wordsOf(node)
       // A single word in lower case is a code, a class or a key ('cancelled' is a query's status), not a phrase.
-      if (words && (/\w\s|\s\w/.test(words) || /^[A-Z][a-z]+\W*$/.test(words))) found.push({ where: at(source, node.start), words })
+      if (words && (/\w\s|\s\w/.test(words) || /^[A-Z][a-z]+\W*$/.test(words) || node.type === 'JSXText')) found.push({ where: at(source, node.start), words })
     })
     return found
   })
@@ -44,13 +45,13 @@ describe('the words of the interface', () => {
 
   it('ends an open action or a wait with an ellipsis, not three dots', () => {
     // Three dots inside SQL syntax ("WITH ... SELECT") stand between words.
-    expect(phrases.filter(({ words }) => /[A-Za-z]\.\.\.\s*$/.test(words) && !/^(?:SELECT|DECLARE|--)/m.test(words)).map(({ where, words }) => `${where} ${words.trim()}`)).toEqual([])
+    expect(phrases.filter(({ words }) => /[^\s.]\.\.\.\s*$/.test(words) && !/^(?:SELECT|DECLARE|--)/m.test(words)).map(({ where, words }) => `${where} ${words.trim()}`)).toEqual([])
   })
 
   it('is spelled the same in the backend\'s messages', () => {
     const files = globSync('backend/Varia*/**/*.cs').map(posix).filter(file => !/\/(?:bin|obj)\/|\.Tests\//.test(file))
     const wrong = files.flatMap(file => readFileSync(file, 'utf8').split('\n').flatMap((line, index) => /^\s*\/\//.test(line) ? []
-      : [...line.matchAll(/"(?:[^"\\]|\\.)*"/g)].filter(([text]) => text === '"Cancelled"' && !line.includes('Equals(') || /(?:was|not|be|or|Execution|Server) cancelled\b|[Cc]ancelling (?:is|a)\b|[A-Za-z]\.\.\."$/.test(text)).map(([text]) => `${file}:${index + 1} ${text}`)))
+      : [...line.matchAll(/"(?:[^"\\]|\\.)*"/g)].filter(([text]) => text === '"Cancelled"' && !line.includes('Equals(') || /(?:was|not|be|or|Execution|Server) cancelled\b|[Cc]ancelling (?:is|a)\b|[^\s."]\.\.\."$/.test(text)).map(([text]) => `${file}:${index + 1} ${text}`)))
     expect(files.length).toBeGreaterThan(100)
     expect(wrong).toEqual([])
   })
@@ -59,12 +60,13 @@ describe('the words of the interface', () => {
 describe('the parts of the interface', () => {
   const tag = (node: Node) => ((node.openingElement as Node | undefined)?.name as { readonly name?: string } | undefined)?.name
   const bare = (node: Node): Node => node.type === 'ParenthesizedExpression' ? bare(node.expression as Node) : node
-  /** The button a child of a group is, also behind a condition. */
-  const buttonOf = (child: Node): Node | undefined => {
-    if (child.type === 'JSXElement') return tag(child) === 'button' ? child : undefined
-    if (child.type !== 'JSXExpressionContainer') return undefined
-    const expression = bare(child.expression as Node)
-    return expression.type === 'LogicalExpression' ? buttonOf(bare(expression.right as Node)) : undefined
+  /** The buttons a child of a group can be, also behind a condition: `busy ? <Cancel> : <Close>` is one place with two. */
+  const buttonsOf = (child: Node): readonly Node[] => {
+    const node = bare(child)
+    if (node.type === 'JSXElement') return tag(node) === 'button' ? [node] : []
+    if (node.type === 'JSXExpressionContainer') return buttonsOf(node.expression as Node)
+    if (node.type === 'LogicalExpression') return buttonsOf(node.right as Node)
+    return node.type === 'ConditionalExpression' ? [...buttonsOf(node.consequent as Node), ...buttonsOf(node.alternate as Node)] : []
   }
   /** A button's words, every one it can show: a button that says Cancel, then Close, reads "CancelClose". */
   const label = (button: Node) => {
@@ -81,18 +83,18 @@ describe('the parts of the interface', () => {
     return words.replace(/\s+/g, ' ').trim()
   }
 
-  it('ends every group of actions with Cancel, Close or Back, after the button that acts', () => {
+  it('ends every group of actions with the button that backs out, after every one that acts', () => {
     let groups = 0
     const wrong = sources.filter(({ file }) => file.endsWith('.tsx')).flatMap(source => {
       const found: string[] = []
       visit(source.program, node => {
         if (node.type !== 'JSXElement' && node.type !== 'JSXFragment') return
-        const buttons = (node.children as Node[]).flatMap(child => buttonOf(child) ?? [])
-        const leave = buttons.findIndex(button => /^(?:Cancel|Close|Back|CancelClose|CloseCancel)$/.test(label(button)))
-        if (leave < 0 || buttons.length < 2) return
+        const places = (node.children as Node[]).map(buttonsOf).filter(buttons => buttons.length)
+        const leaves = (buttons: readonly Node[]) => buttons.every(button => /^(?:Cancel|Close|Back|Go back|Keep Editing)+$/.test(label(button)))
+        const leave = places.findIndex(leaves)
+        if (leave < 0 || places.length < 2) return
         groups++
-        const acts = (button: Node) => { const opening = button.openingElement as Node; return /\b(?:primary|danger)\b/.test(source.text.slice(opening.start, opening.end)) }
-        if (buttons.slice(leave + 1).some(acts)) found.push(at(source, buttons[leave].start))
+        if (!places.slice(leave).every(leaves)) found.push(at(source, places[leave][0].start))
       })
       return found
     })

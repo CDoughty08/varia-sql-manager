@@ -108,7 +108,7 @@ describe('Delete Object on a login (D4c)', () => {
 describe('Delete Object\'s login styles (D4c)', () => {
   it('rings the scrolling mapped-user list with the theme\'s focus border, lines its rows up with its caption, and tells notes and the refusal from warnings', () => {
     const css = readFileSync(new URL('../src/renderer/src/styles.css', import.meta.url), 'utf8')
-    expect(css).toContain('.object-dialog-mapped-list:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }')
+    expect(css).toContain('.object-dialog-mapped-list:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }')
     expect(css).toMatch(/\.object-dialog-mapped-list \{[^}]*margin: var\(--varia-space-1\) calc\(-1 \* var\(--varia-space-1\)\) 0; padding: 0 var\(--varia-space-1\);/)
     expect(css).toContain('.object-dialog-page .object-dialog-caption { padding-inline: 0; }')
     expect(css).toContain('.object-dialog-warnings > li.is-refusal { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }')

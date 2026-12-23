@@ -35,6 +35,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     themeState ? deadlockCanvasColors(themeState.active.colors) : fallbackColors
   )
 
+  const isEmpty = graph.processes.length === 0 && graph.resources.length === 0
   const systemRef = useRef<HTMLSpanElement>(null)
   useEffect(() => {
     const environment = browserChartEnvironment()
@@ -46,7 +47,8 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     sync()
     const stopForced = environment.observeForcedColors(sync), stopTheme = themeService?.subscribe?.(sync)
     return () => { stopForced(); stopTheme?.() }
-  }, [themeService])
+    // An empty graph draws no element to read the system colors from.
+  }, [themeService, isEmpty])
 
   const layout = useMemo(() => layoutDeadlockGraph(graph), [graph])
   const defaultSelected = useMemo(() => {
@@ -58,7 +60,6 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   const [inspectorTab, setInspectorTab] = useState<'details' | 'matrix'>('details')
   const [webglFailed, setWebglFailed] = useState(false)
   const [noticesOpen, setNoticesOpen] = useState(false)
-  const isEmpty = graph.processes.length === 0 && graph.resources.length === 0
 
   useEffect(() => {
     setSelectedId(current => {
