@@ -637,6 +637,9 @@ try {
   await form.getByRole('button', { name: 'Prepare another execution…' }).press('Enter')
   await expect(form.getByRole('button', { name: 'Discard values and prepare' })).toBeVisible()
   await expect(unconfirmed).toBeFocused()
+  // As in every group of actions, the button that backs out is the last.
+  await page.keyboard.press('Tab')
+  await expect(form.getByRole('button', { name: 'Discard values and prepare' })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(form.getByRole('button', { name: 'Go back' })).toBeFocused()
   await page.keyboard.press('Enter')
