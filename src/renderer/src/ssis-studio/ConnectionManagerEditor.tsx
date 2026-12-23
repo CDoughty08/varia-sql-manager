@@ -480,18 +480,6 @@ export default function ConnectionManagerEditor({
         onClose={requestClose}
       />
 
-      {confirmDiscard && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved connection manager changes">
-        <Icon name="warning" />
-        <span>You have unsaved changes. Closing this editor will discard them.</span>
-        <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setConfirmDiscard(false)}>
-          Keep Editing
-        </button>
-        <button type="button" className="ui-button primary" onClick={close}>
-          Discard &amp; Close
-        </button>
-      </div>}
-
       <div className="connection-scroll ssis-modal-body ssis-cm-editor-body">
         <div className="ssis-cm-form-grid">
           <div className="ssis-form-field">
@@ -993,6 +981,12 @@ export default function ConnectionManagerEditor({
             {saving ? 'Saving…' : mode === 'create' ? 'Create Connection' : 'Save Changes'}
           </button>
         </>}
+        confirm={confirmDiscard ? {
+          message: 'Closing discards your unsaved changes.',
+          discardLabel: 'Discard & Close',
+          onKeep: () => setConfirmDiscard(false),
+          onDiscard: close
+        } : undefined}
       />
     </form>
   </DialogWindow>

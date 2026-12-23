@@ -271,6 +271,22 @@ describe('SSIS Studio Solution Explorer context menus and strict schemas', () =>
       'ssisStudio.openProperties'
     ])
 
+    // A row's menu holds at least the actions the row itself offers.
+    expect(buildContextIds({ kind: 'ssisExplorer', nodeKind: 'script', rootId: 'sol-1', projectId: 'proj-z', projectState: 'loaded', relativePath: 'scripts/Load/Parse' })).toEqual([
+      'ssisStudio.openScript',
+      'ssis.findAllReferences',
+      'ssisStudio.compareGitDiff'
+    ])
+    expect(buildContextIds({ kind: 'ssisExplorer', nodeKind: 'script', rootId: 'sol-1', relativePath: 'shared-scripts/Audit' })).toEqual([
+      'ssisStudio.openScript',
+      'ssisStudio.compareGitDiff'
+    ])
+    expect(buildContextIds({ kind: 'ssisExplorer', nodeKind: 'blueprint', rootId: 'sol-1', blueprintName: 'AuditStage' })).toEqual([
+      'ssisStudio.insertBlueprint',
+      'ssisStudio.checkBlueprintUpdates',
+      'ssisStudio.deleteBlueprint'
+    ])
+
     const paramIds = buildContextIds({
       kind: 'ssisExplorer',
       nodeKind: 'param',

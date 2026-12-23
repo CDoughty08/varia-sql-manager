@@ -6985,7 +6985,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-icon-count { position: absolute; top: 1px; right: 1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: var(--varia-radius-pill); background: var(--varia-button-background); color: var(--varia-button-foreground); font-size: var(--varia-size-xs); line-height: 14px; font-weight: 700; text-align: center; pointer-events: none; }
 
 
-.ssis-search-row { height: 36px; flex: none; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-explorer-filter-row { height: 36px; flex: none; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-search-box { flex: 1; min-width: 0; height: 26px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); display: flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-input-placeholderForeground); }
 .ssis-search-box:focus-within { border-color: var(--varia-focusBorder); }
 .ssis-search-box > input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; padding: 0; font-size: var(--varia-size-xs); color: var(--varia-input-foreground); }
@@ -7019,6 +7019,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-tree-scroll { flex: 1; min-height: 0; overflow: auto; padding: 3px 0 8px; }
 .ssis-tree-row { position: relative; height: 22px; display: flex; align-items: center; gap: 4px; padding-right: 6px; font-size: var(--varia-size-sm); color: var(--varia-foreground); cursor: pointer; white-space: nowrap; user-select: none; }
 .ssis-tree-row:hover { --ssis-row-background: var(--varia-list-hoverBackground); background: var(--ssis-row-background); }
+.ssis-tree-row:focus-visible { outline: 1px solid var(--varia-list-focusOutline); outline-offset: -1px; }
 .ssis-tree-row.is-selected { --ssis-row-background: var(--varia-list-activeSelectionBackground); background: var(--ssis-row-background); color: var(--varia-list-activeSelectionForeground); }
 .ssis-tree-indent { flex: none; align-self: stretch; background-image: repeating-linear-gradient(to right, transparent 0, transparent 15px, var(--varia-tree-indentGuidesStroke) 15px, var(--varia-tree-indentGuidesStroke) 16px); }
 .ssis-tree-tw { width: 16px; height: 16px; display: grid; place-items: center; flex: none; color: var(--varia-descriptionForeground); margin-left: 4px; }
@@ -7138,9 +7139,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-project-card { padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); border: 1px solid var(--varia-editorWidget-border); display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .ssis-project-card.state-locked { border-color: var(--varia-warningForeground); }
 .ssis-project-card.state-unloaded { opacity: 0.78; }
-.ssis-project-card-top { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
-.ssis-project-card-top > strong { font-size: var(--varia-size-md); color: var(--varia-settings-headerForeground); }
-.ssis-project-card-meta { margin: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+/* One line, whatever badges the project's state adds: a card keeps its height when that state changes. */
+.ssis-project-card-top { display: flex; align-items: center; gap: var(--varia-space-2); }
+.ssis-project-card-top > .ssis-pill { flex: none; }
+.ssis-project-card-top > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); color: var(--varia-settings-headerForeground); }
+.ssis-project-card-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-project-card-error { margin: 0; font-size: var(--varia-size-xs); color: var(--varia-errorForeground); }
 .ssis-project-card-actions { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; margin-top: auto; padding-top: var(--varia-space-1); }
 
@@ -7195,8 +7198,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-vault-row-name { font-size: var(--varia-size-sm); color: var(--varia-settings-headerForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-vault-row-meta { display: flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); flex-wrap: wrap; }
 .ssis-vault-forget { flex: none; height: 30px; min-height: 30px; font-size: var(--varia-size-xs); box-sizing: border-box; }
-.ssis-modal > .dialog-footer { padding: 10px var(--varia-space-4); border-top: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
-.ssis-modal > .dialog-footer button { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
+.ssis-modal > .dialog-footer, .ssis-editor-modal > .dialog-footer { padding: 10px var(--varia-space-4); border-top: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
+.ssis-modal > .dialog-footer button, .ssis-editor-modal > .dialog-footer button { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
+.ssis-modal > .dialog-footer.is-confirming, .ssis-editor-modal > .dialog-footer.is-confirming { background: var(--varia-statusPill-warningBackground); }
+/* The question takes the place of the open editor's own footer. */
+.ssis-editor-modal:has(> .ssis-ed-confirm) .ssis-ed-footer { display: none; }
 
 .ssis-env-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--varia-space-3); }
 @container ssis-start (width < 600px) { .ssis-env-strip { grid-template-columns: minmax(0, 1fr); } }
@@ -7581,7 +7587,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-expr-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); }
 .ssis-expr-footer { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: 10px var(--varia-space-4); border-top: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
 .ssis-expr-footer > .ui-button { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
-.ssis-expr-tip { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 480px; }
+.ssis-expr-tip { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ssis-expr-editor-box { flex: none; position: relative; min-height: 92px; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); overflow: hidden; background: var(--varia-input-background); }
 .ssis-expr-editor-box:focus-within { border-color: var(--varia-focusBorder); }
@@ -8155,8 +8161,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-ed-spacer { flex: 1; }
 
 /* PR 5B Local Execution Bar, Attach-Debugger Banner & Build & Execution Output Dock */
-.ssis-run-bar { flex: none; min-height: 32px; display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; padding: 3px 8px; background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; scrollbar-width: none; }
-.ssis-run-bar::-webkit-scrollbar { display: none; }
+.ssis-studio-run-bar { flex: none; min-height: 32px; display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; padding: 3px 8px; background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; scrollbar-width: none; }
+.ssis-studio-run-bar::-webkit-scrollbar { display: none; }
 .ssis-run-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); gap: 4px; white-space: nowrap; flex: none; }
 @media (max-width: 1440px) {
   .ssis-run-compactable > .ssis-run-compact-label,
@@ -8674,6 +8680,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   color: inherit;
   text-align: left;
   cursor: pointer;
+}
+.ssis-search-row-main:hover:not(:disabled) {
+  background: transparent;
+  color: inherit;
 }
 .ssis-search-row-icon {
   flex: none;
@@ -10268,11 +10278,14 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   flex-direction: column;
   min-height: 0;
 }
+/* The filters move to a second line in a narrow rail; the title itself never breaks. */
 .ssis-diff-tree-hdr {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  white-space: nowrap;
   padding: 6px 10px;
   font-size: var(--varia-size-xs);
   font-weight: 600;
@@ -10801,6 +10814,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   color: var(--varia-statusPill-infoForeground);
 }
 .ssis-diff-lang-select {
+  field-sizing: content;
+  width: auto;
+  min-width: 0;
   border: none;
   background: transparent;
   color: var(--varia-statusPill-infoForeground);

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -771,6 +771,19 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(prBanner.textContent).toContain('PR #42')
     expect(prBanner.textContent).toContain('ghe.company.com')
     expect(container.querySelector('[data-testid="ssis-monaco-diff-field"]')).toBeTruthy()
+  })
+
+  it('asks for the two files in Local File mode, which has no list of changed files, and sizes the language list to its text', () => {
+    const render = (initialMode: 'localFile' | 'prLink') => mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'solution', name: 'Orders.sln', trusted: true },
+      initialTarget: { initialMode },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: true, currentBranch: 'main', refs: [], remotes: [], changedFiles: [] }
+    }))
+    expect(render('localFile').querySelector('.ssis-diff-empty-state strong')?.textContent).toBe('Pick a baseline and a target, then choose Compare Offline')
+    expect(render('prLink').querySelector('.ssis-diff-empty-state strong')?.textContent).toBe('Select a changed SSIS file to inspect semantic changes')
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(/\.ssis-diff-lang-select \{([^}]*)\}/.exec(css)?.[1]).toContain('field-sizing: content')
+    expect(/\.ssis-diff-tree-hdr \{([^}]*)\}/.exec(css)?.[1]).toContain('white-space: nowrap')
   })
 
   it('shows inline Unlock to Diff prompt when ENCRYPTED_PACKAGE_LOCKED is returned', () => {

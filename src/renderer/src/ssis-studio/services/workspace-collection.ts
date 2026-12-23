@@ -12,6 +12,33 @@ export function solutionDisplayName(ws: Pick<SsisWorkspaceSnapshot, 'name' | 'al
   return alias || ws.name
 }
 
+/** How a shared script opens: through a project that uses it, else its solution's first loaded project; none when neither exists. */
+export function sharedScriptOpenRequest(ws: Pick<SsisWorkspaceSnapshot, 'projects'>, entry: SsisSharedScriptIndexEntry): {
+  readonly projectId: string
+  readonly sourcePath: string
+  readonly scriptName: string
+  readonly packageName?: string
+} | undefined {
+  const usage = entry.usages[0]
+  const projectId = usage?.projectId ?? ws.projects.find(p => p.state === 'loaded')?.id
+  if (!projectId) return undefined
+  return { projectId, sourcePath: entry.sourcePath, scriptName: entry.name, ...(usage ? { packageName: usage.packageName } : {}) }
+}
+
+/** The shared script a Solution Explorer node key stands for, with its solution. */
+export function sharedScriptForNodeKey(
+  workspaces: readonly SsisWorkspaceSnapshot[],
+  sharedScriptsBySolution: Readonly<Record<string, readonly SsisSharedScriptIndexEntry[]>>,
+  key: string
+): { readonly workspace: SsisWorkspaceSnapshot; readonly entry: SsisSharedScriptIndexEntry } | undefined {
+  for (const workspace of workspaces) {
+    const id = workspace.solutionId
+    const entry = id ? sharedScriptsBySolution[id]?.find(item => key === `shared-script:${id}:${item.sourcePath}`) : undefined
+    if (entry) return { workspace, entry }
+  }
+  return undefined
+}
+
 /**
  * Normalizes an incoming `SsisWorkspaceSnapshot` from Main (either PR 6 multi-solution snapshot carrying
  * `workspaces` + `activeSolutionId`, or a legacy single-solution mock without `workspaces`) into an

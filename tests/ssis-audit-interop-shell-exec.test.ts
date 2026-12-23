@@ -635,8 +635,8 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       expect(host.querySelector('[data-ssis-relative-path="SalesEtl/Project.params"]')).toBeTruthy()
       expect(host.querySelector('[data-ssis-relative-path="SharedScripts/CommonHelpers.cs"]')).toBeTruthy()
 
-      // P2-29 & Round 1 #3: Roving tabIndex keyboard navigation is focus-only (no panel activation on arrows),
-      // Enter activates once (no double fire), and collapsing selectedNodeKey keeps a visible tabIndex=0 stop.
+      // P2-29 & Round 1 #3: an arrow key moves focus and selection together (selecting opens nothing), a held key selects
+      // only the row it stops on, Enter activates once (no double fire), and collapsing selectedNodeKey keeps a visible tabIndex=0 stop.
       const selectSpy = vi.fn()
       await act(async () => {
         root.render(createElement(WorkbenchProvider, {
@@ -653,7 +653,19 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
         rows[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
       })
       expect(document.activeElement).toBe(rows[1])
+      expect(selectSpy.mock.calls).toEqual([[rows[1]!.getAttribute('data-ssis-node-key')]])
+      selectSpy.mockClear()
+      await act(async () => {
+        rows[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', repeat: true, bubbles: true }))
+        rows[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', repeat: true, bubbles: true }))
+      })
+      expect(document.activeElement).toBe(rows[1])
       expect(selectSpy).not.toHaveBeenCalled()
+      await act(async () => {
+        rows[1]!.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowUp', bubbles: true }))
+      })
+      expect(selectSpy.mock.calls).toEqual([[rows[1]!.getAttribute('data-ssis-node-key')]])
+      selectSpy.mockClear()
 
       await act(async () => {
         rows[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))

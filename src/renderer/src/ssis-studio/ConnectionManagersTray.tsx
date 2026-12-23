@@ -24,6 +24,8 @@ export interface ConnectionManagersTrayProps {
   readonly testingIds: ReadonlySet<string>
   readonly trusted: boolean
   readonly loading: boolean
+  /** Why the project has no connection managers to show or add to: it is not loaded. */
+  readonly unavailable?: string
   readonly collapsed?: boolean
   readonly onToggleCollapse?: () => void
   readonly onOpenStudioTab: () => void
@@ -78,6 +80,7 @@ export default function ConnectionManagersTray({
   testingIds,
   trusted,
   loading,
+  unavailable,
   collapsed,
   onToggleCollapse,
   onOpenStudioTab,
@@ -133,7 +136,7 @@ export default function ConnectionManagersTray({
         <span className="ssis-pill neutral" title={loading ? 'Loading connection managers' : undefined}>{loading ? '…' : connections.length}</span>
       </div>
       <div className="ssis-conn-tray-actions">
-        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" onClick={onNewConnection}>
+        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" disabled={unavailable !== undefined} title={unavailable} onClick={onNewConnection}>
           <Icon name="add" />
           <span>New</span>
         </button>
@@ -159,6 +162,9 @@ export default function ConnectionManagersTray({
       {loading ? <div className="ssis-conn-tray-empty">
         <Icon name="loading" spin />
         <span>Loading connection managers…</span>
+      </div> : unavailable ? <div className="ssis-conn-tray-empty">
+        <Icon name="plug" />
+        <span>{unavailable}</span>
       </div> : connections.length === 0 ? <div className="ssis-conn-tray-empty">
         <Icon name="plug" />
         <span>No Project or Package connection managers yet.</span>

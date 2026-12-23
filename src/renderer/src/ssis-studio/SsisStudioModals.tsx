@@ -386,7 +386,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
  * returns where it was when the dialog closes, as in the other SSIS dialogs.
  */
 export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
-  readonly kind: 'package' | 'connection'
+  readonly kind: 'package' | 'connection' | 'blueprint'
   readonly name: string
   readonly busy: boolean
   readonly onCancel: () => void
@@ -423,7 +423,7 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
       <div className="connection-heading">
         <div className="ssis-modal-heading-group">
           <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="trash" /></span>
-          <h2 id="ssis-del-confirm-title">{kind === 'package' ? 'Delete SSIS Package' : 'Delete Connection Manager'}</h2>
+          <h2 id="ssis-del-confirm-title">{kind === 'package' ? 'Delete SSIS Package' : kind === 'connection' ? 'Delete Connection Manager' : 'Delete Blueprint'}</h2>
         </div>
         <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={onCancel}>
           <Icon name="close" />
@@ -433,7 +433,9 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
         <p id={noteId} className="field-note">
           {kind === 'package'
             ? <>Delete <strong>{name}</strong> from disk and remove it from the project? This permanently removes the <code>.dtsx</code> file and any <code>.varia</code> layout sidecar.</>
-            : <>Delete connection manager <strong>{name}</strong> from the project?</>}
+            : kind === 'connection'
+              ? <>Delete connection manager <strong>{name}</strong> from the project?</>
+              : <>Delete blueprint <strong>{name}</strong> from the solution? This permanently removes its files. Packages it was inserted into keep their tasks.</>}
         </p>
       </div>
       <div className="connection-footer dialog-footer">

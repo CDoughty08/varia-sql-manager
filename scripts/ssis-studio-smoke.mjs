@@ -850,7 +850,11 @@ try {
   const exprInput = exprDialog.getByLabel('SSIS Expression Input', { exact: true })
   await exprInput.fill('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
   await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
+  const exprInputTop = (await exprInput.boundingBox()).y
   await exprDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  // The question replaces the footer's buttons: the form keeps its place and the safe answer has the focus.
+  await expect(exprDialog.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  expect((await exprInput.boundingBox()).y).toBe(exprInputTop)
   await clickToClose(exprDialog.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(exprWin, 'SSIS Expression Editor')
   console.log('SSIS Studio smoke [3/12]: Project.params masking, Scoped Variables & live Expression Editor verified.')

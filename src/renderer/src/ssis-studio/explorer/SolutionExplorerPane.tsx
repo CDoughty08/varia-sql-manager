@@ -150,11 +150,12 @@ export default function SolutionExplorerPane({
   )
   const footer = hostFooterText(platform, workspace.hostState)
 
+  const anyLoaded = allProjects.some(p => p.state === 'loaded')
   const secondaryTools = <div className="explorer-toolbar explorer-inline-toolbar ssis-pane-actions" role="toolbar" aria-label="Solution Explorer actions">
     <button type="button" className="icon-button" title="Import from SSISDB or .ispac…" aria-label="Import from SSISDB or .ispac" disabled={busy} onClick={onImportSsisdb}>
       <Icon name="ssis-import" />
     </button>
-    {hasWorkspace && allProjects.some(p => p.state === 'loaded') && onDeploy && <button type="button" className="icon-button" title="Build & Deploy to SSISDB…" aria-label="Build and Deploy to SSISDB" disabled={busy} onClick={() => onDeploy()}>
+    {hasWorkspace && allProjects.length > 0 && onDeploy && <button type="button" className="icon-button" title={anyLoaded ? 'Build & Deploy to SSISDB…' : 'Load a project first.'} aria-label="Build and Deploy to SSISDB" disabled={busy || !anyLoaded} onClick={() => onDeploy()}>
       <Icon name="ssis-deploy" />
     </button>}
     {hasWorkspace && onCompareGitDiff && <button type="button" className="icon-button" title="Compare with Git HEAD / Branch / PR…" aria-label="Compare with Git HEAD, Branch, or PR" disabled={busy} onClick={() => onCompareGitDiff()}>
@@ -207,7 +208,7 @@ export default function SolutionExplorerPane({
     />
 
     {hasWorkspace ? <>
-      <div className="ssis-search-row">
+      <div className="ssis-explorer-filter-row">
         <div className="ssis-search-box">
           <Icon name="search" />
           <input

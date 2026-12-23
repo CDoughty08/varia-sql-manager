@@ -7,6 +7,7 @@ import type {
 } from '../../../../shared/ssis-studio/contracts'
 import type { IconId } from '../../../../shared/icons'
 import Icon from '../../Icon'
+import { useRowMenuTarget } from './row-menu-target'
 
 export { SharedScriptsSection, BlueprintsSection } from './SolutionLibraryRows'
 
@@ -80,8 +81,10 @@ function ProjectFolderRow({
   readonly onSelectNode: (key: string) => void
   readonly onToggleNode: (key: string) => void
 }) {
+  const rowMenuRef = useRowMenuTarget()
   return <div
     className={`ssis-tree-row${selectedNodeKey === folderKey ? ' is-selected' : ''}`}
+    ref={rowMenuRef}
     role="treeitem"
     tabIndex={tabIndexFor(folderKey)}
     data-ssis-node-key={folderKey}
@@ -122,9 +125,11 @@ export function StandalonePackageRow({
   readonly onSelectNode: (key: string) => void
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
 }) {
+  const rowMenuRef = useRowMenuTarget()
   const key = `pkg:${pkg.id}`
   return <div
     className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
+    ref={rowMenuRef}
     role="treeitem"
     tabIndex={tabIndexFor(key)}
     data-ssis-node-key={key}
@@ -181,6 +186,7 @@ export function ProjectTreeGroup({
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
 }) {
+  const rowMenuRef = useRowMenuTarget()
   const { project, filteredPackages, filteredConns, filteredScripts, filteredLayouts, paramsMatches } = entry
   const projKey = `project:${project.id}`
   const isLoaded = project.state === 'loaded'
@@ -200,6 +206,7 @@ export function ProjectTreeGroup({
   return <div className="ssis-tree-group" role="group">
     <div
       className={`ssis-tree-row ssis-project-row${project.startup ? ' is-startup' : ''}${isUnloaded ? ' is-unloaded' : ''}${isLocked ? ' is-locked' : ''}${project.state === 'error' ? ' is-error' : ''}${selectedNodeKey === projKey ? ' is-selected' : ''}`}
+      ref={rowMenuRef}
       role="treeitem"
       tabIndex={tabIndexFor(projKey)}
       data-ssis-node-key={projKey}
@@ -254,7 +261,7 @@ export function ProjectTreeGroup({
         </button>}
         {isLocked && <button
           type="button"
-          className="ssis-inline-pill is-accent"
+          className="ssis-inline-pill is-neutral"
           title="Unlock Project…"
           aria-label={`Unlock ${project.name}`}
           disabled={busy}
@@ -276,6 +283,7 @@ export function ProjectTreeGroup({
     {isExpanded && <>
       {paramsMatches && <div
         className={`ssis-tree-row${selectedNodeKey === `params:${project.id}` ? ' is-selected' : ''}`}
+        ref={rowMenuRef}
         role="treeitem"
         tabIndex={tabIndexFor(`params:${project.id}`)}
         data-ssis-node-key={`params:${project.id}`}
@@ -317,6 +325,7 @@ export function ProjectTreeGroup({
           return <div
             key={key}
             className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
+            ref={rowMenuRef}
             role="treeitem"
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}
@@ -358,6 +367,7 @@ export function ProjectTreeGroup({
           return <div
             key={key}
             className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
+            ref={rowMenuRef}
             role="treeitem"
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}
@@ -403,6 +413,7 @@ export function ProjectTreeGroup({
           return <div
             key={key}
             className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
+            ref={rowMenuRef}
             role="treeitem"
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}
@@ -457,6 +468,7 @@ export function ProjectTreeGroup({
           return <div
             key={key}
             className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
+            ref={rowMenuRef}
             role="treeitem"
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}

@@ -2468,9 +2468,27 @@ export const commandCatalog = {
   },
   'ssisStudio.deleteConnectionManager': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Delete Connection Manager', category: 'Integration Services', icon: 'trash', palette: false,
+    title: 'Delete Connection Manager…', category: 'Integration Services', icon: 'trash', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisExplorer.context', group: '9_delete', order: 1, title: 'Delete', mnemonic: 'd', when: "ssisNodeKind == 'connection'" }]
+    menus: [{ menu: 'ssisExplorer.context', group: '9_delete', order: 1, title: 'Delete…', mnemonic: 'd', when: "ssisNodeKind == 'connection'" }]
+  },
+  'ssisStudio.openScript': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open SSIS Script', category: 'Integration Services', icon: 'ssis-script', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Load a project of this solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_script', order: 1, title: 'Open', mnemonic: 'o', when: "ssisNodeKind == 'script'" }]
+  },
+  'ssisStudio.insertBlueprint': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Insert Blueprint into the Open Package…', category: 'Integration Services', icon: 'insert', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: "Open a package's Control Flow or Data Flow first.",
+    menus: [{ menu: 'ssisExplorer.context', group: '1_blueprint', order: 1, title: 'Insert…', mnemonic: 'i', when: "ssisNodeKind == 'blueprint'" }]
+  },
+  'ssisStudio.deleteBlueprint': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Delete Blueprint…', category: 'Integration Services', icon: 'trash', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '9_delete', order: 1, title: 'Delete…', mnemonic: 'd', when: "ssisNodeKind == 'blueprint'" }]
   },
   'ssisStudio.openProjectParams': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
@@ -2735,7 +2753,7 @@ export const commandCatalog = {
     keybindings: [{ key: 'shift+f12' }],
     menus: [
       { menu: 'ssisCanvas.context', group: '3_events', order: 2, title: 'Find All References', mnemonic: 'f', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" },
-      { menu: 'ssisExplorer.context', group: '3_refs', order: 1, title: 'Find All References', mnemonic: 'f', when: "ssisNodeKind == 'connection'" }
+      { menu: 'ssisExplorer.context', group: '3_refs', order: 1, title: 'Find All References', mnemonic: 'f', when: "ssisNodeKind == 'connection' || (ssisNodeKind == 'script' && ssisProjectState != '')" }
     ]
   },
   // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio-phase6-7-plan.md, PR 6B).

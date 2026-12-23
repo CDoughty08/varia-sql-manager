@@ -311,7 +311,7 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
     expect(dock.classList.contains('varia-split-dock')).toBe(true)
     expect(dock.style.height).toBe('286px')
 
-    pressKey(sash, 'ArrowUp', true) // +24 -> 310
+    pressKey(sash, 'ArrowUp', true) // +24 -> 340
     pressKey(sash, 'ArrowUp', true) // +24 -> 334
     expect(dock.style.height).toBe('334px')
     expect(localStorage.getItem('varia.split.ssis.pkg.outputDock')).toBe('334')
@@ -698,7 +698,7 @@ describe('SSIS Studio vertical rails, ScriptEditorTab, SemanticDiffView & scoped
 })
 
 describe('Single-pass stacked bottom docks & dual rails via useFlexPanes', () => {
-  const dataViewerBounds: SplitSizeBounds = { defaultSize: 310, minSize: 160, maxSize: 760, minOtherSize: 160, maxShare: 0.72 }
+  const dataViewerBounds: SplitSizeBounds = { defaultSize: 340, minSize: 160, maxSize: 760, minOtherSize: 160, maxShare: 0.72 }
   const outputDockBounds: SplitSizeBounds = { defaultSize: 286, minSize: 140, maxSize: 720, minOtherSize: 160, maxShare: 0.72 }
   const connTrayBounds: SplitSizeBounds = { defaultSize: 158, minSize: 96, maxSize: 420, minOtherSize: 160, maxShare: 0.45 }
   const toolboxBounds: SplitSizeBounds = { defaultSize: 224, minSize: 168, maxSize: 420, minOtherSize: 280, maxShare: 0.4 }

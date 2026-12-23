@@ -48,6 +48,7 @@ import type {
 import type { SsisEnvMatrixLoadView } from '../../../../shared/ssis-studio/env-matrix'
 import type {
   SsisBlueprintCheckUpdatesInput,
+  SsisBlueprintDeleteInput,
   SsisBlueprintSummaryView
 } from '../../../../shared/ssis-studio/blueprints'
 import type { SsisDiffMode } from '../../../../shared/ssis-studio/diff'
@@ -194,6 +195,7 @@ export interface SsisStudioSnapshot {
   readonly deleteConfirmModal: (
     | { readonly kind: 'package'; readonly projectId: string; readonly packageId: string; readonly name: string }
     | { readonly kind: 'connection'; readonly input: SsisDeleteConnectionManagerInput; readonly name: string }
+    | { readonly kind: 'blueprint'; readonly input: SsisBlueprintDeleteInput; readonly name: string }
   ) | null
   readonly folderToggleRequest: { readonly seq: number; readonly key: string } | null
   readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null

@@ -7,6 +7,8 @@ import type { PackageSubTab, SsisPackageNavigationRequest } from './canvas/Packa
 import {
   activeWorkspacesFromSnapshot,
   allProjectsOf,
+  sharedScriptForNodeKey,
+  sharedScriptOpenRequest,
   solutionForPackage,
   solutionForProject,
   solutionKeyOf
@@ -227,6 +229,10 @@ export function useSsisDocumentSync({
           })
         }
       }
+    } else if (key.startsWith('shared-script:') && opens) {
+      const found = sharedScriptForNodeKey(openWorkspaces, ssisStudio.getSnapshot().sharedScriptsBySolution, key)
+      const request = found && sharedScriptOpenRequest(found.workspace, found.entry)
+      if (request) openScriptTab(request.projectId, request)
     }
   }, [openConnections, openProjectParams, openScriptTab, ssisDocuments, ssisStudio, selectedNodeKey, nodeActivationSeq, nodeOpenSeq])
 

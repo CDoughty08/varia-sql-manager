@@ -378,13 +378,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   closePackageNameModal(): void { this.patch({ packageNameModal: null, error: '' }) }
   requestDeletePackage(projectId: string, packageId: string, name: string): void { this.workspace?.switchTo('ssis'); this.patch({ deleteConfirmModal: { kind: 'package', projectId, packageId, name }, error: '' }) }
   requestDeleteConnection(input: SsisDeleteConnectionManagerInput, name: string): void { this.workspace?.switchTo('ssis'); this.patch({ deleteConfirmModal: { kind: 'connection', input, name }, error: '' }) }
+  requestDeleteBlueprint(input: SsisBlueprintDeleteInput): void { this.workspace?.switchTo('ssis'); this.patch({ deleteConfirmModal: { kind: 'blueprint', input, name: input.name }, error: '' }) }
   closeDeleteConfirmModal(): void { this.patch({ deleteConfirmModal: null }) }
   async confirmDeleteModal(): Promise<void> {
     const modal = this.getSnapshot().deleteConfirmModal
     if (!modal) return
     this.patch({ deleteConfirmModal: null })
     if (modal.kind === 'package') await this.deletePackage(modal.projectId, modal.packageId, modal.name)
-    else await this.deleteConnection(modal.input)
+    else if (modal.kind === 'connection') await this.deleteConnection(modal.input)
+    else await this.runBusy(async () => { await this.deleteBlueprint(modal.input) })
   }
   requestToggleFolder(key: string): void { const prev = this.getSnapshot().folderToggleRequest; this.patch({ folderToggleRequest: { seq: (prev?.seq ?? 0) + 1, key } }) }
   requestOpenPackageVariables(projectId: string | undefined, packageId: string, packageName: string): void {

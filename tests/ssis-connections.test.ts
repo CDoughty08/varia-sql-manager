@@ -751,7 +751,7 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     const cancelBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Cancel')!
     await act(async () => { cancelBtn.click() })
     expect(onClose).not.toHaveBeenCalled()
-    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).not.toBeNull()
     const discardBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Discard & Close'))!
     await act(async () => { discardBtn.click() })
     expect(onDiscardDraft).toHaveBeenCalledWith(sampleProject.id, testCallArg.draft?.secretSlotOwnerId)

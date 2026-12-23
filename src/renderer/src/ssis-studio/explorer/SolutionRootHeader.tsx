@@ -2,6 +2,7 @@ import type { SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contr
 import Icon from '../../Icon'
 import { solutionDisplayName } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
+import { useRowMenuTarget } from './row-menu-target'
 import { useOptionalConnectionAccent } from './solution-accent'
 
 export interface SolutionRootHeaderProps {
@@ -47,6 +48,7 @@ export default function SolutionRootHeader({
   onTrustSolution,
   onUnlockFirstLocked
 }: SolutionRootHeaderProps) {
+  const rowMenuRef = useRowMenuTarget()
   const accent = useOptionalConnectionAccent(workspace.color)
   const displayName = solutionDisplayName(workspace)
   const lockedProjects = workspace.projects.filter(p => p.state === 'locked')
@@ -73,6 +75,7 @@ export default function SolutionRootHeader({
   return <div
     className={`ssis-tree-row ssis-sol-root-row${selected ? ' is-selected' : ''}${active && multiRoot ? ' is-active-solution' : ''}${accent ? ' has-accent' : ''}`}
     style={accent ? ({ '--ssis-sol-accent': accent } as React.CSSProperties) : undefined}
+    ref={rowMenuRef}
     role="treeitem"
     tabIndex={tabIndex}
     data-ssis-node-key={nodeKey}
@@ -148,7 +151,7 @@ export default function SolutionRootHeader({
       </span>}
       {lockedProjects.length > 0 && onUnlockFirstLocked && <button
         type="button"
-        className="ssis-inline-pill is-accent"
+        className="ssis-inline-pill is-neutral"
         title={`${lockedProjects.length} locked ${lockedProjects.length === 1 ? 'project' : 'projects'} — click to unlock`}
         disabled={busy}
         onClick={event => { event.stopPropagation(); onUnlockFirstLocked(lockedProjects[0]!.id) }}

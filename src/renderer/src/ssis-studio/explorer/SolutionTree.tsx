@@ -9,10 +9,11 @@ import Skeleton from '../../kit/Skeleton'
 import type { SsisExplorerFolderKind, SsisExplorerTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import { getSsisCanvasController } from '../canvas/canvas-registry'
-import { allProjectsOf, solutionDisplayName } from '../services/workspace-collection'
+import { allProjectsOf, sharedScriptOpenRequest, solutionDisplayName } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
 import { useOptionalConnectionAccent } from './solution-accent'
 import { buildFilteredSolutions, collectVisibleRowKeys } from './solution-tree-model'
+import { RowMenuTargetContext } from './row-menu-target'
 import SolutionRootHeader from './SolutionRootHeader'
 import {
   BlueprintsSection,
@@ -195,7 +196,7 @@ export default function SolutionTree({
 
   const handleDeleteBlueprintEntry = (name: string, solutionId?: string) => {
     if (onDeleteBlueprint) { onDeleteBlueprint(name, solutionId); return }
-    void workbench?.ssisStudio?.deleteBlueprint?.({ name, ...(solutionId ? { solutionId } : {}) }).catch(() => {})
+    ssisStudio?.requestDeleteBlueprint({ name, ...(solutionId ? { solutionId } : {}) })
   }
 
   const handleCheckBlueprintUpdates = (
@@ -211,15 +212,14 @@ export default function SolutionTree({
 
   const handleOpenSharedEntry = (ws: SsisWorkspaceSnapshot, entry: SsisSharedScriptIndexEntry) => {
     if (onOpenSharedScript) { onOpenSharedScript(entry); return }
-    const targetProjectId = entry.usages[0]?.projectId
-      ?? ws.projects.find(p => p.state === 'loaded')?.id
-    if (targetProjectId && onOpenScript) {
-      onOpenScript(targetProjectId, {
+    const request = sharedScriptOpenRequest(ws, entry)
+    if (request && onOpenScript) {
+      onOpenScript(request.projectId, {
         id: `shared:${entry.sourcePath}`,
-        name: entry.name,
-        relativePath: entry.sourcePath,
-        packageName: entry.usages[0]?.packageName ?? '',
-        taskName: entry.name,
+        name: request.scriptName,
+        relativePath: request.sourcePath,
+        packageName: request.packageName ?? '',
+        taskName: request.scriptName,
         isLinked: true
       })
     }
@@ -322,6 +322,8 @@ export default function SolutionTree({
     return visibleRowKeys.values().next().value ?? null
   }, [focusedNodeKey, selectedNodeKey, visibleRowKeys])
 
+  // A held key moves only the focus: each selection reads its item's properties, so the row it stops on is selected once.
+  const selectOnKeyUpRef = useRef(false)
   const handleTreeKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     const target = isElement(event.target) ? event.target as HTMLElement : null
     if (!target) return
@@ -339,6 +341,9 @@ export default function SolutionTree({
       const key = nextRow.getAttribute('data-ssis-node-key')
       if (key) setFocusedNodeKey(key)
       nextRow.focus()
+      if (!key) return
+      selectOnKeyUpRef.current = event.repeat
+      if (!event.repeat) onSelectNode(key)
     }
     if (event.key === 'ArrowDown') { event.preventDefault(); focusRow(idx + 1) }
     else if (event.key === 'ArrowUp') { event.preventDefault(); focusRow(idx - 1) }
@@ -362,9 +367,17 @@ export default function SolutionTree({
       if (!opens || kind !== 'solution') currentRow.click()
       if (opens) currentRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     }
-  }, [])
+  }, [onSelectNode])
 
-  const treeMenuRef = useMenuTarget<HTMLDivElement>((_registered, from) => {
+  const handleTreeKeyUp = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!selectOnKeyUpRef.current) return
+    selectOnKeyUpRef.current = false
+    const key = isElement(event.target) ? event.target.closest('[role="treeitem"]')?.getAttribute('data-ssis-node-key') : null
+    if (key) onSelectNode(key)
+  }, [onSelectNode])
+
+  // Each row registers itself through the context; the tree's own registration answers for its empty area.
+  const menuTargetRef = useMenuTarget<HTMLElement>((_registered, from) => {
     if (openWorkspaces.length === 0) return null
     const row = from.closest<HTMLElement>('[data-ssis-node-kind]')
     const rootAttr = row?.getAttribute('data-ssis-root-id')
@@ -408,8 +421,8 @@ export default function SolutionTree({
 
   const setTreeRefs = useCallback((el: HTMLDivElement | null) => {
     scrollContainerRef.current = el
-    treeMenuRef(el)
-  }, [treeMenuRef])
+    menuTargetRef(el)
+  }, [menuTargetRef])
 
   let assignedTabStop = false
   const tabIndexFor = (key: string): number => {
@@ -418,7 +431,7 @@ export default function SolutionTree({
     return -1
   }
 
-  return <div className="ssis-tree-container">
+  return <RowMenuTargetContext.Provider value={menuTargetRef}><div className="ssis-tree-container">
     {stickyWorkspace && stickyRootId && <StickySolutionBand
       workspace={stickyWorkspace}
       onJumpToRoot={() => {
@@ -433,6 +446,7 @@ export default function SolutionTree({
       aria-label="Solution Explorer tree"
       onScroll={updateStickySolution}
       onKeyDown={handleTreeKeyDown}
+      onKeyUp={handleTreeKeyUp}
       onFocus={event => {
         const row = isElement(event.target) ? event.target.closest<HTMLElement>('[role="treeitem"]') : null
         const key = row?.getAttribute('data-ssis-node-key')
@@ -530,5 +544,5 @@ export default function SolutionTree({
         </div>
       })}
     </div>
-  </div>
+  </div></RowMenuTargetContext.Provider>
 }

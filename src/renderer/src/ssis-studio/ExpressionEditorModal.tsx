@@ -11,6 +11,7 @@ import {
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -446,18 +447,6 @@ export default function ExpressionEditorModal({
         onClose={requestCancel}
       />
 
-      {confirmDiscard && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved expression changes">
-        <Icon name="warning" />
-        <span>You have unsaved expression changes. Closing will discard them.</span>
-        <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setConfirmDiscard(false)}>
-          Keep Editing
-        </button>
-        <button type="button" className="ui-button primary" onClick={onCancel}>
-          Discard &amp; Close
-        </button>
-      </div>}
-
       <div className="connection-scroll ssis-expr-body">
         {/* Single overlaid syntax-highlighted expression editor (transparent textarea over pure-React token layer) */}
         <div className="ssis-expr-editor-box">
@@ -703,9 +692,16 @@ export default function ExpressionEditorModal({
         </div>
       </div>
 
-      <footer className="dialog-footer ssis-expr-footer">
+      <DialogFooter
+        className="ssis-expr-footer"
+        confirm={confirmDiscard ? {
+          message: 'Closing discards your unsaved expression changes.',
+          discardLabel: 'Discard & Close',
+          onKeep: () => setConfirmDiscard(false),
+          onDiscard: onCancel
+        } : undefined}
+      >
         <span className="ssis-expr-tip" title={footerTip}>{footerTip}</span>
-        <div className="ssis-toolbar-grow" />
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExpression('')}>
           Clear
         </button>
@@ -719,7 +715,7 @@ export default function ExpressionEditorModal({
         >
           Apply Expression
         </button>
-      </footer>
+      </DialogFooter>
     </div>
   </DialogWindow>
 }

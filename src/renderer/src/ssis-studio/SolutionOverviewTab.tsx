@@ -1,4 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { IconId } from '../../../shared/icons'
+import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import ConnectionManagersTray from './ConnectionManagersTray'
@@ -32,6 +34,125 @@ function formatTargetVersion(version: string): string {
   if (version === 'SQLServer2022') return 'SQL 2022'
   if (version === 'SQLServer2025') return 'SQL 2025'
   return version
+}
+
+/**
+ * One project of the solution. Every state draws the same buttons, disabled with the reason where they do not apply, so
+ * loading or unloading a project moves nothing. The first button is one element in all states: focus stays on it.
+ */
+function ProjectCard({
+  project,
+  busy,
+  onFocusLost,
+  onLoadProject,
+  onUnloadProject,
+  onOpenUnlockModal,
+  onSetStartupProject,
+  onTrustWorkspace,
+  onOpenProjectParams,
+  onOpenEnvMatrix,
+  onOpenConnections,
+  onOpenPackageVariables,
+  onOpenPackage,
+  onOpenDeployModal
+}: {
+  readonly project: SsisProjectSummary
+  readonly busy: boolean
+  /** Called with a pressed button that its own action disables or removes. */
+  readonly onFocusLost: (pressed: HTMLElement) => void
+} & Pick<SolutionOverviewTabProps, 'onLoadProject' | 'onUnloadProject' | 'onOpenUnlockModal' | 'onSetStartupProject' | 'onTrustWorkspace'
+  | 'onOpenProjectParams' | 'onOpenEnvMatrix' | 'onOpenConnections' | 'onOpenPackageVariables' | 'onOpenPackage' | 'onOpenDeployModal'>) {
+  const loaded = project.state === 'loaded'
+  const locked = project.state === 'locked'
+  const unavailable = loaded ? undefined
+    : locked ? 'Unlock this project first.'
+      : project.state === 'unloaded' ? 'Load this project first.' : 'This project could not be loaded.'
+  const packages = sortSsisByName(project.packages)
+  const entry = packages.find(p => p.entryPoint) ?? packages[0]
+  const entryUnavailable = unavailable ?? (entry ? undefined : 'This project has no packages.')
+  const meta = `${project.deploymentModel} model · ${project.protectionLevel}${loaded
+    ? ` · ${project.packages.length} ${project.packages.length === 1 ? 'package' : 'packages'} · ${project.connectionManagers.length} ${project.connectionManagers.length === 1 ? 'connection' : 'connections'} · ${project.projectParamCount} ${project.projectParamCount === 1 ? 'param' : 'params'}`
+    : ''}`
+  const action = (icon: IconId, label: string, reason: string | undefined, run: () => void) => <button
+    type="button"
+    className="ui-button"
+    data-control-variant="secondary"
+    disabled={busy || reason !== undefined}
+    title={reason}
+    onClick={run}
+  >
+    <Icon name={icon} />
+    <span>{label}</span>
+  </button>
+
+  return <article className={`ssis-project-card state-${project.state}`}>
+    <div className="ssis-project-card-top">
+      <span className={`ssis-tree-ico state-${project.state}`} aria-hidden="true">
+        <Icon name={locked ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-package'} />
+      </span>
+      <strong title={project.name}>{project.name}</strong>
+      {project.startup && <span className="ssis-pill accent">Startup</span>}
+      {project.vaultUnlocked && loaded && <span className="ssis-pill ok"><Icon name="key" />Vault</span>}
+      {locked && <span className="ssis-pill warn"><Icon name="lock" />Locked</span>}
+      {project.state === 'unloaded' && <span className="ssis-pill neutral">Unloaded</span>}
+      {loaded && !project.vaultUnlocked && <span className="ssis-pill info">Loaded</span>}
+      <span className="ssis-pill neutral">{formatTargetVersion(project.targetServerVersion)}</span>
+    </div>
+    <p className="ssis-project-card-meta" title={meta}>{meta}</p>
+    {project.error && <p className="ssis-project-card-error">{project.error}</p>}
+    <div className="ssis-project-card-actions">
+      {project.state !== 'error' && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        disabled={busy}
+        onClick={event => {
+          onFocusLost(event.currentTarget)
+          if (locked) onOpenUnlockModal(project.id)
+          else if (loaded) onUnloadProject(project.id)
+          else onLoadProject(project.id)
+        }}
+      >
+        <Icon name={locked ? 'unlock' : loaded ? 'circle-slash' : 'refresh'} />
+        <span>{locked ? 'Unlock Project…' : loaded ? 'Unload' : 'Load Project'}</span>
+      </button>}
+      {locked && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        disabled={busy}
+        onClick={event => { onFocusLost(event.currentTarget); onUnloadProject(project.id) }}
+      >
+        <Icon name="circle-slash" />
+        <span>Unload</span>
+      </button>}
+      {action('ssis-controlflow', loaded && entry ? `Open ${entry.name}` : 'Open Package', entryUnavailable, () => {
+        if (entry) onOpenPackage({ id: entry.id, name: entry.name, projectId: project.id })
+      })}
+      {(!loaded || project.hasProjectParams) && action('ssis-parameters', 'Project.params', unavailable, () => onOpenProjectParams(project.id))}
+      {action('ssis-environment', 'Env Matrix', unavailable, () => onOpenEnvMatrix(project.id))}
+      {action('plug', 'Connections', unavailable, () => onOpenConnections(project.id))}
+      {action('ssis-expression', 'Variables', entryUnavailable, () => {
+        if (entry) onOpenPackageVariables(project.id, entry.id, entry.name)
+      })}
+      {action('ssis-deploy', 'Build & Deploy…', unavailable, () => onOpenDeployModal(project.id))}
+      <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        disabled={busy || !loaded || project.startup}
+        title={unavailable ?? (project.startup ? 'This is the startup project.' : undefined)}
+        onClick={event => { onFocusLost(event.currentTarget); onSetStartupProject(project.id) }}
+      >
+        <Icon name="star-full" />
+        <span>Set as Startup</span>
+      </button>
+      {project.isExternal && !project.trusted && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onTrustWorkspace(project.id)}>
+        <Icon name="workspace-trusted" />
+        <span>Trust External Folder</span>
+      </button>}
+    </div>
+  </article>
 }
 
 /**
@@ -78,17 +199,42 @@ export default function SolutionOverviewTab({
   const vaultedCount = workspace.projects.filter(p => p.vaultUnlocked).length
 
   const activeProjId = ssisStudio.activeProjectId()
+  const shownProjectId = useRef<string | undefined>(undefined)
+  // With no project loaded, the tray stays on the one it showed instead of jumping to another.
   const activeProject = workspace.projects.find(p => p.id === activeProjId)
     ?? workspace.projects.find(p => p.state === 'loaded')
+    ?? workspace.projects.find(p => p.id === shownProjectId.current)
     ?? workspace.projects[0]
+  useEffect(() => { shownProjectId.current = activeProject?.id })
+
+  // A pressed button is disabled while its action runs, and may be gone after it: focus then returns to it, else to its card.
+  const pressedRef = useRef<{ readonly button: HTMLElement; readonly card: Element | null } | null>(null)
+  const rememberPressed = useCallback((button: HTMLElement) => { pressedRef.current = { button, card: button.closest('.ssis-project-card') } }, [])
+  useEffect(() => {
+    const pressed = pressedRef.current
+    if (busy || !pressed) return
+    pressedRef.current = null
+    const active = pressed.button.ownerDocument.activeElement
+    if (active && active !== pressed.button.ownerDocument.body && active !== pressed.button) return
+    const target = pressed.button.isConnected && !pressed.button.matches(':disabled')
+      ? pressed.button
+      : pressed.card?.querySelector<HTMLElement>('button:not(:disabled)')
+    target?.focus()
+  }, [busy])
   const isStandalone = workspace.kind === 'standalone'
   const showActiveProjectLabel = !isStandalone && workspace.projects.length > 1 ? activeProject?.name : undefined
   const connectionProjectId = isStandalone
     ? (workspace.standalonePackage?.id ?? workspace.solutionId ?? '')
     : (activeProject?.id ?? '')
   const connectionsPending = connectionsLoading && connectionsByProject[connectionProjectId] === undefined
-  const connections = connectionProjectId ? (connectionsByProject[connectionProjectId] ?? []) : []
+  const connections = connectionProjectId && (isStandalone || activeProject?.state === 'loaded') ? (connectionsByProject[connectionProjectId] ?? []) : []
   const testingSet = useMemo(() => new Set(testingConnectionIds), [testingConnectionIds])
+  const trayUnavailable = !isStandalone && activeProject && activeProject.state !== 'loaded'
+    ? activeProject.state === 'error'
+      ? `${activeProject.name} could not be loaded.`
+      : `${activeProject.state === 'locked' ? 'Unlock' : 'Load'} ${activeProject.name} to see its connection managers.`
+    : undefined
+  const needsLoadedProject = loadedCount > 0 ? undefined : 'Load a project first.'
   const projectTrusted = isStandalone ? workspace.trusted : (activeProject?.trusted ?? workspace.trusted)
 
   return <div className="ssis-center-stack">
@@ -150,7 +296,7 @@ export default function SolutionOverviewTab({
                 <Icon name="add" />
                 <span>Add Project…</span>
               </button>}
-              {loadedCount > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.openSearchDock({ mode: 'search', solutionId: solId })}>
+              {!isStandalone && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy || loadedCount === 0} title={needsLoadedProject} onClick={() => ssisStudio.openSearchDock({ mode: 'search', solutionId: solId })}>
                 <Icon name="search" />
                 <span>Find in Solution</span>
               </button>}
@@ -158,7 +304,14 @@ export default function SolutionOverviewTab({
                 <Icon name="git-compare" />
                 <span>Git Diff…</span>
               </button>
-              {loadedCount > 0 && <button type="button" className="ui-button primary" disabled={busy} onClick={() => onOpenDeployModal(undefined, solId)}>
+              {!isStandalone && <button
+                type="button"
+                className={`ui-button${workspace.trusted ? ' primary' : ''}`}
+                {...(workspace.trusted ? {} : { 'data-control-variant': 'secondary' })}
+                disabled={busy || loadedCount === 0}
+                title={needsLoadedProject}
+                onClick={() => onOpenDeployModal(undefined, solId)}
+              >
                 <Icon name="ssis-deploy" />
                 <span>Build &amp; Deploy…</span>
               </button>}
@@ -191,7 +344,7 @@ export default function SolutionOverviewTab({
             <div className="ssis-metric-card">
               <span className="ssis-metric-label">Projects</span>
               <strong className="ssis-metric-value">{workspace.projects.length}</strong>
-              <span className="ssis-metric-sub">{loadedCount} loaded · {lockedCount} locked</span>
+              <span className="ssis-metric-sub">{workspace.projects.length === 0 ? 'No projects' : `${loadedCount} of ${workspace.projects.length} loaded${lockedCount > 0 ? ` · ${lockedCount} locked` : ''}`}</span>
             </div>
             <div className="ssis-metric-card">
               <span className="ssis-metric-label">Vault Auto-Unlock</span>
@@ -218,7 +371,7 @@ export default function SolutionOverviewTab({
               <article className="ssis-project-card">
                 <div className="ssis-project-card-top">
                   <Icon name="ssis-package" />
-                  <strong>{workspace.standalonePackage.name}</strong>
+                  <strong title={workspace.standalonePackage.name}>{workspace.standalonePackage.name}</strong>
                   <span className="ssis-pill info">{workspace.standalonePackage.protectionLevel}</span>
                 </div>
                 <p className="ssis-project-card-meta">
@@ -245,80 +398,23 @@ export default function SolutionOverviewTab({
               <h2>Solution Projects</h2>
             </div>
             <div className="ssis-project-cards">
-              {sortSsisByName(workspace.projects).map(project => <article key={project.id} className={`ssis-project-card state-${project.state}`}>
-                <div className="ssis-project-card-top">
-                  <span className={`ssis-tree-ico state-${project.state}`} aria-hidden="true">
-                    <Icon name={project.state === 'locked' ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-package'} />
-                  </span>
-                  <strong>{project.name}</strong>
-                  {project.startup && <span className="ssis-pill accent">Startup</span>}
-                  {project.vaultUnlocked && project.state === 'loaded' && <span className="ssis-pill ok"><Icon name="key" />Vault</span>}
-                  {project.state === 'locked' && <span className="ssis-pill warn"><Icon name="lock" />Locked</span>}
-                  {project.state === 'unloaded' && <span className="ssis-pill neutral">Unloaded</span>}
-                  {project.state === 'loaded' && !project.vaultUnlocked && <span className="ssis-pill info">Loaded</span>}
-                  <span className="ssis-pill neutral">{formatTargetVersion(project.targetServerVersion)}</span>
-                </div>
-                <p className="ssis-project-card-meta">
-                  {project.deploymentModel} model · {project.protectionLevel}
-                  {project.state === 'loaded'
-                    ? ` · ${project.packages.length} ${project.packages.length === 1 ? 'package' : 'packages'} · ${project.connectionManagers.length} ${project.connectionManagers.length === 1 ? 'connection' : 'connections'} · ${project.projectParamCount} ${project.projectParamCount === 1 ? 'param' : 'params'}`
-                    : ''}
-                </p>
-                {project.error && <p className="ssis-project-card-error">{project.error}</p>}
-                <div className="ssis-project-card-actions">
-                  {project.state === 'locked' && <button type="button" className="ui-button primary" disabled={busy} onClick={() => onOpenUnlockModal(project.id)}>
-                    <Icon name="unlock" />
-                    <span>Unlock Project…</span>
-                  </button>}
-                  {project.state === 'unloaded' && <button type="button" className="ui-button primary" disabled={busy} onClick={() => onLoadProject(project.id)}>
-                    <Icon name="refresh" />
-                    <span>Load Project</span>
-                  </button>}
-                  {(project.state === 'loaded' || project.state === 'locked') && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onUnloadProject(project.id)}>
-                    <Icon name="circle-slash" />
-                    <span>Unload</span>
-                  </button>}
-                  {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button primary" disabled={busy} onClick={() => {
-                    const sortedPkgs = sortSsisByName(project.packages)
-                    const entry = sortedPkgs.find(p => p.entryPoint) ?? sortedPkgs[0]!
-                    onOpenPackage({ id: entry.id, name: entry.name, projectId: project.id })
-                  }}>
-                    <Icon name="ssis-controlflow" />
-                    <span>Open {(project.packages.find(p => p.entryPoint) ?? project.packages[0]!).name}</span>
-                  </button>}
-                  {project.state === 'loaded' && project.hasProjectParams && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenProjectParams(project.id)}>
-                    <Icon name="ssis-parameters" />
-                    <span>Project.params</span>
-                  </button>}
-                  {project.state === 'loaded' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenEnvMatrix(project.id)}>
-                    <Icon name="ssis-environment" />
-                    <span>Env Matrix</span>
-                  </button>}
-                  {project.state === 'loaded' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenConnections(project.id)}>
-                    <Icon name="plug" />
-                    <span>Connections</span>
-                  </button>}
-                  {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => {
-                    const entry = project.packages.find(p => p.entryPoint) ?? project.packages[0]!
-                    onOpenPackageVariables(project.id, entry.id, entry.name)
-                  }}>
-                    <Icon name="ssis-expression" />
-                    <span>Variables</span>
-                  </button>}
-                  {project.state === 'loaded' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenDeployModal(project.id)}>
-                    <Icon name="ssis-deploy" />
-                    <span>Build &amp; Deploy…</span>
-                  </button>}
-                  {project.state === 'loaded' && !project.startup && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onSetStartupProject(project.id)}>
-                    <Icon name="star-full" />
-                    <span>Set as Startup</span>
-                  </button>}
-                  {project.isExternal && !project.trusted && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onTrustWorkspace(project.id)}>
-                    <Icon name="workspace-trusted" />
-                    <span>Trust External Folder</span>
-                  </button>}
-                </div>
-              </article>)}
+              {sortSsisByName(workspace.projects).map(project => <ProjectCard
+                key={project.id}
+                project={project}
+                busy={busy}
+                onFocusLost={rememberPressed}
+                onLoadProject={onLoadProject}
+                onUnloadProject={onUnloadProject}
+                onOpenUnlockModal={onOpenUnlockModal}
+                onSetStartupProject={onSetStartupProject}
+                onTrustWorkspace={onTrustWorkspace}
+                onOpenProjectParams={onOpenProjectParams}
+                onOpenEnvMatrix={onOpenEnvMatrix}
+                onOpenConnections={onOpenConnections}
+                onOpenPackageVariables={onOpenPackageVariables}
+                onOpenPackage={onOpenPackage}
+                onOpenDeployModal={onOpenDeployModal}
+              />)}
             </div>
           </section>}
         </div>
@@ -332,7 +428,8 @@ export default function SolutionOverviewTab({
       testResults={testResults}
       testingIds={testingSet}
       trusted={projectTrusted}
-      loading={connectionsPending}
+      loading={connectionsPending && !trayUnavailable}
+      unavailable={trayUnavailable}
       collapsed={trayCollapsed}
       onToggleCollapse={() => setTrayCollapsed(prev => !prev)}
       onOpenStudioTab={() => onOpenConnections(connectionProjectId || undefined)}

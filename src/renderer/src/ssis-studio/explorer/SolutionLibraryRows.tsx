@@ -1,6 +1,7 @@
 import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
 import Icon from '../../Icon'
+import { useRowMenuTarget } from './row-menu-target'
 import { TreeIndent } from './SolutionTreeRows'
 
 export function SharedScriptsSection({
@@ -26,9 +27,11 @@ export function SharedScriptsSection({
   readonly onToggleNode: (key: string) => void
   readonly onOpenSharedEntry: (entry: SsisSharedScriptIndexEntry) => void
 }) {
+  const rowMenuRef = useRowMenuTarget()
   return <div className="ssis-tree-group ssis-shared-scripts-group" role="group">
     <div
       className={`ssis-tree-row ssis-shared-scripts-header${selectedNodeKey === folderKey ? ' is-selected' : ''}`}
+      ref={rowMenuRef}
       role="treeitem"
       tabIndex={tabIndexFor(folderKey)}
       data-ssis-node-key={folderKey}
@@ -55,6 +58,7 @@ export function SharedScriptsSection({
       return <div
         key={key}
         className={`ssis-tree-row ssis-shared-script-row${selectedNodeKey === key ? ' is-selected' : ''}`}
+        ref={rowMenuRef}
         role="treeitem"
         tabIndex={tabIndexFor(key)}
         data-ssis-node-key={key}
@@ -120,9 +124,11 @@ export function BlueprintsSection({
   readonly onDeleteBlueprint: (name: string) => void
   readonly onCheckBlueprintUpdates: (filter?: { readonly packageId?: string; readonly blueprintName?: string }) => void
 }) {
+  const rowMenuRef = useRowMenuTarget()
   return <div className="ssis-tree-group ssis-blueprints-group" role="group" aria-label="Blueprints">
     <div
       className={`ssis-tree-row ssis-blueprints-header${selectedNodeKey === folderKey ? ' is-selected' : ''}`}
+      ref={rowMenuRef}
       role="treeitem"
       tabIndex={tabIndexFor(folderKey)}
       data-ssis-node-key={folderKey}
@@ -166,6 +172,7 @@ export function BlueprintsSection({
       return <div
         key={key}
         className={`ssis-tree-row ssis-blueprint-row${selectedNodeKey === key ? ' is-selected' : ''}`}
+        ref={rowMenuRef}
         role="treeitem"
         tabIndex={tabIndexFor(key)}
         data-ssis-node-key={key}
