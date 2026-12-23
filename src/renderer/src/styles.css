@@ -5857,7 +5857,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    may take a line of the name with it. */
 .ssis-exec-table td { height: calc(var(--varia-control) + var(--varia-space-2)); }
 .ssis-exec-table td:has(> .ssis-exec-input) { vertical-align: top; }
-.ssis-exec-table td > button { min-height: 0; height: var(--varia-control); padding-block: 0; }
+.ssis-exec-table td > button { height: var(--varia-control); padding-block: 0; }
 .properties-table > .ssis-exec-table td[data-column="source"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-table tr[data-overridden] { background: var(--varia-list-hoverBackground); }
 .ssis-exec-param-name { font-weight: 500; margin-right: var(--varia-space-1); }
