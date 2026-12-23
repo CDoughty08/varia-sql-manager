@@ -2,6 +2,80 @@
 
 ## [Unreleased]
 
+### Fixes
+
+#### Workbench
+
+<!-- ui-fixes:controls -->
+
+<!-- ui-fixes:pages -->
+
+<!-- ui-fixes:tabs -->
+
+<!-- ui-fixes:shell -->
+
+#### Connections
+
+<!-- ui-fixes:connect -->
+
+#### Query editor
+
+<!-- ui-fixes:editor -->
+
+#### Results and output
+
+<!-- ui-fixes:results -->
+
+<!-- ui-fixes:output -->
+
+#### Execution plans
+
+<!-- ui-fixes:plans -->
+
+#### Object Explorer
+
+<!-- ui-fixes:explorer -->
+
+#### Object dialogs and designers
+
+<!-- ui-fixes:dialogs -->
+
+<!-- ui-fixes:diffs -->
+
+#### Monitoring
+
+<!-- ui-fixes:monitor -->
+
+#### SQL Server Agent
+
+<!-- ui-fixes:agentmon -->
+
+<!-- ui-fixes:agentjob -->
+
+#### SSIS Catalog
+
+<!-- ui-fixes:ssisops -->
+
+<!-- ui-fixes:ssiscat -->
+
+#### SSIS Studio
+
+<!-- ui-fixes:ssisfiles -->
+
+<!-- ui-fixes:ssisdesign -->
+
+<!-- ui-fixes:ssisrun -->
+
+#### Google BigQuery
+
+<!-- ui-fixes:bigquery -->
+
+#### Options, palette and help
+
+<!-- ui-fixes:options -->
+
+<!-- ui-fixes:help -->
+
 ## [0.13.1] - 2026-12-17
 
 Query hints stay in place as you move through SQL\. Align labels across tabbed lines, select columns with the keyboard, and keep type information visible after session settings and inline joins\.
