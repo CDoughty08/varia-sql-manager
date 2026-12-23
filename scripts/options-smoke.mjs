@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, formattingRule, formattingInfo, formattingControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
-  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
+  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox, searchFieldOf
+} from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
@@ -53,8 +54,8 @@ const controlShape = control => control.evaluate(element => {
   return { height: element.getBoundingClientRect().height, radius: style.borderTopLeftRadius }
 })
 const searchIconFits = control => control.evaluate(element => {
-  const icon = element.parentElement.querySelector('[data-icon="search"]')?.getBoundingClientRect()
-  const field = element.getBoundingClientRect(), textStart = field.left + parseFloat(getComputedStyle(element).paddingInlineStart)
+  const icon = element.querySelector('[data-icon="search"]')?.getBoundingClientRect(), input = element.querySelector('input')
+  const field = element.getBoundingClientRect(), textStart = input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingInlineStart)
   return !!icon && icon.left > field.left && icon.right <= textStart && Math.abs((icon.top + icon.bottom - field.top - field.bottom) / 2) < 1
 })
 const standardControl = { height: 26, radius: '4px' }
@@ -117,9 +118,9 @@ try {
   await openOptions()
   await expect(search()).toBeFocused()
   await expect(search()).toHaveAttribute('placeholder', mac ? 'Search Options (⌘E)' : 'Search Options (Ctrl+E)')
-  expect(await controlShape(search())).toEqual(standardControl)
-  expect(await searchIconFits(search())).toBe(true)
-  await expect(search()).toHaveCSS('outline-offset', '-2px')
+  expect(await controlShape(searchFieldOf(search()))).toEqual(standardControl)
+  expect(await searchIconFits(searchFieldOf(search()))).toBe(true)
+  await expect(searchFieldOf(search())).toHaveCSS('outline-offset', '-2px')
   const footerMetrics = await options.evaluate(() => {
     const box = document.querySelector('[role="dialog"]').getBoundingClientRect()
     const buttons = [...document.querySelectorAll('[role="dialog"] button')]
@@ -176,8 +177,8 @@ try {
   await node('Shortcuts').click()
   await expect(dialog().getByRole('heading', { name: 'Keyboard and mouse shortcuts', exact: true })).toBeVisible()
   await expect(shortcutsTable(dialog())).toBeVisible()
-  expect(await controlShape(shortcutsSearch(dialog()))).toEqual(standardControl)
-  expect(await searchIconFits(shortcutsSearch(dialog()))).toBe(true)
+  expect(await controlShape(searchFieldOf(shortcutsSearch(dialog())))).toEqual(standardControl)
+  expect(await searchIconFits(searchFieldOf(shortcutsSearch(dialog())))).toBe(true)
   expect(await controlShape(dialog().getByRole('combobox', { name: /^Mapping scheme/ }))).toEqual(standardControl)
   // Ctrl+C on a row copies it as shown, its command by title: Command, Shortcut, Scope and Source, tab-separated.
   const firstCommand = shortcutsTable(dialog()).getByRole('row').filter({ has: options.getByRole('gridcell') }).first()

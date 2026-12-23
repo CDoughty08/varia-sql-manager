@@ -667,7 +667,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
 
     // Filter by BigQuery
     const bqBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'BigQuery')!
-    expect(bqBtn.closest('[role="radiogroup"]')?.getAttribute('aria-labelledby')).toBeTruthy()
+    expect(bqBtn.closest('[role="radiogroup"]')?.getAttribute('aria-label')).toBe('Filter by provider')
     await act(async () => { bqBtn.click(); await Promise.resolve() })
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))
     expect(container.textContent).toContain('analytics-prod')

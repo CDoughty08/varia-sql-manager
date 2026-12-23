@@ -720,8 +720,7 @@ export default function SqlFormattingPreview({
             <option value="currentEditor" disabled={!hasCurrentEditorOption}>Current Editor SQL</option>
             <option value="custom">Paste Custom SQL</option>
           </select>
-          <span id={viewId} className="visually-hidden">Preview view mode</span>
-          <Segmented id={`${viewId}-seg`} labelledBy={viewId} value={viewMode} onChange={value => setViewMode(value as typeof viewMode)}
+          <Segmented id={viewId} label="Preview view mode" value={viewMode} onChange={value => setViewMode(value as typeof viewMode)}
             segments={[{ value: 'formatted', label: 'Formatted' }, { value: 'diff', label: 'Diff' }]} />
         </div>
         <div className="sql-fmt-preview-bar-group">

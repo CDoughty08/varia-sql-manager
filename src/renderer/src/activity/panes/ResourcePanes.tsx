@@ -149,8 +149,7 @@ export function WaitsPane({ state, handle, snapshot }: { readonly state: Monitor
   const set = (change: Partial<WaitsFilter>) => activity.setWaitsFilter(state.id, change)
   return <div className="activity-pane-content" data-activity-grid="waits">
     <div className="activity-pane-tools one-row" role="toolbar" aria-label="Resource Waits filters">
-      <span id={groupId} className="visually-hidden">Group</span>
-      <Segmented id={`${groupId}-seg`} labelledBy={groupId} value={filter.table} onChange={table => set({ table: table as WaitsFilter['table'] })} segments={waitGroups} />
+      <Segmented id={groupId} label="Group" value={filter.table} onChange={table => set({ table: table as WaitsFilter['table'] })} segments={waitGroups} />
       <span className="activity-tools-separator" aria-hidden="true" />
       <Chip label={waitToggles.hideBenign.title} title="Leave out waits for work (benign wait types and the Idle category)" pressed={filter.hideBenign} onToggle={() => set({ hideBenign: !filter.hideBenign })} />
     </div>

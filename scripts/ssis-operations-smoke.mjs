@@ -116,7 +116,7 @@ try {
   await expect.poll(async () => (await rows()).map(row => `${row.id} ${row.status} ${row.tone}`).slice(-2)).toEqual(['108 Running none', '107 Pending none'])
   await expect(grid()).toHaveAttribute('aria-label', /^Operations, \d+ rows, 14 columns$/)
   expect((await calls('live.subscribe')).at(-1)).toMatchObject({ source: 'ssis.operations', args: { statuses: [1, 2, 5, 8], windowHours: 24, limit: 1000 }, probes: [{ probe: 'ssis.operations.list', intervalMs: 1000 }] })
-  await expect(tile('Failed')).toHaveAttribute('aria-label', 'Failed: 1, Last 24 hours')
+  await expect(tile('Failed')).toHaveAttribute('aria-label', 'Failed: 1, Last 24 hours, needs attention')
   await expect(tile('Pending')).toHaveAttribute('aria-label', 'Pending: 1, Now')
   // The chip rows are labelled for sight, and Status lists the open statuses first, as the tiles do.
   await expect(frame().getByRole('group', { name: 'Status', exact: true }).getByRole('button').first()).toHaveAccessibleName('Running')
@@ -421,7 +421,7 @@ try {
   await history().getByRole('button', { name: 'Back', exact: true }).click()
   const packageHistory = daily.getByRole('region', { name: 'Run history', exact: true })
   await expect(packageHistory.getByRole('group', { name: 'Success rate: 50%, 2 of 4 finished', exact: true })).toBeVisible()
-  await expect(packageHistory.getByRole('group', { name: 'Failed: 2, last 2026-11-15', exact: true })).toBeVisible()
+  await expect(packageHistory.getByRole('group', { name: 'Failed: 2, last 2026-11-15, needs attention', exact: true })).toBeVisible()
   const runsShown = packageHistory.getByRole('radiogroup', { name: 'Runs', exact: true })
   await expect(runsShown.getByRole('radio', { name: '50', exact: true })).toHaveAttribute('aria-checked', 'true')
   await runsShown.getByRole('radio', { name: 'All 4', exact: true }).click()

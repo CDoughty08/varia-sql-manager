@@ -192,8 +192,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
   return <div className="qh-diff-wrap">
     <div className="qh-diff-bar">
       <span className="qh-diff-label">History entry vs. <strong>{activeTabName}</strong></span>
-      <span id={layoutId} className="visually-hidden">Diff layout</span>
-      <Segmented id={`${layoutId}-seg`} labelledBy={layoutId} value={sideBySide ? 'split' : 'inline'} onChange={value => setSideBySide(value === 'split')}
+      <Segmented id={layoutId} label="Diff layout" value={sideBySide ? 'split' : 'inline'} onChange={value => setSideBySide(value === 'split')}
         segments={[{ value: 'split', label: 'Side by side' }, { value: 'inline', label: 'Inline' }]} />
     </div>
     {canUseMonacoDiff
@@ -572,8 +571,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         onChange={handleSearchChange}
       />
 
-      <span id={engineId} className="visually-hidden">Filter by provider</span>
-      <Segmented id={`${engineId}-seg`} labelledBy={engineId} value={state.filters.dialect ?? ''} onChange={value => queryHistory.setFilter({ dialect: (value || undefined) as QueryHistoryDialect | undefined })} segments={engineSegments} />
+      <Segmented id={engineId} label="Filter by provider" value={state.filters.dialect ?? ''} onChange={value => queryHistory.setFilter({ dialect: (value || undefined) as QueryHistoryDialect | undefined })} segments={engineSegments} />
 
       <div className="chip-group dense" role="group" aria-label="Filter by status">
         <button type="button" className="chip" aria-pressed={!state.filters.status} onClick={() => toggleStatus(undefined)}>Any Status</button>

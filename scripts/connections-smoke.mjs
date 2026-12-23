@@ -8,7 +8,7 @@ import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, backendReady, clickToClose, connectDialogWindow, connectErrorDetails, connectFailure, connectFailureCopyStatus, connectFailureNote, connectFailureSentence, connectOutcome, databaseErrorDetails,
   dialogClosed, documentTab, editorGroups, editorTextbox, environmentPill, explorerLabel, localGrid, objectSearchBox, objectSearchHits, part, pressToClose, queryBar, queryServer, queryStatus, quickInput, savedConnections, selectOpenDocument,
-  memoryIndicator, memorySaved, serverRows, statusBar, serverTypeChoice, submitConnect, toolbarButton, warningBanner, expectEditorShown
+  memoryIndicator, memorySaved, serverRows, statusBar, searchFieldOf, serverTypeChoice, submitConnect, toolbarButton, warningBanner, expectEditorShown
 } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { connectionLifecycle } from './fixtures/connection-lifecycle.mjs'
@@ -379,7 +379,7 @@ try {
   await expect(dialog.getByRole('button', { name: 'Red connection color', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await dialog.getByRole('tab', { name: 'History', exact: true }).click()
   const authControl = dialog.getByLabel('Authentication', { exact: true })
-  for (const control of [dialog.getByLabel('Filter connections'), authControl, dialog.getByLabel('Database Name', { exact: true }),
+  for (const control of [searchFieldOf(dialog.getByLabel('Filter connections')), authControl, dialog.getByLabel('Database Name', { exact: true }),
     dialog.getByRole('button', { name: 'Load databases', exact: true }), dialog.getByRole('button', { name: 'Test Connection', exact: true })]) {
     await expectControlHeight(control)
   }

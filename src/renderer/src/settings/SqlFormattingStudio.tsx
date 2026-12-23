@@ -1423,8 +1423,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
       {/* ── Filter & Style Class Toolbar ── */}
       <div className="sql-fmt-toolbar" role="toolbar" aria-label="Formatting rules filter toolbar">
-        <span id={tierId} className="visually-hidden">Rule tier</span>
-        <Segmented id={`${tierId}-seg`} labelledBy={tierId} value={tier} onChange={value => setTier(value as typeof tier)}
+        <Segmented id={tierId} label="Rule tier" value={tier} onChange={value => setTier(value as typeof tier)}
           segments={[{ value: 'essentials', label: 'Essentials (12)' }, { value: 'all', label: `Show All (${FORMAT_RULES.length})` }]} />
 
         <div className="sql-fmt-class-toggles" role="group" aria-label="Per-class master toggles">

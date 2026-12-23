@@ -23,7 +23,9 @@ export function segmentKey(key: string, count: number, index: number): number | 
 interface Props extends Pick<AriaAttributes, 'aria-describedby' | 'aria-invalid' | 'aria-errormessage'> {
   readonly id: string
   /** The element that names the group (the field's label). */
-  readonly labelledBy: string
+  readonly labelledBy?: string
+  /** The group's name where no visible label names it. */
+  readonly label?: string
   readonly segments: readonly Segment[]
   readonly value: string
   readonly onChange: (value: string) => void
@@ -39,7 +41,7 @@ interface Props extends Pick<AriaAttributes, 'aria-describedby' | 'aria-invalid'
  * they move, as radio buttons do. The chosen segment is filled, outlined and bold, so the choice is not colour alone. A
  * value no segment has (one SQL Server reports that the list does not offer) leaves none chosen.
  */
-export default function Segmented({ id, labelledBy, segments, value, onChange, onFocus, dataSetting, disabled, changed, ...aria }: Props) {
+export default function Segmented({ id, labelledBy, label, segments, value, onChange, onFocus, dataSetting, disabled, changed, ...aria }: Props) {
   const group = useRef<HTMLDivElement>(null)
   const chosen = segments.findIndex(segment => segment.value === value)
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -51,7 +53,7 @@ export default function Segmented({ id, labelledBy, segments, value, onChange, o
     if (segments[next].value !== value) onChange(segments[next].value)
     group.current?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus()
   }
-  return <div ref={group} id={id} className="segmented" role="radiogroup" aria-labelledby={labelledBy} aria-disabled={disabled || undefined} data-changed={changed || undefined} {...aria} onFocusCapture={onFocus} onKeyDown={keyDown}>
+  return <div ref={group} id={id} className="segmented" role="radiogroup" aria-labelledby={labelledBy} aria-label={label} aria-disabled={disabled || undefined} data-changed={changed || undefined} {...aria} onFocusCapture={onFocus} onKeyDown={keyDown}>
     {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" data-value={segment.value} title={segment.title} aria-checked={index === chosen} disabled={disabled}
       {...index === 0 && dataSetting ? { 'data-setting': dataSetting } : {}}
       tabIndex={index === (chosen < 0 ? 0 : chosen) ? 0 : -1} onClick={() => { if (segment.value !== value) onChange(segment.value) }}>{segment.label}</button>)}

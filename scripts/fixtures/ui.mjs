@@ -1359,6 +1359,8 @@ export const optionsDescription = dialog => dialog.locator(part.optionsDescripti
 export const shortcutsTable = dialog => dialog.getByRole('grid', { name: 'Shortcuts', exact: true })
 /** A command's first row in the table, by its title. */
 export const shortcutsRow = (dialog, title) => shortcutsTable(dialog).getByRole('row').filter({ has: dialog.page().getByText(title, { exact: true }) }).first()
+/** The box of a shared search field, which carries its height, corners and focus ring; `input` is its text field. */
+export const searchFieldOf = input => input.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " search-field ")][1]')
 export const shortcutsSearch = dialog => dialog.getByRole('searchbox', { name: 'Search shortcuts', exact: true })
 export const shortcutsInspector = (dialog, title) => dialog.getByRole('region', { name: `Shortcuts for ${title}`, exact: true })
 /** A query's own prompt (cost, safety or Run Mode), over its editor in whichever window holds it: named

@@ -491,8 +491,7 @@ export default function RemoteHostsModal({
           </label>
 
           <div className="ssis-rhosts-pair-mode-toggle">
-            <span id="ssis-pair-mode" className="visually-hidden">Pairing details</span>
-            <Segmented id="ssis-pair-mode-seg" labelledBy="ssis-pair-mode" value={manualMode ? 'manual' : 'uri'} onChange={value => setManualMode(value === 'manual')}
+            <Segmented id="ssis-pair-mode" label="Pairing details" value={manualMode ? 'manual' : 'uri'} onChange={value => setManualMode(value === 'manual')}
               segments={[{ value: 'uri', label: 'Paste Pairing URI' }, { value: 'manual', label: 'Enter Fields Manually' }]} />
           </div>
 
