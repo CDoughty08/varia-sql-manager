@@ -50,7 +50,7 @@ describe('the words of the interface', () => {
   it('is spelled the same in the backend\'s messages', () => {
     const files = globSync('backend/Varia*/**/*.cs').map(posix).filter(file => !/\/(?:bin|obj)\/|\.Tests\//.test(file))
     const wrong = files.flatMap(file => readFileSync(file, 'utf8').split('\n').flatMap((line, index) => /^\s*\/\//.test(line) ? []
-      : [...line.matchAll(/"(?:[^"\\]|\\.)*"/g)].filter(([text]) => /(?:was|not|be|or|Execution|Server) cancelled\b|[Cc]ancelling (?:is|a)\b|[A-Za-z]\.\.\."$/.test(text)).map(([text]) => `${file}:${index + 1} ${text}`)))
+      : [...line.matchAll(/"(?:[^"\\]|\\.)*"/g)].filter(([text]) => text === '"Cancelled"' && !line.includes('Equals(') || /(?:was|not|be|or|Execution|Server) cancelled\b|[Cc]ancelling (?:is|a)\b|[A-Za-z]\.\.\."$/.test(text)).map(([text]) => `${file}:${index + 1} ${text}`)))
     expect(files.length).toBeGreaterThan(100)
     expect(wrong).toEqual([])
   })

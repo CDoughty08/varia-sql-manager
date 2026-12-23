@@ -1574,7 +1574,7 @@ export async function expectDialogSpacing(dialog) {
     return {
       heading: heading.offsetHeight === pixels('--varia-header'),
       close: close.offsetWidth === pixels('--varia-control') && close.offsetHeight === close.offsetWidth,
-      inset: parseFloat(getComputedStyle(footer).paddingRight) === pixels('--varia-space-2'),
+      inset: parseFloat(getComputedStyle(footer).paddingRight) === pixels('--varia-space-4'),
       actions: [...footer.querySelectorAll('button')].map(button => button.offsetHeight === pixels('--varia-control'))
     }
   })

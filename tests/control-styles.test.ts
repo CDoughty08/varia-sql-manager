@@ -109,7 +109,7 @@ describe('shared control styles', () => {
   })
 
   it('tells a chosen color from the focused one: a check mark or a neutral ring, never the accent', () => {
-    expect(value('.connect-swatch-btn > [data-icon="check"]', 'color')).toBe('var(--varia-editorWidget-background)')
+    expect(value('.connect-swatch-btn > .codicon', 'color')).toBe('var(--varia-editorWidget-background)')
     const chosen = allRules.filter(({ selector }) => /swatch[\w-]*\.is-(?:active|selected)/.test(selector))
     expect(chosen.length).toBeGreaterThan(0)
     expect(chosen.flatMap(({ declarations }) => declarations).filter(({ value }) => /focusBorder|Highlight/.test(value))).toEqual([])

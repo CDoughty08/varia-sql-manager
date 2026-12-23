@@ -2288,7 +2288,7 @@ try {
   await expect(okButton(detachDialog())).toBeEnabled()
   await expect(detachRow().nth(3)).toHaveText('Ready')
   // Enter on the closed Sessions list opens it, as a disclosure does, and never runs the detach.
-  const detachSessions = () => detachDialog().getByText(/^Sessions in AppData \(2\)$/)
+  const detachSessions = () => detachDialog().locator('summary').filter({ hasText: /^Sessions in AppData \(2\)$/ })
   const executesBefore = (await stubCalls('actions.execute')).length
   await expect(detachDialog().getByRole('grid', { name: 'Sessions', exact: true })).toBeHidden()
   await detachSessions().focus()

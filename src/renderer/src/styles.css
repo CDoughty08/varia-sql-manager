@@ -3094,8 +3094,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .connect-swatch-btn { display: inline-flex; align-items: center; justify-content: center; position: relative; width: 20px; height: 20px; padding: 0; border: 1px solid var(--varia-button-border); border-radius: 50%; flex: none; cursor: pointer; }
 .connect-swatch-btn:hover:not(:disabled) { transform: scale(1.1); transition: transform var(--varia-motion-fast) var(--varia-motion-ease); }
 /* A check marks the chosen color, so the ring means keyboard focus alone. The surface color reads on every connection color. */
-.connect-swatch-btn > [data-icon="check"] { color: var(--varia-editorWidget-background); font-size: var(--varia-glyph-sm); }
-.connect-swatch-btn.is-default > [data-icon="check"] { color: var(--varia-foreground); }
+.connect-swatch-btn > .codicon { color: var(--varia-editorWidget-background); font-size: var(--varia-glyph-sm); }
+.connect-swatch-btn.is-default > .codicon { color: var(--varia-foreground); }
 .connect-color-picker { width: 28px; height: 22px; padding: 1px; border-radius: var(--varia-radius-sm); cursor: pointer; }
 .connect-advanced-panel { display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .connect-advanced-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-2); }
