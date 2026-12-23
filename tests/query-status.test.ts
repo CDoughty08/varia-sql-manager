@@ -37,11 +37,11 @@ describe('the query status bar', () => {
     expect(lead({ running: true, run: run('running') })).toEqual(['executing', 'loading', 'Executing query…'])
     expect(lead({ run: run('completedWithErrors') })).toEqual(['ready', 'warning', 'Query completed with errors.'])
     expect(lead({ run: run('failed') })).toEqual(['error', 'error', 'Query failed.'])
-    expect(lead({ run: run('cancelled') })).toEqual(['error', 'debug-stop', 'Query was cancelled.'])
+    expect(lead({ run: run('cancelled') })).toEqual(['error', 'debug-stop', 'Query was canceled.'])
     expect(lead({ run: run('timedOut') })).toEqual(['error', 'watch', 'Query timed out.'])
     // The backend stopped mid-run, and Close Results keeps the sentence of how the run ended.
     expect(lead({ run: run('lost') })).toEqual(['error', 'error', 'Query failed.'])
-    expect(lead({ run: run('closed', { summary: { status: 'cancelled', elapsedMs: 5 } }) })).toEqual(['error', 'debug-stop', 'Query was cancelled.'])
+    expect(lead({ run: run('closed', { summary: { status: 'cancelled', elapsedMs: 5 } }) })).toEqual(['error', 'debug-stop', 'Query was canceled.'])
     expect(lead({ run: run('closed') })).toEqual(['ready', 'pass', 'Query executed successfully.'])
     // A run the backend lost, or main failed without a summary, keeps that after Close Results, never "successfully".
     expect(lead({ run: run('closed', { closedFrom: 'lost' }) })).toEqual(['error', 'error', 'Query failed.'])

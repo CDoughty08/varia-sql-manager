@@ -905,7 +905,7 @@ try {
   await expect(newVerb('Stop')).toBeVisible()
   await expect(newDatabase().getByRole('status').filter({ hasText: 'Creating the database…' })).toBeVisible()
   await newVerb('Stop').click()
-  await expect(newDatabase().getByRole('status').filter({ hasText: 'SQL Server cancelled that statement' })).toBeVisible()
+  await expect(newDatabase().getByRole('status').filter({ hasText: 'SQL Server canceled that statement' })).toBeVisible()
   await expect(newVerb('OK')).toBeEnabled()
   await newVerb('Cancel').click()
   await expect(newDatabase()).toHaveCount(0)

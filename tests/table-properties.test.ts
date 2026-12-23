@@ -277,7 +277,7 @@ describe('Table Properties as a document', () => {
     expect(await tableProperties.apply(id)).toBe(false)
     expect(state()).toMatchObject({ phase: 'ready', changed: true, stale: false, error: rolled })
     expect(tableProperties.canApply(id)).toBe(true)
-    api.executeObjectAction.mockResolvedValueOnce({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    api.executeObjectAction.mockResolvedValueOnce({ ok: false, error: 'Canceled', code: 'CANCELLED' })
     expect(await tableProperties.apply(id)).toBe(false)
     expect(state()).toMatchObject({ stale: true, error: { code: 'CANCELLED', message: tablePropertiesMessages.stopped } })
     expect(tableProperties.canApply(id)).toBe(false)
@@ -547,7 +547,7 @@ describe('Table Properties unified inspector helpers and view', () => {
     expect(resolvers).toHaveLength(2)
 
     // Resolving the superseded first preview must not produce "No script was produced."; delivering waits for the second preview.
-    resolvers[0]!({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    resolvers[0]!({ ok: false, error: 'Canceled', code: 'CANCELLED' })
     await settled()
     expect(state().scriptNotice).toBeUndefined()
 

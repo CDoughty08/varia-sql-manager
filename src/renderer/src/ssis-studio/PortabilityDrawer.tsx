@@ -424,7 +424,7 @@ export default function PortabilityDrawer({
 
       {loading && !report && <div className="ssis-port-empty" role="status">
         <Icon name="loading" spin />
-        <span>Analyzing tasks, connections, expressions, and script binaries...</span>
+        <span>Analyzing tasks, connections, expressions, and script binaries…</span>
       </div>}
 
       {report && summary && <>
@@ -547,7 +547,7 @@ export default function PortabilityDrawer({
             <input
               type="search"
               className="ssis-port-search-input"
-              placeholder="Filter rule, node, or component..."
+              placeholder="Filter rule, node, or component…"
               aria-label="Filter portability findings"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
@@ -778,15 +778,6 @@ export default function PortabilityDrawer({
           <div className="ssis-port-mig-ftr-actions">
             <button
               type="button"
-              className="ui-button"
-              data-control-variant="secondary"
-              disabled={migrationApplying}
-              onClick={() => setMigrationPreview(null)}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
               className="ui-button primary"
               disabled={migrationApplying || !migrationPreview.canMigrate || !workspaceTrusted || !onApplyTierBMigration}
               title={applyDisabledReason}
@@ -794,7 +785,16 @@ export default function PortabilityDrawer({
               onClick={() => { void handleApplyMigration() }}
             >
               <Icon name={migrationApplying ? 'loading' : workspaceTrusted ? 'check' : 'lock'} spin={migrationApplying} />
-              <span>{migrationApplying ? 'Applying Migration...' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Workspace to Apply'}</span>
+              <span>{migrationApplying ? 'Applying Migration…' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Workspace to Apply'}</span>
+            </button>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              disabled={migrationApplying}
+              onClick={() => setMigrationPreview(null)}
+            >
+              Cancel
             </button>
           </div>
         </div>

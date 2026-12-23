@@ -135,10 +135,10 @@ export class SsisSearchAndLibrariesController {
     if (input.openAfterImport !== false) this.host.bumpRestoreSeq()
     const replacesWorkspace = input.openAfterImport !== false && mode === 'replace' && this.host.getSnapshot().workspace.kind !== 'none'
     if (replacesWorkspace && !await this.host.confirmActiveExecutions()) {
-      throw new Error('Import cancelled: stop running SSIS packages first.')
+      throw new Error('Import canceled: stop running SSIS packages first.')
     }
     if (replacesWorkspace && !await this.host.confirmDirty(undefined, { commitDiscard: false })) {
-      throw new Error('Import cancelled: save or discard unsaved SSIS Studio changes first.')
+      throw new Error('Import canceled: save or discard unsaved SSIS Studio changes first.')
     }
     const res = unwrap(await ssis.importProject({ ...input, mode }))
     if (res.workspace) {

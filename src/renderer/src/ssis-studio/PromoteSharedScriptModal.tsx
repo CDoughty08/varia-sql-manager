@@ -288,12 +288,12 @@ export default function PromoteSharedScriptModal({
 
       <div className="ssis-ed-footer">
         <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
-          Cancel
-        </button>
         <button type="submit" className="ui-button primary" disabled={busy || !!validationError}>
           <Icon name={busy ? 'loading' : 'link-external'} />
           <span>{busy ? 'Promoting…' : 'Promote & Link Script'}</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
+          Cancel
         </button>
       </div>
     </form>

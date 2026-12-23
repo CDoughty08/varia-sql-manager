@@ -510,7 +510,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
 
   const cancelled = state.executeError?.cancelledByUser
   const headerState = state.executeError ? <span ref={status} role={cancelled ? 'status' : 'alert'} tabIndex={-1} data-launch-status="true">
-    <StatusPill tone={cancelled ? 'neutral' : 'critical'} label={cancelled ? 'Start cancelled' : 'Start failed'} title={state.executeError.message} /></span>
+    <StatusPill tone={cancelled ? 'neutral' : 'critical'} label={cancelled ? 'Start canceled' : 'Start failed'} title={state.executeError.message} /></span>
     : state.loading ? <StatusPill tone="running" label={model ? 'Refreshing' : 'Loading'} />
     : state.gone ? <StatusPill tone="critical" label={state.error?.code === 'CATALOG_MISSING' ? 'Catalog missing' : 'Not found'} title={state.error?.message} />
     : state.disconnected ? <StatusPill tone="warning" label="Disconnected" />

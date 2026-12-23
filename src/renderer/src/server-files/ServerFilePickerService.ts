@@ -81,7 +81,7 @@ export const pickerMessages = {
   disconnected: 'The server was disconnected.',
   banner: (server: string) => `Paths are on the server ${server}; SQL Server's service account must be able to read them.`,
   notFound: (path: string) => `${path} does not exist, or SQL Server's service account cannot see it.`,
-  cancelled: 'The listing was cancelled.'
+  cancelled: 'The listing was canceled.'
 } as const
 
 /** How long a listing runs before its row shows a spinner and the tree is busy, in ms (the --varia-motion-delay token). */

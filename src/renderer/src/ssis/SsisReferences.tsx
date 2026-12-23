@@ -186,8 +186,8 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
         {choice && model.truncated && <div className="ssis-properties-note">{referencesText.partial}</div>}</div>
     </div>
     <div className="ssis-references-actions">
-      <button type="button" onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
       <button type="button" className="primary" disabled={!choice || taken || !service.canEditReferences(documentId)} onClick={() => void service.confirmAddReference(documentId)}>Add reference</button>
+      <button type="button" onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
     </div>
   </div>
 }
@@ -210,7 +210,7 @@ function RemoveQuestion({ documentId, model, referenceId }: { readonly documentI
       {model.truncated && <p>{referencesText.partial}</p>}
       <p>{referencesText.jobSteps}</p>
     </div>
-    <button type="button" ref={cancelRef} onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
     <button type="button" className="danger" disabled={!service.canEditReferences(documentId)} onClick={() => void service.confirmRemoveReference(documentId)}>Remove reference</button>
+    <button type="button" ref={cancelRef} onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
   </div>
 }

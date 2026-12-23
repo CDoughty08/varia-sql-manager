@@ -269,7 +269,7 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
             warningCount: 0,
             droppedEvents: 0,
             skippedExecutableIds: [],
-            message: 'Cancelled'
+            message: 'Canceled'
           })
         })),
         stopExecution: vi.fn(async () => { throw new Error('stop RPC failed') })
@@ -1081,7 +1081,7 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
                 warningCount: 0,
                 droppedEvents: 0,
                 skippedExecutableIds: [],
-                message: 'Cancelled'
+                message: 'Canceled'
               })
             })
           }),
@@ -1493,7 +1493,7 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
               ok: false,
               buildId: req.buildId,
               code: 'BUILD_CANCELLED' as const,
-              error: 'Cancelled',
+              error: 'Canceled',
               cancelled: true,
               durationMs: 1,
               stdout: '',
@@ -1519,7 +1519,7 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
         for (const hook of cancelHooks.get(requestId) ?? []) hook()
       }
 
-      await expect(buildPromise).rejects.toThrow(/Cancelled/i)
+      await expect(buildPromise).rejects.toThrow(/Canceled/i)
       expect(cancelledBuildIds).toHaveLength(1)
     })
   })

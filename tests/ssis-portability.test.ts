@@ -636,7 +636,7 @@ describe('SsisPortabilityService security, containment, stale-preview & Electron
 
 describe('Portability UI helpers & SsisStudioService stale-result guard', () => {
   it('computes semantic RunBar split-pill badges including package/connection-level findings when executable counts are zero (M5)', () => {
-    expect(buildPortabilityBadge(null, true).label).toBe('Checking...')
+    expect(buildPortabilityBadge(null, true).label).toBe('Checking…')
     expect(buildPortabilityBadge(null, false).label).toBe('Portability')
 
     const baseReport: SsisPortabilityReport = {

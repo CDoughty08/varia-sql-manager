@@ -186,14 +186,14 @@ export default function SolutionAppearanceDialog({
                 return <button
                   key={label}
                   type="button"
-                  className={`connect-swatch-btn${selected ? ' is-selected' : ''}${!swatchBg ? ' is-default' : ''}`}
+                  className={`connect-swatch-btn${!swatchBg ? ' is-default' : ''}`}
                   aria-label={`${label} solution color`}
                   aria-pressed={selected}
                   title={label}
                   disabled={disabled}
                   style={swatchBg ? { backgroundColor: swatchBg } : undefined}
                   onClick={() => { setColor(stored); setError('') }}
-                />
+                >{selected && <Icon name="check" />}</button>
               })}
               <input
                 id="ssis-solution-color-custom"

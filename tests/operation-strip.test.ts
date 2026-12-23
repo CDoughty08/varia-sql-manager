@@ -38,7 +38,7 @@ describe('operation strip', () => {
     tick(g.operationShowDelayMs)
     expect(live()).toBe('Sorting Result 1')
     act(() => { operations.cancel('a', a.id) })
-    expect(live()).toBe('Sort cancelled. The grid kept its previous order.')
+    expect(live()).toBe('Sort canceled. The grid kept its previous order.')
     render('b')
     expect(live()).toBe('')
     // Back on the first tab: its last sentence is from before it was shown again, and stays unread.

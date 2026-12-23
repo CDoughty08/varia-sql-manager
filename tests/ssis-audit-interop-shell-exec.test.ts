@@ -351,7 +351,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       targetServerVersion: 'SQLServer2022',
       protectionLevel: 'DontSaveSensitive',
       createCleanGit: true
-    } as never)).rejects.toThrow(/Cancelled/i)
+    } as never)).rejects.toThrow(/Canceled/i)
     expect(createProject).not.toHaveBeenCalled()
     await svc.forgetProjectPassword('v-1')
     expect(forgetProjectPassword).not.toHaveBeenCalled()

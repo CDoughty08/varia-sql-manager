@@ -223,15 +223,15 @@ export default function SelectScriptComponentTypeModal({
 
       <div className="ssis-ed-footer">
         <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={close}>
-          Cancel
-        </button>
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => submit(false)}>
           Insert on Canvas
         </button>
         <button type="button" className="ui-button primary" onClick={() => submit(true)}>
           <Icon name="ssis-script" />
           <span>Create &amp; Configure…</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={close}>
+          Cancel
         </button>
       </div>
     </div>

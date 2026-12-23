@@ -181,9 +181,7 @@
   font-family: var(--varia-font-ui);
   font-size: var(--varia-size-xs);
   line-height: var(--varia-line-xs);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-weight: 600;
   display: flex;
   align-items: center;
   gap: var(--varia-space-1);

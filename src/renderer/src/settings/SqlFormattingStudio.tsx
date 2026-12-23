@@ -1684,20 +1684,20 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             </ul>
             <DialogFooter trailing={<>
               <button
-                type="button"
-                className="ui-button"
-                data-control-variant="secondary"
-                onClick={() => closeRewriteConfirm(false)}
-              >
-                Cancel
-              </button>
-              <button
                 ref={rewriteApplyBtnRef}
                 type="button"
                 className="ui-button primary"
                 onClick={() => closeRewriteConfirm(true)}
               >
                 Apply Rewrite changes
+              </button>
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                onClick={() => closeRewriteConfirm(false)}
+              >
+                Cancel
               </button>
             </>} />
           </div>

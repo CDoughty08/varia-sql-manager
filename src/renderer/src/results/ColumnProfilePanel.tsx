@@ -522,7 +522,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
         const profiled = shown?.columns.get(column), diff = diffColumns?.[column]
         return <ProfileCard key={column} column={column} name={info.name || '(No column name)'} type={sqlTypeLabel(info)} profile={profiled?.profile} rows={profiled?.rows ?? 0}
           selected={selected.has(column)} current={column === active} tabStop={column === tabStop} cardRef={cardRef(column)} onPick={pick} hint={hint}
-          {...diff ? { changes: diff.changes, isKey: diff.isKey } : {}} statistics={needProfile} pendingText={shown?.cancelled ? 'Cancelled' : shown?.failed ? 'Unavailable' : undefined} />
+          {...diff ? { changes: diff.changes, isKey: diff.isKey } : {}} statistics={needProfile} pendingText={shown?.cancelled ? 'Canceled' : shown?.failed ? 'Unavailable' : undefined} />
       })}
     </div>}
     <div className="visually-hidden" role="status">{said}</div>

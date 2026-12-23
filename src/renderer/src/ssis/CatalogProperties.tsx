@@ -129,11 +129,11 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
                 value={newFolderName} onChange={event => setNewFolderName(event.target.value)} />
             </div>
             <div className="ssis-references-actions">
-              <button type="button" disabled={!!state.creatingFolderBusy} onClick={() => service.setCreatingFolder(state.id, false)}>Cancel</button>
               <button type="button" className="primary" disabled={!editable || !!state.creatingFolderBusy || newFolderName.trim().length === 0}
                 onClick={() => void service.createFolder(state.id, newFolderName).then(ok => { if (ok) setNewFolderName('') })}>
                 Create folder
               </button>
+              <button type="button" disabled={!!state.creatingFolderBusy} onClick={() => service.setCreatingFolder(state.id, false)}>Cancel</button>
             </div>
           </div>}
         </div>}

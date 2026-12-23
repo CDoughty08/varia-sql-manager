@@ -1313,7 +1313,7 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
       errorCount: 0,
       warningCount: 0,
       droppedEvents: 0,
-      message: 'Cancelled by user.'
+      message: 'Canceled by user.'
     })
     const cancelledSnap = service.getSnapshot().perfByPackage['pkg-1']!
     expect(cancelledSnap.isLive).toBe(false)

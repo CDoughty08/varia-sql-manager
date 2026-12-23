@@ -967,7 +967,7 @@ Executable results:
 | `0` | Success |
 | `1` | Failure |
 | `2` | Completion |
-| `3` | Cancelled |
+| `3` | Canceled |
 
 Logging levels:
 

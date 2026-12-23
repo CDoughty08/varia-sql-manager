@@ -266,11 +266,20 @@ bidirectional-text characters are removed from names, and the window chrome only
   `body`, text links are `link-button`, and a list whose rows stay in view is `kit/ListBox.tsx`: Chromium draws the
   selection of a native `select` with several rows in its own blue.
 - Dialog headings, bodies and footers start `--varia-space-4` from the edge. Give a dialog's width in a
-  `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width.
+  `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width. In every group of actions the
+  button that acts comes first and **Cancel**, **Close** or **Back** last; give it `data-autofocus` where a popover should
+  start on it. A dialog over another dims the page by a third of the scrim more, not by a second whole one.
+- The headings of groups inside a page, document or editor share one rule in `styles.css`, in sentence case: add the
+  selector there. Capitals are for the headers of menus and pickers, for tags and for pills. The heading of a `<details>` is
+  `kit/Summary.tsx`, which draws the chevron.
+- The interface uses US spelling (**Canceled**, **color**) and an ellipsis character (…) for a command that asks for more
+  and for work under way. `tests/ui-source.test.ts` checks both, the button order and the disclosures.
 - Focus is one 2 px ring in `focusBorder`, inside a control, or outside one filled with the accent (a `primary` button),
   where it would not show. A selected or pressed state drawn with a fill also needs a rule under forced colors, which
   removes fills: `Highlight` with `HighlightText`, and a color key keeps its color with `forced-color-adjust: none`.
-  `tests/control-styles.test.ts` checks both; list a new surface's selected state there.
+  `tests/control-styles.test.ts` checks both; list a new surface's selected state there. A chosen color swatch shows a check
+  mark, or a neutral ring where a mark would not stand out, so it cannot be taken for the focused one. Editors use Monaco's
+  own high-contrast themes under forced colors.
 - Icons come from the registry in `src/shared/icons.ts` ([`icons.md`](../icons.md)): codicons, plus Varia's own stroke
   icons for database objects, drawn on the 16 px grid. Catalogues name icons by registry id, the renderer draws them
   only through `Icon.tsx` (or `codiconClass` where Monaco takes a class), and icons take their color from theme keys

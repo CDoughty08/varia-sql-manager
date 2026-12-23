@@ -437,11 +437,11 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
       </div>
       <div className="connection-footer dialog-footer">
         <span />
-        <button ref={cancelRef} type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCancel}>
-          Cancel
-        </button>
         <button type="button" className="ui-button ssis-cm-danger-btn" disabled={busy} onClick={onConfirm}>
           Delete
+        </button>
+        <button ref={cancelRef} type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCancel}>
+          Cancel
         </button>
       </div>
     </div>

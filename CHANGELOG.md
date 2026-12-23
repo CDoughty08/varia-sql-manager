@@ -7,12 +7,16 @@
 #### Workbench
 
 - **Consistent text in forms:** Descriptions, pager days and other fields in SQL Server Agent editors now use the same text size as the fields beside them, and multi-line boxes look and behave like every other input.
-- **Clear keyboard focus:** Focus shows as the same accent ring everywhere. It is now visible on filled buttons such as **Connect** and is no longer cut off on toolbar buttons and workspace tabs. Cancelling a discard in **Recover Unsaved Queries** returns focus to **Discard Selected**.
-- **High contrast shows what is selected:** With Windows contrast themes, open tabs, pressed buttons and selected rows stand out in SSIS Studio, execution plans, deadlocks, Query Store, Connect and job properties. Connection colors, status dots and chart legends stay readable, and the deadlock graph uses your contrast colors.
+- **Clear keyboard focus:** Focus shows as the same accent ring everywhere. It is now visible on filled buttons such as **Connect** and is no longer cut off on toolbar buttons and workspace tabs. Canceling a discard in **Recover Unsaved Queries** returns focus to **Discard Selected**.
+- **High contrast shows what is selected:** With Windows contrast themes, open tabs, pressed buttons and selected rows stand out in SSIS Studio, execution plans, deadlocks, Query Store, Connect and job properties. Connection colors, status dots and chart legends stay readable, and the deadlock graph uses your contrast colors. The query editor and **Messages** use a light or dark high contrast palette to match, so text is no longer dark on black.
 - **Links look like links:** Text links such as **Open in tab** in job history match the size of the text around them and keep their color when you point at them, without a gray box.
 - **Lists and check boxes follow the theme:** Checked boxes in grids use the accent color, as in forms. The lists in **Select Schema**, **Select Database Owner**, **Select Objects** and **Select backup devices** show the selection in the theme's color. Pointing at a drop-down list no longer thickens its side edges.
-- **Tidier dialogs:** Titles, text and buttons line up at one left edge, and the statements in **Confirm Production Execution** line up in columns. **Recover Unsaved Queries**, **View Dependencies** and **Filter Settings** open at their full width, so longer names and paths fit.
+- **Tidier dialogs:** Titles, text and buttons line up at one left edge, and the statements in **Confirm Production Execution** line up in columns. **Recover Unsaved Queries**, **View Dependencies** and **Filter Settings** open at their full width, so longer names and paths fit. A dialog opened from another dialog dims it lightly instead of turning the window almost black.
 - **Colors that mean one thing:** SSIS Studio shows up-to-date blueprints in green and errors in red. Succeeded runs have the same color in SQL Server Agent and SSIS history. A short query keeps its syntax colors while the theme changes.
+- **Buttons in the same order everywhere:** The button that does the work comes first and **Cancel**, **Close** or **Back** comes last, now also in SSIS Studio, the SSIS Catalog editors, SQL formatting, query history and the results popovers.
+- **Chosen colors are clear:** The connection and solution color pickers mark the chosen color with a check mark, so it no longer looks like the focused one. The gray default swatch now shows the gray it stands for.
+- **One look for headings and expanders:** Headings inside pages use one style instead of capitals on some pages only, and sections that open and close, such as **Error details** and connection folders, have Varia's chevron.
+- **One spelling:** Messages, statuses and labels now say **Canceled**, **color** and **gray** throughout, and actions that open or wait for something end with a proper ellipsis.
 
 <!-- ui-fixes:pages -->
 

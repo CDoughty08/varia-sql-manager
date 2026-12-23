@@ -91,7 +91,7 @@ interface Built { readonly result: ResultsPivotResult; readonly filters: readonl
 const recipeSpec = (recipe: PivotProvenance['recipe']): PivotSpec =>
   ({ rows: [...recipe.rows], ...recipe.column === undefined ? {} : { column: recipe.column }, values: recipe.values.map(value => ({ ...value })) }) as PivotSpec
 /** What the builder says when the user cancels a build while the group shows a Pivot, which stays. */
-const cancelledText = (group: Pick<ResultGroup, 'table' | 'pivot'>) => `Building was cancelled, so ${groupPivotName(group)} still shows its last build.`
+const cancelledText = (group: Pick<ResultGroup, 'table' | 'pivot'>) => `Building was canceled, so ${groupPivotName(group)} still shows its last build.`
 /** "Pivot of Result 2", "Pivot of Open orders": how the builder names a group's Pivot. */
 const groupPivotName = (group: Pick<ResultGroup, 'table' | 'pivot'>) => group.pivot ? entryName(group.pivot.entry) : pivotName(entryName(group.table.entry))
 

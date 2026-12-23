@@ -255,7 +255,7 @@ export default function DeployModal({
     let settled = false
     setActiveRequestId(reqId)
     setPhase('catalog')
-    setStatusMessage(`Reading SSISDB catalog on ${selectedConnection.displayName || selectedConnection.server}...`)
+    setStatusMessage(`Reading SSISDB catalog on ${selectedConnection.displayName || selectedConnection.server}…`)
     setError('')
     void onListCatalogRef.current({ connectionId: selectedConnection.id, requestId: reqId })
       .then(result => {
@@ -433,7 +433,7 @@ export default function DeployModal({
 
   const cancelActive = useCallback(async () => {
     if (!activeRequestId) return
-    setStatusMessage('Cancelling active operation...')
+    setStatusMessage('Canceling active operation…')
     try {
       await onCancelRequest(activeRequestId)
     } catch (err) {
@@ -499,7 +499,7 @@ export default function DeployModal({
     const reqId = crypto.randomUUID()
     setActiveRequestId(reqId)
     setPhase('diff')
-    setStatusMessage(`Comparing ${selectedProject.name} against /SSISDB/${trimmedFolder}/${trimmedProject}...`)
+    setStatusMessage(`Comparing ${selectedProject.name} against /SSISDB/${trimmedFolder}/${trimmedProject}…`)
     setError('')
     try {
       const result = await onDiff({
@@ -552,7 +552,7 @@ export default function DeployModal({
     setPhase('deploy')
     setError('')
     setDeployResult(null)
-    setStatusMessage(`Streaming ${selectedProject.name}.ispac to /SSISDB/${trimmedFolder}/${trimmedProject}...`)
+    setStatusMessage(`Streaming ${selectedProject.name}.ispac to /SSISDB/${trimmedFolder}/${trimmedProject}…`)
 
     const serverLabel = selectedConnection.displayName || selectedConnection.server
     const longRun = onBeginLongRun?.(selectedConnection.id, serverLabel, msg => {
@@ -752,7 +752,7 @@ export default function DeployModal({
             <span>
               {crossFolderDuplicates.length === 1
                 ? <>
-                  Project <code>{targetProjectName.trim()}</code> is already deployed in <code>/SSISDB/{crossFolderDuplicates[0]!.folderName}</code> (LSN {crossFolderDuplicates[0]!.objectVersionLsn}). Deploying to <code>/SSISDB/{folderName.trim() || '...'}</code> will create a separate copy on this server.
+                  Project <code>{targetProjectName.trim()}</code> is already deployed in <code>/SSISDB/{crossFolderDuplicates[0]!.folderName}</code> (LSN {crossFolderDuplicates[0]!.objectVersionLsn}). Deploying to <code>/SSISDB/{folderName.trim() || '…'}</code> will create a separate copy on this server.
                 </>
                 : <>
                   Project <code>{targetProjectName.trim()}</code> is already deployed in {crossFolderDuplicates.length} other folders:{' '}
@@ -762,7 +762,7 @@ export default function DeployModal({
                     </span>
                   ))}
                   {crossFolderDuplicates.length > MAX_DUPLICATE_SWITCH_BUTTONS ? ` and ${crossFolderDuplicates.length - MAX_DUPLICATE_SWITCH_BUTTONS} more` : ''}.
-                  {' '}Deploying to <code>/SSISDB/{folderName.trim() || '...'}</code> will create a separate copy on this server.
+                  {' '}Deploying to <code>/SSISDB/{folderName.trim() || '…'}</code> will create a separate copy on this server.
                 </>}
             </span>
             <div className="ssis-deploy-dup-actions">
@@ -1276,9 +1276,6 @@ export default function DeployModal({
         </div>
 
         <div className="ssis-deploy-footer-right">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
-            Close
-          </button>
           <button
             type="button"
             className="ui-button"
@@ -1296,6 +1293,9 @@ export default function DeployModal({
           >
             <span>Deploy &amp; Watch in SSISDB Operations</span>
             <Icon name="arrow-right" />
+          </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
+            Close
           </button>
         </div>
       </div>

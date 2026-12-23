@@ -231,7 +231,7 @@ describe('Activity Monitor live/cached plan peek and TempDB & Memory', () => {
     activity.cancelBufferPoolSnapshot(id)
     expect(api.cancelActivity).toHaveBeenCalledTimes(1)
     expect(activity.get(id)?.bufferPool.status).toBe('idle')
-    resolvePending({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })
+    resolvePending({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
     await pending
 
     // Successful manual capture populates the snapshot table.

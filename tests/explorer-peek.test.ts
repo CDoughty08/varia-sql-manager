@@ -470,7 +470,7 @@ describe('PeekService', () => {
     lose()
     expect(api.explorerCancel).toHaveBeenCalledWith(['id-2'])
     expect(view.getSnapshot().open?.definition).toEqual({ status: 'error', message: 'The server is not connected.' })
-    pages[0]!({ ok: false, error: 'The operation was cancelled.' })
+    pages[0]!({ ok: false, error: 'The operation was canceled.' })
     await flush()
     expect(view.getSnapshot().open?.definition).toEqual({ status: 'error', message: 'The server is not connected.' })
     expect(api.explorerPeekDefinition).toHaveBeenCalledTimes(1)

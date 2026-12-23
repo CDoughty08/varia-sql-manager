@@ -2287,7 +2287,7 @@ describe('refreshBigQueryScopes', () => {
 
     const stopped = service.refreshBigQueryScopesOutcome('bq', [{ project: 'varia-alpha', dataset: 'ds2' }])
     service.stopBuild('bq')
-    pendingIndex[2]({ ok: false, code: 'CANCELLED', error: 'Cancelled.' })
+    pendingIndex[2]({ ok: false, code: 'CANCELLED', error: 'Canceled.' })
     expect(await stopped).toEqual({ ok: false, cancelled: true })
 
     const disconnected = service.refreshBigQueryScopesOutcome('bq', [{ project: 'varia-alpha', dataset: 'ds3' }])

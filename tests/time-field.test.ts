@@ -381,9 +381,9 @@ describe('The time picker', () => {
     // Out of the field's pane, whose container query would hold a fixed popover to it.
     expect(picker()!.parentElement).toBe(document.body)
     await key(document.activeElement!, 'Tab')
-    expect(document.activeElement?.textContent).toBe('Cancel')
-    await key(document.activeElement!, 'Tab')
     expect(document.activeElement?.textContent).toBe('Set')
+    await key(document.activeElement!, 'Tab')
+    expect(document.activeElement?.textContent).toBe('Cancel')
     await key(document.activeElement!, 'Tab')
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Hours')
     await key(document.activeElement!, 'Escape')

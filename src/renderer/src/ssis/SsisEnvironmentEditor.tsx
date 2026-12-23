@@ -24,6 +24,7 @@ import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
+import { stepWords } from '../kit/StepList'
 import type { GridViewState } from '../results/ResultsService'
 import { sensitiveMask } from './properties-view'
 import { idleCatalogEditor, type CatalogWriteNotice } from './SsisPropertiesService'
@@ -46,7 +47,7 @@ function StepResultsList({ steps }: { readonly steps: readonly ActionStep[] }) {
       return <li key={`${index}-${step.title}`} className={`ssis-env-step is-${step.status}`}>
         <Icon name={icon} />
         <span className="ssis-env-step-title">{displayText(step.title)}</span>
-        <span className="ssis-env-step-status">{step.status}</span>
+        <span className="ssis-env-step-status">{stepWords[step.status]}</span>
         {step.message && <span className="ssis-env-step-msg">{step.message}</span>}
       </li>
     })}
@@ -86,7 +87,7 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: {
         popoverAriaLabel="Catalog write status"
       >
         <div className="ssis-env-status-popover">
-          <p className="ssis-properties-note">{writing.stopping ? 'Cancelling request in SQL Server…' : `${writing.text}…`}</p>
+          <p className="ssis-properties-note">{writing.stopping ? 'Canceling request in SQL Server…' : `${writing.text}…`}</p>
         </div>
       </StateChipPopover>
       <button type="button" className="danger" disabled={writing.stopping} onClick={() => service.stopCatalogAction(documentId)}>
@@ -497,9 +498,9 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
           value={newDescription} onChange={event => setNewDescription(event.target.value)} />
       </div>
       <div className="ssis-references-actions">
-        <button type="button" onClick={closePanel}>Cancel</button>
         <button type="button" className="primary" disabled={!canWrite || newName.trim().length === 0}
           onClick={() => void submitAction(preview.action, `Create variable ${newName.trim()}`)}>Create variable</button>
+        <button type="button" onClick={closePanel}>Cancel</button>
       </div>
     </div>}
 
@@ -520,9 +521,9 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
               value={editValue} onChange={event => setEditValue(event.target.value)} />}
       </div>
       <div className="ssis-references-actions">
-        <button type="button" onClick={closePanel}>Cancel</button>
         <button type="button" className="primary" disabled={!canWrite || (panelVar.sensitive && editValue.length === 0)}
           onClick={() => void submitAction(preview.action, `Set value of ${panelVar.name}`)}>Save value</button>
+        <button type="button" onClick={closePanel}>Cancel</button>
       </div>
     </div>}
 
@@ -553,9 +554,9 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
               value={editPropValue} onChange={event => setEditPropValue(event.target.value)} />}
       </div>
       <div className="ssis-references-actions">
-        <button type="button" onClick={closePanel}>Cancel</button>
         <button type="button" className="primary" disabled={!canWrite}
           onClick={() => void submitAction(preview.action, `Update ${editPropName} on ${panelVar.name}`)}>Save property</button>
+        <button type="button" onClick={closePanel}>Cancel</button>
       </div>
     </div>}
 
@@ -565,9 +566,9 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
         <p><strong>Delete variable {displayText(panelVar.name)}?</strong></p>
         <p>Project or package parameters bound to this variable will fail at execution time unless another referenced environment defines it.</p>
       </div>
-      <button type="button" ref={cancelDeleteRef} onClick={closePanel}>Cancel</button>
       <button type="button" className="danger" disabled={!canWrite}
         onClick={() => void submitAction(preview.action, `Delete variable ${panelVar.name}`)}>Delete variable</button>
+      <button type="button" ref={cancelDeleteRef} onClick={closePanel}>Cancel</button>
     </div>}
 
     {panel.kind === 'deleteEnv' && <div className="ssis-confirm" role="alertdialog" aria-label="Delete environment"
@@ -576,9 +577,9 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
         <p><strong>Delete environment {displayText(model.folder)}\{displayText(model.name)}?</strong></p>
         <p>This permanently deletes the environment and all {model.variables.length} of its variables from SSISDB.</p>
       </div>
-      <button type="button" ref={cancelDeleteRef} onClick={closePanel}>Cancel</button>
       <button type="button" className="danger" disabled={!canWrite}
         onClick={() => void submitAction(preview.action, `Delete environment ${model.name}`)}>Delete environment</button>
+      <button type="button" ref={cancelDeleteRef} onClick={closePanel}>Cancel</button>
     </div>}
 
     {panel.kind === 'cloneEnv' && <div className="ssis-references-panel" role="group" aria-label="Clone environment"
@@ -667,12 +668,12 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
       {skippedSensitiveClone.length > 0 && <p className="ssis-properties-note">Warning: {skippedSensitiveClone.length} sensitive variable{skippedSensitiveClone.length === 1 ? '' : 's'} will be skipped ({skippedSensitiveClone.map(v => displayText(v.name)).join(', ')}).</p>}
       {missingSensitiveClone.length > 0 && <p className="ssis-properties-note">Enter values for {missingSensitiveClone.length} sensitive variable{missingSensitiveClone.length === 1 ? '' : 's'} or mark them Skip before cloning.</p>}
       <div className="ssis-references-actions">
-        <button type="button" onClick={closePanel}>Cancel</button>
         <button type="button" className="primary"
           disabled={!canWrite || cloneFolder.trim().length === 0 || cloneName.trim().length === 0 || missingSensitiveClone.length > 0 || overCloneCap || overClonePayloadLimit}
           onClick={() => void submitAction(preview.action, `Clone environment to ${cloneFolder.trim()}\\${cloneName.trim()}`)}>
           Clone environment
         </button>
+        <button type="button" onClick={closePanel}>Cancel</button>
       </div>
     </div>}
 
@@ -781,9 +782,9 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
           value={envDesc} onChange={event => setEnvDesc(event.target.value)} />
       </div>
       <div className="ssis-references-actions">
-        <button type="button" onClick={close}>Cancel</button>
         <button type="button" className="primary" disabled={!canWrite || envName.trim().length === 0}
           onClick={() => void submit(`Create environment ${envName.trim()}`)}>Create environment</button>
+        <button type="button" onClick={close}>Cancel</button>
       </div>
     </div>}
     {mode === 'folder' && <div className="ssis-references-panel" role="group" aria-label="New folder"
@@ -795,9 +796,9 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
           value={folderName} onChange={event => setFolderName(event.target.value)} />
       </div>
       <div className="ssis-references-actions">
-        <button type="button" onClick={close}>Cancel</button>
         <button type="button" className="primary" disabled={!canWrite || folderName.trim().length === 0}
           onClick={() => void submit(`Create folder ${folderName.trim()}`)}>Create folder</button>
+        <button type="button" onClick={close}>Cancel</button>
       </div>
     </div>}
   </div>
@@ -1043,8 +1044,8 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
       </div>}
 
       <div className="ssis-references-actions">
-        <button type="button" onClick={closeEditor}>Cancel</button>
         <button type="button" className="primary" disabled={!canSave} onClick={() => void submitBinding()}>Apply binding</button>
+        <button type="button" onClick={closeEditor}>Cancel</button>
       </div>
     </div>}
 

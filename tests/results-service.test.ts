@@ -452,7 +452,7 @@ describe('results service', () => {
     expect(service.copyingEntry('t1')).toBeUndefined()
     expect(service.cancelTabJob('t1')).toBe(false)
     expect(api.cancelResultsJob).toHaveBeenCalledWith('job-1')
-    pending.resolve({ ok: false, code: 'CANCELLED', error: 'Cancelled' })
+    pending.resolve({ ok: false, code: 'CANCELLED', error: 'Canceled' })
     await copying
     service.dispose()
   })
@@ -547,7 +547,7 @@ describe('results service', () => {
     api.copyResults.mockResolvedValueOnce({ ok: false, code: 'TOO_LARGE', error: 'The selection is too large to copy (70 MB; the limit is 64 MB). Use Save Results As instead.' })
     expect(await service.copy('t1', keyAt(service, 't1', 0), false)).toBe('The selection is too large to copy (70 MB; the limit is 64 MB). Use Save Results As instead.')
     expect(api.cancelResultsJob).toHaveBeenCalledTimes(2)
-    first.resolve({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
+    first.resolve({ ok: false, code: 'CANCELLED', error: 'The operation was canceled.' })
     expect(await copying).toBeUndefined()
     api.copyResults.mockResolvedValueOnce({ ok: false, code: 'RESULT_UNAVAILABLE', error: 'These results are no longer available.' })
     expect(await service.copy('t1', keyAt(service, 't1', 0), false)).toBe('Could not copy the results: These results are no longer available.')
@@ -556,7 +556,7 @@ describe('results service', () => {
     void service.copy('t1', keyAt(service, 't1', 0), false)
     service.begin('t1', 'q2')
     expect(api.cancelResultsJob).toHaveBeenLastCalledWith('job-4')
-    hung.resolve({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
+    hung.resolve({ ok: false, code: 'CANCELLED', error: 'The operation was canceled.' })
   })
   it('refuses to copy results the backend lost or the user closed', async () => {
     const { api, client, service } = fixture()
@@ -893,10 +893,10 @@ describe('results service', () => {
     api.saveResults.mockResolvedValueOnce({ ok: true, value: null })
     expect(await service.saveAs('t1', keyAt(service, 't1', 0), 'SQLQuery1')).toBeUndefined()
     expect(saved).toHaveLength(1)
-    api.saveResults.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
+    api.saveResults.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'The operation was canceled.' })
     expect(await service.saveAs('t1', keyAt(service, 't1', 0), 'SQLQuery1')).toBeUndefined()
     expect(saved).toHaveLength(2)
-    expect(saved[1]).toEqual({ ...source, entry: keyAt(service, 't1', 0), resultId: 1, cancelled: true, text: 'Saving was cancelled. The file was not written.' })
+    expect(saved[1]).toEqual({ ...source, entry: keyAt(service, 't1', 0), resultId: 1, cancelled: true, text: 'Saving was canceled. The file was not written.' })
   })
   it('returns why a save could not run: main\'s and the backend\'s sentences as they are, anything else prefixed', async () => {
     const { api, client, service } = fixture()
@@ -1358,7 +1358,7 @@ describe('results service entry keys', () => {
     expect(late.close).toHaveBeenCalledOnce()
     expect(tab().sorts.size).toBe(0)
     expect(service.viewState('t1').grids.has(keys[1])).toBe(false)
-    copying.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    copying.resolve({ ok: false, error: 'Canceled', code: 'CANCELLED' })
     await copied
 
     service.closeResults('t1')
@@ -3040,7 +3040,7 @@ describe('results service busy state', () => {
     const ops = service.operations.getSnapshot().t1
     service.operations.cancel('t1', ops!.items[0]!.id)
     expect(service.sortOf('t1', key)).toMatchObject({ view: partial, stale: true, sorting: false })
-    expect(service.operations.getSnapshot().t1?.notice).toBe('Sort cancelled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.')
+    expect(service.operations.getSnapshot().t1?.notice).toBe('Sort canceled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.')
     expect(await service.saveAs('t1', key, 'SQLQuery1')).toBe('The grid is sorted or filtered over only the rows that had arrived. Sort or filter it again to include every row, then save.')
   })
 
@@ -3060,7 +3060,7 @@ describe('results service busy state', () => {
     handle.snapshot = { ...handle.snapshot, state: 'complete' }
     timers.advance(300)
     service.operations.cancel('t1', service.operations.getSnapshot().t1!.items[0]!.id)
-    expect(service.operations.getSnapshot().t1?.notice).toBe('Sort cancelled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.')
+    expect(service.operations.getSnapshot().t1?.notice).toBe('Sort canceled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.')
   })
 
   it('cancels with the strip or Escape, keeping the previous view and saying so; a failure drops the operation silently', async () => {
@@ -3076,7 +3076,7 @@ describe('results service busy state', () => {
     service.operations.cancel('t1', ops()!.items[0]!.id)
     expect(signal.aborted).toBe(true)
     expect(service.sortOf('t1', key)).toMatchObject({ keys: first.keys, view: first, sorting: false })
-    expect(ops()).toMatchObject({ items: [], notice: 'Sort cancelled. The grid kept its previous order.' })
+    expect(ops()).toMatchObject({ items: [], notice: 'Sort canceled. The grid kept its previous order.' })
     pending.resolve(late)
     await settle()
     expect(late.close).toHaveBeenCalledTimes(1)
@@ -3088,7 +3088,7 @@ describe('results service busy state', () => {
     timers.advance(300)
     expect(service.cancelTabJob('t1')).toBe(true)
     expect(service.sortOf('t1', key)).toMatchObject({ view: first, filters: [], sorting: false })
-    expect(ops()?.notice).toBe('Filter cancelled. The grid kept its previous rows.')
+    expect(ops()?.notice).toBe('Filter canceled. The grid kept its previous rows.')
     expect(service.cancelTabJob('t1')).toBe(false)
     // A failure is said once, by the toolbar's notice; the operation goes without one of its own.
     handle.sort.mockRejectedValueOnce(new Error('Not enough memory.'))

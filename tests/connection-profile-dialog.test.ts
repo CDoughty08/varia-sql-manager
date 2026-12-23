@@ -716,9 +716,9 @@ describe('Save and Test Connection', () => {
     await act(async () => view.button('Test Connection').click())
     await act(async () => view.button('Stop').click())
     expect(view.api.cancelConnectionRequests).toHaveBeenCalledWith([loading])
-    await act(async () => answer({ ok: false, error: 'Cancelled.', code: 'CANCELLED' }))
+    await act(async () => answer({ ok: false, error: 'Canceled.', code: 'CANCELLED' }))
     expect(calls).toHaveBeenCalledTimes(4)
-    expect(text(view)).toContain('Test cancelled.')
+    expect(text(view)).toContain('Test canceled.')
     expect(text(view)).not.toContain('Could not load databases')
   })
 
@@ -1084,7 +1084,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(view.host.querySelector<HTMLInputElement>('#connect-server')!.value).toBe('reconnected-server')
     expect(view.host.querySelector('.connect-outcome')?.textContent).toContain('run the query again')
     await act(async () => view.button('Stop').click())
-    await act(async () => inflight.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' }))
+    await act(async () => inflight.resolve({ ok: false, error: 'Canceled', code: 'CANCELLED' }))
     // Notice stays visible after Stop until the user interacts with the form again.
     expect(view.host.querySelector('.connect-outcome')?.textContent).toContain('run the query again')
     // Connection string paste clears typed passwords.

@@ -476,9 +476,9 @@ reset. Swap onto a pair the run already has the other way round goes to that com
 to follow a change or cancel it. The comparison toolbar shows the requested settings. A newer change replaces one still running
 and builds on it (Swap sides then Exact text keeps both). While a comparison is swapped away from its pair, that pair
 reads as being compared (its Cancel stops the swap) until the swap lands. If a change fails or is cancelled the
-comparison stays as it was and **Output progress** explains why ("The comparison was not changed: …", "The change was cancelled.").
+comparison stays as it was and **Output progress** explains why ("The comparison was not changed: …", "The change was canceled.").
 While an input is closed, Swap sides, Match, Rows, Layout and Exact text (and their commands) are unavailable and say which input is closed; closing an
-input while a change runs cancels it ("Result 1 was closed, so the change was cancelled."). The Layout setting applies to
+input while a change runs cancels it ("Result 1 was closed, so the change was canceled."). The Layout setting applies to
 new comparisons; the toolbar's Layout changes one comparison. Screen readers hear "Comparison ready: …" when a comparison
 is shown and "Comparison updated: …" after a change, with what it matched by and how many rows changed, were added and
 were removed, then any notice it newly shows.

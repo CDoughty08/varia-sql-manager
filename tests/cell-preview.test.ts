@@ -149,7 +149,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     key: { generation: 1, resultId, view },
     getSnapshot: () => snapshot, subscribe: () => () => {},
     getCell: (row: number, _col: number, o: { format?: string; signal?: AbortSignal }) => new Promise<CellValue>((resolve, reject) => {
-      const cancelled = () => reject(new DOMException('Cancelled', 'AbortError'))
+      const cancelled = () => reject(new DOMException('Canceled', 'AbortError'))
       if (abort === 'reject' && o.signal) {
         if (o.signal.aborted) return cancelled()
         o.signal.addEventListener('abort', cancelled, { once: true })

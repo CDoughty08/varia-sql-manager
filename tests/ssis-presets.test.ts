@@ -900,7 +900,7 @@ describe('SSISDB Environment, Clone, and Parameter Binding scripts & schemas', (
     const reqId1 = svc.get(docId)!.catalogEditor!.writing!.requestId
     svc.stopCatalogAction(docId)
     expect(fixture.api.cancelSsis).toHaveBeenCalledWith([reqId1])
-    inflight1.resolve({ ok: true, value: { steps: [{ status: 'cancelled', title: 'Create environment SlowCopy' }], elapsedMs: 1, error: { code: 'CANCELLED', message: 'Cancelled', retryable: true } } })
+    inflight1.resolve({ ok: true, value: { steps: [{ status: 'cancelled', title: 'Create environment SlowCopy' }], elapsedMs: 1, error: { code: 'CANCELLED', message: 'Canceled', retryable: true } } })
     await run1
     await settled()
 
@@ -915,7 +915,7 @@ describe('SSISDB Environment, Clone, and Parameter Binding scripts & schemas', (
     const reqId2 = svc.get(docId)!.catalogEditor!.writing!.requestId
     fixture.documents.close(docId)
     expect(fixture.api.cancelSsis).toHaveBeenCalledWith([reqId2])
-    inflight2.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    inflight2.resolve({ ok: false, error: 'Canceled', code: 'CANCELLED' })
 
     // 3b. dispose() also cancels an in-flight write:<id> via cancelSsis.
     const docId2 = svc.open({
@@ -938,7 +938,7 @@ describe('SSISDB Environment, Clone, and Parameter Binding scripts & schemas', (
     const reqId3 = svc.get(docId2)!.catalogEditor!.writing!.requestId
     svc.dispose()
     expect(fixture.api.cancelSsis).toHaveBeenCalledWith([reqId3])
-    inflight3.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    inflight3.resolve({ ok: false, error: 'Canceled', code: 'CANCELLED' })
 
     // 4. Context menus expose New Folder… on ssisCatalog (0 folders!), New Environment… on ssisFolder & ssisEnvironments,
     // Clone Environment… on ssisEnvironment, and Edit Parameter Binding… on ssisProject & ssisPackage.

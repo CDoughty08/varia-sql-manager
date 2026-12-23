@@ -388,7 +388,7 @@ export class SsisRemoteAndPluginsController {
               status: res.supported ? 'completed' : 'error',
               statusMessage: res.changed
                 ? 'Saved changes from native WinForms editor.'
-                : (res.message ?? (res.cancelled ? 'Native WinForms editor was cancelled.' : 'Native WinForms session finished.')),
+                : (res.message ?? (res.cancelled ? 'Native WinForms editor was canceled.' : 'Native WinForms session finished.')),
               ...(!res.supported && res.message ? { errorMessage: res.message } : {})
             }
           })

@@ -290,13 +290,13 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
           <Icon name="warning" /><strong>Production server:</strong> confirm before enabling {formatCount(currentDiff.diff.toRestore.length)} {plural(currentDiff.diff.toRestore.length, 'job')}.
         </p>}
         <div className="agent-suspend-pop-actions">
-          <button ref={cancelRestoreRef} type="button" disabled={busy} onClick={() => { invalidateDiff(); setMode('summary') }}>Cancel</button>
           <button type="button" className="primary" disabled={busy || !live || !!currentDiff.filtered}
             onClick={() => void runRestore()}>
             {busy ? 'Restoring…' : currentDiff.diff.toRestore.length > 0
               ? `Restore ${formatCount(currentDiff.diff.toRestore.length)} ${plural(currentDiff.diff.toRestore.length, 'job')}`
               : retainUnlisted && currentDiff.diff.deleted.length > 0 ? 'Keep Unlisted in Snapshot' : 'Clear Snapshot'}
           </button>
+          <button ref={cancelRestoreRef} type="button" disabled={busy} onClick={() => { invalidateDiff(); setMode('summary') }}>Cancel</button>
         </div>
       </>}
       {(!currentDiff || (!currentDiff.loading && !currentDiff.diff)) && <div className="agent-suspend-pop-actions">
@@ -309,10 +309,10 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
         Dismiss snapshot <strong>{activeSnapshot.label}</strong> without re-enabling its {formatCount(activeSnapshot.originallyEnabledJobIds.length)} {plural(activeSnapshot.originallyEnabledJobIds.length, 'job')}?
       </p>
       <div className="agent-suspend-pop-actions">
-        <button type="button" disabled={busy} onClick={() => setMode('summary')}>Cancel</button>
         <button type="button" className="danger" disabled={busy} onClick={() => void runDismiss()}>
           {busy ? 'Dismissing…' : 'Dismiss Snapshot'}
         </button>
+        <button type="button" disabled={busy} onClick={() => setMode('summary')}>Cancel</button>
       </div>
     </div>}
   </StateChipPopover>
@@ -404,10 +404,10 @@ export function FleetSuspendSnapshotsChip() {
           </div>
           {confirming ? (
             <div className="fleet-snapshot-actions">
-              <button type="button" disabled={isBusy} onClick={() => setConfirmDismissId(undefined)}>Cancel</button>
               <button type="button" className="danger" disabled={isBusy} onClick={() => void dismissSnapshot(snap)}>
                 {isBusy ? 'Dismissing…' : 'Confirm Dismiss'}
               </button>
+              <button type="button" disabled={isBusy} onClick={() => setConfirmDismissId(undefined)}>Cancel</button>
             </div>
           ) : (
             <div className="fleet-snapshot-actions">

@@ -430,7 +430,7 @@ export default function DataViewerPanel({
             onClick={() => setExportConfirmViewerId(prev => prev === activeEntry.viewerId ? null : activeEntry.viewerId)}
           >
             <Icon name={exportBusy ? 'loading' : 'export'} spin={exportBusy} />
-            <span>{exportBusy ? 'Exporting...' : 'Export'}</span>
+            <span>{exportBusy ? 'Exporting…' : 'Export'}</span>
           </button>
         </div>
       </>}
@@ -479,7 +479,7 @@ export default function DataViewerPanel({
         type="search"
         className="ssis-dv-find-input"
         aria-label="Find in Data Viewer rows"
-        placeholder="Find in buffered rows..."
+        placeholder="Find in buffered rows…"
         value={findQuery}
         onChange={event => setFindQuery(event.target.value)}
         onKeyDown={event => {

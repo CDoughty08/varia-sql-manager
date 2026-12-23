@@ -41,7 +41,7 @@ const runGlyph = (run: JobHistoryRun) => runIsInProgress(run) ? 'play' : run.ton
 export const jobHistoryCopy = {
   intro: 'The usual time is the median of the last 10 successful runs. It is a guide, not a promise.',
   running: (since?: string) => `Running${since ? ` since ${since} (server time)` : ''}. You can keep editing: saved changes apply from the next run.`,
-  stopHint: 'Stop sends sp_stop_job; the current step is cancelled and the run is recorded as Canceled.',
+  stopHint: 'Stop sends sp_stop_job; the current step is canceled and the run is recorded as Canceled.',
   none: 'This job has no history yet. Runs show here as SQL Server Agent records them.',
   noneFailed: 'No failed runs in the history SQL Server Agent keeps.',
   logViewer: "All jobs' history in Log File Viewer",

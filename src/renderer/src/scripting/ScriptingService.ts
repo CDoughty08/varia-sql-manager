@@ -39,7 +39,7 @@ export const scriptingMessages = {
   cap: 'Four scripting operations are already running. Wait for one to finish or cancel it.',
   disconnected: 'The server was disconnected before scripting finished.',
   clipboard: clipboardNotice,
-  cancelled: 'Scripting cancelled.'
+  cancelled: 'Scripting canceled.'
 } as const
 const maxLabel = 400
 /** How a status line or message names an object: `schema.name` or `name`, with hidden characters made visible. */

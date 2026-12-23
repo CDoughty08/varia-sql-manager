@@ -1154,15 +1154,6 @@ export default function BlueprintUpdateModal({
               type="button"
               className="ui-button"
               data-control-variant="secondary"
-              disabled={busyApply}
-              onClick={close}
-            >
-              Close
-            </button>
-            <button
-              type="button"
-              className="ui-button"
-              data-control-variant="secondary"
               disabled={busyApply || loadingList || readyOutdatedInstances.length === 0}
               onClick={() => { void handleApplyAllOutdated() }}
             >
@@ -1184,6 +1175,15 @@ export default function BlueprintUpdateModal({
             >
               <Icon name={busyApply ? 'loading' : 'check'} spin={busyApply} />
               <span>{busyApply ? 'Re-applying…' : 'Re-apply Selected Blueprint'}</span>
+            </button>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              disabled={busyApply}
+              onClick={close}
+            >
+              Close
             </button>
           </div>
         </div>

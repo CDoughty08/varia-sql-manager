@@ -1872,9 +1872,6 @@ export default function EnvMatrixTab({
             <span>Open T-SQL in Workbench</span>
           </button>
           <div className="ssis-toolbar-grow" />
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={applying} onClick={closeApplyModal}>
-            Cancel
-          </button>
           <button
             type="button"
             className="ui-button primary"
@@ -1883,6 +1880,9 @@ export default function EnvMatrixTab({
           >
             <Icon name={applying ? 'loading' : 'sync'} spin={applying} />
             <span>{applying ? 'Applying…' : `Apply Ready (${readyPlansCount} ${readyPlansCount === 1 ? 'Server' : 'Servers'})`}</span>
+          </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={applying} onClick={closeApplyModal}>
+            Cancel
           </button>
         </div>
       </div>

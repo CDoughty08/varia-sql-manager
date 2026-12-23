@@ -986,10 +986,10 @@ export default function ConnectionManagerEditor({
           <span>{testing ? 'Testing…' : 'Test Connection'}</span>
         </button>}
         trailing={<>
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={requestClose}>Cancel</button>
           <button className="ui-button primary" type="submit" disabled={saving || !name.trim()}>
             {saving ? 'Saving…' : mode === 'create' ? 'Create Connection' : 'Save Changes'}
           </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={requestClose}>Cancel</button>
         </>}
       />
     </form>

@@ -642,7 +642,7 @@ describe('column profile panel', () => {
     if (outcome === 'cancel') {
       act(() => { view.timers.advance(300); view.results.operations.cancel('t') })
       expect(view.asked[0].signal?.aborted).toBe(true)
-      await act(async () => { view.asked[0].reject(new Error('Cancelled')) })
+      await act(async () => { view.asked[0].reject(new Error('Canceled')) })
     } else {
       await act(async () => { view.asked[0].reject(new ResultError('TIMEOUT', 'Timed out')) })
       expect(view.container.textContent).toContain('Timed out')
@@ -651,7 +651,7 @@ describe('column profile panel', () => {
     view.render(true)
     expect(view.asked).toHaveLength(1)
     expect(view.container.textContent).not.toContain('Profiling…')
-    expect(view.container.textContent).toContain(outcome === 'cancel' ? 'Cancelled' : 'Unavailable')
+    expect(view.container.textContent).toContain(outcome === 'cancel' ? 'Canceled' : 'Unavailable')
     toggle()
     expect(view.container.textContent).not.toContain('Timed out')
     toggle()
@@ -740,8 +740,8 @@ describe('column profile panel', () => {
     act(() => { view.results.operations.cancel('t') })
     expect(view.asked[1].signal?.aborted).toBe(true)
     // The client rejects a request its signal stopped.
-    await act(async () => { view.asked[1].reject(new Error('Cancelled')) })
-    expect(ops()).toMatchObject({ items: [], notice: 'Profile cancelled.' })
+    await act(async () => { view.asked[1].reject(new Error('Canceled')) })
+    expect(ops()).toMatchObject({ items: [], notice: 'Profile canceled.' })
     expect(view.nulls('c0')).toBe('100 (10%)')
     view.render(false)
     view.render(true)

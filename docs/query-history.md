@@ -22,7 +22,7 @@ Switching tabs while the entry loads cancels navigation, even if you return to t
 In a narrow pane, use the arrows at either end of the filter, action or details row to see the remaining items.
 
 - **Search:** Matches server names, databases/datasets, environment tags, error summaries, and full SQL text (loading individual encrypted payloads lazily on demand).
-- **Filters:** Narrow entries by engine (**SQL Server**, **BigQuery**), execution outcome (**Succeeded**, **Failed**, **Cancelled**, **Left running**), **Pinned** favorites, server, and environment tag.
+- **Filters:** Narrow entries by engine (**SQL Server**, **BigQuery**), execution outcome (**Succeeded**, **Failed**, **Canceled**, **Left running**), **Pinned** favorites, server, and environment tag.
 - **Date grouping:** Entries are grouped into **Today**, **Yesterday**, **This Week**, and **Older**.
 - **Actions on a selected entry:**
   - **Open in New Tab:** Opens the full SQL in a new query tab with the matching dialect and connection target.

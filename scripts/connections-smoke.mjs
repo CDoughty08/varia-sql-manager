@@ -512,7 +512,7 @@ try {
         if (!resolve) continue
         globalThis.entraPending.delete(id)
         cancelled++
-        resolve({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
+        resolve({ ok: false, code: 'CANCELLED', error: 'The operation was canceled.' })
       }
       return { ok: true, value: { cancelled } }
     })
@@ -680,7 +680,7 @@ try {
   expect(await footerPlace(dialog)).toEqual(testFooter)
   await expect(dialog.getByLabel('Server Name', { exact: true })).toBeDisabled()
   await connectWin.keyboard.press('Escape')
-  await expect(dialog.getByText('Test cancelled.', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Test canceled.', { exact: true })).toBeVisible()
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Test Connection', exact: true })).toBeFocused()
   // Cancel stops a running test too, as Stop does while connecting; it neither closes the dialog nor asks to save.
@@ -704,7 +704,7 @@ try {
     // Save is disabled while it checks; focus is already on Cancel, so the Escape below reaches the dialog.
     await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
     await connectWin.keyboard.press('Escape')
-    await expect(dialog.getByText('Save cancelled. Nothing was saved.', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('Save canceled. Nothing was saved.', { exact: true })).toBeVisible()
     expect(JSON.parse(await readFile(workbenchProfile(profile, 'mssql-connections.json'), 'utf8')).profiles.some(item => item.options.server === 'entra-wait')).toBe(false)
     await rememberBox.uncheck()
   }
@@ -981,7 +981,7 @@ async function entraChecks(dialog, windowsIdentity) {
   await expect(dialog.getByLabel('Server Name', { exact: true })).toBeDisabled()
   await dialog.screenshot({ path: resolve('artifacts', 'connect-dialog-entra.png') })
   await stopButton.click()
-  await expect(dialog.getByText('Connection cancelled.', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Connection canceled.', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('alert')).toHaveCount(0)
   expect(await footerPlace(dialog)).toEqual(footerBefore)
   await expect(dialog.getByLabel('Server Name', { exact: true })).toBeEnabled()
@@ -993,7 +993,7 @@ async function entraChecks(dialog, windowsIdentity) {
   await connect.click()
   await expect(stopButton).toBeFocused()
   await connectWin.keyboard.press('Escape')
-  await expect(dialog.getByText('Connection cancelled.', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Connection canceled.', { exact: true })).toBeVisible()
   await expect(dialog).toBeVisible()
   ids = await connectIds()
   expect(ids).toHaveLength(2)
@@ -1256,7 +1256,7 @@ async function rememberPassword() {
   // and the request may never reach the backend. Stop once the backend has it.
   await expect.poll(async () => (await calls()).filter(call => call.method === 'connections.connect' && call.params.server === 'entra-wait').length).toBe(1)
   await dialog.getByRole('button', { name: 'Stop', exact: true }).click()
-  await expect(dialog.getByText('Connection cancelled.', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Connection canceled.', { exact: true })).toBeVisible()
   // Main answers Stop at once and sends the CANCEL frame beside it: the backend logs it a moment after the dialog says so.
   await expect.poll(cancels).toEqual(['connections.databases', 'connections.connect'])
   // Closing the dialog stops Load databases too.

@@ -19,7 +19,7 @@ const layouts: readonly { readonly layout: DiffLayout; readonly label: string; r
 ]
 /** The Rows choices (D2): every row, or only the changed, added and removed ones (`context` -1 and 0). */
 const rowChoices: readonly { readonly context: number; readonly label: string; readonly title: string }[] = [
-  { context: -1, label: 'All rows', title: 'All rows: unchanged rows stay in the comparison, uncoloured' },
+  { context: -1, label: 'All rows', title: 'All rows: unchanged rows stay in the comparison, uncolored' },
   { context: 0, label: 'Changes only', title: 'Changes only: only changed, added and removed rows, with a dashed rule where unchanged rows were left out' }
 ]
 const chipSigns: Readonly<Record<Exclude<DiffKindName, 'same'>, string>> = { added: '+', removed: '−', changed: '~' }

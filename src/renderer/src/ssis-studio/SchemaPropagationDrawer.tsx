@@ -445,15 +445,6 @@ export default function SchemaPropagationDrawer({
       </div>
       <div className="ssis-prop-footer-actions">
         {confirmHiddenApply ? <>
-          <button
-            type="button"
-            className="ui-button"
-            data-control-variant="secondary"
-            disabled={applying}
-            onClick={() => setConfirmHiddenApply(false)}
-          >
-            Back
-          </button>
           {visibleSelectedCount > 0 && <button
             type="button"
             className="ui-button"
@@ -472,16 +463,16 @@ export default function SchemaPropagationDrawer({
             <Icon name={applying ? 'loading' : 'check'} spin={applying} />
             <span>{applying ? 'Applying…' : `Confirm Apply All (${selectedCount})`}</span>
           </button>
-        </> : <>
           <button
             type="button"
             className="ui-button"
             data-control-variant="secondary"
             disabled={applying}
-            onClick={onClose}
+            onClick={() => setConfirmHiddenApply(false)}
           >
-            Cancel
+            Back
           </button>
+        </> : <>
           <button
             type="button"
             className="ui-button primary"
@@ -490,6 +481,15 @@ export default function SchemaPropagationDrawer({
           >
             <Icon name={applying ? 'loading' : 'check'} spin={applying} />
             <span>{applying ? 'Applying…' : hiddenSelectedCount > 0 ? `Apply Selected (${selectedCount}, ${hiddenSelectedCount} hidden)` : `Apply Selected (${selectedCount})`}</span>
+          </button>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={applying}
+            onClick={onClose}
+          >
+            Cancel
           </button>
         </>}
       </div>

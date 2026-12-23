@@ -83,6 +83,43 @@ describe('shared control styles', () => {
     for (const selector of ['.object-dialog-toolbar', '.object-dialog-page']) expect(value(selector, 'padding')?.split(' ')[1], selector).toBe('var(--varia-space-4)')
     expect(value('.safety-guard-item', 'grid-template-columns')).toBe('subgrid')
   })
+
+  it('writes the headings of groups in one style, in sentence case', () => {
+    const heading = base.find(({ selector }) => selector.split(/,\s*/).includes('.properties-group-title') && selector.includes('.table-inspector-heading'))!
+    expect(heading.declarations).toEqual([{ property: 'color', value: 'var(--varia-descriptionForeground)' }, { property: 'font-size', value: 'var(--varia-size-xs)' }, { property: 'line-height', value: 'var(--varia-line-xs)' }, { property: 'font-weight', value: '600' }])
+    // A heading's own rule sets its box alone, so none can drift from the others.
+    const names = new Set(heading.selector.split(/,\s*/))
+    expect(names.size).toBeGreaterThan(25)
+    expect(base.filter(rule => names.has(rule.selector) && rule.declarations.some(({ property }) => /^(?:color|font|line-height|letter-spacing|text-transform)/.test(property))).map(({ selector }) => selector)).toEqual([])
+    // Capitals are for the headers of menus and pickers, for tags and for pills.
+    const capitals = allRules.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'text-transform' && value === 'uppercase')).map(({ selector }) => selector)
+    expect(capitals.filter(selector => /\b(?:h[1-6]|legend)$|-(?:title|heading|eyebrow|subhead|cat|label)$/.test(selector))).toEqual([])
+  })
+
+  it('dims a page once: a dialog over another adds a third of the scrim, on a layer of its own', () => {
+    const stacked = base.filter(({ selector }) => selector.includes('.modal-backdrop ~ .modal-backdrop'))
+    expect(stacked.map(({ declarations }) => declarations.find(({ property }) => property === 'background')?.value)).toEqual(['none', 'var(--varia-dialog-backdropBackground)'])
+    expect(stacked[1].declarations).toContainEqual({ property: 'opacity', value: '0.33' })
+    expect(stacked.every(({ selector }) => selector.includes('body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop'))).toBe(true)
+  })
+
+  it('turns a disclosure\'s chevron down while it is open, in place of the browser\'s triangle', () => {
+    expect(value('.ui-summary', 'list-style')).toBe('none')
+    expect(value('details[open] > .ui-summary > .ui-summary-twisty', 'transform')).toBe('rotate(90deg)')
+  })
+
+  it('tells a chosen color from the focused one: a check mark or a neutral ring, never the accent', () => {
+    expect(value('.connect-swatch-btn > [data-icon="check"]', 'color')).toBe('var(--varia-editorWidget-background)')
+    const chosen = allRules.filter(({ selector }) => /swatch[\w-]*\.is-(?:active|selected)/.test(selector))
+    expect(chosen.length).toBeGreaterThan(0)
+    expect(chosen.flatMap(({ declarations }) => declarations).filter(({ value }) => /focusBorder|Highlight/.test(value))).toEqual([])
+  })
+
+  it('leaves the Messages text to the editor\'s high-contrast colors in forced colors', () => {
+    const colored = rules.filter(({ selector, declarations }) => selector.includes('.messages-monaco .monaco-editor') && declarations.some(({ property }) => /^(?:background-)?color$/.test(property)))
+    expect(colored.length).toBeGreaterThan(0)
+    expect(colored.filter(({ at }) => !at.includes('@media (forced-colors: none)')).map(({ selector }) => selector)).toEqual([])
+  })
 })
 
 describe('forced colors', () => {

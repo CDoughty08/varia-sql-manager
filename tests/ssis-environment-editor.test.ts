@@ -184,7 +184,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
             { status: 'cancelled', title: 'Create variable Port' }
           ],
           elapsedMs: 10,
-          error: { code: 'CANCELLED', message: 'Clone cancelled after creating environment.', retryable: true }
+          error: { code: 'CANCELLED', message: 'Clone canceled after creating environment.', retryable: true }
         }
       })
       await settled()

@@ -782,11 +782,12 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     const clearBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Clear History'))!
     expect(clearBtn.matches('.ui-button[data-control-variant="secondary"]:not(.state-chip-trigger)')).toBe(true)
     await act(async () => { clearBtn.click(); await Promise.resolve() })
-    // M1: Clear History popover portals via StateChipPopover into document.body with Cancel first and focused
+    // M1: Clear History popover portals via StateChipPopover into document.body with Cancel last and focused
     const popover = document.body.querySelector('.state-chip-popover')!
     expect(popover).not.toBeNull()
     const popoverButtons = [...popover.querySelectorAll('button')]
-    expect(popoverButtons[0]?.textContent?.trim()).toBe('Cancel')
+    expect(popoverButtons.at(-1)?.textContent?.trim()).toBe('Cancel')
+    expect(document.activeElement).toBe(popoverButtons.at(-1))
     expect(popoverButtons.find(btn => btn.textContent === 'Clear All')?.matches('.ui-button.danger')).toBe(true)
     const keepPinnedBtn = popoverButtons.find(btn => btn.textContent === 'Keep Pinned')!
     await act(async () => { keepPinnedBtn.click(); await Promise.resolve() })
@@ -1011,7 +1012,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(fake.entries[0]!.errorSummary).toContain('timed out')
 
     // 3. Same-engine cancel
-    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Cancelled by user' })
+    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Canceled by user' })
     await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
     await vi.waitFor(() => expect(fake.entries).toHaveLength(4))
     expect(fake.entries[0]!.status).toBe('cancelled')
@@ -1063,7 +1064,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(bqEntry.preview).toContain('analytics.users')
 
     // 5. Cross-engine cancel emits two cancelled entries
-    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Cancelled' })
+    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Canceled' })
     await fixture.queries.executeMulti(crossTab.id, {
       mode: 'crossEngineReadOnly',
       scripts: { sqlserver: 'SELECT 10;', bigquery: 'SELECT 20;' }

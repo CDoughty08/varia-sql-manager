@@ -493,11 +493,11 @@ function validateBeforeDispatch(
   const runningNonGated = deps.queries.isRunning(tabId) && !deps.queries.isGated?.(tabId)
   if (deps.documents.getSnapshot().busy || runningNonGated) return { ok: false, outcome: { status: 'refused', reason: 'busy' } }
   if (options.expectedLock !== undefined && !!current.readOnlyLock !== options.expectedLock) {
-    if (!options.silent) deps.notify('Execution cancelled because the Read-Only lock changed. Review the query and try again.', 'warning')
+    if (!options.silent) deps.notify('Execution canceled because the Read-Only lock changed. Review the query and try again.', 'warning')
     return { ok: false, outcome: { status: 'cancelled' } }
   }
   if (options.capturedRevision !== undefined && deps.documents.revision?.(tabId) !== options.capturedRevision) {
-    if (!options.silent) deps.notify('Execution cancelled because the query text changed before dispatch. Review the query and try again.', 'warning')
+    if (!options.silent) deps.notify('Execution canceled because the query text changed before dispatch. Review the query and try again.', 'warning')
     return { ok: false, outcome: { status: 'refused', reason: 'sqlChanged' } }
   }
   const allLive = resolveLiveTargets(tabId, deps)
@@ -509,7 +509,7 @@ function validateBeforeDispatch(
     if (!options.silent) {
       const names = dropped.slice(0, 3).map(target => target.item.label).join(', ')
       const suffix = dropped.length > 3 ? ` and ${dropped.length - 3} more` : ''
-      deps.notify(`Execution cancelled because target state changed (${names}${suffix} disconnected or disabled). Review the selected targets and try again.`, 'warning')
+      deps.notify(`Execution canceled because target state changed (${names}${suffix} disconnected or disabled). Review the selected targets and try again.`, 'warning')
     }
     return { ok: false, outcome: { status: 'refused', reason: 'targetsChanged' } }
   }
@@ -520,7 +520,7 @@ function validateBeforeDispatch(
       && live.item.dataset === planned.item.dataset
   })
   if (!unchanged) {
-    if (!options.silent) deps.notify('Execution cancelled because the selected targets, databases, or datasets changed before dispatch. Review the selected targets and try again.', 'warning')
+    if (!options.silent) deps.notify('Execution canceled because the selected targets, databases, or datasets changed before dispatch. Review the selected targets and try again.', 'warning')
     return { ok: false, outcome: { status: 'refused', reason: 'targetsChanged' } }
   }
   const disconnected = findDisconnectedEnabledTargets(tabId, deps)
