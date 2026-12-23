@@ -30,7 +30,8 @@ export default function TrustBanner({ compact = false, folderLabel, busy = false
       className="ui-button ssis-trust-action"
       data-control-variant="secondary"
       disabled={busy}
-      onClick={onTrust}
+      // A second click belongs to whatever was under the pointer for the first one, before this banner moved there.
+      onClick={event => { if (event.detail <= 1) onTrust() }}
     >
       <Icon name="workspace-trusted" />
       <span>Trust Folder</span>

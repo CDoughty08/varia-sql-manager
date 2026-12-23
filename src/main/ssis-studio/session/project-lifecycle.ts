@@ -14,6 +14,12 @@ import type {
   SsisStudioSessionDeps
 } from './types'
 
+export interface SsisTrustRequest {
+  readonly name: string
+  readonly folder: string
+  readonly trusted: boolean
+}
+
 export interface SsisProjectLifecycleHost {
   readonly deps: SsisStudioSessionDeps
   readonly sessions: Map<string, OpenSolutionRecord>
@@ -145,6 +151,15 @@ export class SsisProjectLifecycle {
       rec.summary = { ...rec.summary, startup: id === projectId }
     }
     return this.host.emitWorkspaceChanged()
+  }
+
+  /** The folder a trust request is about, for main's own question. */
+  async trustTarget(projectId?: string, solutionId?: string): Promise<SsisTrustRequest> {
+    const project = projectId ? requireProjectWithSolution(this.host.sessions, projectId) : undefined
+    const solution = project ? undefined : resolveSolutionById(this.host.sessions, this.host.getActiveSolutionId(), solutionId, solutionId !== undefined)
+    const folder = project ? project.record.handle.canonicalRoot : solution?.canonicalRoot
+    if (!folder) throw new Error('No SSIS workspace is currently open.')
+    return { name: project ? project.record.name : solution!.name, folder, trusted: await this.host.deps.trust.isTrusted(folder) }
   }
 
   async trustWorkspace(projectId?: string, solutionId?: string): Promise<SsisWorkspaceSnapshot> {

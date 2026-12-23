@@ -372,6 +372,35 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
       expect(store.getBuffer('run-1', 'dv-2')).toBeUndefined()
     })
 
+    it('trusts a folder only after main has asked, and does not ask about one already trusted', async () => {
+      const { ipcMain, invoke } = makeIpcHarness()
+      let trustedFolder = false
+      let answer = false
+      const trustWorkspace = vi.fn(async () => { trustedFolder = true; return { kind: 'solution', trusted: true } })
+      const confirmTrust = vi.fn(async () => answer)
+      registerSsisStudioIpc({
+        ipcMain,
+        trusted: () => true,
+        getWindow: () => null,
+        confirmTrust,
+        session: {
+          trustTarget: async () => ({ name: 'Contoso', folder: '/work/contoso', trusted: trustedFolder }),
+          getWorkspace: async () => ({ kind: 'solution', trusted: trustedFolder }),
+          trustWorkspace
+        } as unknown as SsisStudioSessionService
+      })
+
+      const trust = () => invoke<{ ok: boolean; value: { trusted: boolean } }>('varia:ssis-studio-trust-workspace', {})
+      expect(await trust()).toMatchObject({ ok: true, value: { trusted: false } })
+      expect(confirmTrust).toHaveBeenCalledWith(expect.objectContaining({ name: 'Contoso', folder: '/work/contoso' }))
+      expect(trustWorkspace).not.toHaveBeenCalled()
+
+      answer = true
+      expect(await trust()).toMatchObject({ ok: true, value: { trusted: true } })
+      await trust()
+      expect(confirmTrust).toHaveBeenCalledTimes(2)
+    })
+
     it('scrubs data viewer buffers for all packages on varia:ssis-studio-unload-project', async () => {
       const { ipcMain, invoke } = makeIpcHarness()
       const scrubDataViewers = vi.fn()
