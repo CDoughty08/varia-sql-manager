@@ -282,14 +282,14 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     // Kept drafts wait for the first read that lands, whatever asked for it: a Refresh or the read after a save as much as the reconnect's.
     const kept = !!current.restored || this.rereadOn.has(id)
     this.rereadOn.delete(id)
-    const gone = kept ? Object.keys(current.drafts).filter(key => !(key in drafts)).length : 0
+    const gone = kept ? Object.keys(current.drafts).filter(key => !(key in drafts) && this.draftChanged(id, key)).length : 0
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1)
     this.patch(id, {
       phase: 'ready', restored: undefined, model, drafts, selected, scheduleJobs: undefined, error: undefined, revision: current.revision + 1,
       ...matched ? { mode: 'grid' as const, view: 'all' as const, filter: '' } : {}
     })
     if (gone) this.feedback.sayLost(id, namedNotice(this.noticeName(id), keptAgentText.schedulesGone(gone)))
-    else if (reread && Object.keys(drafts).length) this.feedback.say(id, namedNotice(this.noticeName(id), keptAgentText.reread('schedules')))
+    if (reread && this.isDirty(id)) this.feedback.say(id, namedNotice(this.noticeName(id), gone ? keptAgentText.schedulesOthers : keptAgentText.reread('schedules')))
     if (notice) this.feedback.say(id, notice)
     this.dirtyChanged(id)
     if (matched) this.options.focus?.(id, 'selected')

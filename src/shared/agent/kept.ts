@@ -135,7 +135,9 @@ export const keptAgentText = {
   notReread: (noun: string) => guardedNotReread[noun] ?? `Your unsaved changes are still on the ${noun} as it was last session. Connect again to read it now before saving.`,
   /** Before the server's own words, in the notification. */
   rereadFailed: (noun: string) => `The ${noun} could not be read again since last session:`,
-  schedulesGone: (count: number) => `Your unsaved changes were restored on the schedules as read now, except ${count === 1 ? 'one schedule that was' : `${count} schedules that were`} deleted on the server since.`,
+  /** After whichever read found them gone, so it speaks only of the loss: the others may be restored, or saved already. */
+  schedulesGone: (count: number) => `Your unsaved changes to ${count === 1 ? 'one schedule were dropped, because it was' : `${count} schedules were dropped, because they were`} deleted on the server since last session.`,
+  schedulesOthers: 'Your other unsaved changes were restored on the schedules as read now.',
   notReopened: (name: string) => `${name} could not be reopened: this window cannot open SQL Server Agent documents.`,
   unreadable: (name: string) => `${name} could not be reopened: what was kept of it is not a document this version can read.`
 } as const

@@ -41,6 +41,7 @@ const credentialModel = (): CredentialDocumentModel => ({
   platform: 'box', providers: [], usedBy: [], usedByTruncated: false
 })
 const schedulesModel = (): AgentSchedulesModel => ({ login: 'sa', sysadmin: true, platform: 'windows', now: '2026-11-22T14:30:00', schedules: [], jobs: [], links: [], durations: [] })
+const keptSchedule = (id: number, name: string): AgentScheduleRecord => ({ ...defaultSchedule(20261122), id, name, owner: 'sa', jobCount: 0, version: 3, modified: '2026-11-20T14:32:07.123' })
 
 /** A workbench whose describe answers each Agent document from `models`, with registry-backed connection targets. */
 function bench() {
@@ -449,22 +450,23 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(f.proxyDocuments.canSave(document.id)).toBe(true)
   })
   it('says when a kept schedule draft was dropped because its schedule was deleted on the server', async () => {
-    const state = encodeKeptState({ version: 1, kind: 'agentSchedules', target: { kind: 'agent' }, server: 'server-a', model: schedulesModel() as unknown as Record<string, unknown>,
-      draft: { 9: { fields: { name: 'Gone' }, jobs: [] } }, extra: { view: 'all', filter: '' } })!
+    const [gone, reverted] = [keptSchedule(9, 'Gone'), keptSchedule(10, 'Reverted')]
+    const state = encodeKeptState({ version: 1, kind: 'agentSchedules', target: { kind: 'agent' }, server: 'server-a', model: { ...schedulesModel(), schedules: [gone, reverted] } as unknown as Record<string, unknown>,
+      draft: { 9: { base: gone, fields: { ...scheduleFieldsOf(gone), name: 'Gone mine' }, jobs: [] }, 10: { base: reverted, fields: scheduleFieldsOf(reverted), jobs: [] } }, extra: { view: 'all', filter: '' } })!
     const f = bench()
     const document = f.documents.reopenKept('agentSchedules', { name: 'Schedules', state, targetId })
     f.accept(uuid(60))
     f.targets.attachTarget(targetId, uuid(60))
     await settled()
     expect(f.schedules.get(document.id)).toMatchObject({ phase: 'ready' })
-    expect(documentLoss(f.notifications, document.id)).toContain(keptAgentText.schedulesGone(1))
+    // Only changes count: the draft put back to its schedule's own values lost nothing.
+    expect(documentLoss(f.notifications, document.id)).toBe('Schedules on server-a: Your unsaved changes to one schedule were dropped, because it was deleted on the server since last session.')
     expect(documentToast(f.notifications, document.id)).toBeUndefined()
     f.schedules.refresh(document.id)
     expect(documentLoss(f.notifications, document.id)).toBeUndefined()
   })
   it('says so too when the first read was refused and a Refresh or the read after a save finds the schedule gone', async () => {
-    const schedule = (id: number, name: string): AgentScheduleRecord => ({ ...defaultSchedule(20261122), id, name, owner: 'sa', jobCount: 0, version: 3, modified: '2026-11-20T14:32:07.123' })
-    const [first, second, gone] = [schedule(1, 'First'), schedule(2, 'Second'), schedule(9, 'Gone')]
+    const [first, second, gone] = [keptSchedule(1, 'First'), keptSchedule(2, 'Second'), keptSchedule(9, 'Gone')]
     const drafts = Object.fromEntries([first, second, gone].map(record => [record.id, { base: record, fields: { ...scheduleFieldsOf(record), name: `${record.name} mine` }, jobs: [] }]))
     const state = encodeKeptState({ version: 1, kind: 'agentSchedules', target: { kind: 'agent' }, server: 'server-a', model: { ...schedulesModel(), schedules: [first, second, gone] } as unknown as Record<string, unknown>,
       draft: drafts, extra: { view: 'all', filter: '' } })!
@@ -485,8 +487,8 @@ describe('hot exit for SQL Server Agent documents', () => {
     await settled()
     expect(Object.keys(refreshed.schedules.get(refreshed.id)!.drafts)).toEqual(['1', '2'])
     expect(documentLoss(refreshed.notifications, refreshed.id)).toContain(keptAgentText.schedulesGone(1))
-    // It is not also said that all of them were restored.
-    expect(documentToast(refreshed.notifications, refreshed.id)).toBeUndefined()
+    // Beside it, only the others are said to be restored.
+    expect(documentToast(refreshed.notifications, refreshed.id)).toContain(keptAgentText.schedulesOthers)
     // File › Save saves both others: the first one's read drops the draft, and the second one's outcome leaves the warning up.
     const saved = await refusedOnce()
     saved.api.executeObjectAction.mockImplementation(async () => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }))
@@ -495,6 +497,9 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(saved.schedules.get(saved.id)!.drafts).toEqual({})
     expect(documentLoss(saved.notifications, saved.id)).toContain(keptAgentText.schedulesGone(1))
     expect(documentToast(saved.notifications, saved.id)).toContain('Second mine')
+    // Those were saved, not restored, and the warning speaks only of the lost ones.
+    expect(saved.notifications.getSnapshot().visible.map(toast => toast.message).join(' ')).not.toContain('restored')
+    expect(keptAgentText.schedulesGone(2)).toBe('Your unsaved changes to 2 schedules were dropped, because they were deleted on the server since last session.')
   })
 })
 
