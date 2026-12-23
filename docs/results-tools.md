@@ -717,7 +717,7 @@ The **Messages** tab holds the run's log. A query that returns results also show
 | --- | --- |
 | Returns no results | Only in the **Messages** tab, which opens by itself. |
 | Returns results, with only row counts and Varia's own notes | Only in the **Messages** tab. |
-| Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it. In a shorter pane it stays one line, with the first error in it. |
+| Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it. In a shorter pane it stays one line, with the first error in it if there is one. |
 | Returns results and other SQL Server messages, such as warnings or `SET STATISTICS` output | Also in the strip, closed to one line. |
 
 A multi-server run always has a Summary under **Results**, and a run whose results were discarded says so there. Their
@@ -733,7 +733,7 @@ Drag the divider at the top of an open strip to resize it, or focus the divider 
 long as a grid keeps its header and about four rows (a comparison, or a cut-off result among several stacked ones, may
 keep fewer). Double-click the divider, or press **Home**, to return to automatic sizing. The height belongs to the query
 tab, and returns when a pane too short for it has room again. Until then the strip is shorter, or closes to its line if
-you didn't open it in this run.
+you didn't open it in this run. The divider doesn't respond while the pane has no room to move it.
 
 The full **Messages** log and the strip under **Results** remember separate selections, scroll positions
 and server filters for the current run. You can read an earlier error in the strip while the full log follows
