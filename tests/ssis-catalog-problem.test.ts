@@ -6,8 +6,10 @@ import type { SsisError } from '../src/shared/ssis/schema'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
+import { catalogPropertiesMessages, type CatalogPropertiesState } from '../src/renderer/src/ssis/CatalogPropertiesService'
 import CreateCatalogDialog from '../src/renderer/src/ssis/CreateCatalogDialog'
 import { createCatalogMessages } from '../src/renderer/src/ssis/CreateCatalogService'
+import { settle } from './fixtures/settle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -17,7 +19,7 @@ afterEach(() => {
   cleanups.splice(0).reverse().forEach(run => run())
   document.body.innerHTML = ''
 })
-const settled = () => act(async () => { for (let turn = 0; turn < 6; turn++) await new Promise(resolve => setTimeout(resolve, 0)) })
+const settled = () => act(async () => { await settle() })
 
 function connected() {
   const fixture = workbenchFixture()
@@ -34,10 +36,11 @@ function mount(fixture: ReturnType<typeof connected>, view: ReturnType<typeof cr
 }
 
 describe('Catalog Properties that cannot be read', () => {
+  const openCatalog = (fixture: ReturnType<typeof connected>) => fixture.ssisCatalogProperties.open({ id: 5, connectionId: 'c1', ref: { type: 'object', object: { kind: 'ssisCatalog', name: 'SSISDB' } }, kind: 'ssisCatalog', label: 'SSISDB', lost: false })
   const failed = async (error: SsisError) => {
     const fixture = connected()
     fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { error, elapsedMs: 1 } })
-    const documentId = fixture.ssisCatalogProperties.open({ id: 5, connectionId: 'c1', ref: { type: 'object', object: { kind: 'ssisCatalog', name: 'SSISDB' } }, kind: 'ssisCatalog', label: 'SSISDB', lost: false })
+    const documentId = openCatalog(fixture)
     const container = mount(fixture, createElement(CatalogProperties, { documentId }))
     await settled()
     return { fixture, container, problem: container.querySelector('.ssis-catalog-problem')! }
@@ -66,6 +69,32 @@ describe('Catalog Properties that cannot be read', () => {
     expect(problem.querySelector('.inline-error [role="alert"]')?.textContent).toBe('The read failed.')
     expect([...problem.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Refresh', 'Copy details'])
     expect(container.querySelectorAll('.inline-error')).toHaveLength(1)
+  })
+
+  it('says each thing once when the server went before the catalog was read', async () => {
+    const fixture = connected()
+    fixture.api.describeSsis.mockReturnValue(new Promise(() => {}))
+    const service = fixture.ssisCatalogProperties, documentId = openCatalog(fixture), container = mount(fixture, createElement(CatalogProperties, { documentId }))
+    act(() => { fixture.connections.remove('c1') })
+    const problem = () => container.querySelector('.ssis-catalog-problem')!, banner = () => container.querySelector('.document-banner')?.textContent ?? ''
+    const gone = `${service.get(documentId)!.serverLabel} is not connected. Connect to it again to change these properties.`
+    // The read's own failure takes the middle of the page, so the connection is told above it.
+    expect(problem().querySelector('[role="alert"]')?.textContent).toBe(catalogPropertiesMessages.readLost)
+    expect(banner()).toBe(gone)
+    // With no failure to name, the connection is the reason, and the only one; with neither, the page still says something.
+    const patch = (change: Partial<CatalogPropertiesState>) => act(() => { (service as unknown as { patch(id: string, change: Partial<CatalogPropertiesState>): void }).patch(documentId, change) })
+    for (const [change, reason] of [[{ error: undefined }, gone], [{ disconnected: false }, 'The catalog could not be read.']] as const) {
+      patch(change)
+      expect(problem().querySelector('[role="status"]')?.textContent).toBe(reason)
+      expect(banner()).toBe('')
+      expect([...problem().querySelectorAll('button')].map(item => item.textContent)).not.toContain('Refresh')
+    }
+  })
+
+  it('reports a stopped read as a state, not as an alarm', async () => {
+    const { problem } = await failed({ code: 'CANCELLED', message: 'The read was stopped.', retryable: true })
+    expect(problem.querySelector('[role="status"]')?.textContent).toBe('The read was stopped.')
+    expect(problem.querySelector('[role="alert"]')).toBeNull()
   })
 })
 

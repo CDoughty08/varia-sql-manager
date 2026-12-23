@@ -8,6 +8,7 @@ import type { SsisExecutePreset } from '../src/shared/ssis/presets'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import SsisExecutePackageView from '../src/renderer/src/ssis/SsisExecutePackage'
+import { settle } from './fixtures/settle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -17,7 +18,6 @@ afterEach(() => {
   cleanups.splice(0).reverse().forEach(run => run())
   document.body.innerHTML = ''
 })
-const settled = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
 const parameter = (name: string, fields: Partial<SsisParameter> = {}): SsisParameter => ({ name, dataType: 'String', required: false, sensitive: false, valueType: 'V', valueSet: false, ...fields })
 const model: SsisPackageExecuteModel = {
   view: 'packageExecute', id: 1, folder: 'Finance', project: 'Warehouse', name: 'LoadSales.dtsx', entryPoint: true, auth: 'integrated', cloud: false,
@@ -45,7 +45,7 @@ async function open(secrets: readonly string[] = []) {
   fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model, elapsedMs: 1 } })
   fixture.connect(connectionInfo('c1'))
   const documentId = fixture.ssisExecute.open({ connectionId: 'c1', folder: model.folder, project: model.project, package: model.name })
-  await settled()
+  await settle()
   if (secrets.length) await loadPreset(fixture, documentId, secrets)
   const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
   act(() => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SsisExecutePackageView, { documentId }) })) })
@@ -58,13 +58,15 @@ async function open(secrets: readonly string[] = []) {
   return { fixture, documentId, container, chip, choose }
 }
 
+/** The rows marked for what they miss, and those marked as Restore Database's unusable rows, which it dims. */
+const marked = (container: HTMLElement) => ({ missing: container.querySelectorAll('.ssis-exec-table tr[data-missing]').length, dimmed: container.querySelectorAll('[data-problem]').length })
+
 describe('Execute Package missing values', () => {
   it('lists each missing value in the header, and goes to its field through a filter, a tab and a connection manager', async () => {
     const { fixture, documentId, container, chip, choose } = await open()
     expect(chip()!.textContent).toBe('2 required')
-    // The rows are marked for what they miss, not as Restore Database's unusable rows, which it dims.
     expect([...container.querySelectorAll('.ssis-exec-table tbody tr[data-missing] label')].map(item => item.textContent)).toEqual(['ApiKey'])
-    expect(container.querySelector('[data-problem]')).toBeNull()
+    expect(marked(container)).toEqual({ missing: 1, dimmed: 0 })
     // The chosen tab's label keeps the bold width whichever tab is chosen.
     expect([...container.querySelectorAll('.ssis-exec-tabs .ssis-view-label')].map(item => [item.textContent, item.getAttribute('data-label')]))
       .toEqual(['Parameters', 'Connection Managers', 'Advanced'].map(label => [label, label]))
@@ -87,6 +89,7 @@ describe('Execute Package missing values', () => {
     choose('CM.Warehouse.Password')
     expect(fixture.ssisExecute.get(documentId)!.activeTab).toBe('connections')
     expect(document.activeElement?.id).toBe(`${documentId}-cm-20-CM.Warehouse.Password`)
+    expect(marked(container)).toEqual({ missing: 1, dimmed: 0 })
 
     // The last value takes the chip away and leaves the field where it is, focused.
     act(() => {
@@ -106,6 +109,7 @@ describe('Execute Package missing values', () => {
     const row = [...container.querySelectorAll('.ssis-exec-table tbody tr')].at(-1)!
     expect(row.querySelector<HTMLInputElement>('[aria-label="Property path"]')!.value).toBe(path)
     expect(document.activeElement).toBe(row.querySelector('[aria-label="Override value"]'))
+    expect(marked(container)).toEqual({ missing: 1, dimmed: 0 })
 
     act(() => { chip()!.click() })
     expect(document.querySelector('.ssis-exec-needed')).not.toBeNull()
@@ -116,6 +120,17 @@ describe('Execute Package missing values', () => {
     fill(undefined)
     expect(chip()).not.toBeNull()
     expect(document.querySelector('.ssis-exec-needed')).toBeNull()
+  })
+
+  it('offers Reset overrides from the start, once there is something to reset', async () => {
+    const { fixture, documentId, container } = await open()
+    const reset = () => [...container.querySelectorAll('button')].find(item => item.textContent === 'Reset overrides')!
+    expect(reset().disabled).toBe(true)
+    act(() => { fixture.ssisExecute.setOverride(documentId, parameterOverrideKey(30, 'BatchSize'), '20') })
+    expect(reset().disabled).toBe(false)
+    act(() => { reset().click() })
+    expect(fixture.ssisExecute.get(documentId)!.draft.overrides).toEqual({})
+    expect(reset().disabled).toBe(true)
   })
 
   it('goes to the row Add override adds, which a full table would show only once scrolled', async () => {

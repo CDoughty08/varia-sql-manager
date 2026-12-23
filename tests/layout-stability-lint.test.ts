@@ -180,7 +180,14 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
   it('gives the Execute Package tables a height among other content and columns that hold still', () => {
     const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{ flex: none; max-height: [^;]+; overflow: auto;/)
-    expect(css).toMatch(/\.ssis-exec-panel > \.ssis-exec-table-wrap, \.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{ flex: 1 1 0;[^}]*max-height: none;/)
+    expect(css).toMatch(/\.ssis-exec-panel > \.ssis-exec-table-wrap, \.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{ flex: 1 1 0; min-height: calc\(\(var\(--varia-control\) \+ var\(--varia-space-2\)\) \* 5\); max-height: none;/)
+    // A short page scrolls as a whole instead of taking the last of a tab's rows, and a long list of managers never makes it.
+    expect(css).toMatch(/\n\.ssis-exec-body \{[^}]*overflow: hidden auto; \}/)
+    expect(css).toMatch(/\n\.ssis-exec-tab-body \{ flex: 1 0 auto; display: flex; flex-direction: column; \}/)
+    expect(css).toMatch(/\n\.ssis-exec-panel \{ flex: 1 0 auto;/)
+    expect(css).toMatch(/\n\.ssis-exec-cm \{ flex: 1 0 auto;/)
+    expect(css).toMatch(/\n\.ssis-exec-cm-list \{ contain: size;/)
+    expect(css).toMatch(/\n\.ssis-exec-advanced \{ flex: 1 1 0; min-height: calc\([^;]+; overflow: auto;/)
     expect(css).toMatch(/\.properties-table > \.ssis-exec-table \{ table-layout: fixed;/)
     // The source gives way first where the table is narrow, so the last column's button or Skip stays in view.
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{[^}]*container-type: inline-size;/)
@@ -210,10 +217,18 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // What the header and the counts say while values are typed never decides where a line breaks (ssis-operations-smoke measures it).
     const page = read('src', 'renderer', 'src', 'ssis', 'SsisExecutePackage.tsx')
     expect(page).toContain('state={<span className="ssis-exec-state">{headerState}</span>}')
-    expect(css).toMatch(/@container \(max-width: 640px\) \{\s*\.document-frame\[data-ssis-execute\] \.document-heading, \.ssis-exec-state \{ flex: 1 0 100%; \}/)
+    expect(css).toMatch(/@container \(max-width: 640px\) \{\s*\.document-frame\[data-ssis-execute\] \.document-heading, \.ssis-exec-state \{ flex: 1 0 100%; min-width: 0; \}/)
+    expect(css).toMatch(/\n\.ssis-exec-state \{ flex: 0 10 \d+px;[^}]*min-width: max-content;/)
     expect(sliceBetween(page, 'const facts: Fact[]', '] : []', 'SsisExecutePackage.tsx').trimEnd()).toMatch(/\{ label: 'Overrides', value: `\$\{overrideCount\}` \}$/)
     expect(css).toMatch(/\.document-frame\[data-ssis-execute\] \.document-facts > :last-child dd \{ min-width: \dch; \}/)
     expect(css).toMatch(/\.ssis-exec-toolbar \.chip-count \{ min-width: var\(--ssis-exec-count\); \}/)
+  })
+
+  it('wraps a long name in a catalog question, form or connection manager instead of running out of its box', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    expect(css).toMatch(/\n\.ssis-references-remove > div \{ flex: 1; min-width: 0; overflow-wrap: anywhere; \}/)
+    expect(css).toMatch(/\n\.ssis-references-panel h3 \{[^}]*overflow-wrap: anywhere; \}/)
+    expect(css).toMatch(/\n\.ssis-exec-cm-detail > \.properties-group-title \{ overflow-wrap: anywhere; \}/)
   })
 
   it('keeps Create Catalog one height with room for its answers, and greys every option that cannot change the same way', () => {

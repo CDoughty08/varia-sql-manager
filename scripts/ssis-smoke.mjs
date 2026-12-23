@@ -268,12 +268,30 @@ try {
   await newName.fill('BatchSizeForTheNightlyReload')
   const resting = (await newName.boundingBox()).y
   await writeFile(join(control, 'hold', 'ssis.execute'), '')
-  await newName.press('Enter')
+  await page.keyboard.down('Enter')
   await expect(frame('Test').getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
   expect((await newName.boundingBox()).y).toBe(resting)
   await rm(join(control, 'hold', 'ssis.execute'))
   await expect(newName).toHaveCount(0)
   await expect(addButton).toBeFocused()
+  // An Enter still held presses nothing twice: not the button that has focus back, nor a form it has just opened, which
+  // could be submitted as it stands.
+  const writes = async () => (await lines('calls.jsonl')).filter(call => call.method === 'ssis.execute').length
+  const written = await writes()
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(newName).toHaveCount(0)
+  await gridCell(localGrid(frame('Test'), 'Variables'), 0, 0).click()
+  await frame('Test').getByRole('button', { name: 'Edit value', exact: true }).focus()
+  await page.keyboard.down('Enter')
+  const newValue = frame('Test').getByRole('group', { name: 'Edit variable value', exact: true }).getByRole('textbox', { name: 'New value', exact: true })
+  await expect(newValue).toBeFocused()
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(newValue).toBeFocused()
+  await expect(frame('Test').getByRole('button', { name: 'Save value', exact: true })).toBeEnabled()
+  expect(await writes()).toBe(written)
+  await page.keyboard.press('Escape')
   // From Object Explorer's menu with the document already open, the form has focus too, not the document's own first control.
   const opensFocused = async (path, item, title, form) => {
     await chooseExplorerMenuItem(page, path, item)
@@ -299,7 +317,14 @@ try {
   expect(await focusIn('SSISDB')).toBe(false)
   await page.keyboard.press('Escape')
   await closeDocumentButton(page, 'Catalog Properties - SSISDB').click()
+  // Its Properties take focus once that read ends, as the other pages do, when the user is still where they opened it.
+  await writeFile(join(control, 'hold', 'ssis.describe'), '')
   await chooseExplorerMenuItem(page, catalog, 'Properties')
+  await expect(tab('Catalog Properties - SSISDB')).toHaveAttribute('aria-selected', 'true')
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  expect(await focusIn('SSISDB')).toBe(false)
+  await rm(join(control, 'hold', 'ssis.describe'))
+  await expect.poll(() => focusIn('SSISDB')).toBe(true)
   await expect(frame('SSISDB').getByRole('button', { name: 'New folder…', exact: true })).toBeEnabled()
   await opensFocused(catalog, 'New Folder…', 'SSISDB', 'New folder')
   await closeDocumentButton(page, 'Catalog Properties - SSISDB').click()

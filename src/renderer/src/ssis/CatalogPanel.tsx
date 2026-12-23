@@ -53,6 +53,18 @@ export function usePanelFocus(documentId: string, opened: unknown) {
   return panelRef
 }
 
+/**
+ * A held Enter repeats into whatever takes focus next: a form just opened, which it would submit unread, or the button a
+ * closing form gives focus back to, which it would press again. Only a fresh press acts in a catalog toolbar, form or question.
+ */
+export const freshEnterOnly = {
+  onKeyDownCapture: (event: KeyboardEvent) => {
+    if (event.key !== 'Enter' || !event.repeat) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+}
+
 const closeOnEscape = (onClose: () => void) => (event: KeyboardEvent) => {
   if (event.key !== 'Escape') return
   event.preventDefault()
@@ -75,7 +87,7 @@ interface PanelProps {
 
 /**
  * A form a catalog toolbar opens in place (Add variable, New environment, Edit binding): the first field takes focus, Enter
- * submits, and Escape closes it.
+ * submits, and Escape closes it. Its owner keeps what was typed when its command is chosen again for the same object.
  */
 export function CatalogPanel({ documentId, label, title, opened, onClose, onSubmit, submitLabel, submitDisabled, cancelDisabled, children }: PanelProps & { readonly title: ReactNode; readonly cancelDisabled?: boolean }) {
   const panelRef = usePanelFocus(documentId, opened)
@@ -88,7 +100,7 @@ export function CatalogPanel({ documentId, label, title, opened, onClose, onSubm
     onSubmit()
   }
   return <form ref={element => { panelRef.current = element }} className="ssis-references-panel" data-catalog-panel role="group" aria-label={label} noValidate autoComplete="off"
-    onSubmit={submit} onKeyDown={closeOnEscape(onClose)}>
+    onSubmit={submit} onKeyDown={closeOnEscape(onClose)} {...freshEnterOnly}>
     <h3>{title}</h3>
     {children}
     <div className="ssis-references-actions">
@@ -103,7 +115,7 @@ export function CatalogQuestion({ documentId, label, opened, onClose, onSubmit, 
   const textId = useId(), cancelRef = useRef<HTMLButtonElement>(null)
   const panelRef = usePanelFocus(documentId, opened)
   return <div ref={element => { panelRef.current = element }} className="ssis-confirm ssis-references-remove" data-catalog-panel role="alertdialog" aria-label={label} aria-describedby={textId}
-    onKeyDown={closeOnEscape(onClose)}>
+    onKeyDown={closeOnEscape(onClose)} {...freshEnterOnly}>
     <div id={textId}>{children}</div>
     <button type="button" ref={cancelRef} onClick={onClose}>Cancel</button>
     <button type="button" className="danger" disabled={submitDisabled} onClick={() => { cancelRef.current?.focus({ preventScroll: true }); onSubmit() }}>{submitLabel}</button>

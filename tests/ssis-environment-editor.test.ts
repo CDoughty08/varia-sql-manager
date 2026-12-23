@@ -11,9 +11,11 @@ import { listTable, parameterSource, parameterValue, sensitiveMask, yesNo } from
 import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
 import { ssisFocuser } from '../src/renderer/src/ssis/focus'
 import SsisProperties from '../src/renderer/src/ssis/SsisProperties'
+import { catalogWriteReadOnlyReason } from '../src/renderer/src/ssis/SsisPropertiesService'
 import SsisReferences from '../src/renderer/src/ssis/SsisReferences'
 import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from '../src/renderer/src/ssis/SsisEnvironmentEditor'
 import { deferred } from './fixtures/documents'
+import { settle as settled } from './fixtures/settle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 // Lightweight LocalGrid mock exposing row selection buttons so happy-dom tests can deterministically drive active row changes.
@@ -40,10 +42,6 @@ afterEach(() => {
   cleanups.splice(0).forEach(fn => fn())
   document.body.innerHTML = ''
 })
-
-const settled = async () => {
-  for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 0))
-}
 
 function mount(element: ReturnType<typeof createElement>): { readonly container: HTMLDivElement; readonly root: Root } {
   const container = document.createElement('div')
@@ -312,6 +310,8 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
 
   const button = (root: ParentNode, text: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === text)!
   const press = (element: Element, key: string) => act(() => { element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+  /** Whether the element may act on Enter: a form submits and a button clicks only while the keydown keeps its default. */
+  const takesEnter = (element: Element, repeat: boolean) => { let taken = true; act(() => { taken = element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })) }); return taken }
   const environment: SsisEnvironmentModel = {
     view: 'environment', id: 1, folder: 'Finance', name: 'Prod', createdBy: 'CONTOSO\\etl', created: '2026-10-21T14:05:06+00:00',
     variables: [{ name: 'Port', type: 'Int32', sensitive: false, value: '1433' }], truncated: false
@@ -336,11 +336,11 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
   }
   const referencing: SsisProjectModel = { ...project, references: [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }], environments: [{ folder: 'Finance', name: 'Test', variables: 2 }, { folder: 'Finance', name: 'Dev', variables: 0 }] }
   type View = 'environment' | 'project' | 'references' | 'projectPage' | 'folder' | 'catalog'
-  async function openEditor(view: View, environmentModel = environment) {
+  async function openEditor(view: View, environmentModel = environment, sqlLogin = false) {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
-    fixture.connect(connectionInfo('c1'))
+    fixture.connect({ ...connectionInfo('c1'), ...sqlLogin ? { engineEdition: 3, authentication: { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } } } : {} })
     const model = { environment: environmentModel, project, references: referencing, projectPage: referencing, folder, catalog }[view]
     fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model, elapsedMs: 1 } })
     fixture.api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [{ status: 'done', title: 'Done' }], elapsedMs: 1 } })
@@ -380,18 +380,61 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     ['folder', 'New environment…', '[aria-label="New environment"]', 'input'],
     ['folder', 'New folder…', '[aria-label="New folder"]', 'input'],
     ['catalog', 'New folder…', '[aria-label="New folder"]', 'input']
-  ] as const)('opens the %s panel of %s with focus in it, also when it is chosen again, and Escape returns focus to the button', async (view, command, panel, field) => {
+  ] as const)('opens the %s panel of %s with focus in it, also when it is chosen again, which keeps what was typed, and Escape returns focus to the button', async (view, command, panel, field) => {
     const { container, choose, open } = await openEditor(view)
     const row = { environment: 'Port', project: 'Server', references: 'Test', folder: undefined, catalog: undefined }[view]
     if (row) choose(row)
-    let trigger!: HTMLButtonElement
+    const typed = () => container.querySelector(panel)!.querySelector<HTMLInputElement>('input:is([type="text"], [type="search"])')
+    let trigger!: HTMLButtonElement, initial: string | undefined
     for (let turn = 0; turn < 2; turn++) {
       trigger = open(command)
       expect(document.activeElement).toBe(container.querySelector(panel)!.querySelector(field))
+      // The Enter that opened it, still held, neither submits the form nor answers the question; a fresh one may.
+      expect(takesEnter(document.activeElement!, true)).toBe(false)
+      expect(takesEnter(document.activeElement!, false)).toBe(true)
+      if (turn === 1) { expect(typed()?.value).toBe(typed() ? 'Typed' : undefined); break }
+      initial = typed()?.value
+      act(() => { if (typed()) setInputValue(typed()!, 'Typed') })
     }
     press(document.activeElement!, 'Escape')
     expect(container.querySelector(panel)).toBeNull()
     expect(document.activeElement).toBe(trigger)
+    // Nor does it press the button that a closed form gave focus back to.
+    expect(takesEnter(trigger, true)).toBe(false)
+    expect(takesEnter(trigger, false)).toBe(true)
+    // Closed, the form starts over.
+    open(command)
+    expect(typed()?.value).toBe(initial)
+  })
+
+  it('keeps every value of a form chosen again, and starts over for another variable or parameter', async () => {
+    const secrets = { ...environment, variables: [...environment.variables, { name: 'Token', type: 'String', sensitive: true }] }
+    const clone = await openEditor('environment', secrets)
+    clone.open('Clone Environment…')
+    const secret = () => clone.container.querySelector<HTMLInputElement>('[aria-label="Sensitive value for Token"]')!
+    act(() => { setInputValue(secret(), 's3cret') })
+    await act(async () => { await clone.fixture.commands.execute('ssis.cloneEnvironment', { tabId: clone.documentId }, 'palette'); await settled() })
+    expect(secret().value).toBe('s3cret')
+
+    const value = (container: HTMLElement) => container.querySelector<HTMLInputElement>('form input:is([type="text"], [type="password"])')!
+    for (const [view, command, names, initial] of [['environment', 'Edit value', ['Port', 'Token'], ['1433', '']], ['project', 'Edit binding…', ['Server', 'Token'], ['sql-prod', 'Token']]] as const) {
+      const { container, choose, open } = await openEditor(view, secrets)
+      for (const at of [0, 1, 0]) {
+        choose(names[at])
+        open(command)
+        expect(value(container).value).toBe(initial[at])
+        act(() => { setInputValue(value(container), 'Typed') })
+      }
+    }
+  })
+
+  it('says in each toolbar why a SQL Server login cannot change the catalog', async () => {
+    for (const view of ['environment', 'folder', 'project'] as const) {
+      const { container } = await openEditor(view, environment, true)
+      const bar = container.querySelector('[role="toolbar"]')!
+      expect(bar.querySelector('.ssis-properties-note')?.textContent).toBe(catalogWriteReadOnlyReason)
+      expect([...bar.querySelectorAll('button')].every(item => item.disabled)).toBe(true)
+    }
   })
 
   // The menu and the palette open the panel and then show the document, whose own first control must not take focus from it.

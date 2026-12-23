@@ -25,7 +25,7 @@ import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
 import type { GridViewState } from '../results/ResultsService'
-import { CatalogPanel, CatalogQuestion, usePanelToolbar } from './CatalogPanel'
+import { CatalogPanel, CatalogQuestion, freshEnterOnly, usePanelToolbar } from './CatalogPanel'
 import { sensitiveMask } from './properties-view'
 import { idleCatalogEditor, type CatalogWriteNotice } from './SsisPropertiesService'
 
@@ -246,48 +246,59 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     service.setScriptPreview(documentId, undefined)
   }
 
+  // Choosing the open form's command again only brings focus back to it: what was typed stays, unless it is about another variable.
+  const openFor = (kind: 'editValue' | 'editProperty', name: string) => panel.kind === kind && panel.variableName === name
+
   const openAddVar = (button: HTMLButtonElement | null) => {
     triggerRef.current = button
-    setNewName('')
-    setNewType('String')
-    setNewValue('')
-    setNewSensitive(false)
-    setNewDescription('')
+    if (panel.kind !== 'addVar') {
+      setNewName('')
+      setNewType('String')
+      setNewValue('')
+      setNewSensitive(false)
+      setNewDescription('')
+    }
     setPanel({ kind: 'addVar' })
   }
 
   const openEditValue = (button: HTMLButtonElement | null) => {
     if (!selectedVar) return
     triggerRef.current = button
-    // Write-only for sensitive variables: never prefill or display sensitive values.
-    if (selectedVar.sensitive) setEditValue('')
-    else if (selectedVar.type === 'Boolean') setEditValue(normalizeBool(selectedVar.value ?? ''))
-    else setEditValue(selectedVar.value ?? '')
+    if (!openFor('editValue', selectedVar.name)) {
+      // Write-only for sensitive variables: never prefill or display sensitive values.
+      if (selectedVar.sensitive) setEditValue('')
+      else if (selectedVar.type === 'Boolean') setEditValue(normalizeBool(selectedVar.value ?? ''))
+      else setEditValue(selectedVar.value ?? '')
+    }
     setPanel({ kind: 'editValue', variableName: selectedVar.name })
   }
 
   const openEditProperty = (button: HTMLButtonElement | null) => {
     if (!selectedVar) return
     triggerRef.current = button
-    setEditPropName('Description')
-    setEditPropValue(selectedVar.description ?? '')
+    if (!openFor('editProperty', selectedVar.name)) {
+      setEditPropName('Description')
+      setEditPropValue(selectedVar.description ?? '')
+    }
     setPanel({ kind: 'editProperty', variableName: selectedVar.name })
   }
 
   const openClone = (button: HTMLButtonElement | null) => {
     triggerRef.current = button
-    setCloneFolder(model.folder)
-    setCloneName(`${model.name}_Copy`.slice(0, ssisLimits.name))
-    setCloneDescription(model.description ?? '')
-    setCloneVars(model.variables.map((item, idx) => ({
-      name: item.name,
-      dataType: asEnvDataType(item.type),
-      sensitive: item.sensitive,
-      description: item.description,
-      include: idx < ssisLimits.cloneVariables,
-      skipSensitive: item.sensitive && idx >= ssisLimits.cloneVariables,
-      value: item.sensitive ? '' : (item.type === 'Boolean' ? normalizeBool(item.value ?? '') : item.value ?? '')
-    })))
+    if (panel.kind !== 'cloneEnv') {
+      setCloneFolder(model.folder)
+      setCloneName(`${model.name}_Copy`.slice(0, ssisLimits.name))
+      setCloneDescription(model.description ?? '')
+      setCloneVars(model.variables.map((item, idx) => ({
+        name: item.name,
+        dataType: asEnvDataType(item.type),
+        sensitive: item.sensitive,
+        description: item.description,
+        include: idx < ssisLimits.cloneVariables,
+        skipSensitive: item.sensitive && idx >= ssisLimits.cloneVariables,
+        value: item.sensitive ? '' : (item.type === 'Boolean' ? normalizeBool(item.value ?? '') : item.value ?? '')
+      })))
+    }
     setPanel({ kind: 'cloneEnv' })
   }
 
@@ -429,7 +440,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   }
 
   return <div className="ssis-references ssis-env-editor">
-    <div className="ssis-references-bar" role="toolbar" aria-label="Environment actions" tabIndex={-1} ref={barRef}>
+    <div className="ssis-references-bar" role="toolbar" aria-label="Environment actions" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
       <button type="button" disabled={!canWrite} onClick={event => openAddVar(event.currentTarget)}><Icon name="add" />Add variable</button>
       <button type="button" disabled={!canWrite || !selectedVar} onClick={event => openEditValue(event.currentTarget)}><Icon name="edit" />Edit value</button>
       <button type="button" disabled={!canWrite || !selectedVar} onClick={event => openEditProperty(event.currentTarget)}><Icon name="settings-gear" />Edit property</button>
@@ -658,15 +669,17 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
   const [envName, setEnvName] = useState('')
   const [envDesc, setEnvDesc] = useState('')
 
-  // Counts the openings, so choosing the open panel's button again focuses it again.
+  // Counts the openings, so choosing the open panel's button again focuses it again, with what was typed.
   const [opened, setOpened] = useState(0)
   const { barRef, triggerRef, opener } = usePanelToolbar(mode !== 'none', canWrite)
 
   const openPanel = (next: 'folder' | 'environment', button: HTMLButtonElement | null) => {
     triggerRef.current = button
-    setFolderName('')
-    setEnvName('')
-    setEnvDesc('')
+    if (mode !== next) {
+      setFolderName('')
+      setEnvName('')
+      setEnvDesc('')
+    }
     setMode(next)
     setOpened(count => count + 1)
   }
@@ -712,7 +725,7 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
   }
 
   return <div className="ssis-references ssis-folder-actions">
-    <div className="ssis-references-bar" role="toolbar" aria-label="Folder actions" tabIndex={-1} ref={barRef}>
+    <div className="ssis-references-bar" role="toolbar" aria-label="Folder actions" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
       <button type="button" data-opens="newEnvironment" disabled={!canWrite} onClick={event => openPanel('environment', event.currentTarget)}><Icon name="add" />New environment…</button>
       <button type="button" data-opens="newFolder" disabled={!canWrite} onClick={event => openPanel('folder', event.currentTarget)}><Icon name="folder-library" />New folder…</button>
       <CatalogWriteStatus documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} readOnly={readOnly} />
@@ -776,7 +789,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
 
   // The parameter whose stored secret the Reset question asks to erase, captured as the editor's is.
   const [resettingName, setResettingName] = useState<string | undefined>(undefined)
-  // Counts the openings, so choosing the open panel's button again focuses it again.
+  // Counts the openings, so choosing the open panel's button again focuses it again, with what was typed.
   const [opened, setOpened] = useState(0)
 
   const selectedParam: SsisParameter | undefined = useMemo(
@@ -811,8 +824,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
     return [...names].sort((a, b) => a.localeCompare(b))
   }, [model])
 
-  const openEditorFor = (target: SsisParameter, button: HTMLButtonElement | null) => {
-    triggerRef.current = button
+  const fillEditor = (target: SsisParameter) => {
     if (!target.valueSet) {
       setBindingMode('default')
       setLiteralValue(target.sensitive ? '' : (target.dataType === 'Boolean' ? normalizeBool(target.designDefault ?? '') : target.designDefault ?? ''))
@@ -826,6 +838,12 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
       setLiteralValue(target.sensitive ? '' : (target.dataType === 'Boolean' ? normalizeBool(target.value ?? '') : target.value ?? ''))
       setVariableName('')
     }
+  }
+
+  const openEditorFor = (target: SsisParameter, button: HTMLButtonElement | null) => {
+    triggerRef.current = button
+    // The form already open for this parameter keeps what was typed.
+    if (editingParamName !== target.name) fillEditor(target)
     setResettingName(undefined)
     setEditingParamName(target.name)
     setOpened(count => count + 1)
@@ -946,7 +964,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
   const canSave = canWrite && !!previewAction && !(bindingMode === 'literal' && editingParam?.sensitive && literalValue.length === 0)
 
   return <div className="ssis-references ssis-param-bindings">
-    <div className="ssis-references-bar" role="toolbar" aria-label="Parameter bindings" tabIndex={-1} ref={barRef}>
+    <div className="ssis-references-bar" role="toolbar" aria-label="Parameter bindings" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
       <button type="button" data-opens="editBinding" disabled={!canWrite || !selectedParam} onClick={event => openEditor(event.currentTarget)}><Icon name="edit" />Edit binding…</button>
       <button type="button" disabled={!canWrite || !selectedParam?.valueSet} onClick={event => void resetToDefault(event.currentTarget)}><Icon name="discard" />Reset to default</button>
       <CatalogWriteStatus documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} readOnly={readOnly} />

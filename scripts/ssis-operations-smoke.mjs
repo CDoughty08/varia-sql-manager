@@ -6,7 +6,7 @@
 // step through the history without reading again, the package crumb and the package node's Executions and Last Execution open the
 // package's runs, hiding the tab pauses it and closing ends it,
 // a server with no catalog says so in place of its rows (in view in a short window), and a view the catalog refuses offers
-// Refresh, which subscribes again; and typing Execute Package's last required value moves nothing at any width. Screenshots in Dark and Light go to artifacts/.
+// Refresh, which subscribes again; and typing Execute Package's last required value moves nothing at any width, and choosing a missing value shows its field in a short document. Screenshots in Dark and Light go to artifacts/.
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -576,26 +576,41 @@ try {
   const form = documentFrame(page, 'Daily.dtsx')
   const execute = form.getByRole('button', { name: 'Execute', exact: true })
   await expect(execute).toBeEnabled()
-  // Typing the last value a run needs moves nothing, however narrow the document: at each width, a field is where it was.
+  // Typing the last value a run needs moves nothing, however narrow the document: at each width, a field and the title are where they were.
   await mkdir(resolve(control, 'ssis'), { recursive: true })
   await writeFile(resolve(control, 'ssis', 'required'), '')
   await form.getByRole('button', { name: 'Refresh', exact: true }).click()
   await form.getByRole('textbox', { name: 'Region', exact: true }).fill('EMEA')
   const ledger = form.getByRole('textbox', { name: 'Ledger', exact: true })
-  const fieldTops = () => ledger.evaluate(field => {
-    const document = field.closest('[data-document-frame]'), tops = []
-    for (let width = 360; width <= 760; width += 2) {
+  const places = () => ledger.evaluate(field => {
+    const document = field.closest('[data-document-frame]'), title = document.querySelector('h1'), at = []
+    for (let width = 360; width <= 1100; width += width < 760 ? 2 : 10) {
       document.style.maxWidth = `${width}px`
-      tops.push(field.getBoundingClientRect().top)
+      const box = title.getBoundingClientRect()
+      at.push([width, field.getBoundingClientRect().top, box.left, box.width])
     }
     document.style.maxWidth = ''
-    return tops
+    return at
   })
   await expect(form.getByRole('button', { name: '1 required', exact: true })).toBeVisible()
-  const waiting = await fieldTops()
+  const waiting = await places()
+  // In a short, narrow document with the Script drawer open, the page scrolls to keep rows in view: the list of missing
+  // values goes to a field that shows, from another tab too.
+  await size(1024, 640)
+  await form.evaluate(document => { document.style.maxWidth = '500px' })
+  await form.getByRole('button', { name: 'Script', exact: true }).click()
+  await form.getByRole('tab', { name: 'Advanced', exact: true }).click()
+  await form.getByRole('button', { name: '1 required', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Values needed', exact: true }).getByRole('button', { name: /^Ledger/ }).click()
+  await expect(ledger).toBeFocused()
+  await expect(ledger).toBeInViewport({ ratio: 0.99 })
+  await page.screenshot({ path: 'artifacts/ssis-execute-short.png' })
+  await form.getByRole('button', { name: 'Script', exact: true }).click()
+  await form.evaluate(document => { document.style.maxWidth = '' })
+  await size(1440, 900)
   await ledger.fill('7')
   await expect(documentState(form)).toHaveText('Ready')
-  expect(await fieldTops()).toEqual(waiting)
+  expect(await places()).toEqual(waiting)
   await rm(resolve(control, 'ssis', 'required'))
   await form.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(ledger).toHaveCount(0)

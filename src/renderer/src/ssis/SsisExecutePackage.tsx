@@ -20,6 +20,7 @@ import Skeleton from '../kit/Skeleton'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import { formatCount } from '../results/status'
+import { freshEnterOnly } from './CatalogPanel'
 import { samePackage, unconfirmedStartMessage } from './launch-outcome'
 import { referenceFolder, sensitiveMask } from './properties-view'
 import type { ExecutePackageDraft, ExecutePackageTab, SsisExecutePackageService, SsisExecutePackageState } from './SsisExecutePackageService'
@@ -434,7 +435,7 @@ function NeededValuesChip({ needed, open, onOpenChange, onChoose }: {
       triggerClassName="status-pill ssis-exec-needed-chip" triggerTitle="Show the values this package still needs"
       triggerContent={<><Icon name="warning" /><span className="status-pill-label">{label}</span><Icon name="chevron-down" /></>} popoverAriaLabel="Values needed">
       <p className="ssis-properties-note">{about}</p>
-      <ul className="ssis-exec-needed">
+      <ul className="ssis-exec-needed" {...freshEnterOnly}>
         {needed.map(item => <li key={item.key}><button type="button" title={item.name} onClick={() => onChoose(item)}>
           <bdi>{displayText(item.name)}</bdi><span className="ssis-exec-needed-kind">{item.secret ? 'Secret' : 'Required'}</span>
         </button></li>)}

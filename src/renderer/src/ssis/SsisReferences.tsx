@@ -9,7 +9,7 @@ import InlineError from '../kit/InlineError'
 import type { LiveRowActions } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount } from '../results/status'
-import { CatalogQuestion, usePanelFocus } from './CatalogPanel'
+import { CatalogQuestion, freshEnterOnly, usePanelFocus } from './CatalogPanel'
 import { alreadyReferenced, bindingName, environmentKey, lostByRemoving, referenceName, referenceTree, sameChoice, suppliedBy, suppliedByReference, unsupplied, type ReferenceChoice } from './references'
 import { idleReferences } from './SsisPropertiesService'
 
@@ -103,7 +103,7 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
         : missing.length ? <span className="ssis-references-missing">{referencesText.unsupplied(missing.length)} {missing.map(binding => <code key={bindingName(binding)} className="ssis-chip warning" title={bindingName(binding)}>{displayText(binding.variable)}</code>)}</span>
         : <span>{referencesText.allSupplied}</span>}
     </p>}
-    <div className="ssis-references-bar" role="toolbar" aria-label="References" tabIndex={-1} ref={barRef}>
+    <div className="ssis-references-bar" role="toolbar" aria-label="References" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
       <button type="button" ref={addRef} disabled={!canEdit} onClick={() => service.openAddReference(documentId)}><Icon name="add" />{referencesText.add}</button>
       <button type="button" ref={removeRef} disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
@@ -149,7 +149,7 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
   const supplied = choice ? suppliedBy(model, choice.folder, choice.environment) : []
   const covers = choice ? unsupplied(model, model.references).filter(binding => supplied.includes(binding)) : []
   const listId = `${documentId}-ref-list`
-  return <div ref={element => { panelRef.current = element }} className="ssis-references-panel" data-catalog-panel role="group" aria-label="Add reference" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
+  return <div ref={element => { panelRef.current = element }} className="ssis-references-panel" data-catalog-panel role="group" aria-label="Add reference" {...freshEnterOnly} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
     <h3>Add reference</h3>
     <div className="ssis-references-field">
       <label htmlFor={`${documentId}-ref-filter`}>Environment</label>

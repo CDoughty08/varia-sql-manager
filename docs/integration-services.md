@@ -59,7 +59,8 @@ T-SQL **Script** drawer):
   Managers tab while regular project and package parameters stay searchable with an **Overridden only** filter, sensitive value
   masking, and per-row **Reset**.
 - **Missing values**: while a required parameter or a preset's secret has no value, the header shows how many are missing.
-  Choose it for the list, and choose a name to go to its field, whichever tab, filter or connection manager hides it.
+  Choose it for the list, and choose a name to go to its field, whichever tab, filter or connection manager hides it. In a
+  short document the whole page scrolls, so the table keeps room for a few rows.
 - **Advanced**: set **Logging level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
   dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count; runs on any
   available enabled worker), and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
@@ -237,7 +238,8 @@ through the single `ssis.execute` write path (`SsisActionService`), with a live 
 unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 
 Each command opens its form below the toolbar with the first field focused, also when Object Explorer or the command palette
-runs it, unless you have gone elsewhere while the page was read. Choosing the command again goes back to that field, also while another section of the page has a form open. Enter submits it and Escape closes it, back to its button.
+runs it, unless you have gone elsewhere while the page was read. Choosing the command again goes back to that field with what you typed, also while another section of the page has a form open;
+choosing it for another variable or parameter starts over. Enter submits it (one still held from opening it does not) and Escape closes it, back to its button.
 Questions (delete, remove, reset) open with **Cancel** focused.
 
 - **Folder Properties**: **New folder…** (`createFolder`) and **New environment…** (`createEnvironment`).

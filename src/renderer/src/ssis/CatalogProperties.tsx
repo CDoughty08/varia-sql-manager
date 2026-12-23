@@ -15,7 +15,7 @@ import { noScriptNotice } from '../../../shared/actions/database.ts'
 import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
-import { CatalogPanel, usePanelToolbar } from './CatalogPanel'
+import { CatalogPanel, freshEnterOnly, usePanelToolbar } from './CatalogPanel'
 import CatalogProblem from './CatalogProblem'
 import type { CatalogPropertiesService, CatalogPropertiesState } from './CatalogPropertiesService'
 
@@ -97,7 +97,7 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const { documents } = useServiceSnapshot(service)
   const [newFolderName, setNewFolderName] = useState('')
   const state = documents[documentId]
-  // Counts the openings, so choosing New folder… again focuses the open panel again.
+  // Counts the openings, so choosing New folder… again focuses the open panel again, with what was typed.
   const [folderOpened, setFolderOpened] = useState(0)
   const { barRef, triggerRef } = usePanelToolbar(!!state?.creatingFolder, !!state && service.canEdit(state.id) && !state.creatingFolderBusy)
   if (!state) return <div className="ssis-catalog-properties" />
@@ -119,14 +119,14 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
       content: <div className="properties-fields ssis-catalog-fields">
         {group.rows.map(row => <PropertyRow key={row.name} state={state} row={row} editable={editable} problems={problems} customizedLevels={customizedLevels} service={service} />)}
         {group.section === 'general' && <div className="ssis-references ssis-folder-actions">
-          <div className="ssis-references-bar" role="toolbar" aria-label="Catalog actions" tabIndex={-1} ref={barRef}>
+          <div className="ssis-references-bar" role="toolbar" aria-label="Catalog actions" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
             <button type="button" ref={triggerRef} disabled={!editable || !!state.creatingFolderBusy}
-              onClick={() => { setNewFolderName(''); setFolderOpened(count => count + 1); service.setCreatingFolder(state.id, true) }}>
+              onClick={() => { setFolderOpened(count => count + 1); service.setCreatingFolder(state.id, true) }}>
               <Icon name="folder-library" />New folder…
             </button>
           </div>
           {state.creatingFolder && <CatalogPanel documentId={state.id} label="New folder" title="New SSISDB folder" opened={folderOpened}
-            onClose={() => service.setCreatingFolder(state.id, false)} onSubmit={() => void service.createFolder(state.id, newFolderName).then(ok => { if (ok) setNewFolderName('') })}
+            onClose={() => { setNewFolderName(''); service.setCreatingFolder(state.id, false) }} onSubmit={() => void service.createFolder(state.id, newFolderName).then(ok => { if (ok) setNewFolderName('') })}
             submitLabel="Create folder" submitDisabled={!editable || !!state.creatingFolderBusy || newFolderName.trim().length === 0} cancelDisabled={!!state.creatingFolderBusy}>
             <div className="ssis-references-field">
               <label htmlFor={`${state.id}-catalog-new-folder`}>Folder name</label>

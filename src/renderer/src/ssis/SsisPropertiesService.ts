@@ -230,8 +230,10 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     const state = this.get(id)
     if (state) this.patch(id, { references: change(state.references) })
   }
-  /** Add reference: opens the panel (and closes the Remove question). */
-  openAddReference(id: string): void { if (this.canEditReferences(id)) this.editReferences(id, editor => ({ ...editor, adding: true, opened: editor.opened + 1, removing: undefined, filter: '', choice: undefined, notice: undefined })) }
+  /** Add reference: opens the panel (and closes the Remove question). One already open keeps its filter and choice, and takes focus again. */
+  openAddReference(id: string): void {
+    if (this.canEditReferences(id)) this.editReferences(id, editor => ({ ...editor, adding: true, opened: editor.opened + 1, removing: undefined, notice: undefined, ...editor.adding ? {} : { filter: '', choice: undefined } }))
+  }
   /** Cancel, Escape: closes the Add panel and the Remove question. */
   closeReferencePanels(id: string): void { this.editReferences(id, editor => ({ ...editor, adding: false, removing: undefined, choice: undefined, filter: '' })) }
   /** A filter that hides the chosen environment drops the choice, so Add never adds what the list no longer shows. */
