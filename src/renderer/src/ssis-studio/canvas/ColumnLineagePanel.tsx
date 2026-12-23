@@ -9,6 +9,7 @@ import type {
   SsisSchemaPropagationPlanDto
 } from '../../../../shared/ssis-studio/dataflow'
 import Icon from '../../Icon'
+import SearchField from '../../kit/SearchField'
 
 export interface ColumnLineagePanelProps {
   readonly taskKey?: string
@@ -200,24 +201,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
     {panelTab === 'lineage' ? <div className="ssis-lineage-body">
       {/* M-14: Keep column search visible at the top of the Lineage tab so wide selected components never push it off-screen */}
       <div className="ssis-toolbox-search-row">
-        <div className="ssis-search-box">
-          <Icon name="search" />
-          <input
-            type="search"
-            value={filter}
-            placeholder="Search columns or origin…"
-            aria-label="Search pipeline columns"
-            onChange={event => setFilter(event.target.value)}
-          />
-          {filter && <button
-            type="button"
-            className="ui-button icon-button ssis-search-clear"
-            aria-label="Clear column search"
-            onClick={() => setFilter('')}
-          >
-            <Icon name="close" />
-          </button>}
-        </div>
+        <SearchField label="Search pipeline columns" placeholder="Search columns or origin…" value={filter} onChange={setFilter} />
       </div>
 
       {/* Active Trace Summary & Ordered Hop-by-Hop Chain */}

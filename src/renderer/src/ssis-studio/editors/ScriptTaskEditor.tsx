@@ -19,6 +19,7 @@ import {
   type SsisSharedScriptIndexEntry
 } from '../../../../shared/ssis-studio/scripts'
 import Icon from '../../Icon'
+import SearchField from '../../kit/SearchField'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
 
@@ -760,15 +761,7 @@ export default function ScriptTaskEditor({
               <span className="ssis-pill accent">{config.readOnlyVariables.length} selected</span>
             </div>
             <div className="ssis-script-ed-var-search">
-              <input
-                type="search"
-                className="ui-field"
-                aria-label="Filter ReadOnlyVariables"
-                data-ssis-non-dirty="true"
-                placeholder="Filter package & project variables…"
-                value={roFilter}
-                onChange={event => setRoFilter(event.target.value)}
-              />
+              <SearchField label="Filter ReadOnlyVariables" placeholder="Filter package & project variables…" value={roFilter} onChange={setRoFilter} data-ssis-non-dirty="true" />
             </div>
             {config.readOnlyVariables.length > 0 && <div className="ssis-script-ed-var-chips">
               {config.readOnlyVariables.map(name => <span key={name} className="ssis-script-ed-var-chip">
@@ -836,15 +829,7 @@ export default function ScriptTaskEditor({
               <span className="ssis-pill warn">{config.readWriteVariables.length} selected</span>
             </div>
             <div className="ssis-script-ed-var-search">
-              <input
-                type="search"
-                className="ui-field"
-                aria-label="Filter ReadWriteVariables"
-                data-ssis-non-dirty="true"
-                placeholder="Filter writable User:: variables…"
-                value={rwFilter}
-                onChange={event => setRwFilter(event.target.value)}
-              />
+              <SearchField label="Filter ReadWriteVariables" placeholder="Filter writable User:: variables…" value={rwFilter} onChange={setRwFilter} data-ssis-non-dirty="true" />
             </div>
             {config.readWriteVariables.length > 0 && <div className="ssis-script-ed-var-chips">
               {config.readWriteVariables.map(name => <span key={name} className="ssis-script-ed-var-chip is-rw">

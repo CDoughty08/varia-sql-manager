@@ -11,6 +11,7 @@ import {
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import {
@@ -360,16 +361,7 @@ export default function VariablesDock({
         </select>
       </label>
 
-      <div className="ssis-search-box ssis-dock-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={filter}
-          aria-label="Filter package variables"
-          placeholder="Filter variables…"
-          onChange={event => activeStore.setFilter(packageId, event.target.value)}
-        />
-      </div>
+      <SearchField className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
 
       <label {...overflowItem} className="ssis-sys-toggle">
         <input

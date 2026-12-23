@@ -17,6 +17,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 
 export type OutputFilter = 'all' | 'error' | 'warning' | 'info' | 'rows'
 export type OutputViewMode = 'grouped' | 'flat'
@@ -1003,16 +1004,7 @@ export default function ExecutionOutputLog({
 
       <div className="ssis-bar-spacer" />
 
-      <div className="ssis-exec-search-box">
-        <Icon name="filter" />
-        <input
-          type="search"
-          aria-label="Filter execution output"
-          placeholder="Filter events…"
-          value={search}
-          onChange={event => setSearch(event.target.value)}
-        />
-      </div>
+      <SearchField className="ssis-exec-search-box" label="Filter execution output" placeholder="Filter events…" value={search} onChange={setSearch} />
 
       <button
         type="button"

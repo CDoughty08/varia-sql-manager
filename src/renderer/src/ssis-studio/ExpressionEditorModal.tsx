@@ -11,6 +11,7 @@ import {
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -591,16 +592,7 @@ export default function ExpressionEditorModal({
 
         {/* 3-Column Double-Click-to-Insert Reference Picker */}
         <div className="ssis-expr-picker-bar">
-          <div className="ssis-search-box ssis-picker-search">
-            <Icon name="search" />
-            <input
-              type="search"
-              value={pickerQuery}
-              aria-label="Filter variables, functions, and type casts"
-              placeholder="Filter variables, functions, and type casts…"
-              onChange={event => setPickerQuery(event.target.value)}
-            />
-          </div>
+          <SearchField className="ssis-picker-search" label="Filter variables, functions, and type casts" placeholder="Filter variables, functions, and type casts…" value={pickerQuery} onChange={setPickerQuery} />
           <div className="ssis-fn-cat-chips" role="tablist" aria-label="Function categories">
             {(['All', 'NULL', 'String', 'Date/Time', 'Math'] as const).map(cat => <button
               key={cat}

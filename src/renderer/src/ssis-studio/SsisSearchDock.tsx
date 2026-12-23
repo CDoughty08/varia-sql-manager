@@ -13,6 +13,7 @@ import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../shared/
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
 import { solutionDisplayName } from './services/workspace-collection'
 
@@ -363,29 +364,27 @@ export default function SsisSearchDock({
         </button>
       </div>
 
-      <div className="ssis-search-input-wrap">
-        <input
-          ref={inputRef}
-          data-pane-focus
-          type="text"
-          className="ui-field ssis-search-input"
-          value={query}
-          maxLength={ssisSearchLimits.maxPatternChars}
-          placeholder={mode === 'references'
-            ? 'Symbol name (e.g. User::BatchId, $Project::Server, OLEDB_DW, dbo.Orders)'
-            : 'Search SQL, expressions, variables, params, connections, components, scripts…'}
-          aria-label={mode === 'references' ? 'Symbol to find references for' : 'Search SSIS solution'}
-          onChange={e => onOptionsChange({ query: e.target.value })}
-          onKeyDown={e => {
-            if (e.key === 'ArrowDown' && visibleRows.length > 0) {
-              e.preventDefault()
-              const firstKey = effectiveActiveRowKey ?? visibleRows[0]!.key
-              setActiveRowKey(firstKey)
-              const btn = resultsRef.current?.querySelector<HTMLElement>(`[data-ssis-search-row-key="${CSS.escape(firstKey)}"]`)
-              ;(btn ?? resultsRef.current)?.focus()
-            }
-          }}
-        />
+      <SearchField
+        inputRef={inputRef}
+        data-pane-focus
+        className="ssis-search-input"
+        value={query}
+        maxLength={ssisSearchLimits.maxPatternChars}
+        placeholder={mode === 'references'
+          ? 'Symbol name (e.g. User::BatchId, $Project::Server, OLEDB_DW, dbo.Orders)'
+          : 'Search SQL, expressions, variables, params, connections, components, scripts…'}
+        label={mode === 'references' ? 'Symbol to find references for' : 'Search SSIS solution'}
+        onChange={text => onOptionsChange({ query: text })}
+        onKeyDown={e => {
+          if (e.key === 'ArrowDown' && visibleRows.length > 0) {
+            e.preventDefault()
+            const firstKey = effectiveActiveRowKey ?? visibleRows[0]!.key
+            setActiveRowKey(firstKey)
+            const btn = resultsRef.current?.querySelector<HTMLElement>(`[data-ssis-search-row-key="${CSS.escape(firstKey)}"]`)
+            ;(btn ?? resultsRef.current)?.focus()
+          }
+        }}
+      >
         {mode === 'search' && <div className="ssis-search-flags" role="group" aria-label="Match options">
           <button
             type="button"
@@ -427,7 +426,7 @@ export default function SsisSearchDock({
             <Icon name="regex" />
           </button>
         </div>}
-      </div>
+      </SearchField>
 
       {mode === 'references' && <label className="ssis-toolbar-field">
         <span>Kind</span>

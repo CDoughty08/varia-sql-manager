@@ -22,6 +22,7 @@ import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
 import Tile, { tileName } from '../kit/Tile'
+import SearchField from '../kit/SearchField'
 import { LocalGrid } from '../grid/LocalGrid'
 import { gridLimits } from '../grid/constants'
 import { isHiddenColumn } from '../grid/hidden-columns'
@@ -218,7 +219,7 @@ function CategoryButton({ filter, disabled, onOpen }: { readonly filter: AgentJo
   </button>
 }
 
-/** The filter box: sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
+/** The filter box: sent when typing pauses, on Enter, or on leaving it; Escape clears it. */
 function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
   readonly id: string
   readonly value: string
@@ -243,15 +244,9 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
   }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
-    else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
   }
-  const inputId = `agent-jobs-${id}-filter`
-  return <span className="activity-filter-box">
-    <Icon name="search" />
-    <label htmlFor={inputId} className="visually-hidden">Filter jobs</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Filter jobs" value={draft} maxLength={128} onChange={event => change(event.target.value)} onKeyDown={keyDown}
-      onBlur={() => { if (draft !== value) onCommit(draft) }} />
-  </span>
+  return <SearchField id={`agent-jobs-${id}-filter`} className="activity-filter-box" label="Filter jobs" spellCheck={false} placeholder="Filter jobs" value={draft} maxLength={128}
+    onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }
 
 /** Mount only with a sample. A returning drawer resolves the selected instance in the fresh rows.

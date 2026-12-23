@@ -12,6 +12,7 @@ import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import ResizableSplit from '../kit/ResizableSplit'
 import StateChipPopover from '../kit/StateChipPopover'
+import SearchField from '../kit/SearchField'
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`
@@ -432,15 +433,10 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
   const handleSearchChange = (value: string) => {
     setSearchInput(value)
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+    if (!value) { queryHistory.setFilter({ search: '' }); return }
     searchTimerRef.current = setTimeout(() => {
       queryHistory.setFilter({ search: value })
     }, 150)
-  }
-
-  const clearSearch = () => {
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
-    setSearchInput('')
-    queryHistory.setFilter({ search: '' })
   }
 
   const resetFilters = () => {
@@ -568,28 +564,15 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     </header>
 
     <ScrollStrip className="qh-filters" label="Query History filters">
-      <div className="qh-search-box">
-        <Icon name="search" />
-        <input
-          ref={searchInputRef}
-          type="text"
-          className="qh-search-input"
-          data-query-history-search=""
-          aria-label="Filter query history"
-          placeholder="Filter SQL, server, database…"
-          value={searchInput}
-          onChange={event => handleSearchChange(event.target.value)}
-        />
-        <button
-          type="button"
-          className="qh-search-clear"
-          aria-label="Clear search"
-          disabled={!searchInput}
-          onClick={clearSearch}
-        >
-          <Icon name="close" />
-        </button>
-      </div>
+      <SearchField
+        className="qh-search-box"
+        inputRef={searchInputRef}
+        data-query-history-search=""
+        label="Filter query history"
+        placeholder="Filter SQL, server, database…"
+        value={searchInput}
+        onChange={handleSearchChange}
+      />
 
       <div className="chip-group dense" role="group" aria-label="Filter by provider">
         <button type="button" className="chip" aria-pressed={!state.filters.dialect} onClick={() => toggleDialect(undefined)}>All Engines</button>

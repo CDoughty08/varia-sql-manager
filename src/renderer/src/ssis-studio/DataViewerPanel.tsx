@@ -15,6 +15,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import ResizableDock from '../kit/ResizableDock'
+import SearchField from '../kit/SearchField'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
@@ -473,15 +474,13 @@ export default function DataViewerPanel({
 
     {/* Inline Calm Pro In-Grid Find Bar (opened via Find button or Ctrl+F via KeybindingService) */}
     {findOpen && <div className="ssis-dv-find-bar" role="search" aria-label="Find in Data Viewer">
-      <Icon name="search" />
-      <input
-        ref={findInputRef}
-        type="search"
+      <SearchField
+        inputRef={findInputRef}
         className="ssis-dv-find-input"
-        aria-label="Find in Data Viewer rows"
-        placeholder="Find in buffered rows..."
+        label="Find in Data Viewer rows"
+        placeholder="Find in buffered rows…"
         value={findQuery}
-        onChange={event => setFindQuery(event.target.value)}
+        onChange={setFindQuery}
         onKeyDown={event => {
           if (event.key === 'Enter' && findMatchCount > 0) {
             event.preventDefault()

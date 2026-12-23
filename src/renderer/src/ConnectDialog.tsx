@@ -22,6 +22,7 @@ import Icon from './Icon'
 import DialogFooter from './kit/DialogFooter'
 import InlineError, { type ErrorAction } from './kit/InlineError'
 import { SplitSash } from './kit/ResizableSplit'
+import SearchField from './kit/SearchField'
 import { connectFix } from './connect-fix'
 import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, connectRailLimits, listStep, parseConnectionString, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from './connect-form'
 export type { ConnectIncomingRequest }
@@ -220,11 +221,7 @@ function SqlAdvancedPanel({ value, draft: invalidDraft, edited, errors, error, e
 
   return <div className="connect-advanced-panel">
     <div className="connect-advanced-toolbar">
-      <div className="connection-filter-box connect-advanced-filter">
-        <Icon name="search" className="connection-filter-icon" />
-        <input className="ui-field connection-filter" aria-label="Filter advanced properties" placeholder="Filter advanced properties…" value={filter} disabled={locked} onChange={event => setFilter(event.target.value)} />
-        {filter && <button type="button" className="ui-button icon-button connection-filter-clear" aria-label="Clear advanced filter" onClick={() => setFilter('')}><Icon name="close" /></button>}
-      </div>
+      <SearchField className="connect-advanced-filter" label="Filter advanced properties" placeholder="Filter advanced properties…" value={filter} disabled={locked} onChange={setFilter} />
       <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={modifiedOnly} disabled={locked} onClick={() => setModifiedOnly(current => !current)}>Modified ({count})</button>
       <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked || (count === 0 && Object.keys(invalidDraft).length === 0)} onClick={onReset}>Reset</button>
     </div>
@@ -1964,11 +1961,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
             <div className="connection-tabs" role="tablist" aria-label="Connection sources">{(['history', 'browse'] as const).map(value => <button type="button" className="ui-button" role="tab" key={value} aria-selected={tab === value} aria-controls="connection-sources" disabled={locked} onClick={() => setTab(value)}>{value === 'history' ? 'History' : 'Browse'}</button>)}</div>
             <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked} title="Clear form for a new connection" onClick={reset}>Reset</button>
           </div>
-          <div className="connection-filter-box">
-            <Icon name="search" className="connection-filter-icon" />
-            <input className="ui-field connection-filter" ref={filterInput} aria-label="Filter connections" placeholder="Filter connections" maxLength={256} value={filter} onChange={event => setFilter(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }} />
-            {filter && <button type="button" className="ui-button icon-button connection-filter-clear" aria-label="Clear filter" onClick={() => { setFilter(''); filterInput.current?.focus() }}><Icon name="close" /></button>}
-          </div>
+          <SearchField className="connection-filter" inputRef={filterInput} label="Filter connections" placeholder="Filter connections" maxLength={256} value={filter} onChange={setFilter}
+            // While a connection opens or is tested, Escape stops that instead (`trap`).
+            onKeyDown={event => { if (event.key === 'Enter' || (event.key === 'Escape' && locked)) event.preventDefault() }} />
           <div id="connection-sources" className="connection-sources" role="tabpanel" aria-label={tab === 'history' ? 'History' : 'Browse'}
             // The empty space under the last list drops as the ungrouped lists do. Anything else no list took (a gap between the
             // lists, the folder bar) drops nothing, so no line or outline may stay from the list the drag left.

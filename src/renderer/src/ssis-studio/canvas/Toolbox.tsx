@@ -21,6 +21,7 @@ import type {
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import { gesturesFor } from '../../core/gestures'
 import Icon from '../../Icon'
+import SearchField from '../../kit/SearchField'
 import SsisComponentIcon from '../SsisComponentIcon'
 
 export const SSIS_TOOLBOX_MIME = 'application/x-varia-ssis-kind'
@@ -189,24 +190,7 @@ const Toolbox = memo(function Toolbox({
     </div>
 
     <div className="ssis-toolbox-search-row">
-      <div className="ssis-search-box">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={query}
-          aria-label="Filter SSIS Toolbox"
-          placeholder="Filter tasks, library & extensions…"
-          onChange={event => setQuery(event.target.value)}
-        />
-        {query && <button
-          type="button"
-          className="ui-button icon-button ssis-search-clear"
-          aria-label="Clear toolbox filter"
-          onClick={() => setQuery('')}
-        >
-          <Icon name="close" />
-        </button>}
-      </div>
+      <SearchField label="Filter SSIS Toolbox" placeholder="Filter tasks, library & extensions…" value={query} onChange={setQuery} />
     </div>
 
     <div className="ssis-toolbox-scroll" role="list" aria-label="Control Flow tasks and containers">

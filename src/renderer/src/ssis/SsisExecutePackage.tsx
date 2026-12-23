@@ -19,6 +19,7 @@ import PropertyField from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import SearchField from '../kit/SearchField'
 import { samePackage, unconfirmedStartMessage } from './launch-outcome'
 import { referenceFolder, sensitiveMask } from './properties-view'
 import type { ExecutePackageDraft, ExecutePackageTab, SsisExecutePackageService, SsisExecutePackageState } from './SsisExecutePackageService'
@@ -80,8 +81,7 @@ function ParametersTab({ state, model, service, regular, reference }: {
   if (regular.length === 0) return <EmptyState icon="symbol-parameter" title="No parameters" detail="This package and its project declare no regular parameters." />
   return <div className="ssis-exec-panel">
     <div className="ssis-exec-toolbar">
-      <input type="text" className="property-input ssis-exec-search" placeholder="Filter parameters…" aria-label="Filter parameters" spellCheck={false}
-        value={search} onChange={event => setSearch(event.target.value)} />
+      <SearchField className="ssis-exec-search" placeholder="Filter parameters…" label="Filter parameters" spellCheck={false} value={search} onChange={setSearch} />
       <Chip label="Overridden only" count={overrideCount} pressed={overriddenOnly} onToggle={() => setOverriddenOnly(!overriddenOnly)} />
       {(overrideCount > 0 || regularPendingSecretKeys.length > 0) && <button type="button" className="ssis-tool" disabled={state.executing} onClick={resetRegular}><Icon name="discard" />Reset overrides</button>}
     </div>

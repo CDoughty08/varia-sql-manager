@@ -13,6 +13,7 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import Segmented from '../kit/Segmented'
+import SearchField from '../kit/SearchField'
 import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -37,7 +38,7 @@ const paneActions: readonly { readonly action: JobHistoryAction; readonly comman
 ]
 
 /** A filter field whose typing waits for Enter or leaving the field (each change lists or searches again); Escape puts back
- *  what applies, and clearing a search box to empty applies at once. */
+ *  what applies, or clears a search box, and clearing a search box to empty applies at once. */
 function CommitField({ id, label, value, draft: controlledDraft, onDraft, clearSeq, onCommit, type = 'text', placeholder, maxLength = 128, size }: {
   readonly id: string; readonly label: string; readonly value: string; readonly draft?: string; readonly onDraft?: (text: string) => void; readonly clearSeq?: number
   readonly onCommit: (text: string) => void; readonly type?: 'text' | 'search' | 'datetime-local'
@@ -51,7 +52,7 @@ function CommitField({ id, label, value, draft: controlledDraft, onDraft, clearS
   const setDraft = onDraft ?? setLocalDraft
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
-    else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
+    else if (type !== 'search' && event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
   }
   const change = (next: string) => {
     setDraft(next)
@@ -59,8 +60,11 @@ function CommitField({ id, label, value, draft: controlledDraft, onDraft, clearS
   }
   return <span className="ssis-filter-field">
     <label htmlFor={id}>{label}</label>
-    <input id={id} type={type} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder} className={size ? `bq-jobs-field-${size}` : undefined}
-      onChange={event => change(event.target.value)} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
+    {type === 'search'
+      ? <SearchField id={id} label={label} className={size ? `bq-jobs-field-${size}` : undefined} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder}
+        onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
+      : <input id={id} type={type} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder} className={size ? `bq-jobs-field-${size}` : undefined}
+        onChange={event => change(event.target.value)} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />}
   </span>
 }
 

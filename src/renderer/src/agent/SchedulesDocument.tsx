@@ -16,6 +16,7 @@ import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import SearchField from '../kit/SearchField'
 import { formatCount } from '../results/status'
 import ScheduleEditor from './ScheduleEditor'
 import SchedulesTimeline from './SchedulesTimeline'
@@ -212,12 +213,8 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   </>
   const body = <div className="document-body agent-schedules-doc">
     <div className="activity-pane-tools one-row agent-schedules-tools" role="toolbar" aria-label="Schedules">
-      <span className="activity-filter-box">
-        <Icon name="search" />
-        <label htmlFor={filterId} className="visually-hidden">Filter schedules or jobs</label>
-        <input id={filterId} type="search" placeholder="Filter schedules or jobs…" maxLength={agentLimits.nameChars} value={state.filter}
-          data-agent-schedules-focus onChange={event => service.setFilter(documentId, event.target.value)} />
-      </span>
+      <SearchField id={filterId} className="activity-filter-box" label="Filter schedules or jobs" placeholder="Filter schedules or jobs…" maxLength={agentLimits.nameChars} value={state.filter}
+        data-agent-schedules-focus onChange={text => service.setFilter(documentId, text)} />
       {!timeline && <>
         <span id={viewId} className="visually-hidden">Show</span>
         <Segmented id={`${viewId}-seg`} labelledBy={viewId} value={state.view} onChange={value => service.setView(documentId, value as SchedulesView)}

@@ -42,6 +42,7 @@ import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import StateChipPopover from '../kit/StateChipPopover'
 import Switch from '../kit/Switch'
+import SearchField from '../kit/SearchField'
 import {
   applyTextOp,
   computeMinimalTextEdits,
@@ -1486,14 +1487,12 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             Mod ({overrideDiff.overriddenOptionKeys.length})
           </button>
 
-          <input
-            type="search"
-            className="ui-field sql-fmt-search"
-            data-control-size="dense"
-            aria-label="Search formatting rules"
+          <SearchField
+            className="sql-fmt-search"
+            label="Search formatting rules"
             placeholder="Filter rules…"
             value={ruleSearch}
-            onChange={event => setRuleSearch(event.target.value)}
+            onChange={setRuleSearch}
             onKeyDown={event => {
               if (event.key === 'Enter') {
                 event.preventDefault()

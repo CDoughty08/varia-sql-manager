@@ -1032,13 +1032,13 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     const view = await mount(undefined, { profiles: [fav, recentOnly], savedPasswords: [recentOnly.id] })
     const choices = () => [...view.host.querySelectorAll('.connection-choice strong')].map(el => el.textContent)
     expect(choices()).toEqual(['Primary Prod', 'Staging Db'])
-    const filter = view.host.querySelector<HTMLInputElement>('.connection-filter')!
+    const filter = view.host.querySelector<HTMLInputElement>('.connection-filter input')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(filter, 'Primary')
       filter.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(choices()).toEqual(['Primary Prod'])
-    await act(async () => view.button('Clear filter').click())
+    await act(async () => view.button('Clear search').click())
     expect(filter.value).toBe('')
     expect(choices()).toEqual(['Primary Prod', 'Staging Db'])
     ;(window as unknown as { varia: VariaApi }).varia.removeConnectionProfile = vi.fn<VariaApi['removeConnectionProfile']>(async () => ({ ok: true, value: { library: { version: 1, profiles: [fav] }, savedPasswords: [] } }))

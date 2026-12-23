@@ -11,6 +11,7 @@ import Switch from '../kit/Switch'
 import Segmented from '../kit/Segmented'
 import DialogFooter from '../kit/DialogFooter'
 import ResizableSplit from '../kit/ResizableSplit'
+import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 import {
@@ -747,8 +748,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation()
       if (confirmClose) { dismissConfirmClose(); return }
-      if (target === search.current && query) changeQuery('')
-      else requestClose()
+      requestClose()
     } else if (target === search.current && (event.key === 'ArrowDown' || event.key === 'Enter')) {
       event.preventDefault()
       tree.current?.querySelector<HTMLElement>(`[data-page="${focusId}"]`)?.focus()
@@ -818,12 +818,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       onWidthReset={() => { setRailWidth(optionsRailLimits.defaultWidth); saveOptionsRailWidth(optionsRailLimits.defaultWidth) }}
       rail={<>
         <div className="options-nav-top">
-          <div className="options-search-box">
-            <Icon name="search" />
-            <input ref={search} type="search" className="ui-field options-search" data-options-search placeholder={platform === 'darwin' ? 'Search Options (⌘E)' : 'Search Options (Ctrl+E)'} aria-label="Search Options"
-              maxLength={256} value={query} autoFocus={!confirmClose} onChange={event => changeQuery(event.target.value)} />
-            {query && <button type="button" className="ui-button icon-button options-search-clear" aria-label="Clear search" title="Clear search" onClick={() => { changeQuery(''); search.current?.focus() }}><Icon name="close" /></button>}
-          </div>
+          <SearchField inputRef={search} data-options-search label="Search Options" placeholder={platform === 'darwin' ? 'Search Options (⌘E)' : 'Search Options (Ctrl+E)'}
+            maxLength={256} value={query} autoFocus={!confirmClose} onChange={changeQuery} />
           <div className="options-nav-filters">
             <button type="button" className="chip options-modified-pill" aria-pressed={modifiedOnly} onClick={toggleModified}>
               Modified ({totalUnsaved})

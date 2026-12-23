@@ -408,12 +408,12 @@ describe('Connect dialog: BigQuery', () => {
     await view.click('Refresh')
     expect(view.host.querySelectorAll('.discovered-server').length).toBeGreaterThan(0)
     // Leading/trailing whitespace is trimmed when filtering BigQuery projects.
-    await view.set('.connection-filter', '  varia-alpha  ')
+    await view.set('.connection-filter input', '  varia-alpha  ')
     const matchedProjects = [...view.host.querySelectorAll<HTMLButtonElement>('.discovered-server')].map(el => el.textContent)
     expect(matchedProjects).toHaveLength(1)
     expect(matchedProjects[0]).toContain('varia-alpha')
     // Non-matching filter renders explicit empty state instead of blank space.
-    await view.set('.connection-filter', '   no-such-project   ')
+    await view.set('.connection-filter input', '   no-such-project   ')
     expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(0)
     expect(view.host.querySelector('.connection-empty')?.textContent).toBe('No matching projects.')
 
@@ -424,12 +424,12 @@ describe('Connect dialog: BigQuery', () => {
     }))
     ;(window.varia as unknown as { discoverServers: typeof discover }).discoverServers = discover
     await view.click('SQL Server')
-    await view.set('.connection-filter', '')
+    await view.set('.connection-filter input', '')
     await view.click('Refresh')
     expect(discover).toHaveBeenCalled()
-    await view.set('.connection-filter', '  sql-local  ')
+    await view.set('.connection-filter input', '  sql-local  ')
     expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(1)
-    await view.set('.connection-filter', '  no-such-server  ')
+    await view.set('.connection-filter input', '  no-such-server  ')
     expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(0)
     expect(view.host.querySelector('.connection-empty')?.textContent).toBe('No matching servers.')
   })

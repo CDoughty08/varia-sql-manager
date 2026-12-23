@@ -25,6 +25,7 @@ import InlineError from '../kit/InlineError'
 import ScriptDrawer from '../kit/ScriptDrawer'
 import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import SearchField from '../kit/SearchField'
 import { chartLimits } from '../live/ChartView'
 import PlanViewer from '../plans/PlanViewer'
 import type { PlanSource } from '../plans/sources'
@@ -243,14 +244,13 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
               className="qs-search-form"
               onSubmit={e => { e.preventDefault(); queryStore.submitTrackedSearch(documentId) }}
             >
-              <input
-                type="search"
-                className="qs-search-input"
-                aria-label="Query ID or SQL text"
+              <SearchField
+                className="qs-search-field"
+                label="Query ID or SQL text"
                 placeholder="Query ID or SQL text…"
                 maxLength={queryStoreLimits.maxSearchChars}
                 value={doc.searchText}
-                onChange={e => queryStore.setSearchText(documentId, e.target.value)}
+                onChange={text => queryStore.setSearchText(documentId, text)}
               />
               <button type="submit" className="qs-btn">Find</button>
             </form>

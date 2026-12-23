@@ -9,6 +9,7 @@ import type {
 } from '../../../shared/ssis-studio/diagnostics'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
 export type ProblemSourceFilter = 'all' | SsisDiagnosticSource
@@ -185,16 +186,7 @@ export default function ProblemsPanel({
         linter.json
       </span>}
 
-      <div className="ssis-exec-search-box">
-        <Icon name="filter" />
-        <input
-          type="search"
-          aria-label="Filter problems"
-          placeholder="Filter problems..."
-          value={search}
-          onChange={event => setSearch(event.target.value)}
-        />
-      </div>
+      <SearchField className="ssis-exec-search-box" label="Filter problems" placeholder="Filter problems…" value={search} onChange={setSearch} />
 
       <button
         type="button"

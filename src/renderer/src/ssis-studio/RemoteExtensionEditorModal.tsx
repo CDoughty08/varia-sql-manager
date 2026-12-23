@@ -15,6 +15,7 @@ import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import Switch from '../kit/Switch'
+import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -499,18 +500,7 @@ export default function RemoteExtensionEditorModal({
           {inspect.usesAceCodeEditor && <span className="options-badge">Ace.CodeEditor in Monaco</span>}
           {inspect.creationName && <code className="ssis-ext-creation">{inspect.creationName}</code>}
         </div>
-        <div className="ssis-ext-banner-search">
-          <Icon name="search" />
-          <input
-            ref={setFilterInputEl}
-            type="search"
-            className="ui-field"
-            placeholder="Filter properties..."
-            aria-label="Filter extension properties"
-            value={filterText}
-            onChange={e => setFilterText(e.target.value)}
-          />
-        </div>
+        <SearchField className="ssis-ext-banner-search" label="Filter extension properties" placeholder="Filter properties…" value={filterText} onChange={setFilterText} inputRef={setFilterInputEl} />
       </div>
 
       <div className="ssis-rhosts-tabs" role="tablist" aria-label="Extension property tabs">

@@ -23,6 +23,7 @@ import { isCopyKey } from '../search/hit-actions'
 import { outlineCopyText } from './plan-copy'
 import { PlanPropertiesPane, type PlanMissingIndexTarget } from './PlanProperties'
 import StateChipPopover from '../kit/StateChipPopover'
+import SearchField from '../kit/SearchField'
 import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
 export interface PlanViewerHandle { getCamera(): Camera | undefined; setCamera(camera: Camera): void; restoreCamera(camera: Camera): void; getSelectedOperator(): string
@@ -844,7 +845,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     </div>}
     <div className="plan-body">
       <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineWidth }}>
-        <input ref={filterInput} type="search" aria-label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={event => { setQuery(event.target.value); outlineScrollApi.current?.syncScroll(0) }} />
+        <SearchField inputRef={filterInput} className="plan-outline-search" label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
           <span className="plan-outline-summary" role="status">{shown.length} {appliedQuery.trim() || warningsOnly ? 'matching' : ''} operators{ranking !== 'plan' ? ' available' : ''}</span>

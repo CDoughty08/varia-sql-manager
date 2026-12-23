@@ -67,36 +67,6 @@
 .ssis-props-search {
   flex: 1 1 100px;
   min-width: 84px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  gap: var(--varia-space-1);
-  padding: 0 var(--varia-space-1);
-  background: var(--varia-input-background);
-  border: 1px solid var(--varia-input-border);
-  border-radius: var(--varia-radius-sm);
-  color: var(--varia-descriptionForeground);
-}
-
-.ssis-props-search:focus-within {
-  border-color: var(--varia-focusBorder);
-}
-
-.ssis-props-search-input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: var(--varia-input-foreground);
-  font-family: var(--varia-font-ui);
-  font-size: var(--varia-size-xs);
-  outline: none;
-  padding: 0;
-}
-
-.ssis-props-search-input::placeholder {
-  color: var(--varia-input-placeholderForeground);
 }
 
 .ssis-props-chips {

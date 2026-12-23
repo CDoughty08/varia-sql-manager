@@ -24,6 +24,7 @@ import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench, useServiceSnapshot } from '../core/WorkbenchContext'
 import ResizableDock from '../kit/ResizableDock'
 import ResizableSplit from '../kit/ResizableSplit'
+import SearchField from '../kit/SearchField'
 import Icon from '../Icon'
 import { buildControlFlowScene } from './canvas/ControlFlowGraph'
 import { buildDataFlowScene } from './canvas/DataFlowGraph'
@@ -1511,14 +1512,7 @@ export default function SemanticDiffView({
           <span className="ssis-pill neutral">{activeChangedFiles.length}</span>
         </div>
         <div className="ssis-diff-files-search">
-          <Icon name="search" />
-          <input
-            type="search"
-            aria-label="Filter changed SSIS files"
-            placeholder="Filter .dtsx, .params, .cs…"
-            value={fileFilter}
-            onChange={event => setFileFilter(event.target.value)}
-          />
+          <SearchField label="Filter changed SSIS files" placeholder="Filter .dtsx, .params, .cs…" value={fileFilter} onChange={setFileFilter} />
         </div>
         <div className="ssis-diff-files-list" role="listbox" aria-label="Changed files list">
           {activeChangedFiles.length === 0 ? <div className="ssis-diff-empty-list">

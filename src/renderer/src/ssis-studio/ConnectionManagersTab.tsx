@@ -14,6 +14,7 @@ import {
 import type { SsisPackageNode, SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import SsisComponentIcon from './SsisComponentIcon'
 
 export interface ConnectionManagersTabProps {
@@ -177,19 +178,7 @@ export default function ConnectionManagersTab({
         {ssisConnectionKinds.map(k => <option key={k} value={k}>{connectionKindLabel(k)}</option>)}
       </select>
 
-      <div className="ssis-search-box ssis-cm-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={query}
-          aria-label="Filter connection managers"
-          placeholder="Filter by name, server, expression…"
-          onChange={event => setQuery(event.target.value)}
-        />
-        {query && <button type="button" className="ui-button icon-button ssis-search-clear" aria-label="Clear connection filter" onClick={() => setQuery('')}>
-          <Icon name="close" />
-        </button>}
-      </div>
+      <SearchField className="ssis-cm-search" label="Filter connection managers" placeholder="Filter by name, server, expression…" value={query} onChange={setQuery} />
 
       <div className="ssis-cm-toolbar-spacer" />
       <span className="ssis-cm-security-note">

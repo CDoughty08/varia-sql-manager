@@ -13,6 +13,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -423,19 +424,7 @@ export default function ImportSsisdbModal({
           </div>}
 
           {catalogEntries.length > 0 && <div className="ssis-deploy-catalog-head">
-            <div className="ssis-deploy-catalog-search">
-              <Icon name="search" />
-              <input
-                type="search"
-                aria-label="Filter SSISDB folders and projects"
-                placeholder="Filter SSISDB folders and projects…"
-                value={catalogSearch}
-                disabled={importing}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={event => setCatalogSearch(event.target.value)}
-              />
-            </div>
+            <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects…" value={catalogSearch} onChange={setCatalogSearch} disabled={importing} autoComplete="off" spellCheck={false} />
             <span className="ssis-deploy-catalog-meta">
               {catalogSearch.trim()
                 ? `${filteredCatalogEntries.length} of ${catalogEntries.length} ${catalogEntries.length === 1 ? 'project' : 'projects'}`

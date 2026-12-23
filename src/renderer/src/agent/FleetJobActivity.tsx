@@ -33,6 +33,7 @@ import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
 import Tile, { tileName } from '../kit/Tile'
+import SearchField from '../kit/SearchField'
 import { registerLiveOutput, type LiveOutput } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
@@ -585,22 +586,14 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
       </div>}
 
       <div className="agent-jobs-toolbar" role="toolbar" aria-label="Fleet job actions">
-        <span className="activity-filter-box">
-          <Icon name="search" />
-          <label htmlFor={searchId} className="visually-hidden">Filter fleet jobs</label>
-          <input id={searchId} type="search" spellCheck={false} placeholder="Filter fleet jobs" maxLength={128}
-            value={searchDraft}
-            onChange={event => {
-              const next = event.target.value
-              setSearchDraft(next)
-              if (next === '' && state.filter.text !== '') service.setText('')
-            }}
-            onKeyDown={event => {
-              if (event.key === 'Enter') { event.preventDefault(); service.setText(searchDraft) }
-              else if (event.key === 'Escape' && searchDraft !== state.filter.text) { event.preventDefault(); event.stopPropagation(); setSearchDraft(state.filter.text) }
-            }}
-            onBlur={() => { if (searchDraft !== state.filter.text) service.setText(searchDraft) }} />
-        </span>
+        <SearchField id={searchId} className="activity-filter-box" label="Filter fleet jobs" spellCheck={false} placeholder="Filter fleet jobs" maxLength={128}
+          value={searchDraft}
+          onChange={next => {
+            setSearchDraft(next)
+            if (next === '' && state.filter.text !== '') service.setText('')
+          }}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); service.setText(searchDraft) } }}
+          onBlur={() => { if (searchDraft !== state.filter.text) service.setText(searchDraft) }} />
         <label htmlFor={outcomeId} className="visually-hidden">Filter by last run outcome</label>
         <select id={outcomeId} className="activity-tool fleet-outcome-select" value={state.filter.outcome}
           onChange={event => service.setOutcome(event.target.value as FleetOutcomeFilter)}>

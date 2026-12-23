@@ -17,6 +17,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { trapFocus } from '../trap-focus'
 import TrustBanner from './TrustBanner'
@@ -1535,16 +1536,7 @@ export default function EnvMatrixTab({
         Orphan Vars ({statusRowCounts.OrphanEnvVariable})
       </button>
       <div className="ssis-toolbar-grow" />
-      <div className="ssis-search-box ssis-toolbar-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          aria-label="Filter environment matrix rows"
-          placeholder="Filter parameters…"
-          value={searchFilter}
-          onChange={event => setSearchFilter(event.target.value)}
-        />
-      </div>
+      <SearchField className="ssis-toolbar-search" label="Filter environment matrix rows" placeholder="Filter parameters…" value={searchFilter} onChange={setSearchFilter} />
     </div>}
 
     {!trusted && <TrustBanner

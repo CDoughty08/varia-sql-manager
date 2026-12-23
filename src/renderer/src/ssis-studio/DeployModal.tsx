@@ -25,6 +25,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -975,21 +976,11 @@ export default function DeployModal({
 
           {browseCatalogOpen && hasLiveCatalogPicker && <div className="ssis-deploy-catalog-panel ssis-form-span" role="region" aria-label="SSISDB Catalog Browser">
             <div className="ssis-deploy-catalog-head">
-              <div className="ssis-deploy-catalog-search">
-                <Icon name="search" />
-                <input
-                  type="text"
-                  aria-label="Filter SSISDB folders and projects"
-                  placeholder="Filter SSISDB folders and projects…"
-                  value={catalogSearch}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={event => {
-                    setCatalogSearch(event.target.value)
-                    setSearchCollapsedFolders(new Set())
-                  }}
-                />
-              </div>
+              <SearchField className="ssis-deploy-catalog-search" label="Filter SSISDB folders and projects" placeholder="Filter SSISDB folders and projects…" value={catalogSearch} autoComplete="off" spellCheck={false}
+                onChange={text => {
+                  setCatalogSearch(text)
+                  setSearchCollapsedFolders(new Set())
+                }} />
               <span className="ssis-deploy-catalog-meta">
                 {catalogSearch.trim()
                   ? `${filteredCatalogFolders.length} of ${catalogFolders.length} ${catalogFolders.length === 1 ? 'folder' : 'folders'} · ${filteredCatalogProjects} of ${formatProjectCount(totalCatalogProjects)}`

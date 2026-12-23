@@ -11,6 +11,7 @@ import {
 } from '../../../shared/agent/schedule.ts'
 import Icon from '../Icon'
 import ResizableSplit from '../kit/ResizableSplit'
+import SearchField from '../kit/SearchField'
 import ScheduleEditor from './ScheduleEditor'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 
@@ -237,8 +238,8 @@ export default function JobSchedules(props: Props) {
         <button type="button" className="agent-schedule-add" disabled={!editable} onClick={() => service.newSchedule(state.id, search)}><Icon name="add" />{search.trim() ? `New schedule “${search.trim()}”` : 'New schedule'}</button>
       </div>
       <div className="agent-job-schedules-search">
-        <input id={searchId} className="property-input" type="search" placeholder="Search shared schedules" aria-label="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
-          disabled={!editable} onChange={event => service.setScheduleSearch(state.id, event.target.value)} />
+        <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
+          disabled={!editable} onChange={text => service.setScheduleSearch(state.id, text)} />
       </div>
       <div className="agent-job-schedules-scroll">
         {draft.schedules.length ? <ul aria-labelledby={`${searchId}-on`}>

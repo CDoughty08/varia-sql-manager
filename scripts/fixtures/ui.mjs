@@ -1174,14 +1174,14 @@ export const connectionDot = row => row.locator(part.explorerDot)
 export const statusChips = row => row.locator(`${part.explorerChips} ${part.statusPill}`)
 /** The server rows marked as the active query's server (at most one). */
 export const activeServerRows = page => serverRows(page).filter({ has: page.locator(part.explorerActive) })
-export const explorerSearchBox = page => page.getByRole('textbox', { name: 'Search in Object Explorer', exact: true })
+export const explorerSearchBox = page => page.getByRole('searchbox', { name: 'Search in Object Explorer', exact: true })
 export const explorerSearchField = page => page.locator(part.explorerSearchField)
 /** Object Explorer's search hits, the options of its results list. */
 export const explorerSearchHits = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option')
 /** The hit Enter in the box revealed last. */
 export const explorerSearchCurrent = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option', { selected: true })
 /** The Search Objects tab's box, its hits (the options of its results list), and the selected hit. */
-export const objectSearchBox = page => page.locator(part.objectSearchTab).getByRole('textbox', { name: 'Search objects', exact: true })
+export const objectSearchBox = page => page.locator(part.objectSearchTab).getByRole('searchbox', { name: 'Search objects', exact: true })
 /** The Search Objects tab's server picker (shown with several servers): a server, or All servers. */
 export const objectSearchServer = page => page.locator(part.objectSearchTab).getByRole('combobox', { name: 'Server', exact: true })
 /** The server picker's options while it is open (its listbox, named Server too): each named by its server, environment and results. */
