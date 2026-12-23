@@ -1303,6 +1303,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     const setModel = vi.fn((model: unknown) => {
       if (model === null) teardownOrder.push('detach')
     })
+    const layout = vi.fn()
     const fakeMonaco = {
       Uri: { parse: (s: string) => ({ toString: () => s }) },
       editor: {
@@ -1317,7 +1318,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
           createViewModel: () => viewModel,
           setModel,
           updateOptions: updateOptionsSpy,
-          layout: vi.fn(),
+          layout,
           dispose: () => { teardownOrder.push('editor.dispose') }
         }))
       }
@@ -1332,15 +1333,29 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
         }
       }
     }
-    const fieldHost = mount(createElement(WorkbenchProvider, {
+    const field = (visible: boolean) => createElement(WorkbenchProvider, {
       workbench: fakeWorkbench as never,
       children: createElement(MonacoDiffField, {
         title: 'Query',
         original: 'SELECT 1',
         modified: 'SELECT 2',
-        detectedLanguage: 'sql'
+        detectedLanguage: 'sql',
+        visible
       })
-    }))
+    })
+    const fieldHost = mount(field(false))
+
+    // Back from another tab the editor takes its host's size; a layout without a size, or while hidden, would leave it
+    // a few pixels tall.
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => { run(); return 1 })
+    const monacoHost = fieldHost.querySelector<HTMLElement>('.ssis-diff-monaco-host')!
+    act(() => { activeRoots.at(-1)!.render(field(true)) })
+    expect(layout).not.toHaveBeenCalled()
+    Object.defineProperties(monacoHost, { clientWidth: { value: 640 }, clientHeight: { value: 352 } })
+    act(() => { activeRoots.at(-1)!.render(field(false)) })
+    act(() => { activeRoots.at(-1)!.render(field(true)) })
+    expect(layout.mock.calls).toEqual([[{ width: 640, height: 352 }]])
+    vi.unstubAllGlobals()
 
     // Toggle to Inline (renderSideBySide = false)
     const toggleBtn = fieldHost.querySelector<HTMLButtonElement>('.ssis-diff-mode-toggle')!
