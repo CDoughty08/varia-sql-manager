@@ -16,6 +16,7 @@ import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { CatalogPanel, usePanelToolbar } from './CatalogPanel'
+import CatalogProblem from './CatalogProblem'
 import type { CatalogPropertiesService, CatalogPropertiesState } from './CatalogPropertiesService'
 
 const fieldId = (documentId: string, name: string) => `ssis-catalog-${documentId}-${name}`
@@ -144,13 +145,16 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const reread = state.stale || state.phase === 'loadFailed' || state.error?.code === 'NOT_FOUND'
   const recovery = reread && service.canRefresh(state.id) ? [{ label: 'Refresh', run: () => service.refresh(state.id) }]
     : reread && service.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => service.discard(state.id) }] : []
+  const report = state.error && { message: state.error.message, code: state.error.code, details: state.error.details, context: `${catalogPropertiesTabName(displayText(model?.name ?? state.target.name ?? ''))} on ${state.serverLabel}` }
+  const notConnected = state.disconnected ? `${state.serverLabel} is not connected. Connect to it again to change these properties.` : undefined
+  // A catalog that was never read says why where its properties would be, not above an empty page.
+  const unread = !model && state.phase !== 'loading'
   const banner = <>
     {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
-    {state.error && <InlineError message={state.error.message} code={state.error.code} details={state.error.details} role={state.error.code === 'CANCELLED' ? 'status' : 'alert'}
-      context={`${catalogPropertiesTabName(displayText(model?.name ?? state.target.name ?? ''))} on ${state.serverLabel}`} actions={recovery} />}
+    {report && !unread && <InlineError {...report} role={report.code === 'CANCELLED' ? 'status' : 'alert'} actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
     {readOnly && <p className="document-status"><Icon name="lock" />{readOnly}</p>}
-    {state.disconnected && <p className="document-status" role="status"><Icon name="lock" />{`${state.serverLabel} is not connected. Connect to it again to change these properties.`}</p>}
+    {notConnected && (!unread || report) && <p className="document-status" role="status"><Icon name="lock" />{notConnected}</p>}
     {state.stale && !state.disconnected && state.error?.code !== 'CONFLICT' && <p className="document-status"><Icon name="warning" />{catalogPropertiesText.stale}</p>}
   </>
   const name = displayText(model?.name ?? state.target.name ?? '')
@@ -165,13 +169,15 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   // As Database Properties: nothing to script, or a value to fix first, is a message rather than a script.
   const scriptText = Object.keys(problems).length ? undefined : catalogPropertiesScript(changes)
   const scriptContent = Object.keys(problems).length ? { state: 'idle' as const, message: catalogPropertiesText.fixFirst } : scriptText ? { state: 'ready' as const, text: scriptText } : { state: 'idle' as const, message: noScriptNotice }
-  const body = !model ? (state.phase === 'loading' ? <Skeleton rows={6} label="Reading the catalog" /> : <p className="field-note">Nothing to show: the catalog could not be read.</p>) : undefined
+  const body = !model && state.phase === 'loading' ? <Skeleton rows={6} label="Reading the catalog" /> : undefined
   return <FieldHints resetKey={state.frame.section}>
     <DocumentFrame id={`ssis-catalog-${state.id}`} title={name} subtitle={catalogPropertiesTitle} crumbs={[{ label: state.serverLabel }, { label: 'Integration Services Catalogs' }]}
       state={pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />} verbs={verbs} facts={facts} banner={banner}
       {...sections.length ? { sections, frame: state.frame, onFrame: frame => service.setFrame(state.id, frame) } : { body }}
       attributes={{ 'data-ssis-catalog': state.id }}
       {...readOnly && !model?.properties ? {} : { script: { content: scriptContent, notice: state.scriptNotice, onDeliver: destination => void service.deliver(state.id, destination) } }}
-      hint={<FieldHintStrip />} />
+      hint={<FieldHintStrip />}>
+      {unread && <CatalogProblem {...report ?? { message: notConnected ?? 'The catalog could not be read.' }} role={!report || report.code === 'CANCELLED' ? 'status' : 'alert'} action={recovery[0]} />}
+    </DocumentFrame>
   </FieldHints>
 }

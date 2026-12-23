@@ -2993,6 +2993,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .checkbox-label input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--varia-button-background); }
 /* Center capitals and digits against the control. Restore the line height with equal space above and below. */
 .checkbox-label > :is(span, bdi) { text-box: trim-both cap alphabetic; padding-block: calc((1lh - 1cap) / 2); }
+/* An option that cannot change looks it, wherever it is; the note beside it says why. */
+label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }
+@media (forced-colors: active) { label.checkbox-label:has(input:disabled) { color: GrayText; } }
 .field-note { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin: 0; }
 .connect-error { font-size: var(--varia-size-sm); line-height: 1.6; color: var(--varia-inputValidation-errorForeground); background: var(--varia-inputValidation-errorBackground); padding: 10px; border-radius: var(--varia-radius-sm); overflow-wrap: anywhere; }
 /* A failed connect: the error with its fix and Copy details, then SQL Server's facts; next to Connect, at the form's end. */
@@ -3216,19 +3219,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-dialog-sessions-body .object-dialog-grid th:last-child { width: calc(var(--varia-space-6) * 3.5); }
 .object-dialog-sessions-body .field-note { margin: var(--varia-space-1) 0 0; }
 .object-dialog-options .field-note { margin: 0 0 0 var(--varia-space-5); }
-.object-dialog-options .checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }
-@media (forced-colors: active) { .object-dialog-options .checkbox-label:has(input:disabled) { color: GrayText; } }
 /* New Login (D2a): SSMS's General, Server Roles and Status pages; the SQL Server authentication block indents under its radio. */
 .new-login-page { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; }
 .new-login-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
-.new-login-page fieldset:disabled .checkbox-label, .new-login-page .checkbox-label:has(input:disabled) { opacity: .6; }
 .new-login-auth { display: flex; flex-direction: column; gap: 6px; padding-left: 188px; }
 .new-login-sql { display: flex; flex-direction: column; gap: 6px; padding-left: 20px; }
 .new-login-sql > .checkbox-label, .new-login-sql > .field-note, .new-login-hints { margin-left: 168px; }
 .new-login-sql .property-row { grid-template-columns: 156px minmax(0, 1fr); }
 /* A greyed field's label greys with it, as the option checkboxes do. */
-.new-login-page .property-row:has(input:disabled) > label:not(.checkbox-label) { color: var(--varia-disabledForeground); }
-@media (forced-colors: active) { .new-login-page .property-row:has(input:disabled) > label:not(.checkbox-label) { color: GrayText; } }
+:is(.new-login-page, .create-catalog-dialog) .property-row:has(input:disabled) > label:not(.checkbox-label) { color: var(--varia-disabledForeground); }
+@media (forced-colors: active) { :is(.new-login-page, .create-catalog-dialog) .property-row:has(input:disabled) > label:not(.checkbox-label) { color: GrayText; } }
 /* Login Properties' Login name cannot change: it reads as text in a frame, not as a field to type in. */
 .new-login-page input[readonly] { background: transparent; border-color: var(--varia-dialog-separatorBackground); color: var(--varia-dialog-labelForeground); cursor: default; }
 @media (forced-colors: active) { .new-login-page input[readonly] { border-color: GrayText; } }
@@ -3388,9 +3388,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-dialog-mapped-list:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .object-dialog-mapped-list > li { padding: var(--varia-space-0) 0; }
 .object-dialog-kept { color: var(--varia-descriptionForeground); }
-/* Create Catalog (S9a): SSMS's options and password, then what the server gets, step by step. */
+/* Create Catalog (S9a): SSMS's options and password, then what the server gets, step by step. One height from its first read
+   to its last answer: a refused password speaks in the lines the footer keeps for it, a long answer over the scroll's end. */
+.connection-modal.create-catalog-dialog { height: min(680px, calc(100vh - 40px)); }
+.create-catalog-dialog > .connection-scroll { flex: 1; }
 .create-catalog-dialog .property-section { display: flex; flex-direction: column; gap: 6px; }
-.create-catalog-dialog fieldset:disabled .checkbox-label, .create-catalog-dialog fieldset:disabled .field-note { opacity: .6; }
 .create-catalog-caption { font-size: var(--varia-size-xs); color: var(--varia-settings-headerForeground); }
 /* StepList (kit/StepList.tsx): a run's steps, each with its icon, text, meta, and a progress bar under a running step. */
 .step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
@@ -3411,9 +3413,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .create-catalog-files dt { color: var(--varia-descriptionForeground); }
 .create-catalog-files dd { margin: 0; }
 .create-catalog-path { font-family: var(--varia-font-mono); overflow-wrap: anywhere; user-select: text; }
-.create-catalog-dialog .connect-error, .create-catalog-status { margin: 10px 0 0; }
+.create-catalog-status { display: flex; align-items: center; min-height: calc(2 * var(--varia-line-xs)); padding-inline-start: var(--varia-space-3); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
+.create-catalog-status > [role="status"] { display: flex; align-items: center; gap: var(--varia-space-1); }
+.create-catalog-problem { color: var(--varia-errorForeground); }
+.create-catalog-dialog input[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
 .create-catalog-dialog .connect-error.info { color: var(--varia-banner-warningForeground); background: var(--varia-banner-warningBackground); }
-.create-catalog-dialog .create-catalog-refusal { flex-shrink: 0; margin: 0 20px 12px; }
+.create-catalog-outcome { flex: none; max-height: 40%; margin: var(--varia-space-2) 20px 12px; overflow-y: auto; user-select: text; }
+.connection-scroll > .create-catalog-outcome { max-height: none; margin: 10px 0 0; }
 @media (forced-colors: active) {
   .object-dialog-pages > button[aria-current="page"], .object-dialog-script-list > li[aria-selected="true"] { outline: 1px solid CanvasText; outline-offset: -1px; }
 }
@@ -3762,8 +3768,14 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* The answers are drawn in the banner's own text colour, outline included, as the banners elsewhere draw theirs; Stop Operation in the error colour. */
 .ssis-confirm button { color: inherit; border-color: currentColor; }
 .ssis-confirm button.danger, .ssis-confirm button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
-/* A view that stopped says why where its rows were. */
-.ssis-operations-ended { display: flex; flex: 1; flex-direction: column; justify-content: center; min-height: 0; }
+/* A catalog page with nothing to show says why in its middle: a named reason as an empty view, another failure in the same stack. */
+.ssis-catalog-problem { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: safe center; box-sizing: border-box; height: 100%; min-height: 0; }
+.ssis-catalog-problem > .empty-state { flex: none; }
+.ssis-catalog-problem > .inline-error { flex-direction: column; align-items: center; max-width: 64ch; text-align: center; }
+.ssis-catalog-problem .inline-error-body { flex: none; align-items: center; max-width: 100%; gap: var(--varia-space-2); }
+.ssis-catalog-problem .inline-error-actions { justify-content: center; }
+/* What Copy details did takes a line of its own, there from the start. */
+.ssis-catalog-problem .inline-error-status { flex: 0 0 100%; min-height: var(--varia-line-xs); }
 .ssis-notice { border: 1px solid var(--varia-panel-border); color: var(--varia-foreground); }
 .ssis-notice > .codicon-info { color: var(--varia-descriptionForeground); }
 @media (forced-colors: active) {
@@ -4273,9 +4285,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .restore-recovery .checkbox-label > input { margin-top: var(--varia-space-0); }
 /* The options' labels and the grid's title take the fields' body size (they would inherit the page's 16 px). */
 .restore-grid-title, .restore-files > .checkbox-label, .restore-options > .checkbox-label, .restore-plan-row > .checkbox-label, .restore-recovery .checkbox-label { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
-/* A greyed option looks greyed; the note under it says why. */
-.restore-files .checkbox-label:has(> input:disabled), .restore-options .checkbox-label:has(> input:disabled), .restore-plan-row > .checkbox-label:has(> input:disabled) { color: var(--varia-disabledForeground); }
-@media (forced-colors: active) { .restore-files .checkbox-label:has(> input:disabled), .restore-options .checkbox-label:has(> input:disabled), .restore-plan-row > .checkbox-label:has(> input:disabled) { color: GrayText; } }
 .restore-timeline-box { margin-top: var(--varia-space-3); min-width: 0; }
 .restore-timeline-track { display: block; cursor: pointer; }
 .restore-timeline-track:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
@@ -5593,6 +5602,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-view-switch > button { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-3); height: var(--varia-control); border: 0; border-radius: 0; background: none; color: var(--varia-foreground); font-size: var(--varia-size-sm); }
 .ssis-view-switch > button + button { border-left: 1px solid var(--varia-button-border); }
 .ssis-view-switch > button[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
+/* The chosen tab is bold: each keeps that width, so choosing one moves none. */
+.ssis-view-label { display: inline-grid; }
+.ssis-view-label::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .ssis-view-switch > button:hover:not([aria-selected="true"]) { background: var(--varia-toolbar-hoverBackground); }
 /* Messages: the grid and, beside it, the selected message whole (below it in a narrow document). */
 /* The run page: the summary takes the height it needs, and the messages (or details) the rest. In a short document the
@@ -5837,6 +5849,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-launch-actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-top: var(--varia-space-2); }
 .ssis-exec-launch-actions > button { white-space: normal; overflow-wrap: anywhere; }
 .ssis-exec-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow: hidden; }
+/* Focused only by script (as the form opens or is prepared again); its first field is one Tab away. */
+.ssis-exec-body:focus { outline: none; }
 .ssis-exec-quickbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-4); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-sm); }
 .ssis-exec-env { min-width: 200px; max-width: 340px; }
 .ssis-exec-tabs { align-self: flex-start; }
@@ -5846,11 +5860,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-search { width: 240px; }
 /* Among other content (a panel's form, the Advanced page) the table is as tall as its rows, to a limit; where it is what the
    page is for, it takes the height that is left. */
-.ssis-exec-table-wrap { flex: none; max-height: calc(var(--varia-row) * 14); overflow: auto; }
+.ssis-exec-table-wrap { flex: none; max-height: calc(var(--varia-row) * 14); overflow: auto; scroll-padding-top: calc(var(--varia-row) + var(--varia-space-1)); }
 .ssis-exec-panel > .ssis-exec-table-wrap, .ssis-exec-cm-detail > .ssis-exec-table-wrap { flex: 1 1 0; min-height: 0; max-height: none; }
 /* Fixed column widths, so a value's source, an environment's names or a filter never move the Value column: the names, values
    and sources share what the columns of a word or a button leave. Narrower than they need, the wrapper scrolls. */
 .properties-table > .ssis-exec-table { table-layout: fixed; width: 100%; min-width: 58em; }
+/* The header stays while the rows scroll. Each cell draws its own right and bottom line: collapsed lines are the table's and
+   would scroll away from under it. */
+.object-dialog-grid.ssis-exec-table { border-collapse: separate; border-spacing: 0; }
+.object-dialog-grid.ssis-exec-table :is(th, td) { border-width: 0 1px 1px 0; }
+.object-dialog-grid.ssis-exec-table :is(th, td):first-child { border-left-width: 1px; }
+.object-dialog-grid.ssis-exec-table th { position: sticky; top: 0; z-index: 1; border-top-width: 1px; }
 .ssis-exec-table th[data-column="word"] { width: 7em; }
 .ssis-exec-table th[data-column="action"] { width: 11em; }
 /* One row height whether a row holds a field or words, and the field at the row's top: a badge that goes as a value is typed
@@ -5860,8 +5880,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-table td > button { height: var(--varia-control); padding-block: 0; }
 .properties-table > .ssis-exec-table td[data-column="source"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-table tr[data-overridden] { background: var(--varia-list-hoverBackground); }
-.ssis-exec-param-name { font-weight: 500; margin-right: var(--varia-space-1); }
-.ssis-exec-badge { display: inline-flex; align-items: center; gap: var(--varia-space-0); margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.ssis-exec-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-0) var(--varia-space-2); }
+.ssis-exec-name > * { min-width: 0; max-width: 100%; }
+.ssis-exec-param-name { font-weight: 500; }
+.ssis-exec-badge { display: inline-flex; align-items: center; gap: var(--varia-space-0); padding: 0 var(--varia-space-1); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-exec-badge[data-tone="critical"] { border-color: var(--varia-errorForeground); color: var(--varia-errorForeground); }
 .ssis-exec-input { width: 100%; min-width: 140px; }
 .ssis-exec-cm { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: var(--varia-space-3); }

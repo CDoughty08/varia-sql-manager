@@ -36,6 +36,7 @@ import {
   canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filtered, filterRunMessages, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
   type SsisOperationsEnd, type SsisOperationsFilters, type SsisOperationsState, type TextFilter
 } from './SsisOperationsService'
+import CatalogProblem from './CatalogProblem'
 import type { SsisCompareState, SsisPackageState, SsisPlaceError, SsisRunState } from './SsisPlacesService'
 import { ssisTime } from './properties-view'
 import { Legend, PackageRunHistory, RunHistoryChart, runVerdict } from './RunHistory'
@@ -161,11 +162,7 @@ function StoppingBar({ stopping, canCancel, onCancel }: {
 
 /** Why the view stopped, in place of its tiles, filters and rows: no catalog (nothing to retry here), or a failure Retry may get past. */
 function Ended({ end, onRetry }: { readonly end: SsisOperationsEnd; readonly onRetry: () => void }) {
-  return <div className="ssis-operations-ended">
-    {end.missing
-      ? <div role="status"><EmptyState icon="warning" title="No SSIS Catalog" detail={end.message} /></div>
-      : <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: onRetry }]} />}
-  </div>
+  return <CatalogProblem role="status" message={end.message} code={end.code} {...end.missing ? {} : { action: { label: 'Retry', run: onRetry } }} />
 }
 
 /**
@@ -813,9 +810,9 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     </div>
     <div className="ssis-filter-row ssis-run-bar">
       <div className="ssis-view-switch" role="tablist" aria-label="Run view">
-        <button type="button" role="tab" aria-selected={view === 'messages'} onClick={() => operations.setRunView(documentId, undefined)}>Messages <span className="chip-count">{formatCount(total)}</span></button>
-        <button type="button" role="tab" aria-selected={view === 'dataFlows'} onClick={() => operations.setRunView(documentId, 'dataFlows')}>Data Flows{flowList.length > 0 && <span className="chip-count">{formatCount(flowList.length)}</span>}</button>
-        <button type="button" role="tab" aria-selected={view === 'details'} onClick={() => operations.setRunView(documentId, 'details')}>Details</button>
+        <button type="button" role="tab" aria-selected={view === 'messages'} onClick={() => operations.setRunView(documentId, undefined)}><span className="ssis-view-label" data-label="Messages">Messages</span> <span className="chip-count">{formatCount(total)}</span></button>
+        <button type="button" role="tab" aria-selected={view === 'dataFlows'} onClick={() => operations.setRunView(documentId, 'dataFlows')}><span className="ssis-view-label" data-label="Data Flows">Data Flows</span>{flowList.length > 0 && <span className="chip-count">{formatCount(flowList.length)}</span>}</button>
+        <button type="button" role="tab" aria-selected={view === 'details'} onClick={() => operations.setRunView(documentId, 'details')}><span className="ssis-view-label" data-label="Details">Details</span></button>
       </div>
       {view === 'messages' && <ChipGroup label="Message events" scroll>
         <Chip label="All" count={total} pressed={place.types === undefined} disabled={!canFilter(undefined, place.source)} onToggle={() => set({ types: null })} />

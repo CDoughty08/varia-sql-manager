@@ -581,7 +581,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
                     setCloneVars(prev => prev.map((v, i) => i === idx ? { ...v, include: checked, skipSensitive: item.sensitive ? !checked : false } : v))
                   }} />
               </td>
-              <td><bdi>{displayText(item.name)}</bdi>{item.sensitive && <span className="ssis-exec-badge"><Icon name="lock" />Sensitive</span>}</td>
+              <td><div className="ssis-exec-name"><bdi>{displayText(item.name)}</bdi>{item.sensitive && <span className="ssis-exec-badge"><Icon name="lock" />Sensitive</span>}</div></td>
               <td data-wrap="never">{item.dataType}</td>
               <td>
                 {item.sensitive

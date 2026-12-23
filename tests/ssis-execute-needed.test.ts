@@ -49,6 +49,12 @@ describe('Execute Package missing values', () => {
   it('lists each missing value in the header, and goes to its field through a filter, a tab and a connection manager', async () => {
     const { fixture, documentId, container, chip, choose } = await open()
     expect(chip()!.textContent).toBe('2 required')
+    // The rows are marked for what they miss, not as Restore Database's unusable rows, which it dims.
+    expect([...container.querySelectorAll('.ssis-exec-table tbody tr[data-missing] label')].map(item => item.textContent)).toEqual(['ApiKey'])
+    expect(container.querySelector('[data-problem]')).toBeNull()
+    // The chosen tab's label keeps the bold width whichever tab is chosen.
+    expect([...container.querySelectorAll('.ssis-exec-tabs .ssis-view-label')].map(item => [item.textContent, item.getAttribute('data-label')]))
+      .toEqual(['Parameters', 'Connection Managers', 'Advanced'].map(label => [label, label]))
     expect(container.querySelector('.ssis-notice')).toBeNull()
     act(() => { chip()!.click() })
     expect([...document.querySelectorAll<HTMLButtonElement>('.ssis-exec-needed button')].map(item => item.title)).toEqual(['ApiKey', 'CM.Warehouse.Password'])

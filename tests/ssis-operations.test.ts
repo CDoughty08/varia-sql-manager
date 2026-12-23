@@ -818,6 +818,8 @@ describe('Integration Services Operations document view', () => {
     expect(markup).toContain('This login cannot read the SSIS Catalog.')
     expect(markup).toContain('>Retry<')
     expect(markup).not.toContain('aria-label="Operation counts"')
+    // No catalog and no access are the same centred view, each with its own title.
+    expect(markup).toMatch(/<div class="ssis-catalog-problem"><div class="empty-state">.*No access to the SSIS Catalog/)
   })
 })
 

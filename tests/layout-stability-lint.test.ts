@@ -179,10 +179,28 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
 
   it('gives the Execute Package tables a height among other content and columns that hold still', () => {
     const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
-    expect(css).toMatch(/\n\.ssis-exec-table-wrap \{ flex: none; max-height: [^;]+; overflow: auto; \}/)
+    expect(css).toMatch(/\n\.ssis-exec-table-wrap \{ flex: none; max-height: [^;]+; overflow: auto;/)
     expect(css).toMatch(/\.ssis-exec-panel > \.ssis-exec-table-wrap, \.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{ flex: 1 1 0;[^}]*max-height: none;/)
     expect(css).toMatch(/\.properties-table > \.ssis-exec-table \{ table-layout: fixed;/)
     expect(css).toMatch(/\.ssis-exec-presets-trigger \{[^}]*max-width:/)
+    // The header stays while the rows scroll, over lines of its cells' own, and a field reached from the keyboard stops below it.
+    expect(css).toMatch(/\.object-dialog-grid\.ssis-exec-table th \{ position: sticky; top: 0;/)
+    expect(css).toMatch(/\.object-dialog-grid\.ssis-exec-table \{ border-collapse: separate; border-spacing: 0; \}/)
+    expect(css).toMatch(/\n\.ssis-exec-table-wrap \{[^}]*scroll-padding-top:/)
+    expect(css).toMatch(/\.ssis-exec-name \{ display: flex;[^}]*align-items: center;/)
+    expect(css).toMatch(/\.ssis-view-label::after \{ content: attr\(data-label\);[^}]*visibility: hidden; font-weight: 600; \}/)
+    expect(css).toMatch(/\.ssis-exec-body:focus \{ outline: none; \}/)
+  })
+
+  it('keeps Create Catalog one height with room for its answers, and greys every option that cannot change the same way', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(css).toMatch(/\.connection-modal\.create-catalog-dialog \{ height: min\(/)
+    expect(css).toMatch(/\.create-catalog-status \{[^}]*min-height: calc\(2 \* var\(--varia-line-xs\)\);/)
+    const dialog = read('src', 'renderer', 'src', 'ssis', 'CreateCatalogDialog.tsx')
+    // A long answer is outside the scroll, over the footer.
+    expect(sliceBetween(dialog, '{open.setup && outcome}', '<DialogFooter', 'CreateCatalogDialog.tsx')).not.toContain('</section>')
+    expect(css).toContain('\nlabel.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }')
+    expect(css.match(/[^\n]*\.checkbox-label:has\((?:> )?input:disabled\)[^\n]*/g)).toHaveLength(2)
   })
 
   it('keeps Query History header, filter bar, detail toolbar, metadata bar, and diff bar single-row without wrapping in styles.css', () => {

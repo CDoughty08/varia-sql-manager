@@ -63,6 +63,10 @@
 - **Resetting a secret asks first:** Reset to default on a parameter with a stored sensitive value asks before erasing it, because the value cannot be read back.
 - **Questions open in full view:** Removing a reference and the other catalog questions scroll into view, and Escape returns to the button you used.
 - **Even text sizes:** Values in property pages and the options on Execute Package's Advanced tab match the text around them.
+- **Create Catalog points at the password:** When the passwords are empty or differ, the field to correct is marked and focused, and the reason shows beside OK. The dialog keeps its size and place whatever the answer.
+- **One look for options you cannot change:** The label of a disabled checkbox or radio button is grey in every dialog and page.
+- **Catalog errors in one place:** Catalog Properties and Operations show why the catalog cannot be read in the middle of the page, with one way to try again.
+- **A clearer Execute Package table:** The column headers stay while you scroll, parameters that need a value are as readable as the rest, the Required and Sensitive badges line up, and the tabs keep their width. The page no longer gets a white outline when opened from the keyboard.
 
 #### SSIS Studio
 

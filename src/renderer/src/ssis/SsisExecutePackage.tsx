@@ -155,14 +155,14 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
               const needsSecret = state.pendingPresetSecrets.includes(key)
               const missingValue = resolved.missingRequired || needsSecret
               const inputId = parameterInputId(state.id, objectType, parameter.name)
-              return <tr key={key} data-overridden={overridden ? '' : undefined} data-problem={missingValue ? true : undefined}>
+              return <tr key={key} data-overridden={overridden ? '' : undefined} data-missing={missingValue ? true : undefined}>
                 <td data-wrap="never">{objectType === 20 ? 'Project' : 'Package'}</td>
-                <td title={parameter.description ?? parameter.name}>
+                <td title={parameter.description ?? parameter.name}><div className="ssis-exec-name">
                   <label htmlFor={inputId} className="ssis-exec-param-name"><bdi>{displayText(parameter.name)}</bdi></label>
                   {parameter.required && <span className="ssis-exec-badge" data-tone={resolved.missingRequired ? 'critical' : undefined}>Required</span>}
                   {parameter.sensitive && <span className="ssis-exec-badge" title="Sensitive parameter"><Icon name="lock" />Sensitive</span>}
                   {needsSecret && <span className="ssis-exec-badge" data-tone="critical" title="Omitted from saved preset; enter secret value before executing">Secret required</span>}
-                </td>
+                </div></td>
                 <td data-wrap="never">{parameter.dataType}</td>
                 <td>
                   <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} overrideValue={overrideValue}
@@ -233,12 +233,12 @@ function ConnectionManagersTab({ state, model, service, groups, reference, revea
               const needsSecret = state.pendingPresetSecrets.includes(key)
               const missingValue = resolved.missingRequired || needsSecret
               const inputId = managerInputId(state.id, objectType, parameter.name)
-              return <tr key={key} data-overridden={overridden ? '' : undefined} data-problem={missingValue ? true : undefined}>
-                <td>
+              return <tr key={key} data-overridden={overridden ? '' : undefined} data-missing={missingValue ? true : undefined}>
+                <td><div className="ssis-exec-name">
                   <label htmlFor={inputId} className="ssis-exec-param-name"><bdi>{displayText(propertyName)}</bdi></label>
                   {parameter.sensitive && <span className="ssis-exec-badge"><Icon name="lock" />Sensitive</span>}
                   {needsSecret && <span className="ssis-exec-badge" data-tone="critical" title="Omitted from saved preset; enter secret value before executing">Secret required</span>}
-                </td>
+                </div></td>
                 <td data-wrap="never">{objectType === 20 ? 'Project' : 'Package'}</td>
                 <td>
                   <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} overrideValue={overrideValue}
@@ -361,7 +361,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
             <tbody>
               {draft.propertyOverrides.map(row => {
                 const needsSecret = state.pendingPresetPropertySecretIds.includes(row.id)
-                return <tr key={row.id} data-problem={needsSecret ? true : undefined}>
+                return <tr key={row.id} data-missing={needsSecret ? true : undefined}>
                 <td>
                   <input type="text" className="property-input ssis-exec-input" spellCheck={false} maxLength={ssisLimits.propertyPath} disabled={state.executing}
                     placeholder="\Package\..." aria-label="Property path" value={row.path}
@@ -751,7 +751,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
       <div className="ssis-view-switch ssis-exec-tabs" role="tablist" aria-label="Execute Package sections">
         {tabs.map(tab => <button key={tab.id} type="button" role="tab" aria-selected={state.activeTab === tab.id}
           onClick={() => service.setActiveTab(documentId, tab.id)}>
-          {tab.label}{tab.count !== undefined && <span className="chip-count">{tab.count}</span>}
+          <span className="ssis-view-label" data-label={tab.label}>{tab.label}</span>{tab.count !== undefined && <span className="chip-count">{tab.count}</span>}
         </button>)}
       </div>
 
