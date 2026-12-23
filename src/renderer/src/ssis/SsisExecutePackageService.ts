@@ -642,7 +642,8 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const text = existing ? `Deleted preset "${existing.name}".` : 'Deleted preset.'
     this.patch(id, {
       presets: current.presets.filter(item => item.id !== presetId),
-      ...current.activePresetId === presetId ? { activePresetId: undefined } : {},
+      // A secret already answered loses its mark with the preset; one still asked for keeps it, so typing it moves nothing.
+      ...current.activePresetId === presetId ? { activePresetId: undefined, presetSecrets: current.pendingPresetSecrets } : {},
       presetNotice: { tone: 'info', text }
     })
     this.options.notify?.({ severity: 'info', key: 'ssis.execute.preset', message: text })

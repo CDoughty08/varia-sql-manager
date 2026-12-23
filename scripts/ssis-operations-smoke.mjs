@@ -6,13 +6,13 @@
 // step through the history without reading again, the package crumb and the package node's Executions and Last Execution open the
 // package's runs, hiding the tab pauses it and closing ends it,
 // a server with no catalog says so in place of its rows (in view in a short window), and a view the catalog refuses offers
-// Retry, which subscribes again. Screenshots in Dark and Light go to artifacts/.
+// Refresh, which subscribes again; and typing Execute Package's last required value moves nothing at any width. Screenshots in Dark and Light go to artifacts/.
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { expandExplorerPath, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentTabs, expectChoiceAlignment, gridPart, gridTones, liveGrid, liveGridSelector, localGrid, menuItemNames, ssisPage, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentState, documentTab, documentTabs, emptyState, expectChoiceAlignment, gridPart, gridTones, liveGrid, liveGridSelector, localGrid, menuItemNames, ssisPage, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -56,6 +56,8 @@ const operationsUpdates = async () => (await calls('live.update')).filter(update
 const views = () => page.evaluate(() => window.__variaLive.snapshot().handles.filter(handle => handle.source === 'ssis.operations'))
 const tile = name => frame().getByRole('group', { name: 'Operation counts', exact: true }).getByRole('button', { name: new RegExp(`^${name}: `) })
 const chip = (group, name) => frame().getByRole('group', { name: group, exact: true }).getByRole('button', { name: new RegExp(`^${name}$`) })
+/** What stands in place of the tiles, filters and rows once the view stopped. */
+const problem = () => emptyState(frame().locator('*'))
 const verb = name => frame().getByRole('group', { name: `${title} actions`, exact: true }).getByRole('button', { name, exact: true })
 const menuNamed = name => page.getByRole('menu', { name, exact: true })
 const clipboard = () => app.evaluate(({ clipboard }) => clipboard.readText())
@@ -574,6 +576,30 @@ try {
   const form = documentFrame(page, 'Daily.dtsx')
   const execute = form.getByRole('button', { name: 'Execute', exact: true })
   await expect(execute).toBeEnabled()
+  // Typing the last value a run needs moves nothing, however narrow the document: at each width, a field is where it was.
+  await mkdir(resolve(control, 'ssis'), { recursive: true })
+  await writeFile(resolve(control, 'ssis', 'required'), '')
+  await form.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await form.getByRole('textbox', { name: 'Region', exact: true }).fill('EMEA')
+  const ledger = form.getByRole('textbox', { name: 'Ledger', exact: true })
+  const fieldTops = () => ledger.evaluate(field => {
+    const document = field.closest('[data-document-frame]'), tops = []
+    for (let width = 360; width <= 760; width += 2) {
+      document.style.maxWidth = `${width}px`
+      tops.push(field.getBoundingClientRect().top)
+    }
+    document.style.maxWidth = ''
+    return tops
+  })
+  await expect(form.getByRole('button', { name: '1 required', exact: true })).toBeVisible()
+  const waiting = await fieldTops()
+  await ledger.fill('7')
+  await expect(documentState(form)).toHaveText('Ready')
+  expect(await fieldTops()).toEqual(waiting)
+  await rm(resolve(control, 'ssis', 'required'))
+  await form.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(ledger).toHaveCount(0)
+  await expect(execute).toBeEnabled()
   const openMonitor = form.getByRole('checkbox', { name: 'Open live run monitor after starting' })
   await expectChoiceAlignment(form.getByRole('checkbox', { name: '32-bit runtime', exact: true }))
   await expectChoiceAlignment(openMonitor)
@@ -660,30 +686,30 @@ try {
   await expect(noCatalog).toBeInViewport()
   await expect(frame()).toContainText('No SSIS Catalog')
   await expect(frame()).toContainText(/Stopped/)
-  // Nothing in place of the rows suggests the view still runs: no tiles, filters, Retry, Refresh or Pause.
+  // Nothing in place of the rows suggests the view still runs: no tiles, filters, Refresh or Pause.
   await expect(frame().getByRole('group', { name: 'Operation counts', exact: true })).toHaveCount(0)
   await expect(frame().getByRole('group', { name: 'Filters', exact: true })).toHaveCount(0)
-  await expect(frame().getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+  await expect(problem().getByRole('button')).toHaveCount(0)
   await expect(frame()).not.toContainText('Waiting for data')
   await expect(verb('Refresh')).toBeDisabled()
   await expect(verb('Pause')).toBeDisabled()
   await page.screenshot({ path: 'artifacts/ssis-operations-no-catalog.png' })
   console.log('No catalog passed: a server without SSISDB says so where the rows would be, and offers nothing that cannot work.')
 
-  step = 'retry'
-  // A login the catalog refuses: the document says why and offers Retry, which subscribes again.
+  step = 'refused'
+  // A login the catalog refuses: the document says why and offers Refresh, which subscribes again.
   await connect('ssis-denied')
   await fromCatalog('ssis-denied', 'Active Operations')
   await expect(documentTab(page, 'Operations - ssis-denied')).toHaveAttribute('aria-selected', 'true')
-  const retry = frame().getByRole('button', { name: 'Retry', exact: true })
+  const refresh = problem().getByRole('button', { name: 'Refresh', exact: true })
   await expect(frame()).toContainText('This login cannot read the SSIS Catalog.')
-  await expect(retry).toBeInViewport()
+  await expect(refresh).toBeInViewport()
   await expect(verb('Refresh')).toBeEnabled()
   const subscribed = (await calls('live.subscribe')).filter(call => call.source === 'ssis.operations').length
-  await retry.click()
+  await refresh.click()
   await expect.poll(async () => (await calls('live.subscribe')).filter(call => call.source === 'ssis.operations').length).toBe(subscribed + 1)
-  await expect(frame().getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
-  console.log('Retry passed: a refused view says why, and Retry subscribes again.')
+  await expect(refresh).toBeVisible()
+  console.log('Refused passed: a refused view says why, and Refresh subscribes again.')
 
   if (failures.length) throw new Error('Page errors: ' + failures.join(' | '))
   console.log('SSIS Operations suite passed.')

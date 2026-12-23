@@ -207,6 +207,13 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/\.ssis-exec-name \{ display: flex;[^}]*align-items: center;/)
     expect(css).toMatch(/\.ssis-view-label::after \{ content: attr\(data-label\);[^}]*visibility: hidden; font-weight: 600; \}/)
     expect(css).toMatch(/\.ssis-exec-body:focus \{ outline: none; \}/)
+    // What the header and the counts say while values are typed never decides where a line breaks (ssis-operations-smoke measures it).
+    const page = read('src', 'renderer', 'src', 'ssis', 'SsisExecutePackage.tsx')
+    expect(page).toContain('state={<span className="ssis-exec-state">{headerState}</span>}')
+    expect(css).toMatch(/@container \(max-width: 640px\) \{\s*\.document-frame\[data-ssis-execute\] \.document-heading, \.ssis-exec-state \{ flex: 1 0 100%; \}/)
+    expect(sliceBetween(page, 'const facts: Fact[]', '] : []', 'SsisExecutePackage.tsx').trimEnd()).toMatch(/\{ label: 'Overrides', value: `\$\{overrideCount\}` \}$/)
+    expect(css).toMatch(/\.document-frame\[data-ssis-execute\] \.document-facts > :last-child dd \{ min-width: \dch; \}/)
+    expect(css).toMatch(/\.ssis-exec-toolbar \.chip-count \{ min-width: var\(--ssis-exec-count\); \}/)
   })
 
   it('keeps Create Catalog one height with room for its answers, and greys every option that cannot change the same way', () => {

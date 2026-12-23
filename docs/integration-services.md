@@ -237,7 +237,7 @@ through the single `ssis.execute` write path (`SsisActionService`), with a live 
 unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 
 Each command opens its form below the toolbar with the first field focused, also when Object Explorer or the command palette
-runs it, unless you have gone elsewhere while the page was read. Choosing the command again goes back to that field. Enter submits it and Escape closes it, back to its button.
+runs it, unless you have gone elsewhere while the page was read. Choosing the command again goes back to that field, also while another section of the page has a form open. Enter submits it and Escape closes it, back to its button.
 Questions (delete, remove, reset) open with **Cancel** focused.
 
 - **Folder Properties**: **New folder…** (`createFolder`) and **New environment…** (`createEnvironment`).

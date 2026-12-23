@@ -177,7 +177,7 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
       attributes={{ 'data-ssis-catalog': state.id }}
       {...readOnly && !model?.properties ? {} : { script: { content: scriptContent, notice: state.scriptNotice, onDeliver: destination => void service.deliver(state.id, destination) } }}
       hint={<FieldHintStrip />}>
-      {unread && <CatalogProblem {...report ?? { message: notConnected ?? 'The catalog could not be read.' }} role={!report || report.code === 'CANCELLED' ? 'status' : 'alert'} action={recovery[0]} />}
+      {unread && <CatalogProblem {...report ?? { message: notConnected ?? 'The catalog could not be read.' }} role={!report || report.code === 'CANCELLED' ? 'status' : 'alert'} {...service.canRefresh(state.id) ? { onRefresh: () => service.refresh(state.id) } : {}} />}
     </DocumentFrame>
   </FieldHints>
 }

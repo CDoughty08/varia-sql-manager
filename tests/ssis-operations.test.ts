@@ -642,7 +642,7 @@ describe('Integration Services Operations documents', () => {
     expect(service.ended(id)).toBeUndefined()
     expect(commands.isEnabled('ssis.refreshOperations')).toBe(true)
   })
-  it('offers Retry for a view that failed, and subscribes again on Retry, Refresh or new filters', async () => {
+  it('offers Refresh for a view that failed, and subscribes again on Refresh or new filters', async () => {
     const { operations: service, handle, commands } = operations()
     const id = service.open('c1', 'active')
     handle().set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'This login cannot read the SSIS Catalog.', ticks: 0, elapsedMs: 1 }, error: { code: 'PERMISSION_DENIED', message: 'This login cannot read the SSIS Catalog.' } })
@@ -802,7 +802,7 @@ describe('Integration Services Operations document view', () => {
     // While the view is not out of date, no age badge takes the header's room.
     expect(markup).not.toContain('stale-badge')
   })
-  it('replaces its tiles, filters and rows with why it stopped: no catalog, or a failure with Retry', () => {
+  it('replaces its tiles, filters and rows with why it stopped: no catalog, or a failure with Refresh', () => {
     const { html, handle } = view()
     const missing = 'This server has no SSIS Catalog (it may have been deleted).'
     handle().set({ status: 'ended', ended: { ended: 'failed', code: 'CATALOG_MISSING', message: missing, ticks: 0, elapsedMs: 1 }, error: { code: 'CATALOG_MISSING', message: missing } })
@@ -811,12 +811,15 @@ describe('Integration Services Operations document view', () => {
     expect(markup).toContain(operationsText.noCatalog)
     expect(markup).not.toContain('aria-label="Operation counts"')
     expect(markup).not.toContain('aria-label="Filters"')
-    expect(markup).not.toContain('>Retry<')
+    const centred = () => markup.slice(markup.indexOf('ssis-catalog-problem'))
+    expect(centred()).not.toContain('<button')
     expect(markup).not.toContain('Waiting for data')
     handle().set({ ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'This login cannot read the SSIS Catalog.', ticks: 0, elapsedMs: 1 }, error: { code: 'PERMISSION_DENIED', message: 'This login cannot read the SSIS Catalog.' } })
     markup = html()
     expect(markup).toContain('This login cannot read the SSIS Catalog.')
-    expect(markup).toContain('>Retry<')
+    // The header's word for the same command.
+    expect(centred()).toMatch(/<button[^>]*>Refresh<\/button>/)
+    expect(markup).not.toContain('Retry')
     expect(markup).not.toContain('aria-label="Operation counts"')
     // No catalog and no access are the same centred view, each with its own title.
     expect(markup).toMatch(/<div class="ssis-catalog-problem"><div class="empty-state">.*No access to the SSIS Catalog/)

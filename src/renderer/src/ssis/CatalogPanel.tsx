@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { focusHeld } from '../core/modal'
 import { useWorkbench } from '../core/WorkbenchContext'
-import { panelTarget } from './focus'
+import { panelTarget, panelUsed } from './focus'
 
 /**
  * Where focus goes once a panel opened from a catalog toolbar has closed: closing unmounts what had focus, so it returns to
@@ -35,6 +35,14 @@ export function usePanelFocus(documentId: string, opened: unknown) {
   useEffect(() => {
     const panel = panelRef.current
     if (!panel) return
+    const used = () => panelUsed(panel)
+    panel.addEventListener('focusin', used)
+    return () => panel.removeEventListener('focusin', used)
+  }, [])
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!panel) return
+    panelUsed(panel)
     panel.scrollIntoView?.({ block: 'nearest' })
     const active = panel.ownerDocument.activeElement, nowhere = !active || active === panel.ownerDocument.body
     if (focusHeld() || !(nowhere ? documents.getSnapshot().activeId === documentId : panel.closest('[data-document-frame]')?.contains(active))) return

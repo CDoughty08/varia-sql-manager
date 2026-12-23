@@ -55,6 +55,12 @@ describe('Catalog Properties that cannot be read', () => {
     expect(fixture.api.describeSsis).toHaveBeenCalledTimes(2)
   })
 
+  it('offers nothing where there is no catalog, as Operations does', async () => {
+    const { problem } = await failed({ code: 'CATALOG_MISSING', message: 'This server has no SSIS Catalog.', retryable: false })
+    expect(problem.querySelector('.empty-state-title')?.textContent).toBe('No SSIS Catalog')
+    expect(problem.querySelector('button')).toBeNull()
+  })
+
   it('keeps Copy details for a failure it cannot name, in the same place', async () => {
     const { container, problem } = await failed({ code: 'SQL_ERROR', message: 'The read failed.', retryable: true })
     expect(problem.querySelector('.inline-error [role="alert"]')?.textContent).toBe('The read failed.')

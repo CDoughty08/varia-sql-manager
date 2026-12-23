@@ -10,6 +10,7 @@ import type { GridViewState } from '../src/renderer/src/results/ResultsService'
 import { listTable, parameterSource, parameterValue, sensitiveMask, yesNo } from '../src/renderer/src/ssis/properties-view'
 import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
 import { ssisFocuser } from '../src/renderer/src/ssis/focus'
+import SsisProperties from '../src/renderer/src/ssis/SsisProperties'
 import SsisReferences from '../src/renderer/src/ssis/SsisReferences'
 import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from '../src/renderer/src/ssis/SsisEnvironmentEditor'
 import { deferred } from './fixtures/documents'
@@ -334,16 +335,16 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     }
   }
   const referencing: SsisProjectModel = { ...project, references: [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }], environments: [{ folder: 'Finance', name: 'Test', variables: 2 }, { folder: 'Finance', name: 'Dev', variables: 0 }] }
-  type View = 'environment' | 'project' | 'references' | 'folder' | 'catalog'
+  type View = 'environment' | 'project' | 'references' | 'projectPage' | 'folder' | 'catalog'
   async function openEditor(view: View, environmentModel = environment) {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
-    const model = { environment: environmentModel, project, references: referencing, folder, catalog }[view]
+    const model = { environment: environmentModel, project, references: referencing, projectPage: referencing, folder, catalog }[view]
     fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model, elapsedMs: 1 } })
     fixture.api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [{ status: 'done', title: 'Done' }], elapsedMs: 1 } })
-    const kind = ({ environment: 'ssisEnvironment', project: 'ssisProject', references: 'ssisProject', folder: 'ssisFolder', catalog: 'ssisCatalog' } as const)[view]
+    const kind = ({ environment: 'ssisEnvironment', project: 'ssisProject', references: 'ssisProject', projectPage: 'ssisProject', folder: 'ssisFolder', catalog: 'ssisCatalog' } as const)[view]
     const owner = kind === 'ssisEnvironment' || kind === 'ssisProject' ? { ssisFolder: 'Finance' } : {}
     const documentId = (view === 'catalog' ? fixture.ssisCatalogProperties : fixture.ssisProperties)
       .open({ id: 1, connectionId: 'c1', lost: false, kind, label: model.name, ref: { type: 'object', object: { kind, ...owner, name: model.name } } })
@@ -355,11 +356,12 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       children: view === 'environment' ? createElement(SsisEnvironmentEditor, { ...props, model: environmentModel })
         : view === 'project' ? createElement(SsisParameterBindings, { ...props, model: projectModel })
           : view === 'references' ? createElement(SsisReferences, { documentId, model: referencing, state: gridState() })
+          : view === 'projectPage' ? createElement(SsisProperties, { documentId })
           : view === 'folder' ? createElement(SsisFolderActions, { documentId, model: folder }) : createElement(CatalogProperties, { documentId })
     })
     const { container, root } = mount(page())
-    // The editors draw inside a document's frame; Catalog Properties draws its own.
-    if (view !== 'catalog') container.dataset.documentFrame = documentId
+    // The editors draw inside a document's frame; the whole pages draw their own.
+    if (view !== 'catalog' && view !== 'projectPage') container.dataset.documentFrame = documentId
     const refresh = (projectModel: SsisProjectModel) => act(() => { root.render(page(projectModel)) })
     const choose = (name: string) => act(() => { [...container.querySelectorAll<HTMLButtonElement>('[data-row-index]')].find(item => item.textContent === name)!.click() })
     const open = (command: string) => { const trigger = button(container, command); act(() => { trigger.focus(); trigger.click() }); return trigger }
@@ -427,6 +429,44 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     press(cancel, 'Escape')
     expect(container.querySelector(`[aria-label="${label}"]`)).toBeNull()
     expect(document.activeElement).toBe(button(container, opener))
+  })
+
+  // Its Parameters and References sections each open a form of their own, on one page.
+  it('puts focus in the form or question opened last when a page has two open, and leaves it where the user works', async () => {
+    const { fixture, documentId, container, choose, open } = await openEditor('projectPage')
+    const frames: (() => void)[] = []
+    const focuser = ssisFocuser(fixture.ssisProperties, {
+      root: id => container.querySelector<HTMLElement>(`[data-ssis-document="${id}"]`), activeElement: () => document.activeElement, body: () => document.body, focusHeld: () => false, input: () => 0,
+      frame: callback => { frames.push(callback); return () => {} }
+    })
+    const show = () => { focuser.focus(documentId); frames.splice(0).forEach(frame => frame()) }
+    const panel = (label: string) => container.querySelector<HTMLElement>(`[data-catalog-panel][aria-label="${label}"]`)!
+    const run = async (command: 'ssis.addReference' | 'ssis.removeReference' | 'ssis.editParameterBinding') => {
+      await act(async () => { await fixture.commands.execute(command, { tabId: documentId }, 'palette'); await settled() })
+      show()
+    }
+    choose('Server')
+    open('Edit binding…')
+    const literal = document.activeElement
+    expect(panel('Edit parameter binding').contains(literal)).toBe(true)
+    await run('ssis.addReference')
+    expect(document.activeElement).toBe(panel('Add reference').querySelector('input'))
+    act(() => { fixture.ssisProperties.selectReference(documentId, 7) })
+    // The palette gives focus back to the binding form before the command runs.
+    act(() => { (literal as HTMLElement).focus() })
+    await run('ssis.removeReference')
+    expect(panel('Edit parameter binding')).not.toBeNull()
+    expect(document.activeElement).toBe(button(panel('Remove reference'), 'Cancel'))
+    // Showing the document again leaves the user in the form they went back to, and returns there from elsewhere.
+    const apply = button(panel('Edit parameter binding'), 'Apply binding')
+    act(() => { apply.focus() })
+    show()
+    expect(document.activeElement).toBe(apply)
+    act(() => { apply.blur() })
+    show()
+    expect(panel('Edit parameter binding').contains(document.activeElement)).toBe(true)
+    await run('ssis.removeReference')
+    expect(document.activeElement).toBe(button(panel('Remove reference'), 'Cancel'))
   })
 
   it.each([

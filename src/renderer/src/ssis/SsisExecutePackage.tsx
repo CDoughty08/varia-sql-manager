@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { catalogDatabase, loggingLevels, ssisLimits } from '../../../shared/ssis/catalog.ts'
@@ -19,6 +19,7 @@ import PropertyField from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import { formatCount } from '../results/status'
 import { samePackage, unconfirmedStartMessage } from './launch-outcome'
 import { referenceFolder, sensitiveMask } from './properties-view'
 import type { ExecutePackageDraft, ExecutePackageTab, SsisExecutePackageService, SsisExecutePackageState } from './SsisExecutePackageService'
@@ -53,7 +54,7 @@ function ParameterValueInput({ id, parameter, displayValue, overrideValue, missi
 /** Marks a value the loaded preset leaves out. It stays once the value is typed or skipped, only losing its red, as Required does: a badge that went could take a line of the row with it. */
 function PresetSecretBadge({ needed }: { readonly needed: boolean }) {
   return <span className="ssis-exec-badge" data-tone={needed ? 'critical' : undefined}
-    title={needed ? 'The preset leaves this secret out; enter it before executing, or use the default' : 'The preset leaves this secret out'}>Preset secret</span>
+    title={needed ? 'The loaded preset left this secret out; enter it before executing, or use the default' : 'The loaded preset left this secret out'}>Preset secret</span>
 }
 
 /** A value the run still needs: a required parameter with none, or a secret a loaded preset left out. */
@@ -132,7 +133,7 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
   }
   if (regular.length === 0) return <EmptyState icon="symbol-parameter" title="No parameters" detail="This package and its project declare no regular parameters." />
   return <div className="ssis-exec-panel" ref={root}>
-    <div className="ssis-exec-toolbar">
+    <div className="ssis-exec-toolbar" style={{ '--ssis-exec-count': `${formatCount(regular.length).length}ch` } as CSSProperties}>
       <input type="text" className="property-input ssis-exec-search" placeholder="Filter parameters…" aria-label="Filter parameters" spellCheck={false}
         value={search} onChange={event => setSearch(event.target.value)} />
       <Chip label="Overridden only" count={overrideCount} pressed={overriddenOnly} onToggle={() => setOverriddenOnly(!overriddenOnly)} />
@@ -624,8 +625,9 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   const facts: Fact[] = model ? [
     { label: 'Parameters', value: `${partitioned.parameters.length}` },
     { label: 'Connection managers', value: `${partitioned.connectionManagers.length}` },
-    { label: 'Overrides', value: `${overrideCount}` },
-    { label: 'Runtime', value: state.draft.use32bit ? '32-bit' : '64-bit' }
+    { label: 'Runtime', value: state.draft.use32bit ? '32-bit' : '64-bit' },
+    // Last, where the width its count may grow to is kept (styles.css) without showing.
+    { label: 'Overrides', value: `${overrideCount}` }
   ] : []
 
   const closeAction: ErrorAction = { label: 'Close', run: () => void commands.execute('file.close', { tabId: documentId }, 'toolbar') }
@@ -782,7 +784,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     tools={service.hasOtherStart(state)
       ? <button type="button" className="ssis-tool" onClick={() => service.open(state)}>Review previous start</button>
       : running && <button type="button" className="ssis-tool" onClick={() => openRun(running)}>Running #{running}</button>}
-    crumbs={crumbs} state={headerState} verbs={verbs} facts={facts} banner={banner} body={body}
+    crumbs={crumbs} state={<span className="ssis-exec-state">{headerState}</span>} verbs={verbs} facts={facts} banner={banner} body={body}
     frame={frame} onFrame={onFrame} attributes={{ 'data-ssis-execute': documentId }}
     script={{
       content: model && scriptText ? { state: 'ready', text: scriptText } : state.loading ? { state: 'loading' }

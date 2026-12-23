@@ -18,13 +18,19 @@ export function panelTarget(panel: HTMLElement): HTMLElement | null {
   const field = panel.querySelector<HTMLElement>(':is(input, select, textarea):not(:disabled)')
   return (field?.matches('[type="radio"]') ? panel.querySelector<HTMLElement>('input[type="radio"]:checked') : null) ?? field ?? panel.querySelector<HTMLElement>('button:not(:disabled)')
 }
+const panelUses = new WeakMap<Element, number>()
+let lastUse = 0
+/** Notes that a form or question was opened, or that focus went into it. */
+export const panelUsed = (panel: Element): void => { panelUses.set(panel, ++lastUse) }
 /**
  * Where focus belongs while a document has a form or question open: where it is if already in it, else its first control. A
- * command that opens one in a document already on screen also shows the document, whose own first control must not win.
+ * command that opens one in a document already on screen also shows the document, whose own first control must not win. Two
+ * sections of one page may each have one open (Edit binding and Add reference): the last one opened or used is meant.
  */
 export function openPanelTarget(root: HTMLElement, active: Element | null): HTMLElement | null {
-  const panel = root.querySelector<HTMLElement>('[data-catalog-panel]')
-  return panel && (panel.contains(active) ? active as HTMLElement : panelTarget(panel))
+  const use = (panel: HTMLElement) => panelUses.get(panel) ?? 0
+  const panel = [...root.querySelectorAll<HTMLElement>('[data-catalog-panel]')].sort((a, b) => use(b) - use(a))[0]
+  return panel ? panel.contains(active) ? active as HTMLElement : panelTarget(panel) : null
 }
 
 /** A document's first control: its open form's, else its current section in the list, else its header's first enabled button (Refresh). */

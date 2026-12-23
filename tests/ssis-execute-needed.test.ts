@@ -162,5 +162,16 @@ describe('Execute Package missing values', () => {
     await loadPreset(fixture, documentId, [key])
     act(() => { [...container.querySelectorAll<HTMLButtonElement>('.ssis-exec-table button')].find(item => item.textContent === 'Use default')!.click() })
     expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', undefined]])
+
+    // Deleting the preset takes the mark of an answered secret with it. One still asked for keeps it, also as it is typed.
+    fixture.api.deleteSsisExecutePreset.mockResolvedValue({ ok: true, value: { deleted: true } })
+    const remove = () => act(async () => { await fixture.ssisExecute.deletePreset(documentId, fixture.ssisExecute.get(documentId)!.activePresetId!) })
+    await remove()
+    expect(badges()).toEqual([['Sensitive', undefined]])
+    await act(async () => { await loadPreset(fixture, documentId, [key]) })
+    await remove()
+    expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', 'critical']])
+    act(() => { fixture.ssisExecute.setOverride(documentId, key, 's') })
+    expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', undefined]])
   })
 })
