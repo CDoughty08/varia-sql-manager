@@ -10,7 +10,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
 import { multiStackHeaderHeight, multiSummaryBand, scrollbarSize, stackNeed, stackRoom } from '../src/renderer/src/grid/ResultsStack'
 import { minGridHeight } from '../src/renderer/src/grid/stack'
-import { tabsLeast } from '../src/renderer/src/grid/ResultsTabs'
+import { tabsLeast, tabsNeed } from '../src/renderer/src/grid/ResultsTabs'
 import OutputPane, { stripRoom } from '../src/renderer/src/results/OutputPane'
 import { setKey } from '../src/renderer/src/results/ResultsService'
 import { descriptor, summaryOf } from './fixtures/results'
@@ -172,6 +172,23 @@ describe('the Messages strip', () => {
       const tab = f.results.getSnapshot()[id]
       const pane = f.mount(id)
       expect(pane.values()[2], layout).toBe(600 - (layout === 'tabs' ? tabsLeast(tab) : stackRoom(tab, new Set()).least))
+      pane.close()
+    }
+  })
+  it('opens by itself wherever the rows a result has fit, though a taller strip would leave a whole grid', () => {
+    for (const layout of ['stacked', 'tabs'] as const) {
+      const f = fixture(), id = f.query('a.sql')
+      f.output.setGridSetting(id, 'layout', layout)
+      live(f, id, 'empty', 'error')
+      const tab = f.results.getSnapshot()[id]
+      const need = layout === 'tabs' ? tabsNeed(tab) : stackNeed(tab, new Set())
+      expect(need).toBeLessThan(layout === 'tabs' ? tabsLeast(tab) : stackRoom(tab, new Set()).least)
+      view = need + least
+      const pane = f.mount(id)
+      expect(pane.toggle().getAttribute('aria-expanded'), layout).toBe('true')
+      view--
+      relayout()
+      expect(pane.toggle().getAttribute('aria-expanded'), layout).toBe('false')
       pane.close()
     }
   })

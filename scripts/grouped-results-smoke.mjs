@@ -796,8 +796,10 @@ try {
   await editorTextbox(first).focus()
   const own = await moveQueryToWindow(application, activeDocument(page))
   own.on('pageerror', error => failures.push(error.message))
-  // A new query window can be too short for a taller strip. Windows CI's screen has room for this one, within its frame.
-  await popoutSize(own, 900, Math.min(880, await own.evaluate(() => screen.availHeight) - 60))
+  // A new query window can be too short for a taller strip. This size fits Windows CI's 1024x768 screen, and being the same
+  // everywhere, it leaves the strip the same room on every platform.
+  await popoutSize(own, 900, 660)
+  await enlargeOutput(own)
   await expect.poll(() => strip(own)).toBe(chosen)
   await dragStrip(own, 10)
   expect((await stripValues(own)).now).toBe(chosen + 10)

@@ -730,10 +730,10 @@ a run with only row counts, closing the strip removes its line, and the messages
 
 Drag the divider at the top of an open strip to resize it, or focus the divider and press **Up** and **Down** (with
 **Shift** for larger steps, **End** for the tallest). By itself the strip shows a few lines. You can make it taller, as
-long as a grid keeps its header and about four rows (fewer for a comparison or a cut-off result among several stacked
-ones). Double-click the divider, or press **Home**, to return to automatic sizing. The height belongs to the query tab,
-and returns when a pane too short for it has room again. Until then the strip is shorter, or closes to its line if you
-didn't open it in this run.
+long as a grid keeps its header and about four rows (a comparison, or a cut-off result among several stacked ones, may
+keep fewer). Double-click the divider, or press **Home**, to return to automatic sizing. The height belongs to the query
+tab, and returns when a pane too short for it has room again. Until then the strip is shorter, or closes to its line if
+you didn't open it in this run.
 
 The full **Messages** log and the strip under **Results** remember separate selections, scroll positions
 and server filters for the current run. You can read an earlier error in the strip while the full log follows
