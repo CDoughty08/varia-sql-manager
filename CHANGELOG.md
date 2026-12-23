@@ -56,7 +56,13 @@
 
 <!-- ui-fixes:ssisops -->
 
-<!-- ui-fixes:ssiscat -->
+- **Clone and property override tables are visible:** Clone Environment shows its variables, with the fields for sensitive values and Skip, and Execute Package's Property overrides show their rows. Both were collapsed to nothing.
+- **Execute Package holds still while you type:** The bar about missing values is gone. The header says how many values are missing; choose it to list them and go straight to a field. Ticking Environment, the first override and a long preset name no longer move anything either.
+- **Descriptions no longer cover the field:** In property pages, the description of the field you point at or focus has its own place under the page instead of lying over the last rows.
+- **Catalog forms work from the keyboard:** Add variable, Edit value, Edit property, Clone Environment, New environment, New folder and Edit binding open with the first field focused. Enter submits, and Escape closes the form and returns to its button.
+- **Resetting a secret asks first:** Reset to default on a parameter with a stored sensitive value asks before erasing it, because the value cannot be read back.
+- **Questions open in full view:** Removing a reference and the other catalog questions scroll into view, and Escape returns to the button you used.
+- **Even text sizes:** Values in property pages and the options on Execute Package's Advanced tab match the text around them.
 
 #### SSIS Studio
 

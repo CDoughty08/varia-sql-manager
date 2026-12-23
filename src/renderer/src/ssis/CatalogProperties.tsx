@@ -15,6 +15,7 @@ import { noScriptNotice } from '../../../shared/actions/database.ts'
 import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { CatalogPanel, usePanelToolbar } from './CatalogPanel'
 import type { CatalogPropertiesService, CatalogPropertiesState } from './CatalogPropertiesService'
 
 const fieldId = (documentId: string, name: string) => `ssis-catalog-${documentId}-${name}`
@@ -95,6 +96,9 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const { documents } = useServiceSnapshot(service)
   const [newFolderName, setNewFolderName] = useState('')
   const state = documents[documentId]
+  // Counts the openings, so choosing New folder… again focuses the open panel again.
+  const [folderOpened, setFolderOpened] = useState(0)
+  const { barRef, triggerRef } = usePanelToolbar(!!state?.creatingFolder, !!state && service.canEdit(state.id) && !state.creatingFolderBusy)
   if (!state) return <div className="ssis-catalog-properties" />
   const { model } = state
   const editable = service.canEdit(state.id), problems = service.problems(state.id), changes = service.changes(state.id)
@@ -114,28 +118,21 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
       content: <div className="properties-fields ssis-catalog-fields">
         {group.rows.map(row => <PropertyRow key={row.name} state={state} row={row} editable={editable} problems={problems} customizedLevels={customizedLevels} service={service} />)}
         {group.section === 'general' && <div className="ssis-references ssis-folder-actions">
-          <div className="ssis-references-bar" role="toolbar" aria-label="Catalog actions">
+          <div className="ssis-references-bar" role="toolbar" aria-label="Catalog actions" tabIndex={-1} ref={barRef}>
             <button type="button" disabled={!editable || !!state.creatingFolderBusy}
-              onClick={() => { setNewFolderName(''); service.setCreatingFolder(state.id, true) }}>
+              onClick={event => { triggerRef.current = event.currentTarget; setNewFolderName(''); setFolderOpened(count => count + 1); service.setCreatingFolder(state.id, true) }}>
               <Icon name="folder-library" />New folder…
             </button>
           </div>
-          {state.creatingFolder && <div className="ssis-references-panel" role="group" aria-label="New folder"
-            onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.setCreatingFolder(state.id, false) } }}>
-            <h3>New SSISDB folder</h3>
+          {state.creatingFolder && <CatalogPanel documentId={state.id} label="New folder" title="New SSISDB folder" opened={folderOpened}
+            onClose={() => service.setCreatingFolder(state.id, false)} onSubmit={() => void service.createFolder(state.id, newFolderName).then(ok => { if (ok) setNewFolderName('') })}
+            submitLabel="Create folder" submitDisabled={!editable || !!state.creatingFolderBusy || newFolderName.trim().length === 0} cancelDisabled={!!state.creatingFolderBusy}>
             <div className="ssis-references-field">
               <label htmlFor={`${state.id}-catalog-new-folder`}>Folder name</label>
               <input id={`${state.id}-catalog-new-folder`} className="property-input" type="text" maxLength={ssisLimits.name} spellCheck={false}
                 value={newFolderName} onChange={event => setNewFolderName(event.target.value)} />
             </div>
-            <div className="ssis-references-actions">
-              <button type="button" disabled={!!state.creatingFolderBusy} onClick={() => service.setCreatingFolder(state.id, false)}>Cancel</button>
-              <button type="button" className="primary" disabled={!editable || !!state.creatingFolderBusy || newFolderName.trim().length === 0}
-                onClick={() => void service.createFolder(state.id, newFolderName).then(ok => { if (ok) setNewFolderName('') })}>
-                Create folder
-              </button>
-            </div>
-          </div>}
+          </CatalogPanel>}
         </div>}
         {group.section === 'log' && <p className="field-note"><Icon name="info" />{catalogPropertiesText.maintenance}</p>}
       </div>

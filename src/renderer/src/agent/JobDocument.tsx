@@ -1,7 +1,7 @@
 // The SQL Server Agent job document (AG-6a, docs/sql-server-agent.md › Job document): ObjectInspectorFrame shell with breadcrumbs,
 // live state, Start/Stop split button, Vitals toggle, Reload, Save, Hero KPI strip, Ctrl+1..N tabs (optional Changes from source,
 // General, Steps, Schedules, Notifications & Alerts, History), STALE compare banner, New Job start panel, Create several full-height
-// table, FieldHints overlay and Script drawer. JobDocumentService keeps every state; this only draws it.
+// table, FieldHints strip and Script drawer. JobDocumentService keeps every state; this only draws it.
 import { useRef } from 'react'
 import {
   agentJobFieldLabels, agentJobFieldSection, agentJobFields, agentJobText, changedAgentJobFields, gateClosedText, initialAgentJobDraft, notificationGates, uncategorizedCategory,

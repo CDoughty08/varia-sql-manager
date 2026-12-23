@@ -56,8 +56,10 @@ T-SQL **Script** drawer):
 - **Execution options**: pick a project **Environment** reference (previewing environment variable values from the catalog),
   save/load/delete **Presets ▾** (persisted atomically to `<userData>/ssis-execute-presets.json` with zero plaintext secrets — sensitive parameters and secret-bearing tokens across both parameter overrides including `CM.*` and property overrides are never written to disk, and missing secrets are highlighted inline before execution), toggle **32-bit runtime** (`@use32bitruntime`), and choose whether to **Open live run monitor after starting**.
 - **Parameters** & **Connection Managers**: `CM.<Manager>.<Property>` parameters are grouped into a master-detail Connection
-  Managers tab while regular project and package parameters stay searchable with an **Overridden only** filter, missing-required
-  validation, sensitive value masking, and per-row **Reset**.
+  Managers tab while regular project and package parameters stay searchable with an **Overridden only** filter, sensitive value
+  masking, and per-row **Reset**.
+- **Missing values**: while a required parameter or a preset's secret has no value, the header shows how many are missing.
+  Choose it for the list, and choose a name to go to its field, whichever tab, filter or connection manager hides it.
 - **Advanced**: set **Logging level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
   dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count; runs on any
   available enabled worker), and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
@@ -234,6 +236,9 @@ SSISDB properties tabs also edit folders, environments, environment variables, a
 through the single `ssis.execute` write path (`SsisActionService`), with a live docked **Script** drawer that emits
 unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 
+Each command opens its form below the toolbar with the first field focused: Enter submits it and Escape closes it, back to
+the button. Questions (delete, remove, reset) open with **Cancel** focused.
+
 - **Folder Properties**: **New folder…** (`createFolder`) and **New environment…** (`createEnvironment`).
 - **Environment Properties › Variables**: **Add variable** (`createEnvironmentVariable`), **Edit value**
   (`setEnvironmentVariableValue`, write-only password input for sensitive variables), **Edit property**
@@ -245,7 +250,8 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 - **Project & Package Properties › Parameters**: **Edit binding…** and **Reset to default** bind any project (`object_type = 20`)
   or package (`object_type = 30`) parameter to its design default (`clearObjectParameterValue`), a typed literal (`'V'`), or a
   referenced environment variable (`'R'`) via `setObjectParameterValue`, converting typed values to the exact CLR / `sql_variant`
-  types SSISDB expects.
+  types SSISDB expects. **Reset to default** asks first when it would erase a stored sensitive value, which SSISDB never
+  returns.
 - Box-server SQL Server logins remain blocked before connecting (`WINDOWS_AUTH_REQUIRED`, error 27123), while Azure SQL
   Database (`EngineEdition = 5`) and Azure SQL Managed Instance (`EngineEdition = 8`) hosting an Azure-SSIS integration
   runtime remain permitted.

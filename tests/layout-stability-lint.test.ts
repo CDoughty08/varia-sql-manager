@@ -170,7 +170,19 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     const banner = sliceBetween(src, 'const banner = <>', 'const frame: FrameState', 'SsisExecutePackage.tsx banner')
     expect(banner).not.toContain('missingPresetSecretCount')
     expect(banner).not.toContain('Loaded preset omitted')
+    // Typing the last required value must not take a bar away above the field: the header's chip says it instead.
+    expect(banner).not.toMatch(/missing\.|needed\.|without a value/)
     expect(src).toContain('<StateChipPopover')
+    // Buttons and facts that would come with the first override are there from the start.
+    expect(src).not.toMatch(/overrideCount > 0[^\n]*&& <button|overrideCount > 0 \?/)
+  })
+
+  it('gives the Execute Package tables a height among other content and columns that hold still', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(css).toMatch(/\n\.ssis-exec-table-wrap \{ flex: none; max-height: [^;]+; overflow: auto; \}/)
+    expect(css).toMatch(/\.ssis-exec-panel > \.ssis-exec-table-wrap, \.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{ flex: 1 1 0;[^}]*max-height: none;/)
+    expect(css).toMatch(/\.properties-table > \.ssis-exec-table \{ table-layout: fixed;/)
+    expect(css).toMatch(/\.ssis-exec-presets-trigger \{[^}]*max-width:/)
   })
 
   it('keeps Query History header, filter bar, detail toolbar, metadata bar, and diff bar single-row without wrapping in styles.css', () => {

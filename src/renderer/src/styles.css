@@ -4073,7 +4073,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-references-effect { min-width: 0; overflow-wrap: anywhere; }
 .ssis-chip { display: inline-block; margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .ssis-chip.warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
-.ssis-references-bar { display: flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-references-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .ssis-references-bar > button:first-child { border-color: var(--varia-button-border); }
 .ssis-references-panel { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
@@ -4137,8 +4137,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .document-status { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
 .document-banner > .inline-error { padding: 0; }
 /* Property sheets (Database Properties as a document): label and control side by side, the note and error under the
-   control. A field's description shows whole in the hint strip at the bottom of the sections column while its row is
-   hovered or holds focus. The sections column is the container the sheet's layout follows. */
+   control. A field's description shows whole in the hint strip under the sections while its row is hovered or holds focus. The sections column is the container the sheet's layout follows. */
 .document-sections { container: document-sections / inline-size; }
 .properties-fields { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 /* Catalog Properties: the maintenance note, its icon at the first line. */
@@ -4158,14 +4157,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .document-sections .fact-grid:not(.compact) .fact-grid-row > dt { border-bottom: 0; padding-bottom: 0; padding-top: var(--varia-space-2); }
   .document-sections .fact-grid:not(.compact) .fact-grid-row > dd { padding-top: var(--varia-space-0); padding-bottom: var(--varia-space-2); }
 }
-/* The hint strip, pinned to the bottom of the sections column over its rows: it takes no room, so showing it never moves
-   a row under the pointer (a click that moves focus would otherwise land on a row that just moved), and while it is empty
-   nothing shows. Its dock ends the column's content with two lines, the longest description in a document about 700 px
-   wide (a narrower one grows upward over the rows), so the last row scrolls clear of it, and focus scrolls a row above it.
-   The pointer passes through to the row beneath. */
-.document-sections:has(> .field-hint-dock) { scroll-padding-bottom: calc(2 * var(--varia-line-xs) + 2 * var(--varia-space-1) + 1px); }
-.field-hint-dock { position: sticky; bottom: 0; height: calc(2 * var(--varia-line-xs) + 2 * var(--varia-space-1) + 1px); margin: 0 calc(-1 * var(--varia-space-4)); pointer-events: none; }
-.field-hint { position: absolute; right: 0; bottom: 0; left: 0; box-sizing: border-box; min-height: 100%; padding: var(--varia-space-1) var(--varia-space-4); border-top: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
+/* The hint strip, in a place of its own under the document's content: always as tall as the longest description needs at
+   the document's width, so showing one neither moves a row under the pointer (a click that moves focus would otherwise land
+   on a row that just moved) nor covers the field it describes. A page with no described field gives the room back. */
+.field-hint-dock { --field-hint-lines: 2; position: relative; flex: none; height: calc(var(--field-hint-lines) * var(--varia-line-xs) + 2 * var(--varia-space-1) + 1px); border-top: 1px solid var(--varia-panel-border); box-sizing: border-box; pointer-events: none; }
+.document-frame:not(:has(.property-field-description)) > .field-hint-dock { display: none; }
+@container (max-width: 760px) { .field-hint-dock { --field-hint-lines: 3; } }
+@container (max-width: 520px) { .field-hint-dock { --field-hint-lines: 4; } }
+@container (max-width: 400px) { .field-hint-dock { --field-hint-lines: 5; } }
+.field-hint { position: absolute; right: 0; bottom: 0; left: 0; box-sizing: border-box; min-height: 100%; padding: var(--varia-space-1) var(--varia-space-4); background: var(--varia-editor-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
 .field-hint:empty { display: none; }
 .field-hint-label { color: var(--varia-foreground); font-weight: 600; }
 .property-field-note, .property-field-error { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
@@ -4185,7 +4185,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .property-input[aria-invalid="true"]:not(:focus-visible) { border-color: var(--varia-errorForeground); }
 /* Every property control greys the same way, the words beside a switch with it. */
 .property-input:disabled, .property-browse:disabled, .segmented-option:disabled, .switch:disabled, .switch:disabled + .switch-state { opacity: .5; }
-.property-value { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; unicode-bidi: isolate; user-select: text; }
+.property-value { min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; unicode-bidi: isolate; user-select: text; }
 .property-value:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
 .properties-owner { display: flex; gap: var(--varia-space-1); width: min(100%, 360px); min-width: 0; }
 .properties-owner > .property-input { flex: 1; width: auto; }
@@ -5341,10 +5341,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .vitals-block { padding: var(--varia-space-3) var(--varia-space-4); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
 .vitals-block:last-child { border-bottom: 0; }
 .vitals-block-title { margin: 0 0 var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; }
-/* Zero-height overlay dock for FieldHintStrip above ScriptDrawer: showing or clearing a hint never shifts rows. */
-.inspector-hint-overlay { position: relative; flex: none; height: 0; z-index: 6; pointer-events: none; }
-.inspector-hint-overlay .field-hint-dock { position: absolute; right: 0; bottom: 0; left: 0; margin: 0; height: auto; }
-.inspector-hint-overlay .field-hint { position: relative; min-height: 0; }
 /* Below 680 px container width, hide Vitals rail and sash instead of stacking a second vertical scroller. */
 @container inspector-frame (max-width: 680px) {
   .inspector-vitals-rail, .inspector-vitals-sash, .inspector-vitals-toggle { display: none; }
@@ -5848,8 +5844,21 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .ssis-exec-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .ssis-exec-search { width: 240px; }
-.ssis-exec-table-wrap { flex: 1 1 0; min-height: 0; overflow: auto; }
-.ssis-exec-table { width: 100%; }
+/* Among other content (a panel's form, the Advanced page) the table is as tall as its rows, to a limit; where it is what the
+   page is for, it takes the height that is left. */
+.ssis-exec-table-wrap { flex: none; max-height: calc(var(--varia-row) * 14); overflow: auto; }
+.ssis-exec-panel > .ssis-exec-table-wrap, .ssis-exec-cm-detail > .ssis-exec-table-wrap { flex: 1 1 0; min-height: 0; max-height: none; }
+/* Fixed column widths, so a value's source, an environment's names or a filter never move the Value column: the names, values
+   and sources share what the columns of a word or a button leave. Narrower than they need, the wrapper scrolls. */
+.properties-table > .ssis-exec-table { table-layout: fixed; width: 100%; min-width: 58em; }
+.ssis-exec-table th[data-column="word"] { width: 7em; }
+.ssis-exec-table th[data-column="action"] { width: 11em; }
+/* One row height whether a row holds a field or words, and the field at the row's top: a badge that goes as a value is typed
+   may take a line of the name with it. */
+.ssis-exec-table td { height: calc(var(--varia-control) + var(--varia-space-2)); }
+.ssis-exec-table td:has(> .ssis-exec-input) { vertical-align: top; }
+.ssis-exec-table td > button { min-height: 0; height: var(--varia-control); padding-block: 0; }
+.properties-table > .ssis-exec-table td[data-column="source"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-table tr[data-overridden] { background: var(--varia-list-hoverBackground); }
 .ssis-exec-param-name { font-weight: 500; margin-right: var(--varia-space-1); }
 .ssis-exec-badge { display: inline-flex; align-items: center; gap: var(--varia-space-0); margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
@@ -5863,11 +5872,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-cm-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-cm-meta { flex: none; font-size: var(--varia-size-xs); opacity: 0.8; }
 .ssis-exec-cm-detail { min-width: 0; display: flex; flex-direction: column; gap: var(--varia-space-2); overflow: auto; }
+.ssis-exec-advanced :is(.checkbox-label, .property-field-label) { font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-exec-advanced { display: flex; flex-direction: column; gap: var(--varia-space-4); padding-bottom: var(--varia-space-4); }
 .ssis-exec-section { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .ssis-exec-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .ssis-exec-presets { position: relative; display: inline-flex; align-items: center; }
-.ssis-exec-presets-trigger { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-exec-presets-trigger { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 240px; }
+.ssis-exec-presets-trigger > span:not(.codicon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .state-chip-popover.ssis-exec-presets-popover { width: 340px; max-width: min(380px, calc(100vw - 16px)); }
 .ssis-exec-presets-save { display: flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-exec-presets-save > input { flex: 1 1 0; min-width: 0; }
@@ -5880,6 +5891,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-preset-meta { flex: none; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
 .ssis-env-status-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-env-status-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 420px; max-height: 280px; overflow: auto; }
+.ssis-exec-needed-chip:hover { filter: brightness(1.06); }
+.ssis-exec-needed-chip:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: 1px; }
+.ssis-exec-needed { list-style: none; margin: 0; padding: 0; max-height: calc(var(--varia-row) * 10); overflow: auto; }
+.ssis-exec-needed button { display: flex; align-items: center; gap: var(--varia-space-3); width: 100%; min-height: var(--varia-row); padding: 0 var(--varia-space-2); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.ssis-exec-needed button:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.ssis-exec-needed button > bdi { flex: 1; min-width: 0; }
+.ssis-exec-needed-kind { flex: none; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .ssis-exec-preset-alert-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-env-steps { list-style: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
 .ssis-env-step { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-1); }

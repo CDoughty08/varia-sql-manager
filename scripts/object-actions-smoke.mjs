@@ -375,7 +375,7 @@ try {
   await expect(fact('Last Database Backup')).toHaveText('None')
   await expect(fact('Number of Users')).toHaveText('4')
   await expect(frameSection(properties(), 'General').locator('input, select, textarea')).toHaveCount(0)
-  // No row here has a description, so the hint strip is not there at all: no blank band under the rows.
+  // Nothing is hovered or focused that has a description, so the hint strip's place is empty.
   await expect(fieldHint(properties())).toBeHidden()
   await page.screenshot({ path: resolve('artifacts', 'database-properties-general-dark.png') })
   // The section list answers SSMS's page keys from the focused section.
@@ -411,14 +411,16 @@ try {
   await expect(hint).toHaveText(`Auto Close ${autoCloseDescription}`)
   expect(await cut(hint)).toEqual([])
   // The pointer's row wins while it is there, and the longest description wraps whole within the strip's two lines. The
-  // strip lies over the rows, so neither showing it nor changing its text moves the row under the pointer.
+  // strip has a place of its own, so showing it or changing its text neither moves the row under the pointer nor covers it.
   const pointed = propertyRow(properties(), 'Date Correlation Optimization Enabled')
   await pointed.scrollIntoViewIfNeeded()
   const pointedTop = (await pointed.boundingBox()).y
   await pointed.hover()
   await expect(hint).toHaveAttribute('data-field', /dateCorrelationOptimization$/)
   expect(await cut(hint)).toEqual([])
-  expect((await pointed.boundingBox()).y).toBe(pointedTop)
+  const pointedBox = await pointed.boundingBox()
+  expect(pointedBox.y).toBe(pointedTop)
+  expect((await hint.boundingBox()).y).toBeGreaterThanOrEqual(pointedBox.y + pointedBox.height)
   await page.mouse.move(0, 0)
   await expect(hint).toHaveAttribute('data-field', /autoClose$/)
   await page.keyboard.press('Space')

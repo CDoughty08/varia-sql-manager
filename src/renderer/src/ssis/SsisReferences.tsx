@@ -9,6 +9,7 @@ import InlineError from '../kit/InlineError'
 import type { LiveRowActions } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount } from '../results/status'
+import { CatalogQuestion } from './CatalogPanel'
 import { alreadyReferenced, bindingName, environmentKey, lostByRemoving, referenceName, referenceTree, sameChoice, suppliedBy, suppliedByReference, unsupplied, type ReferenceChoice } from './references'
 import { idleReferences } from './SsisPropertiesService'
 
@@ -75,20 +76,21 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     can: action => latest.current.canEdit && (action === 'addReference' || latest.current.selected !== undefined),
     run: action => { if (action === 'addReference') service.openAddReference(documentId); else if (action === 'removeReference') service.askRemoveReference(documentId) }
   }), [service, documentId])
-  // Closing the Add panel or the Remove question unmounts what had focus: it goes back to the toolbar, and to Add reference once
-  // a write that disabled it has ended, so the keyboard never lands on the page's body.
-  const barRef = useRef<HTMLDivElement>(null), addRef = useRef<HTMLButtonElement>(null)
+  // Closing the Add panel or the Remove question unmounts what had focus: it goes back to the button that
+  // opened it, or to the toolbar and then Add reference once a write that disabled them has ended, so the keyboard never lands on the page's body.
+  const barRef = useRef<HTMLDivElement>(null), addRef = useRef<HTMLButtonElement>(null), removeRef = useRef<HTMLButtonElement>(null)
   // The Remove question shows only while its reference is in the model (a refresh may drop it).
   const open = editor.adding || model.references.some(reference => reference.id === editor.removing)
-  const wasOpen = useRef(open)
+  const wasOpen = useRef(open), wasRemoving = useRef(false)
   useEffect(() => {
     const doc = barRef.current?.ownerDocument ?? addRef.current?.ownerDocument ?? window.document
     const active = doc.activeElement
     const lost = !active || active === doc.body || !active.isConnected
-    if (wasOpen.current && !open && lost) (canEdit ? addRef.current : barRef.current)?.focus()
+    if (wasOpen.current && !open && lost) (!canEdit ? barRef.current : wasRemoving.current && removeRef.current && !removeRef.current.disabled ? removeRef.current : addRef.current)?.focus()
     else if (canEdit && active === barRef.current) addRef.current?.focus()
     wasOpen.current = open
-  }, [open, canEdit])
+    wasRemoving.current = editor.removing !== undefined
+  }, [open, canEdit, editor.removing])
   return <div className="ssis-references">
     {editor.writing && <div className="ssis-notice" role="status"><Icon name="loading" spin /><span className="ssis-notice-text">{editor.writing.text}…</span></div>}
     {editor.notice?.tone === 'success' && <div className="ssis-notice" role="status"><Icon name="check" /><span className="ssis-notice-text">{editor.notice.text}</span>
@@ -103,7 +105,7 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     </p>}
     <div className="ssis-references-bar" role="toolbar" aria-label="References" tabIndex={-1} ref={barRef}>
       <button type="button" ref={addRef} disabled={!canEdit} onClick={() => service.openAddReference(documentId)}><Icon name="add" />{referencesText.add}</button>
-      <button type="button" disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
+      <button type="button" ref={removeRef} disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
     </div>
     {editor.adding && <AddPanel documentId={documentId} model={model} />}
@@ -196,21 +198,14 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
 function RemoveQuestion({ documentId, model, referenceId }: { readonly documentId: string; readonly model: SsisProjectModel; readonly referenceId: number }) {
   const { ssisProperties: service } = useWorkbench()
   const reference = model.references.find(item => item.id === referenceId)
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  useEffect(() => { cancelRef.current?.focus() }, [referenceId])
   if (!reference) return null
   const lost = lostByRemoving(model, referenceId)
-  const textId = `${documentId}-ref-remove`
-  return <div className="ssis-confirm ssis-references-remove" role="alertdialog" aria-label="Remove reference" aria-describedby={textId}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
-    <div id={textId}>
-      <p><strong>{referencesText.removeQuestion(displayText(referenceName(reference)))}</strong></p>
-      {lost.length ? <><p>{referencesText.removeLoses(lost.length)}</p><ul>{lost.map(binding => <li key={bindingName(binding)}><bdi>{displayText(bindingName(binding))}</bdi> (variable <code>{displayText(binding.variable)}</code>)</li>)}</ul><p>{referencesText.removeKeeps}</p></>
-        : <p>{referencesText.removeSafe}</p>}
-      {model.truncated && <p>{referencesText.partial}</p>}
-      <p>{referencesText.jobSteps}</p>
-    </div>
-    <button type="button" ref={cancelRef} onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
-    <button type="button" className="danger" disabled={!service.canEditReferences(documentId)} onClick={() => void service.confirmRemoveReference(documentId)}>Remove reference</button>
-  </div>
+  return <CatalogQuestion documentId={documentId} label="Remove reference" opened={referenceId} onClose={() => service.closeReferencePanels(documentId)}
+    onSubmit={() => void service.confirmRemoveReference(documentId)} submitLabel="Remove reference" submitDisabled={!service.canEditReferences(documentId)}>
+    <p><strong>{referencesText.removeQuestion(displayText(referenceName(reference)))}</strong></p>
+    {lost.length ? <><p>{referencesText.removeLoses(lost.length)}</p><ul>{lost.map(binding => <li key={bindingName(binding)}><bdi>{displayText(bindingName(binding))}</bdi> (variable <code>{displayText(binding.variable)}</code>)</li>)}</ul><p>{referencesText.removeKeeps}</p></>
+      : <p>{referencesText.removeSafe}</p>}
+    {model.truncated && <p>{referencesText.partial}</p>}
+    <p>{referencesText.jobSteps}</p>
+  </CatalogQuestion>
 }

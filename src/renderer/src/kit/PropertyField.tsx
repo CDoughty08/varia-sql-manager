@@ -70,11 +70,10 @@ export function FieldHints({ children, resetKey }: { readonly children: ReactNod
 }
 
 /**
- * The strip that shows the hovered or focused field's whole description (Calm Pro: a description on hover or focus, no
- * empty well). It ends the sections column and is pinned to its bottom edge, over the rows: it takes no room, so showing
- * it never moves a row under the pointer, and it is not there at all while it has nothing to say. Its dock keeps two lines
- * at the end of the column, so the last row scrolls clear of it. Screen readers have each description as its control's
- * description already, so the strip is hidden from them.
+ * The strip that shows the hovered or focused field's whole description. Its place is its own, between the document's
+ * content and the Script drawer, and as tall whether or not it has something to say: showing a description never moves a
+ * row under the pointer and never covers the field it describes. A page without a described field has no strip. Screen
+ * readers have each description as its control's description already, so the strip is hidden from them.
  */
 export function FieldHintStrip(props: { readonly hint?: FieldHint }) {
   const shown = useContext(HintContext), hint = props.hint ?? shown

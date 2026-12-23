@@ -182,6 +182,12 @@ try {
   await referencesBar.getByRole('button', { name: 'Remove', exact: true }).click()
   const removeQuestion = loads.getByRole('alertdialog', { name: 'Remove reference', exact: true })
   await expect(removeQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  // The question is whole in view, wherever the list ends, and Escape goes back to Remove.
+  await expect(removeQuestion).toBeInViewport({ ratio: 0.99 })
+  await page.keyboard.press('Escape')
+  await expect(referencesBar.getByRole('button', { name: 'Remove', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(removeQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await removeQuestion.getByRole('button', { name: 'Remove reference', exact: true }).click()
   await expect(referenceList).toHaveAttribute('aria-label', 'References, 1 row, 5 columns')
   // After the write and the read that follows it, focus is back on Add reference.
@@ -244,6 +250,17 @@ try {
   await gridCell(variables, 1, 4).click({ modifiers: ['Shift'] })
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toBe(['Secret', 'String', '********', 'Yes', 'Never read'].join('\t'))
+  // Clone Environment opens with focus in its form and its variables in view, each row whole; Escape goes back to its button.
+  const cloneButton = frame('Test').getByRole('toolbar', { name: 'Environment actions', exact: true }).getByRole('button', { name: 'Clone Environment…', exact: true })
+  await cloneButton.click()
+  const clonePanel = frame('Test').getByRole('group', { name: 'Clone environment', exact: true })
+  await expect(clonePanel.getByRole('textbox').first()).toBeFocused()
+  const secretRow = clonePanel.getByRole('row').filter({ hasText: 'Secret' })
+  await secretRow.scrollIntoViewIfNeeded()
+  await expect(secretRow).toBeInViewport({ ratio: 0.99 })
+  await clonePanel.getByRole('textbox').first().press('Escape')
+  await expect(clonePanel).toHaveCount(0)
+  await expect(cloneButton).toBeFocused()
   console.log('SSIS checks: Enter on a package and a double-click on an environment open their Properties.')
 
   // 4. Each tab keeps its section across switches, and its lists their sort; opening the folder again shows its tab and

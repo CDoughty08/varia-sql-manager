@@ -1403,8 +1403,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `FactGrid` (click-to-copy via `window.varia.writeClipboardText` with polite status announcements) and proportion meters
   through `RatioBar`, upholding the zero scroll-within-a-scroll invariant: flow panes scroll as one page with
   natural-height `LocalGrid` tables (`maxRows={Infinity}`), while fill panes host one edge-to-edge scrolling grid or
-  Monaco editor. Editable property sheets keep `FieldHintStrip` in a zero-height overlay dock cleared via
-  `<FieldHints resetKey={...}>` on tab or section switch.
+  Monaco editor. Editable property sheets keep `FieldHintStrip` in a fixed-height place of its own between
+  the content and the Script drawer, so a description never moves or covers a field; `<FieldHints resetKey={...}>` clears
+  it on tab or section switch.
 - **Getting Started** uses `src/shared/help/catalog.ts` and lazy JSX guide modules with matching stable IDs; references
   resolve through the live command, setting, effective shortcut and gesture catalogues. Lesson focus is explicit, so Help
   focus does not erase editor or results bindings. The singleton custom document has no text model, SQL session,
