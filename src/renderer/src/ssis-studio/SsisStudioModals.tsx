@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import { windows } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -407,7 +408,7 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
   return <div
     className="modal-backdrop"
     role="presentation"
-    onMouseDown={event => { if (event.target === event.currentTarget && !busy) onCancel() }}
+    onMouseDown={event => { if (isBackdropPress(event) && !busy) onCancel() }}
     onKeyDown={event => { trapFocus(event); if (event.key === 'Escape' && !busy) onCancel() }}
   >
     <div

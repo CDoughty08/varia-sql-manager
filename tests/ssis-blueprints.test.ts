@@ -554,6 +554,24 @@ describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints &
     )
   })
 
+  it('keeps a blueprint dialog open for the second press of the double-click that opened it, which lands on its backdrop', () => {
+    const dialogs = (onClose: () => void) => [
+      createElement(BlueprintInstantiateModal, { blueprint: sampleCfBlueprint, connections: [], onInstantiate: vi.fn(), onClose }),
+      createElement(SaveBlueprintModal, { kind: 'controlFlow', selectedLabels: [], onSave: vi.fn(), onClose }),
+      createElement(BlueprintUpdateModal, { connectionsByProject: {}, onCheckUpdates: () => new Promise<never>(() => {}), onPreviewReapply: vi.fn(), onReapply: vi.fn(), onClose })
+    ]
+    const onClose = vi.fn()
+    for (const [index, dialog] of dialogs(onClose).entries()) {
+      const backdrop = mount(dialog).querySelector('.ssis-bp-backdrop')!
+      const press = (target: Element, detail: number) => act(() => { target.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })) })
+      press(backdrop, 2)
+      press(backdrop.querySelector('[role="dialog"]')!, 1)
+      expect(onClose).toHaveBeenCalledTimes(index)
+      press(backdrop, 1)
+      expect(onClose).toHaveBeenCalledTimes(index + 1)
+    }
+  })
+
   it('submits valid blueprint metadata from SaveBlueprintModal and shows secret-stripping note', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined)
     const host = mount(createElement(SaveBlueprintModal, {

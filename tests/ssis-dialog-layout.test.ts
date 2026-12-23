@@ -362,3 +362,17 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
     }
   })
 })
+
+it('gives up a project card\'s version and the Variables filters before a name or a title', () => {
+  const rules = stylesheetRules()
+  const valueOf = (selector: string, property: string) => rules.find(rule => !rule.at.length && rule.selector === selector)?.declarations.find(item => item.property === property)?.value
+  // The version wraps onto a second line the row does not show; the name's group may fill the first.
+  expect(valueOf('.ssis-project-card-top', 'flex-wrap')).toBe('wrap')
+  expect(valueOf('.ssis-project-card-top', 'overflow')).toBe('hidden')
+  expect(valueOf('.ssis-project-card-top', 'height')).toBeDefined()
+  expect(valueOf('.ssis-project-card-name', 'max-width')).toBe('100%')
+
+  const hidesTitle = rules.filter(rule => /\.ssis-dock-title$/.test(rule.selector) && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
+  // Only beside a package name, so a pane without a package never comes down to its icon.
+  expect(hidesTitle.map(rule => [rule.at, rule.selector])).toEqual([[['@container ssis-variables (width < 600px)'], '.ssis-dock-title-group:has(> .ssis-dock-pkg-name) > .ssis-dock-title']])
+})

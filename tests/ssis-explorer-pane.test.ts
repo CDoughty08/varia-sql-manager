@@ -17,6 +17,7 @@ import { ssisHostStatusText } from '../src/renderer/src/ssis-studio/host-status'
 import SolutionExplorerPane, { type SolutionExplorerProps } from '../src/renderer/src/ssis-studio/explorer/SolutionExplorerPane'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { sharedScriptOpenRequest } from '../src/renderer/src/ssis-studio/services/workspace-collection'
 import { useSsisDocumentSync } from '../src/renderer/src/ssis-studio/useSsisDocumentSync'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -307,9 +308,9 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     const commands = new CommandService()
     const registered = ssisStudioContribution({ commands, ssisStudio: studio, ssisDocuments: docs })
     cleanups.push(() => { registered.dispose(); docs.dispose(); studio.dispose() })
-    const openScriptTab = vi.fn()
+    const openScriptTab = vi.fn(), openProjectParams = vi.fn()
     const Sync = () => {
-      useSsisDocumentSync({ outerShellRef: useRef(null), openConnections: vi.fn(), openProjectParams: vi.fn(), openScriptTab, openPackageVariables: vi.fn() })
+      useSsisDocumentSync({ outerShellRef: useRef(null), openConnections: vi.fn(), openProjectParams, openScriptTab, openPackageVariables: vi.fn() })
       return null
     }
     const root = createRoot(document.createElement('div'))
@@ -323,13 +324,23 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     // Nothing uses the shared script, so it opens through a loaded project of its solution.
     await run('ssisStudio.openScript', { relativePath: sharedScript.sourcePath })
     expect(openScriptTab).toHaveBeenLastCalledWith('proj-1', expect.objectContaining({ sourcePath: sharedScript.sourcePath, scriptName: 'AuditLogger' }))
+    // One whose first user is not loaded opens through the loaded project that uses it, with that package.
+    const usage = (projectId: string, packageName: string) => ({ projectId, packageName })
+    const usedBy = (workspace: SsisWorkspaceSnapshot) => sharedScriptOpenRequest(workspace, { ...sharedScript, usages: [usage('proj-2', 'Locked'), usage('proj-1', 'CustomerLoad')] } as unknown as SsisSharedScriptIndexEntry)
+    const other = { ...sampleWorkspace.projects[0]!, id: 'proj-0' }
+    expect(usedBy({ ...libraryWorkspace, projects: [other, { ...other, id: 'proj-2', state: 'locked' }, ...libraryWorkspace.projects] })).toMatchObject({ projectId: 'proj-1', packageName: 'CustomerLoad' })
+    await run('ssisStudio.openProjectParams', { nodeKind: 'param', projectId: 'proj-1' })
+    expect(openProjectParams).toHaveBeenCalledWith('proj-1')
     await run('ssis.findAllReferences', { projectId: 'proj-1', relativePath: 'scripts/CustomerLoad/Parse' })
     expect(studio.getSnapshot()).toMatchObject({ searchMode: 'references', searchQuery: 'Parse Rows', searchSymbolKind: 'component' })
 
     const blueprintRow = { nodeKind: 'blueprint', blueprintName: 'AuditStage' } as const
     expect(commands.canRun('ssisStudio.insertBlueprint', target(blueprintRow))).toBe(false)
     const insertBlueprint = vi.fn()
-    cleanups.push(registerSsisCanvasController({ packageId: 'pkg-1', insertBlueprint } as unknown as SsisCanvasCommandHandler, { activate: true }))
+    let inEventHandler = true
+    cleanups.push(registerSsisCanvasController({ packageId: 'pkg-1', insertBlueprint, isEventHandlerScope: () => inEventHandler } as unknown as SsisCanvasCommandHandler, { activate: true }))
+    expect(commands.canRun('ssisStudio.insertBlueprint', target(blueprintRow))).toBe(false)
+    inEventHandler = false
     await run('ssisStudio.insertBlueprint', blueprintRow)
     expect(insertBlueprint).toHaveBeenCalledWith('AuditStage')
 
@@ -386,6 +397,7 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     const onOpenPackage = vi.fn()
     const onOpenNode = vi.fn()
     const onSelectNode = vi.fn()
+    const onOpenOverview = vi.fn()
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
@@ -393,7 +405,7 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     act(() => {
       root.render(createElement(WorkbenchProvider, {
         workbench: makeMockWorkbench(),
-        children: createElement(SolutionExplorerPane, makeProps({ onOpenPackage, onOpenNode, onSelectNode }))
+        children: createElement(SolutionExplorerPane, makeProps({ onOpenPackage, onOpenNode, onSelectNode, onOpenOverview }))
       }))
     })
     const row = (selector: string) => host.querySelector<HTMLElement>(`[role="tree"] ${selector}`)!
@@ -420,6 +432,15 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     press(folder, 'Enter')
     expect(row(folder).getAttribute('aria-expanded')).toBe('false')
     expect(onOpenNode).not.toHaveBeenCalled()
+
+    // Enter on a solution opens its Overview and leaves the row unfolded; Space folds it, as a click does.
+    const solution = '[data-ssis-node-kind="solution"]'
+    press(solution, 'Enter')
+    expect(onOpenOverview).toHaveBeenCalledOnce()
+    expect(row(solution).getAttribute('aria-expanded')).toBe('true')
+    press(solution, ' ')
+    expect(row(solution).getAttribute('aria-expanded')).toBe('false')
+    expect(onOpenOverview).toHaveBeenCalledOnce()
   })
 
   it('opens a node\'s document only when the node is opened, and shows a selected one in Properties', () => {

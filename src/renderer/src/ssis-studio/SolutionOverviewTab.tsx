@@ -87,16 +87,18 @@ function ProjectCard({
 
   return <article className={`ssis-project-card state-${project.state}`}>
     <div className="ssis-project-card-top">
-      <span className={`ssis-tree-ico state-${project.state}`} aria-hidden="true">
-        <Icon name={locked ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-package'} />
-      </span>
-      <strong title={project.name}>{project.name}</strong>
-      {project.startup && <span className="ssis-pill accent">Startup</span>}
-      {project.vaultUnlocked && loaded && <span className="ssis-pill ok"><Icon name="key" />Vault</span>}
-      {locked && <span className="ssis-pill warn"><Icon name="lock" />Locked</span>}
-      {project.state === 'unloaded' && <span className="ssis-pill neutral">Unloaded</span>}
-      {loaded && !project.vaultUnlocked && <span className="ssis-pill info">Loaded</span>}
-      <span className="ssis-pill neutral is-version">{formatTargetVersion(project.targetServerVersion)}</span>
+      <div className="ssis-project-card-name">
+        <span className={`ssis-tree-ico state-${project.state}`} aria-hidden="true">
+          <Icon name={locked ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-package'} />
+        </span>
+        <strong title={project.name}>{project.name}</strong>
+        {project.startup && <span className="ssis-pill accent">Startup</span>}
+        {project.vaultUnlocked && loaded && <span className="ssis-pill ok"><Icon name="key" />Vault</span>}
+        {locked && <span className="ssis-pill warn"><Icon name="lock" />Locked</span>}
+        {project.state === 'unloaded' && <span className="ssis-pill neutral">Unloaded</span>}
+        {loaded && !project.vaultUnlocked && <span className="ssis-pill info">Loaded</span>}
+      </div>
+      <span className="ssis-pill neutral">{formatTargetVersion(project.targetServerVersion)}</span>
     </div>
     <p className="ssis-project-card-meta" title={meta}>{meta}</p>
     {project.error && <p className="ssis-project-card-error">{project.error}</p>}
@@ -361,9 +363,11 @@ export default function SolutionOverviewTab({
             <div className="ssis-project-cards">
               <article className="ssis-project-card">
                 <div className="ssis-project-card-top">
-                  <Icon name="ssis-package" />
-                  <strong title={workspace.standalonePackage.name}>{workspace.standalonePackage.name}</strong>
-                  <span className="ssis-pill info">{workspace.standalonePackage.protectionLevel}</span>
+                  <div className="ssis-project-card-name">
+                    <Icon name="ssis-package" />
+                    <strong title={workspace.standalonePackage.name}>{workspace.standalonePackage.name}</strong>
+                    <span className="ssis-pill info">{workspace.standalonePackage.protectionLevel}</span>
+                  </div>
                 </div>
                 <p className="ssis-project-card-meta">
                   {workspace.standalonePackage.executableCount} control flow executables · {workspace.standalonePackage.hasLayoutSidecar ? 'Has .varia.json sidecar' : 'Canonical XML layout'}

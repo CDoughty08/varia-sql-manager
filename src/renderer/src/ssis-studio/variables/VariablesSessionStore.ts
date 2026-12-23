@@ -228,9 +228,16 @@ export class VariablesSessionStore implements Disposable {
     }
     if (!options?.skipConfirm && prev && prev.packageId !== target?.packageId && this.isDirty(prev.packageId)) {
       if (this.host.confirmDirtyDocument) {
-        const ok = await this.host.confirmDirtyDocument(`ssis-vars:${prev.packageId}`)
-        if (!ok || this.disposed || seq !== this.bindSeq) return false
+        // Saving lets the held package in, which must not replace the one asked for. A tab switch during the question still does.
+        const held = this.held
         this.held = null
+        const ok = await this.host.confirmDirtyDocument(`ssis-vars:${prev.packageId}`)
+        if (this.disposed || seq !== this.bindSeq) return false
+        if (!ok) {
+          this.held ??= held
+          this.followHeld(prev.packageId)
+          return false
+        }
         // If user chose Discard (rather than Save), drop the unsaved draft rows cleanly.
         if (this.isDirty(prev.packageId)) {
           this.discardPackage(prev.packageId)

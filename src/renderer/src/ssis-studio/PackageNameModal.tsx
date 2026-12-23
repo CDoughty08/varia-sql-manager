@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
 
@@ -95,7 +96,7 @@ export default function PackageNameModal({
   return <div
     className="modal-backdrop"
     role="presentation"
-    onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}
+    onMouseDown={event => { if (isBackdropPress(event) && !busy) onClose() }}
     onKeyDown={event => { trapFocus(event); if (event.key === 'Escape' && !busy) onClose() }}
   >
     <form

@@ -22,9 +22,11 @@ import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/s
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import { useKeepFocus } from '../dialogs/keep-focus'
 import DialogFooter from '../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
+import { saveFailureText } from './services/changed-files'
 
 export interface ConnectionManagerEditorProps {
   readonly mode: 'create' | 'edit'
@@ -346,6 +348,14 @@ export default function ConnectionManagerEditor({
     setExpressions(prev => prev.filter(item => item.name !== propName))
   }
 
+  // Saving and testing disable the control that had focus.
+  const [formElement, setFormElement] = useState<HTMLFormElement | null>(null)
+  useKeepFocus(formElement, false)
+
+  // The failure is under the last option, which the window shows only once it is scrolled there.
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: 'nearest' }) }, [error])
+
   const handleTest = async () => {
     if (testing || saving) return
     setError('')
@@ -425,7 +435,7 @@ export default function ConnectionManagerEditor({
       close()
     } catch (err) {
       if (!aliveRef.current) return
-      setError(err instanceof Error ? err.message : 'Could not save connection manager.')
+      setError(saveFailureText(err, 'Could not save connection manager.'))
       setSaving(false)
     }
   }
@@ -457,6 +467,8 @@ export default function ConnectionManagerEditor({
 
   return <DialogWindow kind="ssisConnection" title={headingTitle} onClose={requestClose}>
     <form
+      ref={setFormElement}
+      tabIndex={-1}
       className="connection-modal ssis-modal ssis-cm-editor-modal"
       role="dialog"
       aria-modal="true"
@@ -960,7 +972,7 @@ export default function ConnectionManagerEditor({
           </div>
         </div>}
 
-        {error && <p className="connect-error" role="alert">{error}</p>}
+        {error && <p ref={errorRef} className="connect-error" role="alert">{error}</p>}
       </div>
 
       <DialogFooter

@@ -936,6 +936,10 @@ internal static class SsisStudioChecks
             async Task<SsisStudioPackageFileStateDto> State(params string[] known) =>
                 (await Send<SsisStudioCheckPackageFilesResult>("ssisStudio.checkPackageFiles", new SsisStudioCheckPackageFilesArgs([new(tempDir, pkgPath, [.. known])]))).Files[0];
             check((await State(opened!, latest)).State == "unchanged", "Varia's own saves are not an outside change");
+            var busyPath = Path.Combine(tempDir, "Busy.dtsx");
+            var versions = Enumerable.Range(0, 1000).Select(save => SsisFileRevisions.HashText($"save {save}")).ToArray();
+            for (var save = 1; save < versions.Length; save++) SsisFileRevisions.RecordWrite(busyPath, versions[save - 1], versions[save]);
+            check(SsisFileRevisions.IsOwnRevision(busyPath, versions[0], versions[^1]), "an editor that has not saved since the package was opened is still only behind Varia's own saves after a long session");
 
             File.WriteAllText(pkgPath, File.ReadAllText(pkgPath).Replace("ObjectName=\"Files\"", "ObjectName=\"Files edited outside\"", StringComparison.Ordinal), new System.Text.UTF8Encoding(false));
             var outside = await State(latest);

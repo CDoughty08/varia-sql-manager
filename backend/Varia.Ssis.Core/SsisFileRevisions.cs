@@ -11,7 +11,8 @@ namespace Varia.Ssis.Core;
 public static class SsisFileRevisions
 {
     public const int Sha256HexChars = 64;
-    private const int MaxHashesPerFile = 64;
+    /// <summary>More saves of one file than a session makes: an open data flow keeps the version from its own last load or save.</summary>
+    internal const int MaxHashesPerFile = 4096;
     private const int MaxFiles = 1024;
 
     private static readonly Lock Gate = new();

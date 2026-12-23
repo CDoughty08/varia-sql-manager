@@ -641,16 +641,21 @@ try {
   // Load / Unload project toggle.
   await salesCard.getByRole('button', { name: 'Unload', exact: true }).click()
   await expect(salesCard.getByText('Unloaded', { exact: true })).toBeVisible()
-  // At any width the page can have, a card names its project and keeps its badges inside.
+  // At any width the page can have, a card names its project and keeps its badges inside. The version is the first to give way.
   for (const width of [360, 470, 640, 800]) {
     await overview.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
     const cards = await overview.locator('article').evaluateAll(items => items.map(card => {
-      const name = card.querySelector('strong'), edge = card.getBoundingClientRect().right
-      return { name: name.scrollWidth > name.clientWidth ? name.clientWidth : 70, outside: [...name.parentElement.children].filter(item => item.getBoundingClientRect().right > edge).length }
+      const name = card.querySelector('strong'), top = name.parentElement.parentElement, edge = card.getBoundingClientRect().right, cut = name.scrollWidth > name.clientWidth
+      const version = top.lastElementChild.getBoundingClientRect(), row = top.getBoundingClientRect()
+      return {
+        name: cut ? name.clientWidth : 70, outside: [...name.parentElement.children, top.lastElementChild].filter(item => item.getBoundingClientRect().right > edge).length,
+        cutForVersion: cut && version.top < row.bottom
+      }
     }))
     for (const card of cards) {
       expect(card.name, `project name at ${width} px`).toBeGreaterThanOrEqual(70)
       expect(card.outside, `badges at ${width} px`).toBe(0)
+      expect(card.cutForVersion, `project name cut beside the version at ${width} px`).toBe(false)
     }
   }
   await overview.evaluate(node => { node.style.removeProperty('width') })
@@ -873,6 +878,14 @@ try {
     await page.keyboard.press('Escape')
   }
   await resizeContent(application, page, 1600, 1000)
+  // The pane says what it is for as long as that leaves Save in view.
+  const varsPane = page.getByRole('region', { name: /^Package Variables — / })
+  for (const [width, titled] of [[660, true], [610, true], [500, false]]) {
+    await varsPane.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+    await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: titled })
+    if (titled) await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
+  }
+  await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
   // Open Expression Editor OS DialogWindow and verify live SSIS expression evaluation.
   await varsGrid.getByRole('button', { name: 'Edit expression for User::BatchDate' }).click()

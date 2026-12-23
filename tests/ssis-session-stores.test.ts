@@ -1239,6 +1239,36 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(await slowBind).toBe(false)
       expect(store.boundTarget?.packageId).toBe('pkg-3')
     })
+
+    it.each(['save', 'discard', 'cancel', 'switch'] as const)('shows the package asked for over the open one that unsaved edits held back (%s)', async answer => {
+      const studio = createStudio()
+      const target = (packageId: string) => ({ projectId: 'proj-1', packageId, packageName: `${packageId}.dtsx` })
+      const read = vi.fn(async () => ({
+        packageId: '', packageName: '', protectionLevel: 'DontSaveSensitive' as const, scopes: [{ id: 'Package', name: 'Package', path: 'Package', kind: 'package' as const }],
+        systemVariables: [], projectParameters: [], packageParameters: [], variables: []
+      }))
+      const store: VariablesSessionStore = new VariablesSessionStore({
+        loadVariables: read, saveVariables: read, registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave), markDocumentClean: id => studio.markDocumentClean(id),
+        confirmDirtyDocument: async () => {
+          if (answer === 'cancel') return false
+          if (answer === 'switch') store.followActivePackage(target('D'))
+          return answer === 'discard' || store.save('A')
+        }
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+      store.followActivePackage(target('A'))
+      await store.load('proj-1', 'A', 'A.dtsx')
+      store.addVariable('A')
+      expect(store.followActivePackage(target('B'))).toBe(false)
+
+      const shown = { save: 'C', discard: 'C', cancel: 'A', switch: 'D' }[answer]
+      expect(await store.bindTarget(target('C'))).toBe(shown === 'C')
+      expect(store.boundTarget?.packageId).toBe(shown)
+      if (answer !== 'cancel') return
+      // The question put nothing aside for good: once the edits are saved, the pane follows the open package.
+      await store.save('A')
+      expect(store.boundTarget?.packageId).toBe('B')
+    })
   })
 
   describe('Round 1 review regressions (secrets, races, unmount survival, silent hydration, clean removal)', () => {

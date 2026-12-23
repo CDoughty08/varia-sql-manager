@@ -177,6 +177,17 @@ describe('SSIS dialogs after a failed submit', () => {
     studio.dispose()
   })
 
+  it('forgets the failure of a dialog that closes, so the next one does not open with it', async () => {
+    const { SsisStudioService } = await import('../src/renderer/src/ssis-studio/SsisStudioService')
+    const studio = new SsisStudioService({ platform: 'win32' } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    for (const close of [() => studio.closePackageNameModal(), () => studio.closeSolutionAppearanceModal()]) {
+      ;(studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), error: 'A package with that name exists.' })
+      close()
+      expect(studio.getSnapshot().error).toBe('')
+    }
+    studio.dispose()
+  })
+
   it('New SSIS Package shows a failure in the line that names the file, and lets it go when the name changes', async () => {
     const { default: PackageNameModal } = await import('../src/renderer/src/ssis-studio/PackageNameModal')
     let fail: (message: string) => void = () => {}

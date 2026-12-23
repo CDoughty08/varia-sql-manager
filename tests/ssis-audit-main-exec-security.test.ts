@@ -373,15 +373,15 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
     })
 
     it('asks about trust in the window the user is in, and takes a dialog a reload closed as Cancel', async () => {
-    const main = await readFile('src/main/index.ts', 'utf8')
-    const ask = main.slice(main.indexOf('async function askTrustFolder'), main.indexOf('async function askReload'))
-    expect(ask).toContain('pageDialog((window, signal) => dialog.showMessageBox(window, {')
-    expect(ask).toContain("buttons: ['Trust Folder', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal")
-    expect(ask).toContain('{ response: 1, checkboxChecked: false }, true)')
-    expect(main).toContain('confirmTrust: askTrustFolder')
-  })
+      const main = await readFile('src/main/index.ts', 'utf8')
+      const ask = main.slice(main.indexOf('async function askTrustFolder'), main.indexOf('async function askReload'))
+      expect(ask).toContain('pageDialog((window, signal) => dialog.showMessageBox(window, {')
+      expect(ask).toContain("buttons: ['Trust Folder', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal")
+      expect(ask).toContain('{ response: 1, checkboxChecked: false }, true)')
+      expect(main).toContain('confirmTrust: askTrustFolder')
+    })
 
-  it('trusts a folder only after main has asked, and does not ask about one already trusted', async () => {
+    it('trusts a folder only after main has asked, and does not ask about one already trusted', async () => {
       const { ipcMain, invoke } = makeIpcHarness()
       let trustedFolder = false
       let answer = false

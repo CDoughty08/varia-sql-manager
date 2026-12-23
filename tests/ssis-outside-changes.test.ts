@@ -1,14 +1,24 @@
+import { EventEmitter } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiResult, ReloadAnswer } from '../src/shared/contracts'
 import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
-import type { SsisCheckPackageFilesInput, SsisFileOverwriteAnswer, SsisPackageFileCheck } from '../src/shared/ssis-studio/package-files'
+import { ssisNotSavedMessage, type SsisCheckPackageFilesInput, type SsisFileOverwriteAnswer, type SsisOutsideChangeAnswer, type SsisPackageFileCheck } from '../src/shared/ssis-studio/package-files'
+import type { SsisRemoteWinFormsEvent } from '../src/shared/ssis-studio/remote-winforms'
+import { WinFormsModalCoordinator } from '../src/main/ssis-host/winforms-modal'
 import { SsisConnectionsService } from '../src/main/ssis-studio/connections'
 import { loadSsisDataFlow, saveSsisDataFlow } from '../src/main/ssis-studio/dataflow'
 import { loadSsisPackageGraph, saveSsisPackageGraph } from '../src/main/ssis-studio/graph'
+import { SsisExecutionRouter, type ISsisExecutionProvider } from '../src/main/ssis-studio/execution-router'
+import { SsisRemoteExtensionEditorService } from '../src/main/ssis-studio/remote-extension-editor'
+import { RemoteWinFormsClient, type RdpProcessLike } from '../src/main/ssis-studio/remote-winforms-client'
 import { SsisPackageOps } from '../src/main/ssis-studio/session/package-ops'
 import { checkSsisPackageFiles, confirmSsisFileOverwrite } from '../src/main/ssis-studio/package-files'
 import { savePackageXml } from '../src/main/ssis-studio/package-xml-save'
+import { SsisWinFormsService } from '../src/main/ssis-studio/winforms'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { ControlFlowHistory } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
@@ -18,14 +28,14 @@ const opened = 'a'.repeat(64), outside = 'b'.repeat(64), later = 'c'.repeat(64)
 /** What Varia's own saves write, in order. */
 const written = [...'def0123'].map(digit => digit.repeat(64))
 const layout = { schemaVersion: 1, packageName: 'Sales', seededFromDesignTime: false, controlFlow: { nodes: {}, annotations: [] }, dataFlows: {}, eventHandlers: {} }
-const cleanups: (() => void)[] = []
-afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup() })
+const cleanups: (() => void | Promise<void>)[] = []
+afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 
 /**
  * The studio over a fake main whose file holds `disk`. Like the backend, it refuses a save based on anything but `disk` or,
  * while `disk` is Varia's own last write, a version from the same unbroken run of its writes (`own`).
  */
-function studioOver(options: { detect?: boolean; autoReload?: boolean } = {}) {
+function studioOver(options: { detect?: boolean; autoReload?: boolean; native?: SsisOutsideChangeAnswer } = {}) {
   let disk = opened, own: string[] = [], writes = 0
   const current = (known: string) => known === disk || own.at(-1) === disk && own.includes(known)
   const overwriteAnswers: SsisFileOverwriteAnswer['answer'][] = [], reloadAnswers: ReloadAnswer[] = []
@@ -48,6 +58,7 @@ function studioOver(options: { detect?: boolean; autoReload?: boolean } = {}) {
     ok: true as const,
     value: input.packages.map(({ packageId, known }): SsisPackageFileCheck => disk ? { packageId, state: known.every(current) ? 'unchanged' : 'changed', fileSha256: disk } : { packageId, state: 'missing' })
   }))
+  const native = { supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: options.native ?? 'reload' }
   const getPackageVariables = vi.fn(async () => ({ ok: true as const, value: { ...variables, fileSha256: disk } }))
   const api = {
     platform: 'win32', confirmClose: vi.fn(),
@@ -59,7 +70,9 @@ function studioOver(options: { detect?: boolean; autoReload?: boolean } = {}) {
       savePackageProperties: save('properties', fileSha256 => ({ saved: true, packageName: 'Sales', dtsId: '{P}', refId: 'Package', properties, fileSha256 })),
       saveConnection: save('connection', fileSha256 => ({ ...connection, fileSha256 })),
       savePackageLayout: vi.fn(async () => ({ ok: true, value: { saved: true } })), listConnections: vi.fn(async () => ({ ok: true, value: [connection] })),
-      openWinFormsEditor: async () => ({ ok: true, value: { supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: 'reload' } }),
+      openWinFormsEditor: async () => ({ ok: true, value: native }), openRemoteWinForms: async () => ({ ok: true, value: { ...native, message: ssisNotSavedMessage } }),
+      inspectRemoteExtension: async () => ({ ok: true, value: { supported: true, targetId: 'remote:etl', targetLabel: 'ETL', isRemote: true, remoteWinFormsModes: ['embedded-stream'], inspect: { targetName: 'Load' } } }),
+      applyRemoteExtension: async () => ({ ok: true, value: { supported: true, targetId: 'remote:etl', apply: { ok: true, changed: false, message: 'Applied.', diagnostics: [] }, outsideChange: native.outsideChange } }),
       getPackageVariables, confirmFileOverwrite, confirmPackageReload, checkPackageFiles
     }
   }
@@ -301,6 +314,37 @@ describe('checking open packages when the window gets focus', () => {
     expect(h.checkPackageFiles.mock.calls.map(([input]) => input.packages.length)).toEqual([256, 1])
   })
 
+  it('asks again about an edit made in another window while the question was open', async () => {
+    const h = studioOver()
+    h.open()
+    h.change(outside)
+    h.confirmPackageReload.mockImplementationOnce(async () => {
+      h.editGraph()
+      return { ok: true, value: 'yes' }
+    })
+    await h.documents.checkExternalChanges()
+    expect(h.confirmPackageReload.mock.calls).toEqual([[{ packageId: 'pkg', dirty: false, more: false }], [{ packageId: 'pkg', dirty: true, more: false }]])
+    // The second question was answered No.
+    expect(h.dirty()).toEqual(['pkg:pkg'])
+    expect(h.studio.getSnapshot().packageReloadSeqByPackage).toEqual({})
+  })
+
+  it('runs one check at a time, and says when the files could not be checked', async () => {
+    const h = studioOver()
+    h.open()
+    h.change(outside)
+    await Promise.all([h.documents.checkExternalChanges(), h.documents.checkExternalChanges()])
+    expect(h.checkPackageFiles).toHaveBeenCalledTimes(1)
+    expect(h.confirmPackageReload).toHaveBeenCalledTimes(1)
+    expect(h.notify).not.toHaveBeenCalled()
+
+    h.checkPackageFiles.mockResolvedValueOnce({ ok: false, error: 'The backend is restarting.' } as never)
+    await h.documents.checkExternalChanges()
+    expect(h.notify.mock.calls).toEqual([[{ key: 'ssis:external-check', severity: 'error', message: 'The backend is restarting.' }]])
+    await h.documents.checkExternalChanges()
+    expect(h.checkPackageFiles).toHaveBeenCalledTimes(3)
+  })
+
   it('reports a deleted package once and keeps its tab', async () => {
     const h = studioOver()
     h.open()
@@ -389,11 +433,94 @@ describe('main\'s side of the check', () => {
     expect(ask).toHaveBeenCalledTimes(1)
   })
 
-  it('reads the package again when the user keeps the outside version over a native editor\'s changes', async () => {
-    const h = studioOver()
+  /** A native editor over a package read as `opened`, whose file holds `outside` by the time the dialog returns its XML. */
+  function nativeEditorOver(answer: SsisFileOverwriteAnswer['answer']) {
+    const bases: unknown[] = [], events: SsisRemoteWinFormsEvent[] = []
+    const invokeBackend = vi.fn(async (method: string, params: { baseSha256?: string }) => {
+      if (method === 'ssisStudio.readPackageXml') return { packageName: 'pkg', protectionLevel: 'DontSaveSensitive', cleanGitMode: true, packageXml: '<x/>', fileSha256: opened }
+      bases.push(params.baseSha256)
+      if (params.baseSha256 && params.baseSha256 !== outside) throw Object.assign(new Error('changed'), { code: 'SSIS_FILE_CHANGED' })
+      return { saved: true, executableCount: 3, protectionLevel: 'DontSaveSensitive' }
+    })
+    const outcome = { changed: true, cancelled: false, dialogResult: 'OK', updatedXml: '<y/>' }
+    const router = new SsisExecutionRouter()
+    router.register({
+      targetId: 'remote:etl', kind: 'remoteWindows', label: 'ETL', shortLabel: 'ETL', supported: true,
+      getCapabilities: async () => ({ targetId: 'remote:etl', kind: 'remoteWindows', os: 'win32', arch: 'x64', supportsWindowsAuth: true, supportsMsdtc: false, supportsUnixOdbc: false, remoteWinFormsModes: ['embedded-stream', 'rdp-remoteapp'] }),
+      openWinForms: async () => outcome,
+      applyExtensionProperties: async () => ({ ok: true, changed: true, message: 'Applied.', diagnostics: [], updatedXml: '<y/>' })
+    } as unknown as ISsisExecutionProvider)
+    const shared = {
+      session: { resolvePackageTarget: () => target, invokeBackend, updatePackageMetadata: vi.fn() } as never, trust: { isTrusted: async () => true }, router,
+      outsideChanges: { detect: async () => true, ask: async () => ({ answer, fileSha256: outside }) }
+    }
+    const input = { packageId: 'pkg', targetKind: 'task', taskName: 'Load', targetId: 'remote:etl' } as const
+    const remote = async (mode: 'embedded-stream' | 'rdp-remoteapp') => {
+      const tempRootDir = await mkdtemp(join(tmpdir(), 'varia-native-'))
+      const client = new RemoteWinFormsClient({
+        ...shared, tempRootDir, platform: 'linux', onEvent: event => events.push(event), spawnRdpClient: () => new EventEmitter() as RdpProcessLike & EventEmitter,
+        registry: {
+          getProfileView: () => undefined, awaitRemoteAppSession: async () => outcome,
+          createRemoteAppSession: async () => ({ sessionId: 'OpaqueRemoteAppSession_0001', expiresAtUtc: '2099-01-01T00:00:00Z', rdpHost: 'etl.example', rdpPort: 3389, remoteAppAlias: 'VariaSsisHost', pipeName: 'Varia.SsisRemoteHost.RemoteWinForms' })
+        }
+      })
+      cleanups.push(async () => { await client.cleanupAll(); await rm(tempRootDir, { recursive: true, force: true }) })
+      return client.open({ ...input, mode })
+    }
+    const editors = {
+      'local dialog': () => new SsisWinFormsService({
+        ...shared, router: undefined, hostSupported: () => true,
+        coordinator: new WinFormsModalCoordinator({ host: { supported: true, probe: async () => ({ supported: true, bands: [{ band: '16.0', installed: true }] }), openWinForms: async () => outcome } as never })
+      }).open({ ...input, targetTypeLabel: 'Data Flow Task' }),
+      'streamed dialog': () => remote('embedded-stream'),
+      'RemoteApp dialog': () => remote('rdp-remoteapp'),
+      'extension editor': async () => {
+        const { apply, ...result } = await new SsisRemoteExtensionEditorService(shared).apply({ ...input, updates: [{ name: 'Query', value: 'x' }] })
+        return { ...result, changed: apply.changed }
+      }
+    }
+    return { editors, bases, events }
+  }
+
+  it.each((['local dialog', 'streamed dialog', 'RemoteApp dialog', 'extension editor'] as const).flatMap(editor => (['cancel', 'reload', 'overwrite'] as const).map(answer => [editor, answer] as const)))(
+    'saves the changes of the %s against the version it was given, and reports what the answer made of them (%s)', async (editor, answer) => {
+      const { editors, bases, events } = nativeEditorOver(answer)
+      const result = await editors[editor]() as { supported: boolean; changed: boolean; outsideChange?: string; executableCount?: number }
+      const saved = answer === 'overwrite'
+      expect(bases).toEqual(saved ? [opened, outside] : [opened])
+      expect({ changed: result.changed, outsideChange: result.outsideChange, executableCount: result.executableCount })
+        .toEqual(saved ? { changed: true, outsideChange: undefined, executableCount: 3 } : { changed: false, outsideChange: answer, executableCount: undefined })
+      const closed = events.filter(event => event.type === 'winforms.sessionClosed')
+      if (editor.startsWith('streamed') || editor.startsWith('RemoteApp')) expect(closed).toEqual([expect.objectContaining(saved ? { changed: true } : { changed: false, message: ssisNotSavedMessage })])
+    })
+
+  const nativeInput = { packageId: 'pkg', targetKind: 'task', taskName: 'Load' } as const
+  const inEditor = {
+    'local dialog': (studio: SsisStudioService) => studio.openWinFormsEditor({ ...nativeInput, targetTypeLabel: 'Data Flow Task' }),
+    'remote dialog': async (studio: SsisStudioService) => {
+      await studio.openRemoteExtensionEditor(nativeInput)
+      await studio.openRemoteWinFormsFromExtension('embedded-stream')
+      expect(studio.getSnapshot().remoteWinFormsSession).toMatchObject({ status: 'completed', statusMessage: ssisNotSavedMessage })
+    },
+    'extension editor': async (studio: SsisStudioService) => {
+      await studio.openRemoteExtensionEditor(nativeInput)
+      expect(await studio.applyRemoteExtensionUpdates([{ name: 'Query', value: 'x' }])).toEqual({ ok: false, message: ssisNotSavedMessage, diagnostics: [] })
+    }
+  }
+  it.each(Object.keys(inEditor) as (keyof typeof inEditor)[])('reads the package again when the user picks Reload over the changes of the %s, and only then', async editor => {
+    const cancelled = studioOver({ native: 'cancel' })
+    cancelled.open()
+    await inEditor[editor](cancelled.studio)
+    expect(cancelled.documents.packages.get('pkg')!.loaded).toBe(true)
+    expect(cancelled.studio.getSnapshot().packageReloadSeqByPackage).toEqual({})
+    // The values typed in the extension editor are still there to apply again.
+    if (editor === 'extension editor') expect(cancelled.studio.getSnapshot().remoteExtensionEditor).not.toBeNull()
+
+    const h = studioOver({ native: 'reload' })
     h.open()
-    await h.studio.openWinFormsEditor({ packageId: 'pkg', targetKind: 'task', taskName: 'Load', targetTypeLabel: 'Data Flow Task' })
+    await inEditor[editor](h.studio)
     expect(h.documents.packages.get('pkg')!.loaded).toBe(false)
     expect(h.studio.getSnapshot().packageReloadSeqByPackage).toEqual({ pkg: 1 })
+    if (editor === 'extension editor') expect(h.studio.getSnapshot().remoteExtensionEditor).toBeNull()
   })
 })

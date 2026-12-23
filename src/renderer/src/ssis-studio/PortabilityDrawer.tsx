@@ -16,6 +16,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import Icon from '../Icon'
+import { isBackdropPress } from '../kit/backdrop'
 import ModalPortal from '../kit/ModalPortal'
 import { trapFocus } from '../trap-focus'
 import MonacoDiffField from './MonacoDiffField'
@@ -661,7 +662,7 @@ export default function PortabilityDrawer({
     {migrationPreview && <ModalPortal><div
       className="ssis-port-migration-backdrop"
       role="presentation"
-      onClick={e => { if (e.target === e.currentTarget && !migrationApplying) setMigrationPreview(null) }}
+      onClick={e => { if (isBackdropPress(e) && !migrationApplying) setMigrationPreview(null) }}
     >
       <div
         ref={migrationModalRef}

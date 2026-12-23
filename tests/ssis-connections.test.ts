@@ -35,6 +35,7 @@ import { CommandService } from '../src/renderer/src/core/commands'
 import { EventBus } from '../src/renderer/src/core/events'
 import { ssisStudioContribution } from '../src/renderer/src/contributions/ssis-studio'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { SsisSaveDeclinedError } from '../src/renderer/src/ssis-studio/services/changed-files'
 import ConnectionManagersTab from '../src/renderer/src/ssis-studio/ConnectionManagersTab'
 import ConnectionManagersTray from '../src/renderer/src/ssis-studio/ConnectionManagersTray'
 import ConnectionManagerEditor from '../src/renderer/src/ssis-studio/ConnectionManagerEditor'
@@ -573,6 +574,31 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(host.textContent).toContain('Connected.')
   })
 
+  it('says nothing about a save the user declined, and returns to the field that had focus', async () => {
+    let decline: (error: Error) => void = () => {}
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit', project: sampleProject, initialConnection: sampleConnections[0], trusted: true, onSave: () => new Promise<void>((_resolve, reject) => { decline = reject }),
+      onTest: vi.fn(async (): Promise<SsisTestConnectionResult> => ({ ok: true, status: 'succeeded', engine: 'sqlclient', elapsedMs: 1, message: '' })), onClose: () => {}
+    }))
+    const name = host.querySelector<HTMLInputElement>('#ssis-cm-name')!
+    const save = async (error: Error) => {
+      name.focus()
+      await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+      expect(name.disabled).toBe(true)
+      // The dialog itself, where Escape and Tab work, holds focus meanwhile.
+      expect(document.activeElement).toBe(host.querySelector('form'))
+      await act(async () => { decline(error) })
+      expect(document.activeElement).toBe(name)
+    }
+    await save(new SsisSaveDeclinedError())
+    expect(host.querySelector('.connect-error')).toBeNull()
+    const shown = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    await save(new Error('The disk is full.'))
+    expect(host.querySelector('.connect-error')?.textContent).toBe('The disk is full.')
+    expect(shown.mock.contexts).toEqual([host.querySelector('.connect-error')])
+    shown.mockRestore()
+  })
+
   it.each([
     ['the project connection it was opened with', 0, 'project', undefined, 'version'],
     ['the package connection it was opened with', 1, 'package', undefined, 'version'],
@@ -926,11 +952,12 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(onTestAll.mock.calls[0][0][0].name).toBe('PartnerErrCsv')
   })
 
-  it('drops refused connection tests once their folder is trusted, and offers no test before', async () => {
+  it.each(['project', 'standalone package'])('drops refused connection tests of a %s once its folder is trusted, and offers no test in a restricted project', async owner => {
     const connectionId = sampleConnections[0].id
+    const standalone = owner !== 'project', ownerId = standalone ? sampleProject.packages[0].id : sampleProject.id
     const workspace = (trusted: boolean) => ({
-      kind: 'solution' as const, solutionId: 'sln-1', name: 'Finance.sln', displayLocation: 'Finance.sln', trusted, vaultAvailable: false,
-      hostState: { supported: true, status: 'standby' as const }, projects: [{ ...sampleProject, trusted }]
+      kind: standalone ? 'standalone' as const : 'solution' as const, solutionId: 'sln-1', name: 'Finance.sln', displayLocation: 'Finance.sln', trusted, vaultAvailable: false,
+      hostState: { supported: true, status: 'standby' as const }, ...(standalone ? { projects: [], standalonePackage: sampleProject.packages[0] } : { projects: [{ ...sampleProject, trusted }] })
     })
     let status: 'untrusted' | 'failed' = 'untrusted'
     let next = workspace(false)
@@ -945,13 +972,13 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
     cleanups.push(() => service.dispose())
     const internals = service as unknown as { publish(snapshot: unknown): void }
-    internals.publish({ ...service.getSnapshot(), workspace: next, workspaces: [next], activeSolutionId: 'sln-1', connectionsByProject: { [sampleProject.id]: sampleConnections } })
+    internals.publish({ ...service.getSnapshot(), workspace: next, workspaces: [next], activeSolutionId: 'sln-1', connectionsByProject: { [ownerId]: sampleConnections } })
     const commands = new CommandService({ state: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true }) })
     cleanups.push(ssisStudioContribution({ commands, ssisStudio: service, ssisDocuments: {} as never }).dispose)
     const args = { target: { kind: 'ssisExplorer' as const, nodeKind: 'connection' as const, rootId: 'sln-1', projectId: sampleProject.id, connectionId } }
 
     expect(commands.isEnabled('ssisStudio.testConnectionManager', args)).toBe(false)
-    await service.testConnection({ projectId: sampleProject.id, scope: 'project', connectionManagerId: connectionId })
+    await service.testConnection({ projectId: ownerId, scope: 'project', connectionManagerId: connectionId })
     // Main's question was declined: the folder is still restricted, so the refusal still holds.
     await service.trustWorkspace()
     expect(service.getSnapshot().testResults[connectionId]?.status).toBe('untrusted')
@@ -959,11 +986,11 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     next = workspace(true)
     await service.trustWorkspace()
     expect(service.getSnapshot().testResults).toEqual({})
-    expect(commands.isEnabled('ssisStudio.testConnectionManager', args)).toBe(true)
+    if (!standalone) expect(commands.isEnabled('ssisStudio.testConnectionManager', args)).toBe(true)
 
     // A real failure is a result of the connection, not of the trust state.
     status = 'failed'
-    await service.testConnection({ projectId: sampleProject.id, scope: 'project', connectionManagerId: connectionId })
+    await service.testConnection({ projectId: ownerId, scope: 'project', connectionManagerId: connectionId })
     await service.trustWorkspace()
     expect(service.getSnapshot().testResults[connectionId]?.status).toBe('failed')
   })

@@ -7140,15 +7140,15 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-metric-sub { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-project-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); }
 @container ssis-start (width < 720px) { .ssis-project-cards { grid-template-columns: minmax(0, 1fr); } }
-.ssis-project-card { container: ssis-project-card / inline-size; padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); border: 1px solid var(--varia-editorWidget-border); display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.ssis-project-card { padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); border: 1px solid var(--varia-editorWidget-border); display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .ssis-project-card.state-locked { border-color: var(--varia-warningForeground); }
 .ssis-project-card.state-unloaded { opacity: 0.78; }
-/* One line, whatever badges the project's state adds: a card keeps its height when that state changes. */
-.ssis-project-card-top { display: flex; align-items: center; overflow: hidden; gap: var(--varia-space-2); }
-.ssis-project-card-top > .ssis-pill { flex: none; }
-.ssis-project-card-top > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); color: var(--varia-settings-headerForeground); }
-/* The name gives way last: with the version and two state badges beside it, less would leave it a few letters. */
-@container ssis-project-card (width < 340px) { .ssis-project-card-top > .is-version { display: none; } }
+/* One line, whatever badges the project's state adds: a card keeps its height when that state changes. The version wraps out of
+   sight when it does not fit beside the whole name, which is cut only when it does not fit beside the state badges alone. */
+.ssis-project-card-top { display: flex; flex-wrap: wrap; align-items: center; height: calc(var(--varia-line-xs) + 2 * var(--varia-space-0)); overflow: hidden; column-gap: var(--varia-space-2); }
+.ssis-project-card-name { display: flex; align-items: center; min-width: 0; max-width: 100%; gap: var(--varia-space-2); }
+.ssis-project-card-top .ssis-pill { flex: none; }
+.ssis-project-card-name > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); color: var(--varia-settings-headerForeground); }
 .ssis-project-card-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-project-card-error { margin: 0; font-size: var(--varia-size-xs); color: var(--varia-errorForeground); }
 .ssis-project-card-actions { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; margin-top: auto; padding-top: var(--varia-space-1); }
@@ -7546,13 +7546,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 .ssis-toolbar-search { flex: 0 1 170px; min-width: 120px; max-width: 190px; }
 .ssis-dock-search { flex: 0 1 150px; min-width: 110px; max-width: 165px; }
-/* The pane's tab says Variables too, and the two filters give way before Save has to. */
+/* The two filters give way before the title does, and the title before Save has to. With no package open it always fits. */
 @container ssis-variables (width < 680px) {
-  .ssis-dock-title-group > .ssis-dock-title { display: none; }
   .ssis-dock-bar > .ssis-toolbar-field { flex: 0 1 auto; min-width: 72px; }
   .ssis-dock-bar .ssis-compact-select { min-width: 0; }
   .ssis-dock-bar > .ssis-dock-search { min-width: 72px; }
 }
+@container ssis-variables (width < 600px) { .ssis-dock-title-group:has(> .ssis-dock-pkg-name) > .ssis-dock-title { display: none; } }
 .ssis-sys-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); cursor: pointer; white-space: nowrap; }
 .ssis-pill.error { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
 
