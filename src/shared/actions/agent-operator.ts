@@ -302,7 +302,7 @@ export function agentOperatorCommandEntries(): { readonly [K in AgentOperatorCom
     'agent.newOperatorOnAgent': {
       title: 'Operator…', category: 'SQL Server Agent', icon: 'add', keywords: [], palette: false,
       precondition: connected, unavailableHint: connectFirst,
-      menus: [{ menu: 'explorer.new', group: '2_agent', order: 3, mnemonic: 'o', when: "explorerNode == 'agent' && agentRole == 'sysadmin' && !explorerServerLost" }]
+      menus: [{ menu: 'explorer.new', group: '2_agent', order: 3, mnemonic: 'o', when: "explorerNode == 'agent' && !explorerServerLost" }]
     },
     'agent.openOperator': {
       title: 'Open Operator…', category: 'SQL Server Agent', icon: 'go-to-file', keywords: ['agent', 'operator', 'properties', 'edit', 'sqlserveragent'],

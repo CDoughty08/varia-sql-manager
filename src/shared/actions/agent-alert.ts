@@ -477,7 +477,7 @@ export interface AgentObjectCommandEntry {
 }
 const connected = 'backendReady && hasConnection'
 const connectFirst = 'Connect to a SQL Server whose SQL Server Agent you can see first.'
-/** Alerts are SQL Server on Windows only (agentPlatformGates.alerts), and only sysadmin creates them. */
+/** Alerts are SQL Server on Windows only (agentPlatformGates.alerts). Only sysadmin creates them; the document says so, so the menus do not wait for the login's role. */
 export const alertsMenuWhen = "explorerServerEngine == 'box' && !explorerServerLinux && !explorerServerLost"
 /**
  * The alert document's commands: New Alert… (the Agent node's New › Alert…, the Alerts folder and an alert's menus,
@@ -495,7 +495,7 @@ export function agentAlertCommandEntries(): { readonly [K in AgentAlertCommandId
     'agent.newAlertOnAgent': {
       title: 'Alert…', category: 'SQL Server Agent', icon: 'add', keywords: [], palette: false,
       precondition: connected, unavailableHint: connectFirst,
-      menus: [{ menu: 'explorer.new', group: '2_agent', order: 2, mnemonic: 'a', when: `explorerNode == 'agent' && agentRole == 'sysadmin' && ${alertsMenuWhen}` }]
+      menus: [{ menu: 'explorer.new', group: '2_agent', order: 2, mnemonic: 'a', when: `explorerNode == 'agent' && ${alertsMenuWhen}` }]
     },
     'agent.openAlert': {
       title: 'Open Alert…', category: 'SQL Server Agent', icon: 'go-to-file', keywords: ['agent', 'alert', 'properties', 'edit', 'sqlserveragent'],
@@ -504,7 +504,7 @@ export function agentAlertCommandEntries(): { readonly [K in AgentAlertCommandId
     'agent.addRecommendedAlerts': {
       title: 'Add Recommended Alerts…', category: 'SQL Server Agent', icon: 'check', keywords: ['agent', 'alert', 'severity', 'corruption', 'practice', 'recommended', 'sqlserveragent'],
       precondition: connected, unavailableHint: connectFirst,
-      menus: [{ menu: 'explorer.context', group: '0_new', order: 2, mnemonic: 'r', when: "explorerNode == 'folder' && explorerFolder == 'agentAlerts' && agentRole == 'sysadmin' && !explorerServerLost" }]
+      menus: [{ menu: 'explorer.context', group: '0_new', order: 2, mnemonic: 'r', when: "explorerNode == 'folder' && explorerFolder == 'agentAlerts' && !explorerServerLost" }]
     },
     'agentAlert.save': {
       title: 'Save Alert', category: 'SQL Server Agent', icon: 'save', keywords: ['agent', 'alert', 'apply', 'ok', 'update'],

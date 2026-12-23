@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { agentProfileResultSchema, agentProfileSchema, agentRoleOf, agentRoleReason, agentRoleValues, type AgentProfile, type AgentProfileState } from '../src/shared/agent/profile'
+import { agentProfileResultSchema, agentProfileSchema, agentRoleOf, agentRoleReason, type AgentProfile, type AgentProfileState } from '../src/shared/agent/profile'
 import { agentLimits } from '../src/shared/agent/catalog'
 import { methodPolicies, methodProviders } from '../src/shared/ipc/methods'
 import { requestSchemas, resultSchemas } from '../src/main/validation'
@@ -61,7 +61,7 @@ describe('agent.profile', () => {
   })
 })
 
-describe('agentRole', () => {
+describe('agentRoleOf', () => {
   it('is the highest Agent role, unknown before the read and profileFailed after a failed one', () => {
     expect(agentRoleOf(undefined)).toBe('unknown')
     expect(agentRoleOf({ status: 'unknown' })).toBe('unknown')
@@ -80,10 +80,5 @@ describe('agentRole', () => {
     const timedOut = agentRoleReason({ status: 'failed', error: { code: 'TIMEOUT', message: "Reading this login's SQL Server Agent role took longer than 10 seconds.", retryable: true } })
     expect(timedOut).toBe("Could not read this login's Agent role: Reading this login's SQL Server Agent role took longer than 10 seconds. Refresh to retry.")
     expect(agentRoleReason(ready({ userRole: true }))).toBeUndefined()
-  })
-  it('is a target key of the Object Explorer menu and a selection key, each with every role and ""', () => {
-    expect(contextKeys.agentRole).toMatchObject({ type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', ...agentRoleValues] })
-    expect(contextKeys.explorerSelectionAgentRole).toMatchObject({ type: 'enum', scope: 'state', values: ['', ...agentRoleValues] })
-    expect(contextRecord('linux')).toMatchObject({ agentRole: '', explorerSelectionAgentRole: '' })
   })
 })

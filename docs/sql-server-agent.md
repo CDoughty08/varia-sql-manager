@@ -36,8 +36,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   CREDENTIAL, whether the server is a failover cluster instance, and `Agent XPs` and `Database Mail XPs` in use. A server
   with no Agent (Express, the cloud editions) answers `NOT_SUPPORTED` without connecting; msdb refusing the login (916)
   is a profile with no role and no msdb permission, whose server facts a second read at server scope still fills in. The renderer derives the login's Agent role from it (`agentRoleOf`: sysadmin, operator,
-  reader, user, none; unknown before the read, profileFailed after a failed one), which the context keys `agentRole`
-  (Object Explorer's menu) and `explorerSelectionAgentRole` carry for Agent nodes.
+  reader, user, none; unknown before the read, profileFailed after a failed one). Object Explorer's menus do not read it:
+  they open without waiting for the role, and the document an item opens says what the login may do.
 - **Job verbs** (object actions, docs/object-actions.md). A job's context menu offers Start Job at Step… and Stop Job, then
   Disable (Enable on a disabled job), Rename and Delete. Start Job at Step… reads the job and its steps (`sp_help_jobstep`):
   a job with one step requests a start as the dialog opens, and one with more lists its steps, the first chosen.
@@ -521,7 +521,9 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and among the alert's warnings. **Delete** on an operator that alerts or jobs notify offers Reassign to (`sp_delete_operator
   @reassign_to_operator`); Enable, Disable, Rename and Delete on alert and operator rows go through the same batches. Alerts are
   SQL Server on Windows only (NOT_SUPPORTED on Linux and Managed Instance), and only sysadmin writes alerts and operators: msdb
-  refuses the other roles, so the documents open read-only for them. The tree's verbs are not greyed by role yet.
+  refuses the other roles, so the documents open read-only for them. The Agent node's New › Alert… and Operator… and the Alerts
+  folder's Add Recommended Alerts… show for every login: below sysadmin the first two open read-only with the reason, and the
+  last opens Operators and Notifications read-only and reports it. The tree's verbs are not greyed by role yet.
 - **Proxies and credentials** (`agentProxy`, `credential`, object actions, docs/object-actions.md). A proxy's document ("Proxy
   Account Properties - FileShareWriter") opens from a proxy's node (Enter, double-click or Properties); **New Proxy…** from the
   Proxies folder, a subsystem's folder (the proxy starts active to it), Unassigned Proxies or a proxy, and **Proxy…** from the

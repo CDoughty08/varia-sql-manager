@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- **Create SQL Server Agent alerts and operators from the Agent node:** Right\-click SQL Server Agent in Object Explorer and choose New › Alert… or New › Operator…\. The Alerts folder now offers Add Recommended Alerts…\. These items never appeared before\. Logins below sysadmin see the same items, and what they open is read\-only with the reason\.
+
 ## [0.13.1] - 2026-12-17
 
 Query hints stay in place as you move through SQL\. Align labels across tabbed lines, select columns with the keyboard, and keep type information visible after session settings and inline joins\.
