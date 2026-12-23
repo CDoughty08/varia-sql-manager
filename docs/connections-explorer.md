@@ -270,9 +270,9 @@ details confirmation still decides whether an existing target adopts it). Reset 
 
 ## Comparing objects across servers
 
-Right-click any scriptable object in Object Explorer or a Search Objects result and choose **Compare With…** (or run
-`Object Explorer: Compare With…` from the Command Palette) to diff its DDL against another object in an in-workbench
-Monaco Diff Editor tab:
+Right-click any scriptable object in Object Explorer or a Search Objects result, except a SQL Server Agent job, which has
+[**Compare Job…**](sql-server-agent.md), and choose **Compare With…** (or run `Object Explorer: Compare With…` from the
+Command Palette) to diff its DDL against another object in an in-workbench Monaco Diff Editor tab:
 
 - **Smart Quick-Picker:** Defaults to matching objects with the same name on other connected servers and databases using
   the Search Objects index (`language.lookup`), prioritizing other connected servers first. Type any name to search and

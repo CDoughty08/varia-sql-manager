@@ -18,12 +18,12 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
 
 /**
  * An Agent document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
- * the document is doing. The progress has a place of its own whether or not anything runs, and takes only the room the header
- * has left, so a read or a save moves neither the title and path nor anything below.
+ * the document is doing. The progress has a place of its own whether or not anything runs, in the room the header has left or
+ * the crumbs give, so a read or a save moves neither the title nor anything below, and the empty place never cuts the title.
  */
 export default function DocumentState({ progress, unread, kept, children }: Props) {
   return <>
-    {kept ? <KeptChip text={kept} />
+    {kept ? <NoticeChip label="Kept from last session" about="Unsaved changes from last session" text={kept} />
       : unread ? <StatusPill tone="warning" label="Reload to edit" title="The last save went through, but the document could not be read again since." />
       : children}
     <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
@@ -31,11 +31,12 @@ export default function DocumentState({ progress, unread, kept, children }: Prop
   </>
 }
 
-function KeptChip({ text }: { readonly text: string }) {
+/** What a document waits for, as a chip in its header whose popover says it in full: nothing below the header moves. */
+export function NoticeChip({ label, about, text }: { readonly label: string; readonly about: string; readonly text: string }) {
   const [open, setOpen] = useState(false)
   return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={text}
-    popoverAriaLabel="Unsaved changes from last session" autoFocusOnKeyboard
-    triggerContent={<><Icon name="warning" /><span>Kept from last session</span></>}>
+    popoverAriaLabel={about} autoFocusOnKeyboard
+    triggerContent={<><Icon name="warning" /><span>{label}</span></>}>
     <div className="agent-suspend-pop-head"><Icon name="warning" className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{text}</p></div>
   </StateChipPopover>
 }

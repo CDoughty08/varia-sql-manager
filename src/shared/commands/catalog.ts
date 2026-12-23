@@ -752,7 +752,7 @@ export const commandCatalog = {
     precondition: "backendReady && explorerScriptCreate == 'enabled'", unavailableHint: 'Select a scriptable object in Object Explorer to compare.',
     menus: [
       { menu: 'explorer.context', group: '2_script', order: 3, mnemonic: 'c', when: "explorerScriptCreate == 'enabled' && explorerNode != 'background' && explorerNode != 'agentJob' && !explorerMultiSelected && !explorerServerLost" },
-      { menu: 'search.hit.context', group: '2_script', order: 2, mnemonic: 'm', when: "explorerScriptCreate == 'enabled'" }
+      { menu: 'search.hit.context', group: '2_script', order: 2, mnemonic: 'm', when: "explorerScriptCreate == 'enabled' && explorerSelectionKind != 'agentJob'" }
     ]
   },
   // SSMS's Modify: ALTER to a new query window, for modules and triggers.

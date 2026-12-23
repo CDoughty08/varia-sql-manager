@@ -3,9 +3,13 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { agentJobsProbe } from '../src/shared/agent/jobs'
+import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import type { ActionDescribeResult } from '../src/shared/actions/schema'
+import { createSeveralText } from '../src/shared/agent/create-several'
 import { buildSuspendSnapshot } from '../src/shared/agent/suspend-snapshot'
 import { liveProbes } from '../src/shared/live/catalog'
 import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
+import JobDocument from '../src/renderer/src/agent/JobDocument'
 import { SuspendJobsDialog, SuspendSnapshotChip } from '../src/renderer/src/agent/SuspendSnapshotChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -111,6 +115,46 @@ describe('Agent current run navigation', () => {
     expect(api.executeObjectAction).not.toHaveBeenCalled()
   })
 
+  it('keeps exactly the picked Fleet job when the list is built again over rows that changed while its tab was hidden', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, connections, fleetJobActivity, live } = fixture
+    api.push(readyBackend())
+    connections.add({ ...connectionInfo('srv'), engineEdition: 3 }, connectionOptions)
+    const documentId = fleetJobActivity.open(), handle = live.handles[0]!
+    handle.set({ status: 'live' })
+    let seq = 0
+    const show = async (...jobs: string[]) => {
+      handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable(jobs.map(job => [job, 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', `${job.charCodeAt(0)}111111-1111-1111-1111-111111111111`, '2025-01-01', ''])) as never)
+      handle.deliver({ type: 'live.tick', seq: ++seq, sampledAt: seq, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+      await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows.map(row => row.name)).toEqual(jobs))
+    }
+    const element = createElement(FleetJobActivity, { documentId }), workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    const picked = () => fleetJobActivity.getSnapshot().selectedRows.map(row => row.name)
+    /** Shows the tab, does `inside`, and hides it: the grid is built and thrown away. */
+    const shown = async (inside: (host: HTMLElement) => Promise<void>) => {
+      const host = document.createElement('div')
+      document.body.append(host)
+      const root = createRoot(host)
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: element })); await settled() })
+      await inside(host)
+      await act(async () => { root.unmount() })
+      host.remove()
+    }
+    await show('Backup', 'Nightly', 'Purge')
+    await shown(async host => {
+      expect(picked()).toEqual([])
+      const grid = host.querySelector<HTMLElement>('[role="grid"]')!
+      for (let press = 0; press < 2; press++) await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+      expect(picked()).toEqual(['Nightly'])
+    })
+    // Another job takes the picked one's place.
+    await show('Archive', 'Backup', 'Nightly', 'Purge')
+    await shown(async () => { expect(picked()).toEqual(['Nightly']) })
+    await show('Archive', 'Backup', 'Purge')
+    await shown(async () => { expect(picked()).toEqual([]) })
+  })
+
   it('closes the running-job chooser and opens its current run without requesting a start', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
@@ -133,6 +177,39 @@ describe('Agent current run navigation', () => {
     expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'server' })
     expect(jobActivity.get(documents.active!.id)?.expanded).toMatchObject({ id: jobId, name, current: true })
     expect(api.executeObjectAction).not.toHaveBeenCalled()
+  })
+})
+
+describe('Create several without its server', () => {
+  const sourceJob: AgentJobDocumentModel = {
+    job: { jobId: '11111111-1111-1111-1111-111111111111', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+      netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1 },
+    login: 'sa', sysadmin: true, platform: 'windows', categories: [uncategorizedCategory], operators: [], alerts: [], alertsEditable: false, mail: { checked: false, sysadmin: true }, schedules: [], proxies: [], databases: ['master'],
+    steps: [{ id: 1, name: 'Load', subsystem: 'TSQL', command: 'SELECT 1;', databaseName: 'master', onSuccessAction: 1, onFailAction: 2 }]
+  }
+
+  it('says so in the header, above rows that stay where they are', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, connections, jobDocuments } = fixture
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    api.describeObject.mockImplementation(async params => ({ ok: true, value: (params.dialog !== 'agentJob' ? { elapsedMs: 1 }
+      : { elapsedMs: 1, agentJobDocument: params.target.kind === 'agent' ? { ...sourceJob, job: undefined, steps: [], alerts: undefined, schedules: [], jobs: ['Nightly'], jobIds: [sourceJob.job!.jobId] } : sourceJob }) as ActionDescribeResult }))
+    const id = jobDocuments.createLike('c1', 'Nightly')
+    await settled()
+    jobDocuments.createSeveral(id)
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(JobDocument, { documentId: id }))
+    const header = host.querySelector<HTMLElement>('.document-header')!
+    const above = () => host.querySelector('.document-banner')!.outerHTML, connected = above()
+    expect(connected).toContain('Each row is a new job like Nightly')
+    expect(header.textContent).not.toContain('Disconnected')
+    await act(async () => { connections.remove('c1'); await settled() })
+    expect(above()).toBe(connected)
+    expect(header.querySelector('[role="status"]')?.textContent).toBe(createSeveralText.disconnected)
+    const chip = [...header.querySelectorAll('button')].find(button => button.textContent === 'Disconnected')!
+    await act(async () => { chip.click() })
+    expect(document.querySelector('[aria-label="Server disconnected"]')?.textContent).toContain(createSeveralText.disconnected)
   })
 })
 

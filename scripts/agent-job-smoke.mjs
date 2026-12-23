@@ -13,10 +13,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import {
-  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentState, documentTab, documentVerb, editorSurface, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
+  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentHeadingProblems, documentProgress, documentState, documentTab, documentVerb, editorSurface, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
   liveGrid, part, placesDuring, quickInputRows, seeToast, statusBar, stepCardFlowGeometry, submitConnect, toolbarButton, unsavedMark
 } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
+import { resizeContent } from './fixtures/window-resize.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'agent-job-profile-'))
@@ -168,9 +169,24 @@ try {
   // An edit counts on Save; Save sends only what changed with the version it read, then reads the job again.
   await job('Nightly').getByLabel('Description', { exact: true }).fill('Nightly integrity and index care.')
   await expect(verb('Nightly', 'Save · 1 change')).toBeEnabled()
+  // The header keeps the whole name beside its buttons, and nothing of it runs into them, with the job idle and while it saves.
+  const size = await page.evaluate(() => [innerWidth, innerHeight])
+  const headingFits = async state => {
+    await resizeContent(app, page, 1440, 900)
+    await expect.poll(() => documentHeadingProblems(job('Nightly')), { message: `the ${state} job's header at 1440 px` }).toEqual([])
+    await resizeContent(app, page, 1024, 900)
+    await expect.poll(async () => (await documentHeadingProblems(job('Nightly'))).filter(problem => problem.includes('past the heading')), { message: `the ${state} job's header at 1024 px` }).toEqual([])
+    await resizeContent(app, page, ...size)
+  }
+  await headingFits('idle')
   await inspectorTab(job('Nightly'), 'Notifications & Alerts').click()
   await job('Nightly').getByRole('button', { name: 'Remove Nightly failed', exact: true }).click()
+  await mkdir(resolve(control, 'hold'), { recursive: true })
+  await writeFile(resolve(control, 'hold', 'actions.execute'), '')
   await verb('Nightly', 'Save · 2 changes').click()
+  await expect(documentProgress(job('Nightly'))).toHaveText('Saving the job…')
+  await headingFits('saving')
+  await rm(resolve(control, 'hold', 'actions.execute'))
   await seeToast(page, 'The job was saved.')
   expect((await saves()).at(-1)).toMatchObject({ target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: 'A1B2C3D4-0000-4000-8000-000000000001' },
     agentJob: { version: 3, modified: '2026-11-10T09:15:30.120', description: 'Nightly integrity and index care.', removeAlerts: [{ id: 7, name: 'Nightly failed' }] } })

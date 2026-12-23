@@ -246,6 +246,7 @@ export const part = {
   tableDesigner: '.table-designer',
   // The document frame
   documentHeader: '.document-header',
+  documentProgress: '.document-progress',
   /** The header's kind of document ("Folder Properties") and the fact line. */
   documentSubtitle: '.document-subtitle',
   documentFacts: '.document-facts',
@@ -1146,6 +1147,21 @@ export const liveGridSelector = name => `[role="grid"]:is([aria-label="${name}"]
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 export const liveGrid = (page, name) => page.getByRole('grid', { name: new RegExp(`^${escaped(name)}(?:, |$)`) })
 export const liveGridFrame = (page, name) => page.locator(part.liveGrid).filter({ has: liveGrid(page, name) })
+/** A live grid's place: how far down it is, and the first cell of each row that is whole between its header and its lower edge, in order. */
+export const liveGridView = grid => grid.evaluate((element, selectors) => {
+  const scroller = element.querySelector(selectors.scroller), box = scroller.getBoundingClientRect(), top = element.querySelector(selectors.head).getBoundingClientRect().bottom, bottom = box.top + scroller.clientHeight
+  const rows = [...element.querySelectorAll(selectors.row)].filter(row => row.style.display !== 'none' && row.hasAttribute('aria-rowindex')).map(row => ({ row, box: row.getBoundingClientRect() }))
+    .filter(({ box }) => box.top >= top - 0.5 && box.bottom <= bottom + 0.5).sort((a, b) => a.box.top - b.box.top)
+  return { scrollTop: scroller.scrollTop, rows: rows.map(({ row }) => [...row.querySelectorAll(selectors.cell)].find(cell => cell.style.display !== 'none' && cell.getAttribute('aria-colindex') === '2')?.textContent) }
+}, { scroller: gridPart.scroller, head: gridPart.head, row: gridPart.row, cell: gridPart.cell })
+/** How wide a grid's column is, and how far its end is from the end of the room the grid has (negative while it runs past it), in px. */
+export const gridColumnPlace = (grid, name) => grid.evaluate((element, [selectors, name]) => {
+  const scroller = element.querySelector(selectors.scroller), end = scroller.getBoundingClientRect().left + scroller.clientWidth
+  const header = [...element.querySelectorAll(selectors.header)].find(item => item.style.display !== 'none' && item.querySelector(selectors.name)?.textContent === name)
+  if (!header) return undefined
+  const box = header.getBoundingClientRect()
+  return { width: Math.round(box.width), short: Math.round(end - box.right) }
+}, [{ scroller: gridPart.scroller, header: gridPart.columnHeader, name: gridPart.columnName }, name])
 /** What the frame says over the rows once they are gone (stopped, lost). */
 export const liveGridOverlay = frame => frame.locator(gridPart.overlay)
 /** The error strip under the rows: a failed copy, rows that could not be drawn or loaded. */
@@ -1480,6 +1496,14 @@ export const fieldHint = frame => frame.locator(part.fieldHint)
 export const livePill = scope => scope.locator(part.livePill)
 /** A document's title, its one level 1 heading. */
 export const documentTitle = frame => frame.getByRole('heading', { level: 1 })
+/** What the document is doing now ("Saving the job…"), in the place its header keeps for it. */
+export const documentProgress = frame => documentHeader(frame).locator(part.documentProgress)
+/** What is wrong with where a header's parts are: a title that is cut, or a part of the heading that runs past it towards the buttons. Empty when all fit. */
+export const documentHeadingProblems = frame => documentTitle(frame).evaluate(title => {
+  const heading = title.parentElement, end = heading.getBoundingClientRect().right
+  return [...title.scrollWidth > title.clientWidth ? [`the title is cut to ${title.clientWidth} of ${title.scrollWidth} px`] : [],
+    ...[...heading.children].filter(item => item.getBoundingClientRect().right > end + 0.5).map(item => `${item.textContent} ends ${Math.round(item.getBoundingClientRect().right - end)} px past the heading`)]
+})
 /** The header's controls and verbs, a group named after the document's title. */
 export const documentActions = (frame, title) => frame.getByRole('group', named(title + ' actions'))
 export const documentContent = frame => frame.locator(part.documentContent)

@@ -134,6 +134,44 @@ describe('a grid whose rows are what commands act on', () => {
     grid.view.dispose()
   })
 
+  it('keeps the picked row in view while a form takes the lower rows, and goes back to where the list was once it closes', async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let height = 300
+    Object.defineProperties(scroller, { clientWidth: { value: 900 }, offsetWidth: { value: 900 }, clientHeight: { get: () => height } })
+    const grid = mount({ rows: 100, columns: 3, pickedRows: true, on: { root, scroller } })
+    const whole = (row: number) => { const top = row * gridLimits.rowHeight - grid.state.virtualTop; return top >= 0 && top + gridLimits.rowHeight <= height - gridLimits.headerHeight }
+    const sized = async (to: number) => { height = to; await grid.frame() }
+    await grid.frame()
+    grid.key('ArrowDown')
+    for (let row = 0; row < 11; row++) grid.key('ArrowDown')
+    await grid.frame()
+    expect(grid.view.currentSelection()?.active.row).toBe(11)
+    const before = grid.state.virtualTop
+    expect(whole(11)).toBe(true)
+    // The form opens, then takes more room as its own list arrives.
+    for (const open of [180, 120]) { await sized(open); expect(whole(11), `${open} px`).toBe(true) }
+    expect(grid.state.virtualTop).toBeGreaterThan(before)
+    await sized(300)
+    expect(grid.state.virtualTop).toBe(before)
+    // A row that stays in view moves nothing, and a list scrolled meanwhile stays where it was scrolled to.
+    grid.key('Home', { ctrlKey: true })
+    await grid.frame()
+    await sized(120)
+    expect(grid.state.virtualTop).toBe(0)
+    await sized(300)
+    for (let row = 0; row < 11; row++) grid.key('ArrowDown')
+    await grid.frame()
+    await sized(120)
+    grid.key('PageDown')
+    await grid.frame()
+    const scrolled = grid.state.virtualTop, picked = grid.view.currentSelection()!.active.row
+    expect(scrolled).toBeGreaterThan(before)
+    await sized(300)
+    expect(grid.state.virtualTop).toBe(scrolled)
+    expect(whole(picked)).toBe(true)
+    grid.view.dispose(); root.remove()
+  })
+
   it("gives one column the room the others leave, never less than its values ask for, until the user sizes it", async () => {
     const root = document.createElement('div'), scroller = document.createElement('div')
     let width = 900

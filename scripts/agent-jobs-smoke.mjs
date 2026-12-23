@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, seeToast, toolbarOverlaps } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, seeToast, toolbarOverlaps, liveGridView, gridColumnPlace } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -301,6 +301,37 @@ try {
   await expect(lastRun).toHaveCount(0)
   console.log('Last run passed: the split drawer shows the selected job\'s last run and message preview and hides it again.')
 
+  step = 'more jobs than fit'
+  // The Name column widens for a longer name that arrives later. A form that opens under the list takes its lower rows: the picked
+  // job stays in view above it, and closing the form puts the list back where it was.
+  const nameWidth = async () => (await gridColumnPlace(grid(), 'Name')).width
+  const shortNames = await nameWidth()
+  await writeFile(resolve(control, 'agent-many-jobs'), '')
+  await jobCell('Backup').click()
+  await page.keyboard.press('F5')
+  await expect.poll(async () => (await liveGridView(grid())).rows.some(name => name?.startsWith('Archive'))).toBe(true)
+  await expect.poll(nameWidth).toBeGreaterThan(shortNames)
+  const settledView = await liveGridView(grid()), lowest = settledView.rows.at(-1)
+  await jobCell(lowest).click()
+  await expect(bulkBar()).toContainText('1 job selected')
+  const beforeForm = await liveGridView(grid())
+  expect(beforeForm.rows).toContain(lowest)
+  await chooseJamMoreAction(page, frame(), 'Change Owner…')
+  const formOver = frame().getByRole('region', { name: 'Change the owner of 1 job', exact: true })
+  await expect(formOver).toBeVisible()
+  await expect.poll(async () => { const { rows, scrollTop } = await liveGridView(grid()); return { fewer: rows.length < beforeForm.rows.length, shown: rows.includes(lowest), moved: scrollTop > beforeForm.scrollTop } }).toEqual({ fewer: true, shown: true, moved: true })
+  await page.screenshot({ path: 'artifacts/agent-jobs-form-picked.png' })
+  await formOver.getByLabel('New owner', { exact: true }).press('Escape')
+  await expect(formOver).toHaveCount(0)
+  await expect.poll(async () => await liveGridView(grid())).toEqual(beforeForm)
+  await rm(resolve(control, 'agent-many-jobs'))
+  await jobCell(lowest).click()
+  await page.keyboard.press('F5')
+  // The picked job is gone from the list, and from what the buttons act on.
+  await expect.poll(async () => (await rows()).map(row => row.name)).toEqual(['Nightly', 'Backup', 'Purge'])
+  await expect(bulkBar()).toContainText('Select a job')
+  console.log('More jobs than fit passed: a longer name widens its column, the picked job stays in view over a form, and the list goes back once it closes.')
+
   step = 'row menu'
   // AG-10: a right-click on a job opens the list's own menu (agent.jobs.context through MenuService), not Query Output's; its Refresh,
   // like F5 in the list, reads the list again through live.update.
@@ -319,6 +350,9 @@ try {
   const afterMenu = await refreshes()
   await page.keyboard.press('F5')
   await expect.poll(refreshes).toBeGreaterThan(afterMenu)
+  // A column header is not every job of the list: its menu sorts and sizes the column, and the picked job stays the one picked.
+  await headerMenuIsTheGridsOwn(grid())
+  await expect(bulkBar()).toContainText('1 job selected')
   // The row menu replaces Query Output's menu, not its keys (outputGridFocus): Alt+Down on Status opens that column's filter.
   await grid().locator(gridPart.cell, { hasText: /^Purge$/ }).click()
   await page.keyboard.press('ArrowRight')
@@ -484,6 +518,8 @@ try {
   await expect.poll(runs).toEqual(['Nightly Failed'])
   await liveGrid(page, 'Runs').locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^Nightly$/ }) }).locator(gridPart.cell).nth(1).click()
   await expect(liveGrid(page, 'Run steps')).toContainText('(Job outcome)')
+  // The Message column takes the room the others leave.
+  for (const name of ['Runs', 'Run steps']) await expect.poll(async () => (await gridColumnPlace(liveGrid(page, name), 'Message'))?.short, { message: `${name}: Message ends at the grid's edge` }).toBeLessThanOrEqual(1)
   const details = viewer().getByRole('region', { name: 'Message details', exact: true })
   await expect(details).toContainText('The last step to run was step 2 (Load).')
   expect(await calls('agent.historyMessage')).toEqual([])
@@ -517,6 +553,7 @@ try {
   await errorLogs.getByRole('checkbox', { name: 'Current - 2026-11-22 14:31', exact: true }).check()
   const agentLog = liveGrid(page, 'Agent log')
   await expect(agentLog).toContainText('Step 2 of job Nightly failed')
+  await expect.poll(async () => (await gridColumnPlace(agentLog, 'Message'))?.short, { message: "Agent log: Message ends at the grid's edge" }).toBeLessThanOrEqual(1)
   expect((await calls('live.subscribe')).find(call => call.source === 'agent.errorLog')).toMatchObject({ args: { logs: [0], days: 7 }, probes: [{ probe: 'agent.errorLog.read' }] })
   await agentLog.locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^Warning$/ }) }).locator(gridPart.cell).nth(1).click()
   await expect(viewer().getByRole('region', { name: 'Log row details', exact: true })).toContainText('SQLServerAgent is running as a non-sysadmin account')

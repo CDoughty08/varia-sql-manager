@@ -26,6 +26,7 @@ export const createSeveralText = {
   startHint: 'The same fields as a table, one row per new job, for the “same job, different package” pattern.',
   tab: 'Create several jobs',
   banner: (name: string) => `Each row is a new job like ${name}. Grey cells use the value from Changes from source; anything you type overrides it for that job only.`,
+  disconnected: 'The server was disconnected. Reconnect to create the jobs.',
   addRow: 'Add row',
   duplicateRow: 'Duplicate row',
   removeRow: 'Remove row',

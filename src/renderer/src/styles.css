@@ -3710,20 +3710,30 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    is, its name and state, its controls and verbs), a fact line, sections with their list, and the Script drawer. */
 .document-frame { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; background: var(--varia-editor-background); color: var(--varia-foreground); }
 /* One row wherever the document is wider than the narrow layout: a live document's pill changes its words while people
-   read, so the header's height must not follow them. The crumbs give way first, then the subtitle, then the title. */
+   read, so the header's height must not follow them. The crumbs give way first, then the subtitle, the state's words and last the
+   title: the shrink factors are far enough apart that each gives nothing (a hair would already end it in an ellipsis) before the one ahead has given all. */
 .document-header { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); flex: none; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-2); }
 .document-heading { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--varia-space-0) var(--varia-space-2); flex: 1 1 0; min-width: 0; }
-.document-crumbs { flex: 0 100 auto; min-width: 0; overflow: hidden; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
+.document-crumbs { flex: 0 1e11 auto; min-width: 0; overflow: hidden; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
 /* Each chevron sits as far from the crumb before it as from what follows it, the title included. */
 .document-crumbs ol { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: var(--varia-space-0); margin: 0; padding: 0; list-style: none; }
 .document-crumbs li { display: inline-flex; align-items: center; gap: var(--varia-space-0); min-width: 0; max-width: 32ch; color: var(--varia-breadcrumb-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .document-crumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .document-crumbs .codicon { flex: none; color: var(--varia-breadcrumb-separatorForeground); font-size: var(--varia-size-sm); }
 .document-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-tab-activeForeground); unicode-bidi: isolate; }
-.document-subtitle { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
+.document-subtitle { flex: 0 1e5 auto; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
 .document-heading > .status-pill, .document-heading > .live-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
-/* The same place with and without progress in it, taking only the room left over: the title and the path stay where they are. */
-.document-progress { display: flex; flex: 1 1 var(--varia-control); align-self: center; min-width: var(--varia-control); height: 20px; overflow: hidden; }
+/* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
+.document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e2; min-width: 30px; }
+/* As tall as a state pill, so a header without buttons does not grow with it. */
+.document-heading > .state-chip-trigger.document-kept-chip { height: 20px; }
+.document-kept-chip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The gap before it, inside it so that it goes with it. */
+.document-subtitle::before { content: ''; display: inline-block; width: var(--varia-space-2); }
+/* The same place with and without progress in it: the room left over, or the spinner's own out of the crumbs. Where they have none
+   left it goes before the subtitle and the title do, the gap before it included, so an idle header loses no word to an empty place. */
+.document-progress { display: flex; flex: 1 1e9 calc(var(--varia-control) + var(--varia-space-2)); align-self: center; min-width: 0; height: 20px; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; }
+.document-progress > .status-pill { flex: 0 1 auto; margin-inline-start: var(--varia-space-2); }
 .document-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .document-verb { display: inline-flex; align-items: center; gap: 6px; height: var(--varia-control); padding: 0 10px; }
 /* Secondary verbs are borderless, as Calm Pro's are; an outline verb (and a danger one) has the neutral button border. */
@@ -4108,6 +4118,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @container (max-width: 640px) {
   .document-header, .document-heading, .document-crumbs ol { flex-wrap: wrap; }
   .document-heading { flex: 1 1 auto; }
+  /* Never a line of its own. */
+  .document-progress { flex-basis: 0; }
   .document-body { flex-direction: column; }
   /* Thinner than the standard bar, so the horizontal strip does not crowd the current section's underline. */
   .document-nav { flex: none; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 0 var(--varia-space-2); border-right: 0; border-bottom: 1px solid var(--varia-panel-border); }

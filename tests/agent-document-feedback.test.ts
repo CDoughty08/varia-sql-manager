@@ -102,12 +102,23 @@ describe('what an Agent document says about its last action', () => {
     const busy = at('Saving the proxy…')
     expect(busy).toMatch(/^<i>Enabled<\/i><span class="document-progress"><span class="status-pill"/)
     expect(busy).toContain('role="status">Saving the proxy…</span>')
-    // Its size comes from the header, never from what it says.
+    // Its size comes from the header, never from what it says, and it gives all of it up before the title loses a letter.
     const slot = stylesheetRules().find(rule => rule.selector === '.document-progress')!.declarations
     const valueOf = (property: string) => slot.find(item => item.property === property)?.value
-    expect(valueOf('flex')).toBe('1 1 var(--varia-control)')
-    expect(valueOf('min-width')).toBe('var(--varia-control)')
+    expect(valueOf('min-width')).toBe('0')
     expect(valueOf('overflow')).toBe('hidden')
+    const shrink = (selector: string) => {
+      const declared = stylesheetRules().filter(rule => rule.selector.split(',').some(part => part.trim() === selector)).flatMap(rule => rule.declarations)
+      return Number(declared.find(item => item.property === 'flex-shrink')?.value ?? declared.find(item => item.property === 'flex')!.value.split(' ')[1])
+    }
+    const order = ['.document-crumbs', '.document-progress', '.document-subtitle', '.document-heading > .status-pill', '.document-title'].map(shrink)
+    // Far enough apart that the next one keeps every pixel until the one before it has none left.
+    for (let at = 1; at < order.length; at++) expect(order[at - 1]! / order[at]!).toBeGreaterThanOrEqual(100)
+  })
+
+  it('gives a chip in the header the height of a state pill, so a header without buttons keeps its height', () => {
+    const height = (selector: string) => stylesheetRules().filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).find(item => item.property === 'height')?.value
+    expect(height('.document-heading > .state-chip-trigger.document-kept-chip')).toBe(height('.status-pill'))
   })
 
   it('puts no progress, outcome or error line above a document\'s content', () => {

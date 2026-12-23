@@ -48,17 +48,17 @@
 
 #### SQL Server Agent
 
-- **Commands reach only the jobs you picked:** the job monitors select nothing on their own, and a job hidden by a filter or removed from the server leaves the selection instead of passing it to another job.
+- **Commands reach only the jobs you picked:** the job monitors select nothing on their own, and a job hidden by a filter or removed from the server leaves the selection instead of passing it to another job. A refresh on a busy server keeps the jobs you picked.
 - **Job counts and commands agree:** the number of selected jobs no longer reads as none for a moment after a click or a refresh.
 - **Right-click works as expected:** right-clicking a job always offers its commands, and right-clicking a column header offers **Sort** and **Fit Column** again instead of selecting every job. F5 refreshes both job monitors.
 - **Columns fit what arrives later:** columns in the live monitors widen when longer values come in and keep any width you set, and a value that is still cut ends with an ellipsis.
 - **Steady job toolbars:** buttons and the job list stay in place as you select jobs or suspend them. In narrower windows, commands move into **More actions** instead of wrapping, and the notes at the toolbar's end no longer run over the buttons or get cut off.
-- **Bulk changes keep the list in view:** Change Owner, Attach Schedule and Change Category now open under the job list, so the jobs you are changing no longer slide down.
-- **Agent messages no longer push the page:** saving or switching jobs, schedules, alerts, operators, proxies and credentials reports its result in one notification that goes when it no longer applies, and progress shows in the header without moving the title. Comparing a copied job with its source opens beside its button.
+- **Bulk changes keep the list in view:** Change Owner, Attach Schedule and Change Category now open under the job list, so the jobs you are changing no longer slide down, and the picked job stays in view above the form.
+- **Agent messages no longer push the page:** saving or switching jobs, schedules, alerts, operators, proxies and credentials reports its result in one notification that goes when it no longer applies, and progress shows in the header without moving the title, which is now the last thing a narrow window shortens. **Create several** says in its header when the server is disconnected. Comparing a copied job with its source opens beside its button.
 - **The same commands in both job monitors:** Fleet Job Activity Monitor now has the toolbar, right-click menu and names of Job Activity Monitor, writes empty values as NULL, and calls its settings **Refresh every** and **Servers read at once**.
 - **A steadier Log File Viewer:** **Recycle** is now one menu that names the Agent and SQL Server logs, and its result and Delete History's no longer push the list down. Buttons stay put as you choose logs, the title stays readable in small windows, the **Step #** box is no longer cut off, and messages use the free width of the list. While SQL Server Agent is stopped, it says that no new job history is written.
 - **Agent menus and wording that agree:** **New** on SQL Server Agent also offers **Operator…** and, for SQL Server on Windows, **Alert…**; the Alerts folder offers **Add Recommended Alerts…**; jobs have a single **Compare Job…**; and icons, dates and button order are consistent.
-- **A tidier Schedules list:** every row has the same height and lines up its text, so switching a schedule on or off moves nothing.
+- **A tidier Schedules list:** every row has the same height and lines up its text, so switching a schedule on or off moves nothing. The header counts schedules instead of calling them all shared, and the timeline hides its scroll slider when everything fits.
 - **Icons after a restart:** Varia no longer starts without icons when it reopens straight into a job or another tab without an editor.
 
 <!-- ui-fixes:agentjob -->

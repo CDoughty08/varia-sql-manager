@@ -11,6 +11,7 @@ import {
 } from '../../../shared/agent/create-several.ts'
 import Icon from '../Icon'
 import StatusPill from '../kit/StatusPill'
+import { NoticeChip } from './DocumentState'
 import type { JobDocumentService, JobDocumentState, JobSeveral } from './JobDocumentService'
 
 interface Props { readonly state: JobDocumentState; readonly service: JobDocumentService }
@@ -239,11 +240,17 @@ function Results({ state, service, several, context, checks }: TableProps) {
   </div>
 }
 
-/** The banner's lines for the table: what it is, and that its server is gone. */
-export function SeveralBanner({ state, service }: Props) {
+/** The banner's line for the table: what it is. */
+export function SeveralBanner({ state }: Pick<Props, 'state'>) {
+  return <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{createSeveralText.banner(state.source?.base.name ?? '')}</span></div>
+}
+
+/** The table's state in the header: that its server is gone, which leaves the rows as they are and where they are. */
+export function SeveralState({ state, service }: Props) {
+  const lost = !service.live(state.id)
   return <>
-    <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{createSeveralText.banner(state.source?.base.name ?? '')}</span></div>
-    {!service.live(state.id) && <p className="property-field-error" role="alert"><Icon name="error" />The server was disconnected. Reconnect to create the jobs.</p>}
+    {lost && <NoticeChip label="Disconnected" about="Server disconnected" text={createSeveralText.disconnected} />}
+    <span className="visually-hidden" role="status">{lost ? createSeveralText.disconnected : ''}</span>
   </>
 }
 

@@ -27,7 +27,7 @@ import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
 import DocumentState, { keptNotice } from './DocumentState'
-import CreateSeveral, { SeveralBanner } from './CreateSeveral'
+import CreateSeveral, { SeveralBanner, SeveralState } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
 import { jobCopySection, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
 import JobHistory from './JobHistory'
@@ -301,9 +301,13 @@ function LiveState({ state }: { readonly state: JobDocumentState }) {
   const live = state.live, job = state.model?.job
   if (!job) return state.model ? <StatusPill tone="neutral" label="Not saved yet" /> : null
   if (live?.gone) return <StatusPill tone="critical" label="Deleted" />
-  if (live?.running) return <StatusPill tone="running" label={`${live.retrying ? 'Between retries' : 'Running'}${live.step ? ` · step ${live.step}${live.steps ? ` of ${live.steps}` : ''}` : ''}`} />
-  const outcome = live?.lastOutcome ?? job.lastOutcome
-  return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={job.enabled ? `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` : 'Disabled'} />
+  // The tooltip has the words a narrow header leaves out.
+  if (live?.running) {
+    const running = `${live.retrying ? 'Between retries' : 'Running'}${live.step ? ` · step ${live.step}${live.steps ? ` of ${live.steps}` : ''}` : ''}`
+    return <StatusPill tone="running" label={running} title={running} />
+  }
+  const outcome = live?.lastOutcome ?? job.lastOutcome, label = job.enabled ? `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` : 'Disabled'
+  return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={label} title={label} />
 }
 
 /** Start with its step menu (Start once at step), Stop, and Cross-Server Compare / Copy actions. */
@@ -434,8 +438,10 @@ function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSel
  * Hero KPI strip, Ctrl+1..N tabs), STALE compare banner, New Job start panel, Create several full-height table, and Script drawer.
  */
 export default function JobDocument({ documentId }: { documentId: string }) {
-  const { jobDocuments } = useWorkbench()
+  const { jobDocuments, connections } = useWorkbench()
   const { documents } = useServiceSnapshot(jobDocuments)
+  // What needs the server follows it at once, as a lost connection changes nothing of the document's own.
+  useServiceSnapshot(connections)
   const { documents: historyDocs } = useServiceSnapshot(jobDocuments.history)
   const state = documents[documentId]
   if (!state) return <div className="agent-job-document" />
@@ -451,7 +457,8 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   // Create several (AG-6f): the copy turned into a table owns the tab through DocumentFrame's full-bleed `body` slot.
   if (state.several) return <DocumentFrame id={frameId} title={createSeveralText.tab} subtitle={state.source ? `New jobs like ${state.source.base.name}` : 'New jobs'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }]}
-    banner={<><SeveralBanner state={state} service={jobDocuments} /></>}
+    state={<SeveralState state={state} service={jobDocuments} />}
+    banner={<SeveralBanner state={state} />}
     attributes={{ 'data-agent-job': state.id, 'data-agent-several': '' }}
     body={<CreateSeveral state={state} service={jobDocuments} />} />
 

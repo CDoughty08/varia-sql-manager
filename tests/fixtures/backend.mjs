@@ -2235,6 +2235,10 @@ const agentJobs = [
   { id: 'a1b2c3d4-0000-4000-8000-000000000002', name: 'Backup', enabled: true, created: '2026-01-03T03:04:05', outcome: 1, lastRun: '2026-11-15 01:00:00', steps: 2, category: 'Database Maintenance' },
   { id: 'a1b2c3d4-0000-4000-8000-000000000003', name: 'Purge', enabled: false, created: '2026-01-04T03:04:05', outcome: 1, lastRun: '2026-11-01 06:00:00', steps: 1, category: '[Uncategorized (Local)]' }
 ]
+/** With the control file agent-many-jobs, the job monitors list 60 more idle jobs after these, more than fit, the first with a name longer than any before it. */
+const agentMoreJobs = Array.from({ length: 60 }, (_, at) => ({ id: `a1b2c3d4-0000-4000-8000-0000000001${String(at + 1).padStart(2, '0')}`, name: `Archive ${String(at + 1).padStart(2, '0')}${at ? '' : ' of the historical sales partitions'}`,
+  enabled: true, created: '2026-01-05T03:04:05', outcome: 1, lastRun: '2026-11-15 03:00:00', steps: 1, category: 'ETL' }))
+const agentListedJobs = () => [...agentJobs, ...controlDirectory && existsSync(join(controlDirectory, 'agent-many-jobs')) ? agentMoreJobs : []]
 const agentRuns = new Map()
 const agentOutcomes = { 0: 'Failed', 1: 'Succeeded', 3: 'Canceled' }
 const agentStamp = text => Number(text.replace(/\D/g, ''))
@@ -2280,7 +2284,7 @@ function agentJobsSample(live, probe) {
   const row = job => [job.name, job.enabled ? 'Yes' : 'No', agentRunning(job) ? 'Executing' : 'Idle', agentRunning(job) ? `1 (Step 1) of ${job.steps}` : null, agentOutcomes[job.outcome] ?? 'Unknown',
     job.lastRun, agentRunning(job) ? '00:00:05' : null, job.enabled ? '2026-11-16 02:30:00' : null, job.category, 'Yes', job.enabled ? 'Yes' : 'No', agentJobDoc(job).owner, job.id.toUpperCase(), job.created, tone(job)]
   const kept = { running: agentRunning, failed: job => job.outcome === 0, disabled: job => !job.enabled }[probe.view] ?? (() => true)
-  const jobs = storeResult({ columns: agentTextColumns(0), rows: agentJobs.filter(kept).map(row) }, 0)
+  const jobs = storeResult({ columns: agentTextColumns(0), rows: agentListedJobs().filter(kept).map(row) }, 0)
   const expanded = agentJobs.find(job => job.id === live.args.expand?.toLowerCase())
   const outcome = expanded && (agentOutcomes[expanded.outcome] ?? 'Unknown'), runTone = expanded?.outcome === 0 ? 'error' : null
   const inspect = (expanded === agentJobs[1] && comparingBackup()) || (expanded === agentJobs[0] && expanded.outcome === 0)
@@ -2294,7 +2298,7 @@ function agentJobsSample(live, probe) {
   for (const resultId of retired) stored.delete(resultId)
   const n = probe.samples
   // Where the rows the grid follows (by Job ID) are in this revision, so its selection stays on the same jobs.
-  const shown = agentJobs.filter(kept), track = probe.tracks.get(0)
+  const shown = agentListedJobs().filter(kept), track = probe.tracks.get(0)
   const tracked = track && { seq: track.seq, rows: track.keys.map(key => shown.findIndex(job => job.id.toUpperCase() === key.toUpperCase())) }
   // The jobs table's facets (status, last outcome, category), sent when their values change, as LiveTables.cs sends them.
   const facets = [['status', 2], ['lastOutcome', 4], ['category', 8]].map(([column, at]) => {

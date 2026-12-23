@@ -2621,7 +2621,8 @@ and the "n new rows" button.
   revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
   there: one that left, muted or not, leaves the selection instead of passing it to a neighbour. A refused read is tried again, and a
   revision gone before its keys were read is skipped, so neither unpicks a row; a newer revision waits for the one being read. A
-  remount places them the same way before it builds the grid.
+  remount places them the same way before it builds the grid. When the grid gets shorter (a form or drawer opens under it), the view
+  moves up to keep the active row in it, and back once the room returns, unless it was scrolled meanwhile.
 - **Column widths.** Columns the user has not sized widen when rows come with longer values (`GridViewOptions.growColumns`); they never shrink.
 - **Tones.** Each row takes `tone-error`, `tone-warning`, `tone-running` or `tone-muted` (theme keys
   `resultsGrid.row{Error,Warning,Running,Muted}{Background,Foreground}`); `toneLabel` names tones for screen readers.

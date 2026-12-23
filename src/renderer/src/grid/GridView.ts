@@ -407,6 +407,9 @@ export class GridView {
   /** A match chosen before layout returns. Keep the cell until a frame can measure its viewport. */
   private pendingMatch?: { row: number; column: number }
   private pendingTop: number | undefined
+  /** The height the last frame painted, and with `pickedRows` where the view was before a shorter one moved it to the picked row. */
+  private paintedHeight = 0
+  private lifted: { readonly from: number; readonly to: number; readonly height: number } | undefined
   private pendingLeft: number | undefined
   /** Whether a scroll event came since the last frame, and the scroller's offsets that frame left (offsetsDropped). */
   private scrolled = false
@@ -1231,6 +1234,26 @@ export class GridView {
       this.pendingMatch = { row, column }
       this.schedule()
     } else this.reveal(row, column)
+  }
+
+  /** `pickedRows`: a form or panel opening under the grid takes its lower rows, and with them the row it is about: the view moves
+   *  up just enough to keep the active row, and back once the room is there again, unless it was scrolled meanwhile. */
+  private keepPickedInView(height: number): void {
+    const before = this.paintedHeight
+    this.paintedHeight = height
+    if (!this.o.pickedRows || this.rotated || this.o.outerScroll || !before || before === height) return
+    const top = this.pendingTop ?? this.offsets.virtualTop, row = this.selection()?.active.row
+    const kept = this.lifted && Math.abs(top - this.lifted.to) < 1 ? this.lifted : undefined
+    const from = kept?.from ?? top, full = kept?.height ?? before, body = (of: number) => of - g.headerHeight
+    this.lifted = undefined
+    let to = from
+    if (row !== undefined) {
+      const rowTop = row * g.rowHeight, rowEnd = rowTop + g.rowHeight
+      if (!kept && (rowEnd <= top || rowTop >= top + body(before))) return
+      to = Math.max(from, Math.min(rowTop, rowEnd - body(height)))
+    }
+    if (to !== top) this.pendingTop = to
+    if (height < full) this.lifted = { from, to, height: full }
   }
 
   private offsetsFor(row: number, column: number, rowHeader: number) {
@@ -2261,6 +2284,7 @@ export class GridView {
     const width = this.viewportWidth, height = this.viewportHeight
     // A scroller can also lose its size without the host changing views.
     if (width <= 0 || height <= 0) { this.suspendReads(); return }
+    this.keepPickedInView(height)
     // The overview strip sits between the header and the horizontal scroll bar, left of the vertical one (read here, with
     // the other offsets; written after the paint).
     const bars = this.overview ? { right: Math.max(0, this.outerWidth - width), bottom: Math.max(0, this.scroller.offsetHeight - height) } : undefined

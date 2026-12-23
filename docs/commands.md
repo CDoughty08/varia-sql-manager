@@ -1652,7 +1652,7 @@ Right-click a Search Objects result (in the Search Objects tab or Object Explore
 | `1_query` | Select Top 1000 Ro**w**s | `explorer.selectTopRows` | `explorerActionSelectTop != ''` |
 | `1_query` | Modif**y** | `explorer.modify` | `explorerSelectionModifiable` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != ''` |
-| `2_script` | Co**m**pare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled'` |
+| `2_script` | Co**m**pare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerSelectionKind != 'agentJob'` |
 | `5_copy` | **C**opy › | Submenu: Search Objects result context menu › Copy | Always |
 
 #### Search Objects result context menu › Copy

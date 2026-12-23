@@ -116,7 +116,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.
   **Stop** on the results for other actions sends no more. A login msdb
   refuses sees "No access to SQL Server Agent" with the roles that grant it; Change Owner… and Attach Schedule… (AG-3b)
-  open a form under the list, where the results then show, for the jobs selected then, so the list keeps its place. Change owner reads New Job's describe for the logins (a login
+  open a form under the list, where the results then show, for the jobs selected then, so the list keeps its place; it moves up only to keep the picked job in view above the form, and back once the form closes. Change owner reads New Job's describe for the logins (a login
   that is not sysadmin is told msdb lets only sysadmin change an owner, and Change stays off) and sends one `changeJobOwner`
   per job: AG-2's identity guard, then `sp_update_job @owner_login_name` as a parameter (`AgentSql.ChangeOwner`, under the
   write lint); a job the list already shows with that owner gets "Already owned by …" and no request. Attach schedule reads
@@ -156,8 +156,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
 - **Messages from Agent documents** (`document-feedback.ts`, `DocumentState.tsx`). Jobs, schedules, alerts, operators, proxies, credentials,
   Agent Overview and the Log File Viewer say what a save, a switch, a send, a delete or a recycle did, and why one failed, in a notification named for the object, one per document
   with the newest replacing the last; an error stays until the document no longer has it, and Reload clears what it made out of date. A started job has the one notification every Start has
-  (**View activity**). Except in Agent Overview and the Log File Viewer, the header shows work in progress in a place it always keeps, so the title and path do not move,
-  **Reload to edit** after a save whose result could not be read back, and **Kept from last session** (its popover says what the document waits for) until the server connects.
+  (**View activity**). Except in Agent Overview and the Log File Viewer, the header shows work in progress in a place of its own, so the title does not move. In a narrow header the path gives way first, then that place, the words after the title and the state's words, and the title last. It also shows
+  **Reload to edit** after a save whose result could not be read back, **Kept from last session** (its popover says what the document waits for) until the server connects, and in Create several **Disconnected** while its server is gone.
   Nothing is added above the content, so grids and forms keep their place. Only an error with no content to show, and the choice a save against a changed object asks for, are in the document.
 - **Maintenance Suspend & Restore Snapshots** (`src/shared/agent/suspend-snapshot.ts`, `src/main/suspend-snapshot.ts`, `SuspendSnapshotChip.tsx`).
   The confirmation shows enabled and already disabled counts separately. On a Production server, **Cancel** takes focus and Enter in the snapshot label field cannot suspend jobs.
@@ -378,7 +378,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   `sp_add_jobserver`. A refused step call lands on Steps ("Saving step 2 was refused"). The Schedules section's calls follow the steps (below).
   Pager duty is not yet checked against the job's schedules.
   **Create several…** (AG-6f; mocks `rx-create-several`, `rx-create-several-review`) on Changes from source turns the copy into a full-height table in
-  the same tab ("Create several jobs", `fill` layout without nested vertical scrollbars), one row per new job; the copy as it stands is the template. An empty cell uses the template's value
+  the same tab ("Create several jobs", `fill` layout without nested vertical scrollbars), one row per new job; the copy as it stands is the template.
+  While its server is gone the header says **Disconnected** and the rows stay where they are. An empty cell uses the template's value
   (grey); a typed one overrides that field for that row only (accent edge); clearing it goes back to the template's. Columns opens with Name,
   each step's key fields but its command, each schedule's Share, Copy or Leave out, and Enabled, and offers every other field: Owner
   (sysadmin only), Category, Description, the e-mail and pager operators and levels, the event log and delete levels, and each step's
