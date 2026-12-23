@@ -6732,6 +6732,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .fleet-server-chip, .rg-cell-badge { border-color: CanvasText; }
 }
 
+/* In a narrow document the two ways to another server show as their icons, their words kept in the tooltip and for assistive
+   technology, so the job's name and state keep their room. */
+@container (max-width: 860px) {
+  .agent-job-tool { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .agent-job-tool > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+
 /* === AP-4: LFV & Schedules === */
 /* Log File Viewer Option A */
 /* The viewer's name is short and always whole: in a narrow document the verbs show as their icons (their words kept in the

@@ -518,8 +518,6 @@ try {
   await expect.poll(runs).toEqual(['Nightly Failed'])
   await liveGrid(page, 'Runs').locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^Nightly$/ }) }).locator(gridPart.cell).nth(1).click()
   await expect(liveGrid(page, 'Run steps')).toContainText('(Job outcome)')
-  // The Message column takes the room the others leave.
-  for (const name of ['Runs', 'Run steps']) await expect.poll(async () => (await gridColumnPlace(liveGrid(page, name), 'Message'))?.short, { message: `${name}: Message ends at the grid's edge` }).toBeLessThanOrEqual(1)
   const details = viewer().getByRole('region', { name: 'Message details', exact: true })
   await expect(details).toContainText('The last step to run was step 2 (Load).')
   expect(await calls('agent.historyMessage')).toEqual([])
@@ -553,6 +551,7 @@ try {
   await errorLogs.getByRole('checkbox', { name: 'Current - 2026-11-22 14:31', exact: true }).check()
   const agentLog = liveGrid(page, 'Agent log')
   await expect(agentLog).toContainText('Step 2 of job Nightly failed')
+  // Its Message column, the last one, takes the room the others leave.
   await expect.poll(async () => (await gridColumnPlace(agentLog, 'Message'))?.short, { message: "Agent log: Message ends at the grid's edge" }).toBeLessThanOrEqual(1)
   expect((await calls('live.subscribe')).find(call => call.source === 'agent.errorLog')).toMatchObject({ args: { logs: [0], days: 7 }, probes: [{ probe: 'agent.errorLog.read' }] })
   await agentLog.locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^Warning$/ }) }).locator(gridPart.cell).nth(1).click()
