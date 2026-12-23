@@ -399,8 +399,8 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
       run: args => { const id = viewerOf(args); if (id) logViewer.askDelete(id) }
     }),
     commands.register('agent.refreshJobs', {
-      when: args => { const id = monitorOf(args); return id ? jobActivity.isLive(id) : !!fleetOf(args) },
-      run: args => { const id = monitorOf(args); if (id) jobActivity.refresh(id); else if (fleetOf(args)) fleetJobActivity.refreshAll() }
+      when: args => { const id = monitorOf(args); return !!id && jobActivity.isLive(id) },
+      run: args => { const id = monitorOf(args); if (id) jobActivity.refresh(id) }
     }),
     ...agentBulkVerbs.map(verb => commands.register(agentBulkCommands[verb], {
       when: args => { const id = monitorOf(args); return id ? jobActivity.canBulk(id) : !!fleetOf(args) && !fleetJobActivity.bulkUnavailable(verb) },

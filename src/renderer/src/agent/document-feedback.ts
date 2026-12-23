@@ -16,34 +16,30 @@ export const documentToastKey = (id: string) => `agent.document:${id}`
 /** The object's name before its document's sentence: a toast is read away from the document, and several can wait. */
 export const namedNotice = (name: string | undefined, message: string) => name ? `${name}: ${message}` : message
 
-/**
- * The error a document draws above its content: only while nothing is there to move, or while its kept changes wait for
- * their server. Any other one is a toast, so the grid and panels never move under the pointer.
- */
-export const errorInDocument = (state: { readonly model?: unknown; readonly restored?: true; readonly error?: ActionError }): ActionError | undefined =>
-  !state.model || state.restored ? state.error : undefined
+/** The error a document draws itself: only while it has no content. Any other one is a toast, so the grid and panels never move under the pointer. */
+export const errorInDocument = (state: { readonly model?: unknown; readonly error?: ActionError }): ActionError | undefined => state.model ? undefined : state.error
 
 /** What an Agent document's last action did, or why it failed: one toast per document, the newest in place of the one before. */
 export class DocumentFeedback {
+  /** The error each document has, once said: it is not said again while the document keeps it, even under a newer message. */
   private readonly errors = new Map<string, ActionError>()
-  private readonly lasting = new Set<string>()
+  /** The documents whose shown message waits for the person: an error or a `lasting` one. */
+  private readonly waiting = new Set<string>()
 
   constructor(private readonly notices?: DocumentNotices) {}
 
   /** `lasting` stays until the person dismisses it, or the document moves on. */
   say(id: string, message: string, severity: ToastSeverity = 'success', lasting = false): void {
-    this.errors.delete(id)
-    if (lasting) this.lasting.add(id); else this.lasting.delete(id)
+    if (lasting) this.waiting.add(id); else this.waiting.delete(id)
     this.notices?.notify({ key: documentToastKey(id), severity, message, ...lasting ? { autoHide: false } : {} })
   }
 
   /** Follows the document's error: a new one is shown, and it goes once the document has none. */
   follow(id: string, error: ActionError | undefined, words: () => ErrorWords): void {
-    const shown = this.errors.get(id)
-    if (shown === error) return
+    if (this.errors.get(id) === error) return
     if (!error) { this.clear(id); return }
     this.errors.set(id, error)
-    this.lasting.delete(id)
+    this.waiting.add(id)
     const { name, field, context, actions } = words()
     this.notices?.notify({
       key: documentToastKey(id), severity: 'error', message: namedNotice(name, field ? `Not saved: ${field}. ${error.message}` : error.message),
@@ -53,7 +49,7 @@ export class DocumentFeedback {
 
   /** The document moved on or closed: what waits for the person goes; an outcome leaves by itself. */
   clear(id: string): void {
-    const waiting = this.errors.delete(id)
-    if (this.lasting.delete(id) || waiting) this.notices?.dismissByKey(documentToastKey(id), { silent: true })
+    this.errors.delete(id)
+    if (this.waiting.delete(id)) this.notices?.dismissByKey(documentToastKey(id), { silent: true })
   }
 }

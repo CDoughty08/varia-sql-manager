@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, seeToast, toolbarEndFits } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -50,6 +50,15 @@ const tile = name => jamTile(frame(), name)
 const bulkBar = () => jamToolbar(frame())
 const startVerb = () => bulkBar().getByRole('button', { name: 'Start', exact: true })
 const jobCell = name => grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: new RegExp(`^${name}$`) }) }).locator(gridPart.cell).nth(2)
+/** Right-clicking a column header opens the grid's own menu, with Sort and Fit Column and no command for the jobs. */
+async function headerMenuIsTheGridsOwn(list) {
+  await list.locator(gridPart.columnHeader).filter({ hasText: /^Name$/ }).click({ button: 'right' })
+  const menu = page.getByRole('menu').first()
+  for (const name of [/^Sort Ascending/, /^Fit Column/]) await expect(menu.getByRole('menuitem', { name })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: /^(Start|Stop|Enable|Disable) Job/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+}
 async function connect(server) {
   await toolbarButton(page, 'Connect').click()
   const { window, dialog } = await connectDialogWindow(app)
@@ -489,9 +498,14 @@ try {
   await expect(confirm).toContainText('This cannot be undone.')
   await expect(confirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await confirm.getByRole('radio', { name: 'All of their history', exact: true }).check()
-  await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
-  await expect(confirm).toHaveCount(0)
-  await expect(viewer().getByRole('status').filter({ hasText: 'Deleted the history of 3 jobs.' })).toBeVisible()
+  // The result is a notification: the filters and the runs stay where they were.
+  const historyFilters = viewer().getByRole('toolbar', { name: 'History filters', exact: true })
+  const deletePlaces = await placesDuring(historyFilters, async () => {
+    await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(confirm).toHaveCount(0)
+    await seeToast(page, 'Deleted the history of 3 jobs.')
+  })
+  expect(deletePlaces, 'the runs do not move when their history is deleted').toHaveLength(1)
   expect((await calls('actions.execute')).filter(call => call.action === 'deleteJobHistory').at(-1)).toMatchObject({ target: { kind: 'agent' }, agentHistory: { all: true } })
   await expect.poll(runs).toEqual([])
   console.log("History passed: View History opens the Log File Viewer on the selected job; sources, filters, each run's rows and message, and Delete History work.")
@@ -517,9 +531,12 @@ try {
   await expect(recycle).toHaveCount(0)
   expect(await recycleCalls()).toEqual([])
   await chooseRecycle(page, viewer(), 'Agent log…')
-  await recycle.getByRole('button', { name: 'Recycle', exact: true }).click()
-  await expect(recycle).toHaveCount(0)
-  await expect(viewer().getByRole('status').filter({ hasText: 'Started a new SQL Server Agent error log' })).toBeVisible()
+  const recyclePlaces = await placesDuring(agentLog, async () => {
+    await recycle.getByRole('button', { name: 'Recycle', exact: true }).click()
+    await expect(recycle).toHaveCount(0)
+    await seeToast(page, 'Started a new SQL Server Agent error log')
+  })
+  expect(recyclePlaces, 'the log does not move when it is recycled').toHaveLength(1)
   expect((await recycleCalls()).at(-1)).toMatchObject({ target: { kind: 'agent' } })
   await expect(agentLog).toContainText('Errorlog has been reinitialized')
   await expect(errorLogs.getByRole('checkbox', { name: 'Archive #1 - 2026-11-22 14:31', exact: true })).toBeVisible()
@@ -551,11 +568,20 @@ try {
   await chooseRecycle(page, viewer(), 'SQL Server log…')
   await serverRecycle.getByRole('button', { name: 'Recycle', exact: true }).click()
   await expect(serverRecycle).toHaveCount(0)
-  await expect(viewer().getByRole('status').filter({ hasText: 'Started a new SQL Server error log' })).toBeVisible()
+  await seeToast(page, 'Started a new SQL Server error log')
   expect((await serverRecycleCalls()).at(-1)).toMatchObject({ target: { kind: 'server' } })
   // workbench.ts serverRecycled relists Management › SQL Server Logs in Object Explorer with the rotated archives.
   await expect(await revealExplorerRow(page, 'server-a', 'Management', 'SQL Server Logs', 'Current - 2026-11-22 15:05')).toBeVisible()
   await expect(await revealExplorerRow(page, 'server-a', 'Management', 'SQL Server Logs', 'Archive #2 - 2026-11-10 08:00')).toBeVisible()
+  // In a narrow window the header keeps its one row and its whole title, and its buttons keep their names when only icons fit.
+  const fullSize = await page.evaluate(() => [innerWidth, innerHeight])
+  const verbNames = async () => (await headerPlaces()).map(place => place.slice(0, place.lastIndexOf(':')))
+  const [wideNames, wideHeader] = [await verbNames(), await documentHeader(viewer()).boundingBox()]
+  await resizeContent(app, page, 1024, 700)
+  await expect.poll(() => documentTitle(viewer()).evaluate(title => title.scrollWidth - title.clientWidth)).toBeLessThanOrEqual(0)
+  expect((await documentHeader(viewer()).boundingBox()).height, 'the narrow header stays one row').toBe(wideHeader.height)
+  for (const name of wideNames) await expect(documentHeader(viewer()).getByRole('button', { name, exact: true })).toBeVisible()
+  await resizeContent(app, page, ...fullSize)
   await page.getByRole('button', { name: 'Close Log File Viewer - server-a', exact: true }).click()
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
   console.log('SQL Server error logs passed: Management › SQL Server Logs opens Archive #1, shows its rows, recycles with Cancel-focused confirmation, and relists the folder.')
@@ -641,6 +667,16 @@ try {
   for (const name of [/^Start Job/, /^Stop Job/, /^View History/, /^Suspend Jobs…/, /^Refresh/]) await expect(fleetMenu.getByRole('menuitem', { name })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(fleetMenu).toHaveCount(0)
+  // A column header is not every job of every server: its menu sorts and sizes the column, and the picked job stays picked.
+  await headerMenuIsTheGridsOwn(fleetGrid)
+  await expect(fleetToolbar(fleetFrame)).toContainText('1 job across 1 server')
+  // However narrow the document, the end of the toolbar stays inside it and clear of the buttons.
+  const fleetSize = await page.evaluate(() => [innerWidth, innerHeight])
+  for (const width of [1240, 1024, 860]) {
+    await resizeContent(app, page, width, 800)
+    await expect.poll(() => toolbarEndFits(fleetToolbar(fleetFrame)), { message: `the Fleet toolbar's end fits at ${width} px` }).toBe(true)
+  }
+  await resizeContent(app, page, ...fleetSize)
   await fleetServerChips(fleetFrame).getByRole('button', { name: /server-b/ }).click()
   await expect(fleetGrid).not.toContainText('server-a')
   await expect(fleetToolbar(fleetFrame)).toContainText('Select jobs')

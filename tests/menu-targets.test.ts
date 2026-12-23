@@ -3,7 +3,7 @@ import { commandDescriptor, commandIds } from '../src/shared/commands/catalog'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import { buildMenuModel, contextMenuIds, type MenuId } from '../src/shared/commands/menus'
 import { evaluateWhen } from '../src/shared/commands/when'
-import { argsFor, contextMenuLabels, editableText, inputTarget, isEditableText, menuForTarget, MenuTargetService, registerLiveOutput, targetKeys, type ExplorerMenuNode, type LiveOutput, type MenuTarget } from '../src/renderer/src/menus/targets'
+import { argsFor, contextMenuLabels, editableText, inputTarget, isEditableText, menuForTarget, MenuTargetService, onGridHeader, registerLiveOutput, targetKeys, type ExplorerMenuNode, type LiveOutput, type MenuTarget } from '../src/renderer/src/menus/targets'
 import { registerGridAnchor, registerGridTarget, type GridTarget } from '../src/renderer/src/grid/anchor'
 import { fakeDocument, FakeElement } from './fixtures/elements'
 
@@ -343,6 +343,30 @@ describe('menu target service', () => {
     expect(service.outputFor(dom(active))).toMatchObject({ kind: 'output', view: 'live', live, column: 2 })
     expect(service.outputFor(dom(owner))).toBeUndefined()
     unregister()
+  })
+  it("gives a job monitor's column headers the grid's own menu, with Sort and Fit Column and no job command, and its rows the jobs'", () => {
+    const doc = fakeDocument(), make = (tag: string, init?: ConstructorParameters<typeof FakeElement>[2]) => new FakeElement(doc, tag, init)
+    const header = make('div', { className: 'rg-ch' }), cell = make('div', { className: 'rg-c' })
+    const grid = make('div', { attributes: { 'data-output-view': 'live', 'aria-label': 'Jobs' } }).append(header, cell)
+    const list = make('div').append(grid)
+    make('body').append(list)
+    const facts = new Map<Element, GridTarget>([[dom(header), { column: 3 }], [dom(cell), { row: 1, column: 3 }]])
+    const untarget = registerGridTarget(dom(grid), element => facts.get(element)), unregister = registerLiveOutput(dom(grid), { sortable: true, filterable: false } as LiveOutput)
+    const service = new MenuTargetService()
+    service.register(dom(list), (_list, from) => onGridHeader(from) ? undefined : { kind: 'jobActivity', tabId: 't8', fleet: true })
+    const items = (from: FakeElement) => {
+      const { target } = service.targetFor(dom(from))!
+      const keys = { ...contextRecord('win32'), ...targetKeys(target) }
+      return buildMenuModel(menuForTarget[target.kind], 'win32').flatMap(entry => entry.kind === 'command' && (!entry.when || evaluateWhen(entry.when, keys)) ? [entry.id] : [])
+    }
+    try {
+      expect(service.targetFor(dom(header))!.target).toMatchObject({ kind: 'output', view: 'live', column: 3 })
+      expect(items(header)).toEqual(expect.arrayContaining(['output.sortAscending', 'output.sortDescending', 'output.fitColumn']))
+      expect(items(header).filter(id => id.startsWith('agent.'))).toEqual([])
+      // A row, the area below the rows and the keyboard's menu (from the grid itself) are about the jobs.
+      for (const from of [cell, grid, list]) expect(service.targetFor(dom(from))!.target).toMatchObject({ kind: 'jobActivity', fleet: true })
+      expect(items(cell)).toContain('agent.startJobs')
+    } finally { untarget(); unregister() }
   })
   it('reads a text field\'s facts again once it has focus', () => {
     let undo = false

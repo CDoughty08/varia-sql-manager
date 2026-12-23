@@ -286,6 +286,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
   }
   reload(id: string): void {
     if (!this.canReload(id)) return
+    this.feedback.clear(id)
     this.patch(id, { phase: 'loading', error: undefined })
     void this.describe(id)
   }
@@ -554,7 +555,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
       id: document.id, target: value.target, server: value.server, ...value.login ? { login: value.login } : {}, phase: 'ready', model, base, draft, revision: 1, edits: 0, changes: 0,
-      ...preset ? { preset } : {}, restored: true, error: fallback('CONNECTION_LOST', keptAgentText.restored(this.spec.noun, value.server)),
+      ...preset ? { preset } : {}, restored: true,
       frame: initialFrameState(this.spec.sections), script: { state: 'idle', message: noScriptNotice }
     })
     this.afterDraft(document.id)

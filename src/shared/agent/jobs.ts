@@ -307,16 +307,20 @@ export interface JobActivityCommandEntry {
 }
 /** A verb of the row menu Job Activity Monitor and Fleet Job Activity Monitor share. */
 export const inEitherMonitor = 'backendReady && (activeDocumentIsJobActivity || activeDocumentIsFleetJobActivity)'
-const openJobActivity = 'Open Job Activity Monitor first (SQL Server Agent: Job Activity Monitor).'
+/** F5 in a monitor, away from Object Explorer, an editor and the documents with an F5 of their own (Job History's leaves the Fleet monitor's alone). */
+export const refreshMonitorKey = (monitor: 'activeDocumentIsJobActivity && !activeDocumentIsJobHistory' | 'activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity') => ({
+  key: 'f5', when: `${monitor} && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`
+})
 /**
  * Job Activity Monitor's commands: the
  * monitor on the Agent node's and the Job Activity Monitor node's menus and in the palette, and its Refresh and bulk verbs,
  * which act on the jobs selected in the active monitor.
  */
 export function jobActivityCommandEntries(): { readonly [K in JobActivityCommandId]: JobActivityCommandEntry } {
+  // Every verb runs from either monitor: the Fleet one opens a form in the Job Activity Monitor of the jobs' server.
   const bulk = (verb: AgentBulkVerb | AgentBulkFormVerb, icon: JobActivityCommandEntry['icon'], keywords: readonly string[], row?: { readonly title: string; readonly group: string; readonly order: number; readonly mnemonic: string }): JobActivityCommandEntry => ({
     title: agentBulkTitles[verb].dialog, category: 'SQL Server Agent', icon, keywords: ['agent', 'job', 'jobs', ...keywords],
-    precondition: row ? inEitherMonitor : 'backendReady && activeDocumentIsJobActivity', unavailableHint: 'Select jobs in Job Activity Monitor first.',
+    precondition: inEitherMonitor, unavailableHint: 'Select jobs in Job Activity Monitor first.',
     // AG-10: the list's row menu runs the bar's verb on the selected jobs, in SSMS's words for its Job Activity Monitor menu.
     ...row ? { menus: [{ menu: 'agent.jobs.context' as const, ...row }] } : {}
   })
@@ -330,14 +334,13 @@ export function jobActivityCommandEntries(): { readonly [K in JobActivityCommand
         { menu: 'view', group: '2_monitor', order: 3, mnemonic: 'b' }
       ]
     },
-    // F5 refreshes the active monitor, the Fleet one too (AG-10), as in SSMS's Job Activity Monitor and Varia's other live documents; Refresh ends the row menu.
+    // F5 refreshes the active monitor (AG-10), as in SSMS's Job Activity Monitor and Varia's other live documents; Refresh ends the row
+    // menu. The Fleet monitor's is agent.refreshFleetJobs (fleet.ts).
     'agent.refreshJobs': {
       title: 'Refresh Jobs', category: 'SQL Server Agent', icon: 'refresh', keywords: ['agent', 'jobs', 'activity', 'reload', 'now'],
-      precondition: inEitherMonitor, unavailableHint: openJobActivity,
-      keybindings: (['activeDocumentIsJobActivity', 'activeDocumentIsFleetJobActivity'] as const).map(monitor => ({
-        key: 'f5', when: `${monitor} && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`
-      })),
-      menus: [{ menu: 'agent.jobs.context', group: '9_view', order: 1, title: 'Refresh', mnemonic: 'f' }]
+      precondition: 'backendReady && activeDocumentIsJobActivity', unavailableHint: 'Open Job Activity Monitor first (SQL Server Agent: Job Activity Monitor).',
+      keybindings: [refreshMonitorKey('activeDocumentIsJobActivity && !activeDocumentIsJobHistory')],
+      menus: [{ menu: 'agent.jobs.context', group: '9_view', order: 1, title: 'Refresh', mnemonic: 'f', when: 'activeDocumentIsJobActivity' }]
     },
     'agent.startJobs': bulk('startJob', 'play', ['start', 'run', 'execute'], { title: 'Start Job', group: '2_run', order: 1, mnemonic: 's' }),
     'agent.stopJobs': bulk('stopJob', 'debug-stop', ['stop', 'cancel'], { title: 'Stop Job', group: '2_run', order: 2, mnemonic: 't' }),

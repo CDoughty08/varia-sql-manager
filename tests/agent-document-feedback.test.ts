@@ -1,8 +1,13 @@
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ActionError } from '../src/shared/actions/schema'
 import { DocumentFeedback, documentToastKey, errorInDocument } from '../src/renderer/src/agent/document-feedback'
+import DocumentState, { keptNotice } from '../src/renderer/src/agent/DocumentState'
 import { NotificationService } from '../src/renderer/src/core/notifications'
+import { keptAgentText } from '../src/shared/agent/kept'
+import { stylesheetRules } from './fixtures/css-rules'
 import { manualTimers } from './fixtures/workbench'
 
 const refused: ActionError = { code: 'SQL_ERROR', message: 'Refused.', retryable: true }
@@ -39,6 +44,17 @@ describe('what an Agent document says about its last action', () => {
     expect(toasts().map(toast => toast.message)).toEqual(['Saved.'])
   })
 
+  it('says an error once: an outcome that takes its place is not replaced by the error the document still has', () => {
+    const { feedback, toasts } = setup()
+    feedback.follow('a', refused, () => ({}))
+    feedback.say('a', 'Stop requested.', 'info')
+    feedback.follow('a', refused, () => ({}))
+    expect(toasts().map(toast => toast.message)).toEqual(['Stop requested.'])
+    // The next failure is another error, said as any.
+    feedback.follow('a', { ...refused }, () => ({}))
+    expect(toasts().map(toast => toast.message)).toEqual(['Refused.'])
+  })
+
   it('leaves what the person has to check until the document moves on', () => {
     const { feedback, toasts } = setup()
     feedback.say('a', 'Check your value.', 'warning', true)
@@ -47,14 +63,38 @@ describe('what an Agent document says about its last action', () => {
     expect(toasts()).toEqual([])
   })
 
-  it('draws an error in the document only where nothing can move: no content yet, or kept changes waiting for their server', () => {
+  it('draws an error in the document only while it has no content', () => {
     expect(errorInDocument({ error: refused })).toBe(refused)
-    expect(errorInDocument({ error: refused, model: {}, restored: true })).toBe(refused)
     expect(errorInDocument({ error: refused, model: {} })).toBeUndefined()
   })
 
+  it('says in the header what a document reopened with last session\'s changes waits for', () => {
+    const state = { restored: true as const, server: 'server-a' }
+    expect(keptNotice(state, 'proxy', false)).toBe(keptAgentText.restored('proxy', 'server-a'))
+    expect(keptNotice(state, 'proxy', true)).toBe(keptAgentText.notReread('proxy'))
+    expect(keptNotice({ server: 'server-a' }, 'proxy', true)).toBeUndefined()
+    const html = renderToStaticMarkup(createElement(DocumentState, { kept: 'Connect to server-a.' }, createElement('i', null, 'Enabled')))
+    expect(html).toContain('Kept from last session')
+    expect(html).toContain('title="Connect to server-a."')
+    expect(html).not.toContain('<i>')
+  })
+
+  it('shows progress beside the state, in a place the header always has', () => {
+    const at = (progress?: string) => renderToStaticMarkup(createElement(DocumentState, { ...progress ? { progress } : {} }, createElement('i', null, 'Enabled')))
+    expect(at()).toBe('<i>Enabled</i><span class="document-progress"></span><span class="visually-hidden" role="status"></span>')
+    const busy = at('Saving the proxy…')
+    expect(busy).toMatch(/^<i>Enabled<\/i><span class="document-progress"><span class="status-pill"/)
+    expect(busy).toContain('role="status">Saving the proxy…</span>')
+    // Its size comes from the header, never from what it says.
+    const slot = stylesheetRules().find(rule => rule.selector === '.document-progress')!.declarations
+    const valueOf = (property: string) => slot.find(item => item.property === property)?.value
+    expect(valueOf('flex')).toBe('1 1 var(--varia-control)')
+    expect(valueOf('min-width')).toBe('var(--varia-control)')
+    expect(valueOf('overflow')).toBe('hidden')
+  })
+
   it('puts no progress, outcome or error line above a document\'s content', () => {
-    for (const name of ['JobDocument', 'SchedulesDocument', 'AlertDocument', 'OperatorDocument', 'OperatorsDocument', 'ProxyDocument', 'CredentialDocument', 'AgentOverview']) {
+    for (const name of ['LogFileViewer', 'JobDocument', 'SchedulesDocument', 'AlertDocument', 'OperatorDocument', 'OperatorsDocument', 'ProxyDocument', 'CredentialDocument', 'AgentOverview']) {
       const source = readFileSync(`src/renderer/src/agent/${name}.tsx`, 'utf8')
       expect(source, name).not.toMatch(/state\.notice|className="document-status" role="status"/)
       expect(source, name).not.toMatch(/\{state\.error && <InlineError/)

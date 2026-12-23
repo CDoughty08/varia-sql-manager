@@ -413,8 +413,9 @@ export interface TargetHit {
   /** What a keyboard-opened menu opens below, when not `element`: the results grid's active cell. */
   readonly anchor?: Element
 }
-/** `element` is the registered element; `from` the one the menu was asked for on (the pressed or focused element inside it). */
-export type TargetProvider = (element: Element, from: Element) => MenuTarget | null
+/** `element` is the registered element; `from` the one the menu was asked for on (the pressed or focused element inside it).
+ *  Null shows no menu there; undefined leaves the menu to what is around it, or to the grid inside it. */
+export type TargetProvider = (element: Element, from: Element) => MenuTarget | null | undefined
 interface TargetRegistration {
   readonly provider: TargetProvider
   /** A composite widget keeps keyboard focus on its owner rather than an inner action button. */
@@ -480,6 +481,12 @@ export function outputTarget(element: Element): OutputTarget | undefined {
     ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row } : {}), ...(result ? { result } : {}), ...(resultKind ? { resultKind } : {}), ...(transposed ? { transposed } : {}), ...(inputsOpen ? { inputsOpen } : {}), ...(partner ? { rowHasPartner: true } : {}), ...(bare ? { bare: true as const } : {}) }
 }
 
+/** Whether `element` is a column's header in a live grid: a menu there is about the column (Sort, Fit), whatever menu its rows have. */
+export function onGridHeader(element: Element): boolean {
+  const target = outputTarget(element)
+  return target?.view === 'live' && target.column !== undefined && target.row === undefined
+}
+
 /**
  * Finds what a context menu is for. Components register elements with a provider (`useMenuTarget`); the query editor,
  * Dockview's tab elements, and Query Output's views are resolved here. `targetFor` returns a hit to open its menu, null
@@ -516,7 +523,8 @@ export class MenuTargetService {
       if (field) return { target: inputTarget(field, this.options.commandEnabled ?? commandEnabledFor(field)), element: field, focus: field, mark: field }
       for (let node: Element | null = element; node; node = node.parentElement) {
         const registration = this.providers.get(node)
-        if (registration) return this.hit(registration, node, element)
+        const hit = registration && this.hit(registration, node, element)
+        if (hit !== undefined) return hit
       }
       const editor = this.options.editor?.(element)
       if (editor?.container.contains(element)) return element.closest(editorChrome) || !editor.tabId ? null : { target: { kind: 'editor', tabId: editor.tabId }, element: editor.container, ...editor.focus ? { onFocus: editor.focus } : {} }
@@ -563,9 +571,9 @@ export class MenuTargetService {
     return { target, element: output.element, ...focusTarget, ...(anchor ? { anchor } : {}) }
   }
 
-  private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null {
+  private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null | undefined {
     const target = provider(registered, from)
-    if (!target) return null
+    if (!target) return target
     const tab = registered.closest<HTMLElement>('.dv-tab') ?? undefined
     // The focusable part that was clicked (a tab's button), else the registered element or the Dockview tab around it.
     const inner = from.closest<HTMLElement>(focusable)

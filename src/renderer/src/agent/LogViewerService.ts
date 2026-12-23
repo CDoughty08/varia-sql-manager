@@ -31,6 +31,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
+import { DocumentFeedback, namedNotice, type DocumentNotices } from './document-feedback'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const columnsOf = (table: number) => Object.fromEntries(historySpec.tables![table].columns.map((column, index) => [column.id, index])) as Record<string, number>
@@ -92,8 +93,6 @@ export interface LogViewerState extends HistoryFilters {
   /** The run (`<job>:<instance>`) whose rows table 1 currently holds, or undefined while the selected run's steps are loading. */
   readonly stepsFor?: string
   readonly confirm?: DeleteConfirm
-  /** The last Delete History's outcome line (msdb's messages), until the next one or Close. */
-  readonly deleted?: string
   /** The checked SQL Server Agent error logs by archive number (0 is Current), in the order they were checked (AG-5b). */
   readonly logs: readonly number[]
   /** The error logs Select logs lists (agent.errorLogs, sysadmin): reading, listed (`archives` false where the server lists none), or why not. */
@@ -110,8 +109,6 @@ export interface LogViewerState extends HistoryFilters {
   readonly serverEntry?: ServerLogEntry
   /** Recycle's confirmation (SQL Server error log): its request on its way, or how it failed. */
   readonly serverRecycle?: { readonly running: boolean; readonly error?: { readonly code?: string; readonly message: string } }
-  /** The last Recycle's outcome line, until the next one or Close. */
-  readonly recycled?: string
 }
 /** The error logs Select logs lists. */
 export interface ErrorLogList { readonly state: 'reading' | 'ready' | 'failed'; readonly logs: readonly AgentErrorLog[]; readonly archives?: boolean; readonly error?: string }
@@ -129,6 +126,8 @@ export interface LogViewerServiceOptions extends CustomDocumentTargetOptions {
   readonly live: Pick<LiveService, 'open'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly focus?: (id: string) => void
+  /** Says what a Delete History or a Recycle did. */
+  readonly notices?: DocumentNotices
   readonly newId?: () => string
   /** After an Agent Recycle: Object Explorer reloads the server's Error Logs folder, whose labels changed. */
   readonly recycled?: (connectionId: string) => void
@@ -226,11 +225,13 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private readonly serverEntryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly serverLogReads = new Map<string, number>()
   private readonly targetBindings: CustomDocumentTargets
+  private readonly feedback: DocumentFeedback
   private disposed = false
 
   constructor(private readonly options: LogViewerServiceOptions) {
     super({ documents: {} })
     this.targetBindings = new CustomDocumentTargets(options)
+    this.feedback = new DocumentFeedback(options.notices)
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.registration = options.documents.registerProvider(this)
     const follow = () => { try { this.following() } catch (failure) { onUnexpectedError(failure) } }
@@ -456,7 +457,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         confirm, recycle, serverRecycle, selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined, profile: { status: 'unknown' },
         ...!nextHasAgent ? { jobs: [], caps: undefined, logs: [], errorLogs: undefined, entry: undefined, removed: undefined, removedRun: undefined, service: undefined, propertiesError: undefined } : {},
         ...nextEngine === 'cloud' ? { serverLogs: [], serverErrorLogs: undefined, serverEntry: undefined } : {},
-        ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined, serverLogs: [], serverErrorLogs: undefined, serverEntry: undefined, removed: undefined, removedRun: undefined, propertiesError: undefined, deleted: undefined } : {}
+        ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined, serverLogs: [], serverErrorLogs: undefined, serverEntry: undefined, removed: undefined, removedRun: undefined, propertiesError: undefined } : {}
       })
       if (state.hasAgent && !nextHasAgent) this.disposeAgentLive(state.id)
       if (!state.hasAgent && nextHasAgent && connectionId) this.subscribeLive(this.get(state.id)!)
@@ -937,7 +938,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!this.get(id)) return
     const outcome = deleteOutcome(result, jobs.length, thrown, agentHistory.olderThan)
     if (!outcome.ok) { this.patch(id, { confirm: { ...confirm, running: false, error: { ...outcome.code ? { code: outcome.code } : {}, message: outcome.message } } }); return }
-    this.patch(id, { confirm: undefined, deleted: outcome.line, message: undefined, selectedStep: undefined, headStep: undefined })
+    this.patch(id, { confirm: undefined, message: undefined, selectedStep: undefined, headStep: undefined })
+    this.say(id, outcome.line)
     // The selected run may outlive an older-than delete: read its message again (gone, if the delete took it).
     void this.readMessage(id)
     this.options.focus?.(id)
@@ -954,7 +956,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       if (this.get(id)?.propertiesError) this.patch(id, { propertiesError: undefined })
     } catch (failure) { this.patch(id, { propertiesError: failure instanceof Error ? failure.message : String(failure) }) }
   }
-  closeDeleted(id: string): void { if (this.get(id)?.deleted) this.patch(id, { deleted: undefined }) }
+  /** An outcome is a toast, so the filters, the runs and the logs keep their place. */
+  private say(id: string, message: string): void { this.feedback.say(id, namedNotice(this.options.documents.get(id)?.name, message)) }
 
   refresh(id: string): void {
     if (!this.live(id)) return
@@ -1142,7 +1145,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       : !result.ok ? { code: result.code, message: result.code === 'BACKEND_LOST' || result.code === 'CONNECTION_LOST' ? logViewerText.recycleLost : result.error }
       : result.value.error ? { code: result.value.error.code, message: result.value.error.message } : undefined
     if (failed) { this.patch(id, { recycle: { running: false, error: failed } }); return }
-    this.patch(id, { recycle: undefined, recycled: recycleText.done, entry: undefined })
+    this.patch(id, { recycle: undefined, entry: undefined })
+    this.say(id, recycleText.done)
     this.options.focus?.(id)
     this.options.recycled?.(connectionId)
     if (this.live(id)) {
@@ -1151,7 +1155,6 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       if (this.role(id) === 'sysadmin') void this.readErrorLogs(id)
     }
   }
-  closeRecycled(id: string): void { if (this.get(id)?.recycled) this.patch(id, { recycled: undefined }) }
 
   // --- SQL Server error logs (QOL-15) ---------------------------------------------------------------------------------------
 
@@ -1349,7 +1352,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       : !result.ok ? { code: result.code, message: result.code === 'BACKEND_LOST' || result.code === 'CONNECTION_LOST' ? logViewerText.recycleLost : result.error }
       : result.value.error ? { code: result.value.error.code, message: result.value.error.message } : undefined
     if (failed) { this.patch(id, { serverRecycle: { running: false, error: failed } }); return }
-    this.patch(id, { serverRecycle: undefined, recycled: serverRecycleText.done, serverEntry: undefined })
+    this.patch(id, { serverRecycle: undefined, serverEntry: undefined })
+    this.say(id, serverRecycleText.done)
     this.options.focus?.(id)
     this.options.serverRecycled?.(connectionId)
     if (this.live(id)) {

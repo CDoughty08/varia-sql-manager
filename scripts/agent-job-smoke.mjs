@@ -240,6 +240,9 @@ try {
     await seeToast(page, 'Nightly 02:30')
   })
   expect(switchPlaces, 'the schedules grid does not move while a schedule is saved').toHaveLength(1)
+  // The row just disabled is as tall as the enabled ones, so the rows under it did not move either.
+  const rowHeights = await grid.getByRole('row').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height))
+  expect(new Set(rowHeights).size, 'enabled and disabled schedules have rows of one height').toBe(1)
   await grid.getByRole('button', { name: 'Quarter end', exact: true }).click()
   const detail = page.getByRole('region', { name: 'Schedule Quarter end', exact: true })
   await detail.getByLabel('Name', { exact: true }).fill('Quarter close')

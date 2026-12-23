@@ -1562,6 +1562,13 @@ export const jamSuspendChip = (frame, count) => jamToolbar(frame).getByRole('but
 export const jamSuspendDialog = page => page.getByRole('dialog', { name: 'Suspend Jobs for Maintenance', exact: true })
 export const jamSuspendPopover = page => page.getByRole('dialog', { name: 'Maintenance suspend snapshot', exact: true })
 export const fleetToolbar = frame => frame.getByRole('toolbar', { name: 'Fleet job actions', exact: true })
+/** Whether the end of a job toolbar (selection count and chips) lies inside the toolbar, with nothing in it over another part or over the commands. */
+export const toolbarEndFits = toolbar => toolbar.evaluate(element => {
+  const end = element.lastElementChild, box = item => item.getBoundingClientRect()
+  const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5
+  const parts = [...[...element.children].filter(item => item !== end), ...end.children].map(box).filter(item => item.width)
+  return element.scrollWidth <= element.clientWidth && parts.every(item => item.left >= box(element).left && item.right <= box(element).right + 0.5) && parts.every((a, i) => parts.slice(i + 1).every(b => apart(a, b)))
+})
 export const fleetServerChips = frame => frame.getByRole('group', { name: 'Filter by server', exact: true })
 
 /** Where a PropertyField control's focus ring ends (its outline drawn outside it, if any) and where the field's note starts, in px from the top. */

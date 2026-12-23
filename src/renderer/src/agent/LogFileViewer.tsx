@@ -804,7 +804,6 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
     pendingFocusRescueRef.current = sourcesOpen ? (railHadFocusRef.current || activeInRail || fromPointer) : false
     setSourcesOpen(open => !open)
   }
-  const hasBanners = !!(banner || state.recycled || state.deleted)
   const subtitle = none && serverLogs && !logs ? 'SQL Server error log'
     : none && logs && !serverLogs ? 'Agent error log'
     : none && logs && serverLogs ? 'SQL Server & Agent error logs'
@@ -844,17 +843,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
       title={recycleAgentWhy && recycleServerWhy ? recycleServerWhy : 'Close an error log and start a new one'} items={recycleItems} />
   </>
   const body = <div className="document-body lfv">
-    {hasBanners && <div className="lfv-banners">
-      {banner && <div className="agent-banner" role="status"><Icon name="warning" /><span>{banner.text}</span></div>}
-      {state.recycled && <div className="lfv-deleted" role="status">
-        <Icon name="check" /><span>{state.recycled}</span>
-        <button type="button" aria-label="Close the Recycle result" onClick={() => service.closeRecycled(documentId)}><Icon name="close" /></button>
-      </div>}
-      {state.deleted && <div className="lfv-deleted" role="status">
-        <Icon name="check" /><span>{state.deleted}</span>
-        <button type="button" aria-label="Close the Delete History result" onClick={() => service.closeDeleted(documentId)}><Icon name="close" /></button>
-      </div>}
-    </div>}
+    {banner && <div className="lfv-banners"><div className="agent-banner" role="status"><Icon name="warning" /><span>{banner.text}</span></div></div>}
     <ResizableSplit className="lfv-body" side="left" storageKey="agent.lfv.sources" defaultWidth={236} minWidth={188} maxWidth={380} minOtherWidth={460}
       railOpen={sourcesOpen} label="Resize Select logs" railLabel="Select logs" railClassName="lfv-sources" mainClassName="lfv-main"
       rail={<Sources documentId={documentId} state={state} railRef={railRef} onFocusCapture={handleRailFocus} onBlurCapture={handleRailBlur} />}>

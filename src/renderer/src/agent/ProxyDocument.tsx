@@ -19,7 +19,7 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
-import DocumentState from './DocumentState'
+import DocumentState, { keptNotice } from './DocumentState'
 import { proxySections, type ProxyDocumentService, type ProxyDocumentState } from './ProxyDocumentService'
 
 const fieldId = (documentId: string, key: string) => `agent-proxy-${documentId}-${key}`
@@ -240,7 +240,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
   </>
   const pill = model ? model.proxy ? <StatusPill tone={model.proxy.enabled ? 'success' : 'neutral'} label={model.proxy.enabled ? 'Enabled' : 'Disabled'} /> : <StatusPill tone="neutral" label="Not saved yet" /> : null
   const header = { title: name, subtitle: model?.proxy ? 'Proxy Account Properties' : 'New Proxy', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Proxies' }] }
-  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`agent-proxy-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={state.unread}>{pill}</DocumentState>} verbs={verbs} banner={banner}
+  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`agent-proxy-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={state.unread} kept={keptNotice(state, 'proxy', proxyDocuments.live(state.id))}>{pill}</DocumentState>} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => proxyDocuments.setFrame(state.id, selectSection(state.frame, proxySections, id))}
     attributes={{ 'data-agent-proxy': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void proxyDocuments.deliver(state.id, destination) }}

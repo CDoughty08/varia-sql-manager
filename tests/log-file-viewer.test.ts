@@ -27,7 +27,7 @@ import { localDescriptor } from '../src/renderer/src/grid/local-source'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import type { FakeLiveHandle } from './fixtures/live-handle'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, documentToast, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -215,7 +215,7 @@ describe('Unified LogFileViewer (SQL Server, Agent, Job History & Express)', () 
       action: 'recycleServerErrorLog', connectionId: 'exp1', target: { kind: 'server' }
     }))
     expect(fixture.logViewerServerRecycled).toHaveBeenCalledWith('exp1')
-    expect(fixture.logViewer.get(id)?.recycled).toBe(serverRecycleText.done)
+    expect(documentToast(fixture.notifications, id)).toContain(serverRecycleText.done)
   })
 
   it('merges checked SQL Server and Agent error logs newest-first into one unified grid with one details pane and shares filters with Job History', async () => {

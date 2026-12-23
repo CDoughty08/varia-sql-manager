@@ -15,6 +15,9 @@ import StateChipPopover from '../kit/StateChipPopover'
 import { formatCount, plural } from '../results/status'
 import type { JobActivityService, SelectedJob } from './JobActivityService'
 
+/** Marks a chip that says something needs attention: where several show, a narrow toolbar drops their words (styles.css). */
+export const warns = { 'data-warns': '' } as const
+
 type PopoverMode = 'summary' | 'inspect' | 'restore' | 'dismiss'
 
 export interface SuspendSnapshotChipProps {
@@ -208,7 +211,8 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
     popoverClassName="agent-suspend-popover"
     popoverAriaLabel="Maintenance suspend snapshot"
     autoFocusOnKeyboard
-    triggerContent={<><Icon name="warning" /><span>Suspended ({formatCount(suspendedCount)})</span></>}
+    triggerContent={<><Icon name="warning" /><span className="chip-text"><span className="chip-word">Suspended </span>({formatCount(suspendedCount)})</span></>}
+    triggerDataAttributes={warns}
   >
     <div className="agent-suspend-pop-head">
       <Icon name="warning" className="state-chip-popover-icon" />
@@ -376,7 +380,8 @@ export function FleetSuspendSnapshotsChip() {
     popoverClassName="agent-suspend-popover fleet-snapshots-popover"
     popoverAriaLabel="All maintenance suspend snapshots"
     autoFocusOnKeyboard
-    triggerContent={<><Icon name="warning" /><span>Suspended ({formatCount(totalSuspended)})</span></>}
+    triggerContent={<><Icon name="warning" /><span className="chip-text"><span className="chip-word">Suspended </span>({formatCount(totalSuspended)})</span></>}
+    triggerDataAttributes={warns}
   >
     <div className="agent-suspend-pop-head">
       <Icon name="warning" className="state-chip-popover-icon" />

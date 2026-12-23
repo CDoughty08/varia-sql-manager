@@ -427,8 +427,36 @@ describe('the job document', () => {
     tick(3, 4, current)
     expect(starts.completions('c1')).toBeUndefined()
   })
+  it.each([['JOB_STATE', 'Already running'], ['AGENT_STOPPED', 'Agent is stopped.']] as const)('says a start refused with %s in one notification', async (code, said) => {
+    const { jobDocuments, answers, notifications } = opened()
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code, message: 'Agent is stopped.', retryable: false } } })
+    await jobDocuments.start(id)
+    const messages = notifications.getSnapshot().visible.map(toast => toast.message)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toContain(said)
+  })
+  it('keeps the newest outcome on screen when a refused save is still the document\'s last error', async () => {
+    const { jobDocuments, answers, live, notifications } = opened()
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    const handle = (live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-job:' + id)!
+    const running = (seq: number, step: number) => handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: [1, step, 2, 0, 1, 0] }] })
+    running(1, 1)
+    jobDocuments.updateDraft(id, { category: 'Gone' })
+    // A refusal about one field stays the document's error while other things are done.
+    answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'SQL_ERROR', message: "The specified '@category_name' is invalid.", field: 'category', retryable: false } } })
+    await jobDocuments.save(id)
+    expect(documentToast(notifications, id)).toContain('@category_name')
+    await jobDocuments.stop(id)
+    expect(jobDocuments.get(id)?.error?.field).toBe('category')
+    expect(documentToast(notifications, id)).toContain(jobDocumentText.stopped)
+    running(2, 2)
+    expect(documentToast(notifications, id)).toContain(jobDocumentText.stopped)
+  })
   it('follows the job live in its header, and starts it (at a step) and stops it with its identity', async () => {
-    const { jobDocuments, executes, live, connections } = opened()
+    const { jobDocuments, executes, live, connections, notifications } = opened()
     const id = jobDocuments.openJob('c1', 'Nightly load')
     await settled()
     const handle = (live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-job:' + id)!
@@ -436,11 +464,15 @@ describe('the job document', () => {
     await jobDocuments.start(id, 'Load')
     expect(executes().at(-1)).toMatchObject({ action: 'startJob', target: { kind: 'agentJob', name: 'Nightly load' }, agentIdentity: { jobId: '11111111-1111-1111-1111-111111111111' }, stepName: 'Load' })
     expect(handle.refreshes).toBe(1)
+    // The start's own notification, with the way to its activity, says it: the document does not say it again.
+    expect(notifications.getSnapshot().visible.map(toast => toast.actions?.[0]?.label)).toEqual(['View activity'])
+    expect(documentToast(notifications, id)).toBeUndefined()
     handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: [1, 2, 2, 0, 1, 0] }] })
     expect(jobDocuments.get(id)?.live).toMatchObject({ running: true, step: 2, steps: 2 })
     expect(jobDocuments.canStart(id)).toBe(false)
     await jobDocuments.stop(id)
     expect(executes().at(-1)).toMatchObject({ action: 'stopJob', agentIdentity: { jobId: '11111111-1111-1111-1111-111111111111' } })
+    expect(documentToast(notifications, id)).toContain(jobDocumentText.stopped)
     // A lost connection clears the header's state but keeps its view, which LiveService resumes after a reconnect.
     connections.markLostBefore(2)
     expect(jobDocuments.get(id)?.live).toBeUndefined()

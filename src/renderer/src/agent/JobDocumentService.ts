@@ -33,7 +33,7 @@ import { deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
 import type { LiveConnection } from '../services/connections'
 import { JobHistoryService } from './JobHistoryService'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
-import { agentBinding, type AgentJobStarts } from './AgentJobStarts'
+import { agentBinding, type AgentJobStarts, type SingleStart } from './AgentJobStarts'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import { agentLimits, platformSubsystems } from '../../../shared/agent/catalog.ts'
 import { environmentPreset } from '../../../shared/environments.ts'
@@ -1237,6 +1237,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   /** Reload: the job read again; the draft's changes go (the tab's close prompt is the guard for unsaved work). */
   reload(id: string): void {
     if (!this.canReload(id)) return
+    this.feedback.clear(id)
     this.patch(id, { phase: 'loading', error: undefined, stale: undefined })
     void this.describe(id)
   }
@@ -1434,6 +1435,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.stale) return
     const { current } = state.stale
     const draft = initialAgentJobDraft(current)
+    this.feedback.clear(id)
     this.patch(id, { model: current, draft, stale: undefined, error: undefined, revision: state.revision + 1, edits: state.edits + 1, deletion: undefined, parse: undefined, stepFile: undefined,
       source: undefined, replace: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, promoteSsisConnectionId: undefined, pendingProdConfirm: undefined,
       ...state.frame.section === jobCopySection ? { frame: { ...state.frame, section: jobSections[0]!.id } } : {},
@@ -1467,7 +1469,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       return this.options.api.executeObjectAction({ action: 'stopJob', connectionId, requestId: this.newId(), target: { kind: 'agentJob', name: job.name }, agentIdentity: { jobId: job.jobId } })
     }, jobDocumentText.stopped)
   }
-  private async verb(id: string, verb: 'starting' | 'stopping', send: (connectionId: string) => Promise<ApiResult<ActionExecuteResult>>, done: string): Promise<void> {
+  private async verb(id: string, verb: 'starting' | 'stopping', send: (connectionId: string) => Promise<SingleStart>, done: string): Promise<void> {
     const connectionId = this.connectionOf(id)
     if (!connectionId) return
     const binding = agentBinding(this.options.connections, connectionId), jobId = this.get(id)?.model?.job?.jobId
@@ -1476,15 +1478,16 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.verbs.set(id, current)
     this.patch(id, { verb, ...this.get(id)?.error?.field ? {} : { error: undefined } })
     if (!current()) return
-    const result = await this.call(() => send(connectionId))
+    const result: SingleStart = await this.call(() => send(connectionId))
     if (this.disposed || this.verbs.get(id) !== current) return
     const owns = current()
     this.verbs.delete(id)
     if (!owns) { this.patch(id, { verb: undefined }); return }
     const failure = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error
-    this.patch(id, { verb: undefined, ...failure ? { error: failure } : {} })
+    // A start that already has its own notification, with the way to its activity, is not said a second time.
+    this.patch(id, { verb: undefined, ...failure && !result.announced ? { error: failure } : {} })
     if (failure) return
-    this.feedback.say(id, namedNotice(this.jobName(id), done), 'info')
+    if (!result.announced) this.feedback.say(id, namedNotice(this.jobName(id), done), 'info')
     this.views.get(id)?.handle.refresh()
   }
   /** The steps Start at step offers, in order. */
@@ -1624,7 +1627,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
       id: document.id, target: value.target, server: value.server, ...value.login ? { login: value.login } : {}, phase: 'ready', model, draft, revision: 1, edits: 0, changes: 0, restored: true,
-      error: fallback('CONNECTION_LOST', keptAgentText.restored('job', value.server)), frame: initialFrameState(jobSections), script: { state: 'idle', message: noScriptNotice }
+      frame: initialFrameState(jobSections), script: { state: 'idle', message: noScriptNotice }
     })
     this.afterDraft(document.id)
     this.options.documents.setDirty(document.id, true)

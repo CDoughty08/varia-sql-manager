@@ -26,7 +26,7 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
-import DocumentState from './DocumentState'
+import DocumentState, { keptNotice } from './DocumentState'
 import CreateSeveral, { SeveralBanner } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
 import { jobCopySection, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
@@ -598,7 +598,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id={frameId}
       {...header}
       surface="full"
-      state={<DocumentState progress={phaseLabel}><LiveState state={state} /></DocumentState>}
+      state={<DocumentState progress={phaseLabel} kept={keptNotice(state, 'job', jobDocuments.live(state.id))}><LiveState state={state} /></DocumentState>}
       tools={<StartTools state={state} service={jobDocuments} />}
       verbs={verbs}
       kpis={kpis}

@@ -1,6 +1,6 @@
 // agent.profile: what this login may do with SQL Server Agent, read once per connection (docs/agent-plan.md › Permissions
-// and how the UI degrades), and the Agent role the menus and the tree branch on (context keys `agentRole` and
-// `explorerSelectionAgentRole`). The backend reads it in one constant batch run in msdb, and the server facts at server scope when msdb refuses the login (Agent/AgentProfile.cs).
+// and how the UI degrades), and the Agent role the documents say what a login may not do from. Object Explorer does not read it, so the
+// context keys `agentRole` and `explorerSelectionAgentRole` stay '' and no menu may depend on them. The backend reads it in one constant batch run in msdb, and the server facts at server scope when msdb refuses the login (Agent/AgentProfile.cs).
 import { z } from 'zod'
 import { explorerErrorCodes, type ExplorerError } from '../contracts'
 import { agentPlatforms, type AgentPlatform } from './catalog.ts'

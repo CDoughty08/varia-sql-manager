@@ -1,0 +1,87 @@
+// @vitest-environment happy-dom
+// The pixel rules of the SQL Server Agent monitors, schedules and logs, read through styles.css's cascade: what would let a row
+// grow, a value be cut or a chip run over a button. The agent-job and agent-jobs smoke suites measure the drawn result.
+import { afterEach, describe, expect, it } from 'vitest'
+import { compare, selectorParts, specificity } from './fixtures/css-cascade'
+import { stylesheetRules } from './fixtures/css-rules'
+
+const rules = stylesheetRules()
+afterEach(() => { document.body.innerHTML = '' })
+
+/** `:is()` counts its most specific argument, which `specificity` leaves out. */
+const rankOf = (selector: string) => specificity(selector.replace(/:is\(([^()]*)\)/g, (_, inner: string) => selectorParts(inner).sort((a, b) => compare(specificity(a), specificity(b))).at(-1)!.replace(/^(?=[a-z])/, ' ')))
+/** The value that wins at the top level for a property on an element drawn by `html`; `:has()`, which happy-dom reads only in part, is left out. */
+function winner(html: string, target: string, property: string): string | undefined {
+  document.body.innerHTML = html
+  const element = document.querySelector(target)!
+  let best: { value: string; rank: [number, number, number] } | undefined
+  for (const rule of rules) {
+    if (rule.at.length) continue
+    const declared = rule.declarations.filter(item => item.property === property).at(-1)
+    if (!declared) continue
+    for (const part of selectorParts(rule.selector)) {
+      if (/::|:hover|:focus|:active|:has\(/.test(part) || !element.matches(part)) continue
+      const rank = rankOf(part)
+      if (!best || compare(rank, best.rank) >= 0) best = { value: declared.value, rank }
+    }
+  }
+  return best?.value
+}
+
+describe('The Schedules grid', () => {
+  const grid = '<table class="agent-schedules-grid"><thead><tr><th class="agent-schedules-next">Next Run</th></tr></thead><tbody><tr>'
+    + '<td class="text"></td><td class="num"></td><td class="agent-mono"></td><td class="switched"><span class="switch-field"></span></td></tr></tbody></table>'
+  it('gives every cell the same height, line and baseline, whatever its font', () => {
+    for (const cell of ['th', '.text', '.num', '.agent-mono', '.switched']) {
+      expect(winner(grid, cell, 'vertical-align'), cell).toBe('baseline')
+      expect(winner(grid, cell, 'line-height'), cell).toBe('var(--varia-line-sm)')
+      expect(winner(grid, cell, 'height'), cell).toBe('calc(var(--varia-row) + 1px)')
+    }
+    expect(new Set(['.text', '.num', '.agent-mono', '.switched'].map(cell => winner(grid, cell, 'padding-top'))).size).toBe(1)
+  })
+  it('keeps the switch inside the line and the Next Run column as wide as a date and time', () => {
+    expect(winner(grid, '.switch-field', 'height')).toBe('var(--varia-line-sm)')
+    expect(winner(grid, '.switch-field', 'vertical-align')).toBe('middle')
+    expect(winner(grid, 'th', 'min-width')).toBe('22ch')
+  })
+})
+
+describe('Schedules timeline and Log File Viewer', () => {
+  it('hides the timeline slider while there is nothing to scroll, keeping its place', () => {
+    const slider = (disabled: boolean) => `<div class="agent-timeline-tools"><input class="agent-timeline-scroll" aria-disabled="${disabled}"></div>`
+    expect(winner(slider(true), 'input', 'visibility')).toBe('hidden')
+    expect(winner(slider(true), 'input', 'display')).not.toBe('none')
+    expect(winner(slider(false), 'input', 'visibility')).toBeUndefined()
+  })
+  it('leaves the Step # box room for its placeholder', () => {
+    expect(winner('<div class="lfv-tools"><input class="property-input agent-mono lfv-step"></div>', 'input', 'width')).toBe('80px')
+  })
+  it('centres a log\'s box on its name', () => {
+    expect(winner('<label class="lfv-source"><input type="checkbox"><span></span></label>', 'input', 'top')).toBe('1px')
+  })
+})
+
+describe('The end of a job toolbar', () => {
+  const bar = (stacked: boolean, chips: number) => `<div class="agent-jobs-toolbar" data-fleet=""${stacked ? ' data-stacked="true"' : ''}><button class="verb"></button><div class="agent-jobs-toolbar-end"><span class="agent-bulk-count"></span>`
+    + '<button class="state-chip-trigger warn" data-warns=""><i class="icon"></i><span class="chip-text"><span class="chip-word"></span></span></button>'.repeat(chips)
+    + '<button class="state-chip-trigger fleet-config-chip"><span class="chip-text config"></span></button></div></div>'
+  it('asks for no width of its own on a line of its own', () => {
+    expect(winner(bar(false, 0), '.agent-jobs-toolbar-end', 'min-width')).toBe('60ch')
+    expect(winner(bar(true, 0), '.agent-jobs-toolbar-end', 'min-width')).toBe('0')
+  })
+  it('lets chips give way before the selection count and before they leave it', () => {
+    expect(winner(bar(false, 3), '.warn', 'flex')).toBe('0 1 auto')
+    expect(winner(bar(false, 3), '.fleet-config-chip', 'flex')).toBe('0 1 auto')
+    expect(winner(bar(false, 3), '.chip-text', 'text-overflow')).toBe('ellipsis')
+    expect(winner(bar(false, 3), '.agent-bulk-count', 'min-width')).toBe('10ch')
+  })
+  it('drops the chips\' words when several share a narrow end, and never with one', () => {
+    const hiding = rules.filter(rule => rule.at.join(' ').startsWith('@container agent-toolbar-end') && rule.selector.includes('.chip-word'))
+    expect(hiding.length).toBeGreaterThan(0)
+    for (const rule of hiding) {
+      expect(rule.declarations).toContainEqual({ property: 'display', value: 'none' })
+      for (const part of selectorParts(rule.selector)) expect(part).toMatch(/:has\(\[data-warns\]( ~ \[data-warns\])+\)/)
+    }
+    expect(winner(bar(false, 3), '.chip-word', 'display')).toBeUndefined()
+  })
+})

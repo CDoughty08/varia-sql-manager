@@ -29,6 +29,7 @@ import type { LocalTableData } from '../../../shared/results/local-table'
 import { sameRun, type JobHistoryStep } from '../../../shared/agent/job-history'
 import { lastRunPreview, watchRunPreview, type DrawerPreview } from './AgentRunPreview'
 import { LiveGridPane, type LiveFilters } from '../live/LiveGridPane'
+import { onGridHeader } from '../menus/targets'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -362,8 +363,9 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const state = documents[documentId]
   const handle = service.handle(documentId)
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
-  // The list's row menu (AG-10, agent.jobs.context through MenuService): the job verbs on the jobs selected there.
-  const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'jobActivity', tabId: documentId }))
+  // The list's row menu (AG-10, agent.jobs.context through MenuService): the job verbs on the jobs selected there. A column's
+  // header keeps the grid's own menu.
+  const menuTarget = useMenuTarget<HTMLDivElement>((_list, from) => onGridHeader(from) ? undefined : ({ kind: 'jobActivity', tabId: documentId }))
   // Category ▾ opens the grid's own Category funnel (the same column filter as Alt+Down on the column), once the grid is there.
   const openFunnel = useRef<((columnId: string) => void) | undefined>(undefined)
   const [funnelReady, setFunnelReady] = useState(false)

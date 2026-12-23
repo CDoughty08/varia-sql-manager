@@ -162,7 +162,10 @@ describe('hot exit for SQL Server Agent documents', () => {
     const document = f.documents.reopenKept('agentJob', { name, state, targetId, database: 'msdb' })
     expect(f.documents.get(document.id)).toMatchObject({ kind: 'agentJob', name: 'Job Properties - Nightly load', targetId, dirty: true })
     expect(f.documents.get(document.id)?.connectionId).toBeUndefined()
-    expect(f.jobDocuments.get(document.id)).toMatchObject({ phase: 'ready', restored: true, changes: 1, draft: { description: 'Mine' }, error: { code: 'CONNECTION_LOST' } })
+    expect(f.jobDocuments.get(document.id)).toMatchObject({ phase: 'ready', restored: true, changes: 1, draft: { description: 'Mine' } })
+    // The header says what the changes wait for: nothing is above the content, and no notification comes up.
+    expect(f.jobDocuments.get(document.id)?.error).toBeUndefined()
+    expect(f.notifications.getSnapshot().visible).toEqual([])
     expect(f.api.describeObject).not.toHaveBeenCalled()
     f.accept(uuid(60))
     // The startup reconnect attaches queries only; a reopened Agent document follows too, as a query that wants to attach does.
@@ -279,6 +282,25 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.reread('proxy'))
     expect(f.proxyDocuments.holdsSecrets).toBe(false)
   })
+  it('takes the note about a proxy both sides changed away once Reload leaves the changes behind', async () => {
+    const first = bench()
+    first.accept(uuid(50))
+    const id = first.proxyDocuments.openProxy(uuid(50), 'FileShareWriter')
+    await settled()
+    first.proxyDocuments.updateDraft(id, { description: 'Mine' })
+    const state = first.documents.keepCustom(id)!
+    const f = bench()
+    f.models.proxy = { ...proxyModel(), proxy: { ...proxyModel().proxy!, description: 'Theirs' } }
+    const document = f.documents.reopenKept('agentProxy', { name: 'Proxy Account Properties - FileShareWriter', state, targetId })
+    f.accept(uuid(60))
+    f.targets.attachTarget(targetId, uuid(60))
+    await settled()
+    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.conflicts('proxy'))
+    f.proxyDocuments.reload(document.id)
+    expect(documentToast(f.notifications, document.id)).toBeUndefined()
+    await settled()
+    expect(f.proxyDocuments.get(document.id)?.draft?.description).toBe('Theirs')
+  })
   it('keeps the Schedules document\'s new schedule and reads the schedules again once connected', async () => {
     const first = bench()
     first.accept(uuid(50))
@@ -352,6 +374,8 @@ describe('hot exit for SQL Server Agent documents', () => {
     await settled()
     expect(f.schedules.get(document.id)).toMatchObject({ phase: 'ready' })
     expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.schedulesGone(1))
+    f.schedules.refresh(document.id)
+    expect(documentToast(f.notifications, document.id)).toBeUndefined()
   })
 })
 
@@ -436,6 +460,11 @@ describe('hot exit for the alert, operator and notifications documents', () => {
     expect(f.alertDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { delay: 300, enabled: false }, base: { delay: 120 } })
     expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.conflicts('alert'))
     expect(f.documents.get(document.id)?.dirty).toBe(true)
+    // Reload takes the alert as read now without those changes, so there is nothing left to check.
+    f.alertDocuments.reload(document.id)
+    expect(documentToast(f.notifications, document.id)).toBeUndefined()
+    await settled()
+    expect(f.alertDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { delay: 120 } })
   })
   it('keeps the notifications grid\'s matrix, a Map, and reopens it as one', async () => {
     const first = bench()

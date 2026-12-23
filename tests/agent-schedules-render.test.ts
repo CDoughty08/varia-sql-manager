@@ -6,7 +6,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import JobSchedules from '../src/renderer/src/agent/JobSchedules'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
-import { scheduleJobNames } from '../src/renderer/src/agent/SchedulesService'
+import { scheduleJobNames, schedulesText } from '../src/renderer/src/agent/SchedulesService'
 import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -102,6 +102,25 @@ describe('The Schedules grid', () => {
     expect(editor.firstElementChild?.className).toContain('agent-schedule-sentence')
     expect(editor.querySelector('[aria-label="Next 5 runs"]')).not.toBeNull()
     expect(editor.querySelector('[aria-label="Jobs using it"]')).not.toBeNull()
+
+    // The header says what is under way, beside the count, which stays.
+    const progress = () => host.querySelector('.document-header .document-progress')!.textContent
+    const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
+    let saved: () => void = () => {}, read: () => void = () => {}
+    fixture.api.executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { saved = () => resolve({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }) }))
+    expect(progress()).toBe('')
+    let toggled: Promise<unknown> = Promise.resolve()
+    await act(async () => { toggled = fixture.schedules.setEnabled(id, 1, false); await settle() })
+    expect(progress()).toBe(schedulesText.busy.toggling)
+    expect(host.querySelector('.document-header [role="status"]')?.textContent).toBe(schedulesText.busy.toggling)
+    expect(host.querySelector('.document-header')?.textContent).toContain('2 schedules')
+    await act(async () => { saved(); await toggled; await settle() })
+    expect(progress()).toBe('')
+    fixture.api.describeObject.mockImplementationOnce(() => new Promise(resolve => { read = () => resolve({ ok: true, value: { agentSchedules: enabledModel, elapsedMs: 1 } as ActionDescribeResult }) }))
+    await act(async () => { fixture.schedules.refresh(id); await settle() })
+    expect(progress()).toBe(schedulesText.reading)
+    await act(async () => { read(); await settle() })
+    expect(progress()).toBe('')
   })
 
   it('names the jobs that use each schedule, and warns once a shared schedule is edited, with Save as new schedule', async () => {

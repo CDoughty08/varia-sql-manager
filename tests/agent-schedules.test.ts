@@ -980,6 +980,9 @@ describe("the job document's Schedules section", () => {
     await settled()
     expect(jobDocuments.get(id)!.draft!.schedules.some(entry => entry.id === 2)).toBe(false)
     expect(documentToast(notifications, id)).toContain(jobScheduleText.pickedGone(1))
+    // Reload reads the job without any of it, so the note goes with those changes.
+    jobDocuments.reload(id)
+    expect(documentToast(notifications, id)).toBeUndefined()
   })
   it("reads a New Job's picked schedules again after a STALE save, so the next save names their versions instead of throwing the job away", async () => {
     const { jobDocuments, answers, setShared, executes } = jobWorkbench({ ...job, job: undefined, schedules: [] })

@@ -132,7 +132,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   carries the cluster fact too, stands in for one the tree has not sampled). Double-click, Enter or Open on the selected job
   opens its job document, and F5 in it refreshes the list (Refresh Jobs). View › Job Activity Monitor opens it too, on the active
   tab's server or Object Explorer's selected one, else asking which server when more than one is connected. The list's row menu (right-click, Shift+F10 or the context-menu
-  key; `agent.jobs.context` through MenuService) acts on the selected jobs: Open, Create Job Like This and Script Job as CREATE
+  key; `agent.jobs.context` through MenuService; a column header keeps the grid's own menu, with Sort and Fit Column, and selects nothing) acts on the selected jobs: Open, Create Job Like This and Script Job as CREATE
   (a new query window, through Object Explorer's Script As) on one job, Start Job, Stop Job, Enable Job, Disable Job, and Suspend Jobs… as the
   bar runs them, View History, and Refresh. The row menu replaces Query Output's, but the grid keeps Query Output's keys
   (Ctrl+C, Ctrl+Shift+C, Ctrl+A, Ctrl+S, and Alt+Down for a column's filter).
@@ -150,14 +150,15 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   listing all active snapshots across servers, and safe per-server bulk Start, Stop, Enable, Disable (and single-server Maintenance Suspend)
   through `ActionService` with Production confirmation. The toolbar is Job Activity Monitor's (`JobToolbar.tsx`): Start, Stop,
   Enable / Disable ▾, Suspend Jobs…, View run and More actions ▾ (Open Job, View History, Create Job Like This…, Compare Job…, Copy Job to
-  Server…). So is the list's row menu (`agent.jobs.context`): it acts on the jobs selected here, each on its own server, F5 refreshes, and an
+  Server…). So is the list's row menu (`agent.jobs.context`): it acts on the jobs selected here, each on its own server, F5 refreshes (Refresh Fleet Jobs), and an
   item that needs one job or jobs of one server says so (`contributions/agent.ts`). Production is asked about first from either
-  (`FleetJobActivityService`'s `request`). Change Category… opens its form in the Job Activity Monitor of the jobs' server. A value a server has none of reads NULL.
-- **Messages from Agent documents** (`document-feedback.ts`, `DocumentState.tsx`). Jobs, schedules, alerts, operators, proxies, credentials and
-  Agent Overview say what a save, a switch or a send did, and why one failed, in a notification named for the object, one per document
-  with the newest replacing the last; an error stays until the document no longer has it. The header shows work in progress, and
-  **Reload to edit** after a save whose result could not be read back. Nothing is added above the content, so grids and forms keep their
-  place. Only an error with no content to show, and the choice a save against a changed object asks for, are in the document.
+  (`FleetJobActivityService`'s `request`). Whatever chips show, the toolbar's end keeps to its own width: chips drop their words, then cut their text, before they reach the commands or the selection count. Change Category… opens its form in the Job Activity Monitor of the jobs' server. A value a server has none of reads NULL.
+- **Messages from Agent documents** (`document-feedback.ts`, `DocumentState.tsx`). Jobs, schedules, alerts, operators, proxies, credentials,
+  Agent Overview and the Log File Viewer say what a save, a switch, a send, a delete or a recycle did, and why one failed, in a notification named for the object, one per document
+  with the newest replacing the last; an error stays until the document no longer has it, and Reload clears what it made out of date. A started job has the one notification every Start has
+  (**View activity**). Except in Agent Overview and the Log File Viewer, the header shows work in progress in a place it always keeps, so the title and path do not move,
+  **Reload to edit** after a save whose result could not be read back, and **Kept from last session** (its popover says what the document waits for) until the server connects.
+  Nothing is added above the content, so grids and forms keep their place. Only an error with no content to show, and the choice a save against a changed object asks for, are in the document.
 - **Maintenance Suspend & Restore Snapshots** (`src/shared/agent/suspend-snapshot.ts`, `src/main/suspend-snapshot.ts`, `SuspendSnapshotChip.tsx`).
   The confirmation shows enabled and already disabled counts separately. On a Production server, **Cancel** takes focus and Enter in the snapshot label field cannot suspend jobs.
   **Suspend Jobs…** in Job Activity Monitor (or for a single-server selection in Fleet Job Activity Monitor) validates the label, re-reads fresh

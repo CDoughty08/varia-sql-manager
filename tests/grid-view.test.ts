@@ -92,6 +92,29 @@ describe('a grid whose rows are what commands act on', () => {
     grid.view.dispose(); plain.view.dispose()
   })
 
+  it("picks no row from a column's header or a menu on the corner, where another grid selects the column or everything", async () => {
+    const grid = mount({ rows: 5, columns: 3, pickedRows: true }), plain = mount({ rows: 5, columns: 3 })
+    await grid.frame(); await plain.frame()
+    const press = (on: typeof grid, x: number, y: number, button = 0, shiftKey = false) => {
+      const target = on.scroller, at = { bubbles: true, cancelable: true, button, clientX: x, clientY: y, shiftKey, pointerId: 1 }
+      target.dispatchEvent(new PointerEvent('pointerdown', at)); target.dispatchEvent(new PointerEvent('pointerup', at))
+      return on.view.currentSelection()
+    }
+    const header: [number, number] = [120, 6], cell: [number, number] = [120, 60], corner: [number, number] = [6, 6]
+    expect(press(plain, ...header, 2)?.blocks).toMatchObject([{ kind: 'columns' }])
+    expect(press(grid, ...header, 2)).toBeUndefined()
+    expect(press(grid, ...header)).toBeUndefined()
+    expect(press(grid, ...corner, 2)).toBeUndefined()
+    // The rows picked before stay picked, with or without Shift.
+    const picked = press(grid, ...cell)
+    expect(picked?.active).toBeDefined()
+    expect(press(grid, ...header, 2)).toEqual(picked)
+    expect(press(grid, ...header, 0, true)).toEqual(picked)
+    // The corner still picks every row on a press, as Select All does.
+    expect(press(grid, ...corner)).not.toEqual(picked)
+    grid.view.dispose(); plain.view.dispose()
+  })
+
   it('widens a column when rows come with longer values, never narrows one, and leaves a width the user set', async () => {
     const grid = mount({ rows: 0, columns: 3, unsized: true, growColumns: true })
     const show = async (rows: number, chars: number) => {

@@ -33,14 +33,14 @@ import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
 import Tile, { tileName } from '../kit/Tile'
-import { registerLiveOutput, type LiveOutput } from '../menus/targets'
+import { onGridHeader, registerLiveOutput, type LiveOutput } from '../menus/targets'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
 import { selectionRows } from './JobActivityService'
 import { foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
-import { FleetSuspendSnapshotsChip, SuspendJobsDialog } from './SuspendSnapshotChip'
+import { FleetSuspendSnapshotsChip, SuspendJobsDialog, warns } from './SuspendSnapshotChip'
 
 const maxSortKeys = 4
 /** The toolbar widths under which Suspend Jobs… and View run, then Enable / Disable move into More actions, then the right end takes a row of its own. */
@@ -416,8 +416,8 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   const [truncOpen, setTruncOpen] = useState(false)
   const [configOpen, setConfigOpen] = useState(false)
   const [searchDraft, setSearchDraft] = useState(state.filter.text)
-  // The list's row menu: Job Activity Monitor's, on the jobs selected here.
-  const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'jobActivity', tabId: documentId, fleet: true }))
+  // The list's row menu: Job Activity Monitor's, on the jobs selected here. A column's header keeps the grid's own.
+  const menuTarget = useMenuTarget<HTMLDivElement>((_list, from) => onGridHeader(from) ? undefined : ({ kind: 'jobActivity', tabId: documentId, fleet: true }))
   const searchId = useId()
   const outcomeId = useId()
 
@@ -641,7 +641,8 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
             : `${truncatedServers.length} servers truncated at 5,000 jobs`}
           popoverClassName="fleet-cap-popover"
           popoverAriaLabel="Fleet row truncation"
-          triggerContent={<><Icon name="warning" /><span>{fleetTable.hiddenRows > 0 ? `Showing ${formatCount(fleetTable.displayedRows.length)} of ${formatCount(fleetTable.totalRows)}` : `${truncatedServers.length} truncated`}</span></>}
+          triggerContent={<><Icon name="warning" /><span className="chip-text">{fleetTable.hiddenRows > 0 ? <><span className="chip-word">Showing </span>{`${formatCount(fleetTable.displayedRows.length)} of ${formatCount(fleetTable.totalRows)}`}</> : <>{truncatedServers.length}<span className="chip-word"> truncated</span></>}</span></>}
+          triggerDataAttributes={warns}
         >
           <div className="agent-suspend-pop-head">
             <Icon name="warning" className="state-chip-popover-icon" />
@@ -686,7 +687,9 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           triggerTitle={`${state.overflowServers.length} additional Agent-capable ${plural(state.overflowServers.length, 'server')} not read: Varia reads ${state.maxServers} at once`}
           popoverClassName="fleet-cap-popover"
           popoverAriaLabel="Servers not read"
-          triggerContent={<><Icon name="warning" /><span>{state.servers.length} of {state.servers.length + state.overflowServers.length} servers</span></>}
+          triggerContent={<><Icon name="warning" /><span className="chip-text">{state.servers.length} of {state.servers.length + state.overflowServers.length}<span className="chip-word"> servers</span></span></>}
+          triggerAriaLabel={`${state.servers.length} of ${state.servers.length + state.overflowServers.length} servers`}
+          triggerDataAttributes={warns}
         >
           <div className="agent-suspend-pop-head">
             <Icon name="warning" className="state-chip-popover-icon" />
@@ -721,7 +724,8 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           triggerTitle="How often each server is read, and how many servers are read at once"
           popoverClassName="fleet-config-popover"
           popoverAriaLabel="Fleet refresh settings"
-          triggerContent={<><Icon name="settings-gear" /><span>{pollSeconds}s · max {state.maxServers}</span></>}
+          triggerContent={<><Icon name="settings-gear" /><span className="chip-text">{pollSeconds}s · max {state.maxServers}</span></>}
+          triggerAriaLabel={`${pollSeconds}s · max ${state.maxServers}`}
         >
           <div className="agent-suspend-pop-title"><strong>Fleet refresh</strong></div>
           <label className="fleet-config-row">

@@ -1543,6 +1543,8 @@ export class GridView {
       // A right-press on a border is a press on its column, which the menu then acts on (on the corner, for the name column's).
       hit = hit.column === frozenColumn ? { kind: 'corner' } : { kind: 'column', column: hit.column }
     }
+    // Where the rows are what commands act on, a column's header is not every row, and a menu asked for on the corner picks none.
+    if (this.o.pickedRows && (hit.kind === 'column' || (hit.kind === 'corner' && press !== 'primary'))) return
     const add = press === 'primary' && this.gestures.matches('grid.addToSelection', event), shift = this.gestures.matches('grid.extendSelection', event)
     this.select(pressSelection(this.selection(), hit, { entry: this.o.entry, shift, right: press === 'secondary', add, rows: this.drawnRows(), columns: this.drawnColumns() }))
     if (press !== 'primary' || hit.kind === 'corner') return

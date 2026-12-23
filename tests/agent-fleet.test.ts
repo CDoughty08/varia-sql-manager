@@ -20,6 +20,7 @@ import { fakeLive } from './fixtures/live-handle'
 import { documentFixture } from './fixtures/documents'
 import { PaneService } from '../src/renderer/src/services/panes'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import { contextCommandIds } from '../src/shared/commands/menus'
 import { argsFor, contextMenuLabel, menuForTarget } from '../src/renderer/src/menus/targets'
 
@@ -651,13 +652,17 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
       const job = (connectionId: string, name: string, at: number) => makeFleetRow({ connectionId, serverLabel: connectionId, name, jobId: `00000000-0000-4000-8000-00000000000${at}`,
         targetId: fixture.connections.get(connectionId)?.targetId, ...connectionId === 'prod' ? { serverEnvironment: 'Production' } : {} })
       const nightly = job('test', 'Nightly', 1), backup = job('test', 'Backup', 2), live = job('prod', 'Nightly', 3)
-      const items = contextCommandIds('agent.jobs.context')
+      // The menu's one Refresh is the Fleet monitor's own, with F5, and Job Activity Monitor's is off here, in the palette too.
+      const items = contextCommandIds('agent.jobs.context').filter(id => id !== 'agent.refreshJobs')
+      expect(commands.isEnabled('agent.refreshJobs')).toBe(false)
+      expect(commands.isEnabled('agent.refreshFleetJobs')).toBe(true)
+      expect(commandDescriptor('agent.refreshFleetJobs').keybindings).toMatchObject([{ key: 'f5' }])
       expect(items.length).toBeGreaterThan(10)
       const enabled = () => items.filter(id => commands.isEnabled(id, args))
       const without = (...ids: string[]) => items.filter(id => !ids.includes(id))
 
       // Nothing picked: only Refresh runs. One job: every item does.
-      expect(enabled()).toEqual(['agent.refreshJobs'])
+      expect(enabled()).toEqual(['agent.refreshFleetJobs'])
       fleetJobActivity.setSelection([nightly])
       expect(enabled()).toEqual(items)
       // Two servers' jobs: what needs one job, or one server, waits, and says why.
@@ -691,6 +696,18 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
       await commands.execute('agent.changeJobCategory', args, 'menu')
       expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'test' })
       expect(openForm).toHaveBeenCalledWith(documents.active!.id, 'changeCategory', [expect.objectContaining({ id: nightly.jobId }), expect.objectContaining({ id: backup.jobId })])
+
+      // So do Change Job Owner and Attach Schedule, from the palette.
+      for (const [command, verb] of [['agent.changeJobOwner', 'changeOwner'], ['agent.attachJobSchedule', 'attachSchedule']] as const) {
+        documents.activate(tabId)
+        fleetJobActivity.setSelection([nightly, live])
+        expect(commands.isEnabled(command)).toBe(false)
+        expect(commands.unavailableReason(command)).toBe('Select jobs from one server to change them.')
+        fleetJobActivity.setSelection([nightly])
+        expect(commands.isEnabled(command)).toBe(true)
+        await commands.execute(command, undefined, 'palette')
+        expect(openForm).toHaveBeenLastCalledWith(documents.active!.id, verb, [expect.objectContaining({ id: nightly.jobId })])
+      }
     } finally {
       fixture.dispose()
     }

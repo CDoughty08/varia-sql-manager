@@ -72,8 +72,8 @@ query, following the setting and the pinned shelf as a query does; a clean one i
   characters; a larger document is not kept and asks). A credential's or proxy's password is never kept: a document with a
   password typed is not kept, so the close asks about it as before (AutoRecover keeps
   only its last copy from before the password was typed).
-- **Reopening.** The tab reopens with its changes and its unsaved mark, disconnected, saying the changes were kept and
-  that its server must connect. When that target connects (at start, by Connect, or by reconnecting), the document reads
+- **Reopening.** The tab reopens with its changes and its unsaved mark, disconnected, with a **Kept from last session** chip in its header whose
+  popover says that its server must connect. When that target connects (at start, by Connect, or by reconnecting), the document reads
   the object again and puts the changes on top, saying so. Where the object was also changed on the server, the
   document's own values win and the notice asks to check them before saving; a job changed since opens the job document's
   field-by-field comparison, with Reload and keep my changes.

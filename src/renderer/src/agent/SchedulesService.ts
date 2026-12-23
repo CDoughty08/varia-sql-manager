@@ -80,6 +80,8 @@ export interface SchedulesServiceOptions extends CustomDocumentTargetOptions {
 
 export const schedulesText = {
   readFailed: "The schedules could not be read.",
+  reading: 'Reading the schedules…',
+  busy: { saving: 'Saving the schedule…', toggling: 'Saving the schedule…', deleting: 'Deleting the schedule…' },
   lost: 'The connection closed; whether the change was saved is unknown. Refresh to check.',
   disconnected: 'The connection is closed. Reconnect, then Refresh.',
   saved: (name: string) => `Saved ${name}.`,
@@ -243,6 +245,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   /** Refresh: the schedules read again; drafts stay (a save then meets the version guard), except those of schedules that are gone. */
   refresh(id: string): void {
     if (!this.canRefresh(id)) return
+    this.feedback.clear(id)
     this.patch(id, { phase: 'loading', error: undefined })
     void this.describe(id)
   }
@@ -726,8 +729,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const selected = typeof extra['selected'] === 'string' && (extra['selected'] === newScheduleKey || extra['selected'] in drafts || model.schedules.some(record => String(record.id) === extra['selected'])) ? extra['selected'] : undefined
     const document = this.options.documents.openKeptCustom('agentSchedules', agentSchedulesTabName, kept.database ?? 'msdb', kept.targetId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
-    this.put({ id: document.id, server: value.server, phase: 'ready', model, view, filter, ...selected !== undefined ? { selected } : {}, drafts, revision: 1, restored: true,
-      error: fallback('CONNECTION_LOST', keptAgentText.restored('schedules', value.server)) })
+    this.put({ id: document.id, server: value.server, phase: 'ready', model, view, filter, ...selected !== undefined ? { selected } : {}, drafts, revision: 1, restored: true })
     this.options.documents.setDirty(document.id, true)
     const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
     if (live) this.options.documents.update?.(document.id, { connectionId: live })

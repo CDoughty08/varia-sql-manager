@@ -131,7 +131,7 @@ describe('button-icon alignment CSS contract', () => {
   it('centers Agent split-caret, icon-only, and timeline zoom buttons while leaving left-aligned and status buttons intact', () => {
     expect(valueOf('.agent-job-start-split > button + button', 'justify-content')).toBe('center')
     expect(valueOf('.agent-alert-chip > button[aria-label^="Remove"], .agent-proxy-chip > button', 'justify-content')).toBe('center')
-    expect(valueOf('.agent-step-banner > button[aria-label="Dismiss"], .agent-last-run-head > button, .lfv-deleted > button', 'justify-content')).toBe('center')
+    expect(valueOf('.agent-step-banner > button[aria-label="Dismiss"], .agent-last-run-head > button', 'justify-content')).toBe('center')
     expect(valueOf('.agent-timeline-zoom', 'display')).toBe('inline-flex')
     expect(valueOf('.agent-timeline-zoom', 'align-items')).toBe('center')
     expect(valueOf('.agent-timeline-zoom', 'justify-content')).toBe('center')
