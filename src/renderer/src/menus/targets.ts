@@ -290,7 +290,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     explorerNodePinned: target?.kind === 'explorer' && !!target.node?.pinned,
     explorerPinnedFolder: target?.kind === 'explorer' && !!target.node?.pinnedFolder,
     explorerConnectionFolder: target?.kind === 'explorer' && !!target.node?.connectionFolder,
-    // No Agent node is served before AG-1 (docs/agent-plan.md › Object Explorer).
+    // Always empty: the login's Agent role is not read for the tree (docs/sql-server-agent.md › Not built yet).
     agentRole: '',
     outputView: target?.kind === 'output' ? target.view : '',
     outputGridTransposable: target?.kind === 'output' && target.view === 'grid' && turnableKinds.has(target.resultKind ?? ''),

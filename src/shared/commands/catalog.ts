@@ -2224,7 +2224,7 @@ export const commandCatalog = {
     title: 'Copy Plan Property Values', category: 'Query', palette: false,
     menus: [{ menu: 'plan.properties.context', group: '1_copy', order: 2, title: 'Copy Value', mnemonic: 'v' }]
   },
-  // SSIS Studio Solution Explorer & local workspace commands (docs/ssis-studio-plan.md, PR 2A).
+  // SSIS Studio Solution Explorer & local workspace commands (docs/ssis-studio.md).
   'ssisStudio.openSolution': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
     title: 'Open SSIS Solution / Project…', category: 'Integration Services', icon: 'ssis-solution',
@@ -2484,7 +2484,7 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 'p', when: "ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'connection'" }]
   },
-  // SSIS Studio Control Flow, Data Flow & Event Handlers Canvas commands (docs/ssis-studio-plan.md, PR 3A).
+  // SSIS Studio Control Flow, Data Flow & Event Handlers Canvas commands (docs/ssis-studio.md).
   'ssisCanvas.undo': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Undo Canvas Change', category: 'Integration Services', icon: 'discard',
@@ -2715,7 +2715,7 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 't', when: "ssisCanvasTargetKind == 'canvas' || ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'constraint'" }]
   },
-  // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio-phase6-7-plan.md, PR 7C).
+  // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio.md).
   // Zero Ctrl+Q collision: Ctrl+Q stays bound to workbench.search on Windows (which plugs in SSIS search when in SSIS Studio)
   // and window.close on Linux; dedicated SSIS search shortcuts are mod+shift+f and shift+f12 on ssisOnlyWorkspace.
   'ssis.findInSolution': {
@@ -2738,7 +2738,7 @@ export const commandCatalog = {
       { menu: 'ssisExplorer.context', group: '3_refs', order: 1, title: 'Find All References', mnemonic: 'f', when: "ssisNodeKind == 'connection'" }
     ]
   },
-  // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio-phase6-7-plan.md, PR 6B).
+  // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio.md).
   'ssisCanvas.saveAsBlueprint': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Save Selection as SSIS Blueprint…', category: 'Integration Services', icon: 'layers',
@@ -2773,7 +2773,7 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 5, title: 'Promote to Shared Script…', mnemonic: 'm', when: "ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected" }]
   },
-  // SSIS Studio Interactive Live Data Viewers (docs/ssis-studio-phase6-7-plan.md, PR 7B).
+  // SSIS Studio Interactive Live Data Viewers (docs/ssis-studio.md).
   'ssisCanvas.attachDataViewer': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Attach Data Viewer to Path', category: 'Integration Services', icon: 'eye',
@@ -2790,7 +2790,7 @@ export const commandCatalog = {
     unavailableHint: 'Focus a live Data Viewer grid to search buffered rows.',
     keybindings: [{ key: 'mod+f', when: 'outputGridFocus' }]
   },
-  // SSIS Studio Semantic Git Diff (docs/ssis-studio-phase6-7-plan.md, PR 7E).
+  // SSIS Studio Semantic Git Diff (docs/ssis-studio.md).
   'ssisStudio.compareGitDiff': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
     title: 'Compare with Git HEAD / Branch / PR…', category: 'Integration Services', icon: 'git-compare',

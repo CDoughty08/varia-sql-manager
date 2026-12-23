@@ -581,7 +581,7 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
 
     private static string RunKey(AgentHistoryRun run) => run.Job.ToString("D") + ":" + run.Key.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>How many of the newest succeeded runs the usual durations come from (docs/agent-ui-rethink.md, "usual 18 min").</summary>
+    /// <summary>How many of the newest succeeded runs the usual durations come from (docs/sql-server-agent.md › History).</summary>
     public const int UsualRuns = 10;
 
     /// <summary>
@@ -684,7 +684,7 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     // --- Grouping --------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// The runs in a job's history (docs/agent-plan.md › Job Activity Monitor and history). sysjobhistory has no run id: Agent writes each step's row
+    /// The runs in a job's history (docs/sql-server-agent.md › Job history). sysjobhistory has no run id: Agent writes each step's row
     /// as the step ends (one per retry attempt) and the job outcome row (step 0) last, with the run's highest instance_id and the run's start as its
     /// run_date and run_time. So a run is a job outcome row with the step rows after the job's previous outcome row that started at or after it.
     /// Step rows that match none group by the outcome rows around them: those after the job's last outcome row are In progress while the job runs
