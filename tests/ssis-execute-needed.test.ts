@@ -100,6 +100,53 @@ describe('Execute Package missing values', () => {
     expect(document.activeElement?.id).toBe(`${documentId}-cm-20-CM.Warehouse.Password`)
   })
 
+  it('keeps keyboard focus in the form when a refresh or a lost connection takes the chip, and takes it from nothing else', async () => {
+    const { fixture, documentId, container, chip } = await open()
+    const page = container.querySelector<HTMLElement>('.ssis-exec-body')!
+    /** Reads the package again: what has focus while the header says so, and once the chip is back. */
+    const refresh = async () => {
+      let finish!: () => void
+      fixture.api.describeSsis.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ ok: true, value: { model, elapsedMs: 1 } }) }))
+      act(() => { fixture.ssisExecute.refresh(documentId) })
+      expect(chip()).toBeNull()
+      const during = document.activeElement
+      await act(async () => { finish(); await settle() })
+      expect(chip()).not.toBeNull()
+      return [during, document.activeElement]
+    }
+    chip()!.focus()
+    expect(await refresh()).toEqual([page, page])
+    act(() => { chip()!.click() })
+    document.querySelector<HTMLElement>('.ssis-exec-needed button')!.focus()
+    expect(await refresh()).toEqual([page, page])
+    expect(document.querySelector('.ssis-exec-needed')).toBeNull()
+    const field = document.getElementById(`${documentId}-param-30-ApiKey`)!
+    field.focus()
+    expect(await refresh()).toEqual([field, field])
+    // The connection goes.
+    chip()!.focus()
+    act(() => { fixture.connections.remove('c1') })
+    expect(fixture.ssisExecute.get(documentId)!.disconnected).toBe(true)
+    expect(document.activeElement).toBe(page)
+  })
+
+  it('tells a screen reader how many values are missing, and shows a cut source or preset name whole in its tooltip', async () => {
+    const { fixture, documentId, container } = await open()
+    const status = () => container.querySelector('.ssis-exec-state [role="status"]')?.textContent
+    expect(status()).toBe('2 required')
+    const sources = () => [...container.querySelectorAll<HTMLElement>('.ssis-exec-table td[data-column="source"]')]
+    const whole = () => { expect(sources().length).toBeGreaterThan(0); for (const cell of sources()) expect(cell.title).toBe(cell.textContent) }
+    whole()
+    act(() => { fixture.ssisExecute.setOverride(documentId, parameterOverrideKey(30, 'ApiKey'), 'key') })
+    expect(status()).toBe('1 required')
+    act(() => { fixture.ssisExecute.setActiveTab(documentId, 'connections') })
+    whole()
+    const presets = container.querySelector<HTMLElement>('.ssis-exec-presets-trigger')!
+    expect(presets.title).toBe('')
+    await act(async () => { await loadPreset(fixture, documentId, []) })
+    expect(presets.title).toBe('Presets: Nightly')
+  })
+
   it('leaves the list open under an Enter still held from opening it, instead of choosing its first value', async () => {
     const { chip } = await open()
     act(() => { chip()!.click() })
@@ -204,7 +251,7 @@ describe('Execute Package missing values', () => {
     expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', 'critical']])
     act(() => { fixture.ssisExecute.setOverride(documentId, key, 's') })
     expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', undefined]])
-    await loadPreset(fixture, documentId, [key])
+    await act(async () => { await loadPreset(fixture, documentId, [key]) })
     act(() => { [...container.querySelectorAll<HTMLButtonElement>('.ssis-exec-table button')].find(item => item.textContent === 'Use default')!.click() })
     expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', undefined]])
 
@@ -218,5 +265,21 @@ describe('Execute Package missing values', () => {
     expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', 'critical']])
     act(() => { fixture.ssisExecute.setOverride(documentId, key, 's') })
     expect(badges()).toEqual([['Sensitive', undefined], ['Preset secret', undefined]])
+  })
+
+  it('drops the preset\'s marks with its values when another start is prepared', async () => {
+    const key = parameterOverrideKey(30, 'ApiKey')
+    const { fixture, documentId, container } = await open([key])
+    const marks = () => [...container.querySelectorAll('.ssis-exec-table .ssis-exec-badge')].filter(item => item.textContent === 'Preset secret').length
+    act(() => { [key, parameterOverrideKey(20, 'CM.Warehouse.Password')].forEach(item => fixture.ssisExecute.setOverride(documentId, item, 's')) })
+    expect(marks()).toBe(1)
+    fixture.api.executeSsis.mockResolvedValueOnce({ ok: true, value: {
+      startDisposition: 'unknown', startSettled: true, executionId: 42, elapsedMs: 1, steps: [{ title: 'Create', status: 'done' }, { title: 'Start', status: 'cancelled' }],
+      error: { code: 'CANCELLED', message: 'Start cancelled.', retryable: false }
+    } })
+    await act(async () => { await fixture.ssisExecute.execute(documentId) })
+    await act(async () => { fixture.ssisExecute.prepareAnother(documentId, fixture.ssisExecute.get(documentId)!.unconfirmed!.requestId); await settle() })
+    expect(container.querySelector('.ssis-exec-table')).not.toBeNull()
+    expect(marks()).toBe(0)
   })
 })

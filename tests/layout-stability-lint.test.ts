@@ -236,6 +236,8 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/\n\.ssis-references-remove > div \{ flex: 1; min-width: 0; overflow-wrap: anywhere; \}/)
     expect(css).toMatch(/\n\.ssis-references-panel h3 \{[^}]*overflow-wrap: anywhere; \}/)
     expect(css).toMatch(/\n\.ssis-exec-cm-detail > \.properties-group-title \{ overflow-wrap: anywhere; \}/)
+    // A catalog toolbar wraps its buttons in a narrow document.
+    expect(css).toMatch(/\n\.ssis-references-bar \{ display: flex; flex-wrap: wrap;/)
   })
 
   it('puts a catalog page\'s problem in its middle, and draws a critical badge and a refused password in the error colour', () => {
@@ -257,6 +259,10 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(sliceBetween(dialog, '{open.setup && outcome}', '<DialogFooter', 'CreateCatalogDialog.tsx')).not.toContain('</section>')
     expect(css).toContain('\nlabel.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }')
     expect(css.match(/[^\n]*\.checkbox-label:has\((?:> )?input:disabled\)[^\n]*/g)).toHaveLength(2)
+    // The label of a field that cannot change is greyed with it, under forced colors too.
+    const label = '\n(?:@media \\(forced-colors: active\\) \\{ )?:is\\(\\.new-login-page, \\.create-catalog-dialog\\) \\.property-row:has\\(input:disabled\\) > label:not\\(\\.checkbox-label\\) \\{ color: '
+    expect(css).toMatch(new RegExp(`${label}var\\(--varia-disabledForeground\\); \\}`))
+    expect(css).toMatch(new RegExp(`${label}GrayText; \\}`))
   })
 
   it('keeps Query History header, filter bar, detail toolbar, metadata bar, and diff bar single-row without wrapping in styles.css', () => {

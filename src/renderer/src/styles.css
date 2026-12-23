@@ -4044,7 +4044,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .agent-tile[aria-pressed="true"] .tile { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 /* Positioned, so each section's offsetTop is its distance from the column's top (the scroll spy reads it). */
-.document-sections { position: relative; padding: 0 var(--varia-space-4) var(--varia-space-4); }
+/* A field reached from the keyboard stops clear of the column's edges, with its border and focus ring whole. */
+.document-sections { position: relative; padding: 0 var(--varia-space-4) var(--varia-space-4); scroll-padding-block: var(--varia-space-2); }
 .document-sections:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .document-nav { flex: 0 0 clamp(150px, 22%, 220px); display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: var(--varia-space-2) 0; border-right: 1px solid var(--varia-panel-border); }
 .document-nav-item { display: flex; align-items: center; gap: 6px; flex: none; height: var(--varia-row); padding: 0 var(--varia-space-3); border-radius: 0; text-align: left; }

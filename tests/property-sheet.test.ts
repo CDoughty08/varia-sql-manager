@@ -215,6 +215,9 @@ describe('property sheet styles', () => {
     expect(computed(['.property-field-note']).get('display')).toBe('flex')
     expect(computed(['.property-field-error']).get('color')).toBe('var(--varia-errorForeground)')
   })
+  it('stops a field reached from the keyboard clear of the column\'s edges, so the strip never cuts its focus ring', () => {
+    expect(valueOf('.document-sections', 'scroll-padding-block')).toBe('var(--varia-space-2)')
+  })
   it('sets a plain value in the size of the controls beside it, not the body\'s', () => {
     expect([valueOf('.property-value', 'font-size'), valueOf('.property-value', 'line-height')]).toEqual(['var(--varia-size-md)', 'var(--varia-line-md)'])
     // Among the inputs of Extended properties it has their size.

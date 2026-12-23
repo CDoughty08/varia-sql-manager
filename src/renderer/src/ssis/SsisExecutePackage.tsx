@@ -414,12 +414,19 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
  * value and goes to its field. The rows mark themselves too, so nothing in the page's flow comes or goes as the last value
  * is typed.
  */
-function NeededValuesChip({ needed, open, onOpenChange, onChoose }: {
+function NeededValuesChip({ needed, open, onOpenChange, onChoose, focusLost }: {
   readonly needed: readonly NeededValue[]
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onChoose: (item: NeededValue) => void
+  /** Set as the chip goes while it or its list has focus, for the page to take it. */
+  readonly focusLost: RefObject<boolean>
 }) {
+  const status = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const doc = status.current?.ownerDocument
+    return () => { if (doc?.activeElement?.closest('.ssis-exec-needed-chip, .ssis-exec-needed-popover')) focusLost.current = true }
+  }, [focusLost])
   // The chip goes with its state (a refresh, the last value typed); it does not come back open.
   const close = useRef(onOpenChange)
   close.current = onOpenChange
@@ -430,10 +437,10 @@ function NeededValuesChip({ needed, open, onOpenChange, onChoose }: {
   const about = secrets === 0 ? 'These parameters need a value before the package can run.'
     : `The loaded preset leaves out secrets. Enter them, or skip those that may use the default, before executing.${secrets === count ? '' : ' The required parameters need a value too.'}`
   return <>
-    <span className="visually-hidden" role="status">{label}</span>
+    <span ref={status} className="visually-hidden" role="status">{label}</span>
     <StateChipPopover open={open} onOpenChange={onOpenChange} tone="warning" placement="below" align="start" autoFocusOnKeyboard
       triggerClassName="status-pill ssis-exec-needed-chip" triggerTitle="Show the values this package still needs"
-      triggerContent={<><Icon name="warning" /><span className="status-pill-label">{label}</span><Icon name="chevron-down" /></>} popoverAriaLabel="Values needed">
+      triggerContent={<><Icon name="warning" /><span className="status-pill-label">{label}</span><Icon name="chevron-down" /></>} popoverClassName="ssis-exec-needed-popover" popoverAriaLabel="Values needed">
       <p className="ssis-properties-note">{about}</p>
       <ul className="ssis-exec-needed" {...freshEnterOnly}>
         {needed.map(item => <li key={item.key}><button type="button" title={item.name} onClick={() => onChoose(item)}>
@@ -543,6 +550,16 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     if (status.current && service.foreground(documentId)) status.current.focus()
   }, [service, documentId, state?.executing, state?.executeError, state?.cancelRequested, pending?.requestId, pending?.failed, state?.lastExecutionId, warning])
 
+  // The header's chip goes while a refresh or a lost connection has the header, and focus must not go with it.
+  const page = useRef<HTMLDivElement>(null)
+  const chipFocusLost = useRef(false)
+  useLayoutEffect(() => {
+    if (!chipFocusLost.current) return
+    chipFocusLost.current = false
+    const doc = page.current?.ownerDocument
+    if (doc && (!doc.activeElement || doc.activeElement === doc.body)) page.current?.focus({ preventScroll: true })
+  })
+
   if (!state) return null
 
   const activePreset = state.presets.find(item => item.id === state.activePresetId)
@@ -633,7 +650,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     : state.disconnected ? <StatusPill tone="warning" label="Disconnected" />
     : state.error ? <StatusPill tone="critical" label="Failed" title={state.error.message} />
     : state.draft.useEnvironment && !reference ? <StatusPill tone="warning" label="Choose or clear Environment" />
-    : needed.length > 0 ? <NeededValuesChip needed={needed} open={neededOpen} onOpenChange={setNeededOpen}
+    : needed.length > 0 ? <NeededValuesChip needed={needed} open={neededOpen} onOpenChange={setNeededOpen} focusLost={chipFocusLost}
       onChoose={item => { setNeededOpen(false); service.setActiveTab(documentId, item.tab); setReveal(item) }} />
     : <StatusPill tone="neutral" label="Ready" />
 
@@ -675,7 +692,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   const missingEnvironment = state.draft.useEnvironment && !reference
   const onRevealed = () => setReveal(undefined)
   const envId = `${documentId}-env-select`
-  const body = <div className="ssis-exec-body" tabIndex={-1} aria-label="Package settings" data-ssis-execute={documentId} onScroll={onPageScroll}>
+  const body = <div ref={page} className="ssis-exec-body" tabIndex={-1} aria-label="Package settings" data-ssis-execute={documentId} onScroll={onPageScroll}>
     {!model ? (state.loading ? <Skeleton rows={8} label={`Loading ${state.package}`} /> : <EmptyState icon="play" title="Package details unavailable" detail={state.error?.message ?? 'Refresh to load package parameters.'} />) : <>
       <div className="ssis-exec-quickbar" role="group" aria-label="Execution options">
         <label className="checkbox-label">
