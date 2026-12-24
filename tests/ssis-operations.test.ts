@@ -46,12 +46,14 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   copy = vi.fn(async (_headers: boolean) => ({ ok: true as const, value: { rows: 1, bytes: 1, truncatedCells: 0, partial: false } }))
   cells: string[] = []
   setKey(activeKey?: string) { this.publish({ ...this.getSnapshot(), activeKey }) }
-  snapshot(key: string, left?: string) {
+  snapshot(key: string, left?: string, read?: Promise<void>, known = true) {
     const cells = [key, 'Create and start execution', 'Running', 'F', 'P', 'Load.dtsx', '']
-    const table = { mode: 'snapshot', handle: { getWindow: async () => ({ count: 1, text: cells }) },
+    const table = { mode: 'snapshot', handle: { getWindow: async () => { await read; return { count: 1, text: cells } } },
       ...left ? { tracked: { keys: [left], rows: [-1] } } : {} }
-    this.publish({ activeKey: key, selection: { active: { row: 1 } }, table } as unknown as LiveGridSnapshot)
+    this.publish({ ...known ? { activeKey: key } : {}, selection: { active: { row: 1 } }, table } as unknown as LiveGridSnapshot)
   }
+  /** A revision whose active row's key the grid has yet to read. */
+  unread(key: string) { this.snapshot(key, undefined, undefined, false) }
   /** With `read`, the cells arrive only when the test resolves it, as a worker round trip would. */
   select(key: string | undefined, cells: string[] = [], read?: Promise<void>) {
     this.cells = cells
@@ -397,6 +399,58 @@ describe('Integration Services Operations documents', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('keeps a choice through a refresh of the list while its row is still the active one, and never moves it to another', async () => {
+    const { operations: service, panes } = operations()
+    panes.set({ ...panes.getSnapshot(), editor: true })
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    const previewed = () => service.get(id)?.preview?.executionId
+    vi.useFakeTimers()
+    try {
+      // The list is replaced between the press and its timer, and again before the preview is due.
+      grid.snapshot('81')
+      service.choosePreview(id, 'click')
+      grid.snapshot('82')
+      service.choosePreview(id, 'click')
+      grid.snapshot('82')
+      await vi.advanceTimersByTimeAsync(40)
+      grid.snapshot('82')
+      await vi.advanceTimersByTimeAsync(60)
+      expect(previewed()).toBe(82)
+      // The key is still unread when the list is replaced: the revision pressed says which operation it was.
+      for (const [pressed, next, before, after] of [['83', '83', 82, 83], ['84', '85', 83, 83]] as const) {
+        grid.unread(pressed)
+        service.choosePreview(id, 'click')
+        grid.setKey()
+        grid.unread(next)
+        await vi.advanceTimersByTimeAsync(200)
+        expect(previewed()).toBe(before)
+        grid.setKey(next)
+        await vi.advanceTimersByTimeAsync(400)
+        expect(previewed()).toBe(after)
+      }
+      expect(service.get(id)?.selected).toBeUndefined()
+      // The chosen revision's rows are gone before the row could be read: the next one reads it for the same choice.
+      const gone = Promise.reject(Object.assign(new Error('These results were closed.'), { code: 'RESULT_RELEASED' }))
+      gone.catch(() => {})
+      grid.snapshot('86', undefined, gone)
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(previewed()).toBe(83)
+      grid.snapshot('86')
+      await vi.advanceTimersByTimeAsync(20)
+      expect(previewed()).toBe(86)
+      // Another row took its place before the timer: no preview, then or when the chosen row is back.
+      grid.snapshot('87')
+      service.choosePreview(id, 'click')
+      grid.snapshot('88')
+      await vi.advanceTimersByTimeAsync(400)
+      grid.snapshot('87')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(previewed()).toBe(86)
+    } finally { vi.useRealTimers() }
+  })
   it('never promotes a displaced row to preview or Stop while the selected execution leaves the grid', async () => {
     const { operations: service, api, panes } = operations({ 'integrationServices.confirmStop': false })
     panes.set({ ...panes.getSnapshot(), editor: true })

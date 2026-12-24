@@ -54,7 +54,7 @@
 
 #### SSIS Catalog
 
-- **Double-click always opens an execution:** In All Executions the preview has its place from the start, so the first click no longer moves the list from under the pointer, and a double-click at normal speed opens the run.
+- **Double-click always opens an execution:** In All Executions the preview has its place from the start, so the first click no longer moves the list from under the pointer, and a double-click at normal speed opens the run. The row you choose is previewed even when the list refreshes at that moment.
 - **Stopping a run moves nothing:** Stop Operation asks beside its button, over the page. A stop on its way shows in the header, with Cancel behind it, and the header keeps its buttons when the run ends. Other messages about an operation, and a list that can no longer be read, no longer push the page down either.
 - **Step through runs without losing your place:** Older run and Newer run keep the run you leave on the page, dimmed, until the next one is read. The path at the top stays, and so does the focus, so you can press Enter again to go on.
 - **Execution pages keep their header in view:** The Details tab no longer lets the whole page scroll out of its frame. The execution number is always whole, and a running execution's buttons take their own row where there is no room beside it.

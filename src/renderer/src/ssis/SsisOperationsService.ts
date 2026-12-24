@@ -28,7 +28,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, isTransientResultError, type LiveHandle, type LiveService } from '../live/LiveService'
+import { documentOwner, isTransientResultError, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { PaneService } from '../services/panes'
@@ -81,6 +81,17 @@ export interface SelectedOperation {
   readonly name: string
   readonly pending?: true
   readonly expectedExecution?: { readonly folder: string; readonly project: string; readonly package: string }
+}
+/** The row a gesture chose, as opposed to one the grid moved to by itself. */
+interface Intent {
+  /** The revision the gesture was made on, while it is the one shown. */
+  table?: object
+  /** The chosen operation, once known. */
+  key?: string
+  /** The row whose operation is read from that revision, until `done`. */
+  naming?: { readonly row: number; done: boolean }
+  /** A preview that waits for the row's key: only that row, while `table` still shows. */
+  pending?: { readonly table?: object; readonly row?: number; readonly delay: number }
 }
 interface StopTarget extends SelectedOperation {
   readonly connectionId: string
@@ -304,7 +315,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly generations = new Map<string, number>()
   private readonly pausedPlaces = new Set<string>()
   private readonly previews = new Map<string, Map<number, SsisExecutionPlace>>()
-  private readonly intent = new Map<string, { table?: object; key?: string; pending?: { row: number; delay: number } }>()
+  private readonly intent = new Map<string, Intent>()
   private readonly choices = new Map<string, number>()
   private readonly selectionTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly savedGrids = new Map<string, SsisRunState['grids']>()
@@ -317,7 +328,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly pendingLastRuns = new Map<string, () => void>()
   private readonly execGridStates = new Map<string, LiveGridState>()
   private readonly gridStates = new Map<string, LiveGridState>()
-  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
+  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void>; shown?: { readonly table?: object; readonly key?: string } }>()
   // A stop outlives its initiating tab. Request IDs remain unique even across a reconnect.
   private readonly stopRequests = new Map<string, { connectionId: string; generation: number; targetId?: string; operationId: number }>()
   private readonly watches = new Map<string, () => void>()
@@ -687,15 +698,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.choices.set(id, serial)
     this.intent.set(id, { table })
     clearTimeout(this.selectionTimers.get(id))
-    // A gesture belongs only to this revision. Never read a new active row after the debounce.
+    // The gesture chose the operation the grid had active once it handled it, and no other: a refresh in the meantime keeps
+    // the choice only while that operation is still the active one (selectionChanged cancels it otherwise).
     this.selectionTimers.set(id, setTimeout(() => {
       this.selectionTimers.delete(id)
-      if (this.grids.get(id) !== entry || this.choices.get(id) !== serial || entry.grid.getSnapshot().table !== table) return
       const guard = this.intent.get(id)
-      if (!guard || guard.table !== table) return
-      const row = entry.grid.getSnapshot().selection?.active.row
+      if (this.grids.get(id) !== entry || this.choices.get(id) !== serial || !guard) return
+      const now = entry.grid.getSnapshot(), row = now.selection?.active.row
       if (row !== undefined && gesture !== 'context' && this.get(id)?.preset === 'executions')
-        guard.pending = { row, delay: gesture === 'click' ? 90 : 350 }
+        guard.pending = { table: now.table, row, delay: gesture === 'click' ? 90 : 350 }
       this.selectionChanged(id)
     }, 0))
   }
@@ -711,6 +722,10 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       void this.selectedExecution(id).then(target => {
         if (target && String(target.executionId) === expected && this.choices.get(id) === serial && this.grids.get(id) === entry && this.get(id)?.preset === 'executions')
           this.preview(id, target.executionId)
+        // A refresh can retire the rows before the row is read: the next revision reads it again for the same choice.
+        const guard = this.intent.get(id)
+        if (!target && !this.get(id)?.selected && guard?.key === expected && this.choices.get(id) === serial && this.grids.get(id) === entry)
+          guard.pending = { delay: 0 }
       }).catch(onUnexpectedError)
     }, delay))
   }
@@ -1386,7 +1401,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const key = snapshot.activeKey, row = snapshot.selection?.active.row, table = snapshot.table
     const state = this.get(id)
     const current = state?.selected
-    const read = ++entry.read
+    const read = ++entry.read, last = entry.shown
+    entry.shown = { table, key }
     if (table && state?.preview) {
       const expected = String(state.preview.executionId)
       const at = table.tracked?.keys?.indexOf(expected) ?? -1
@@ -1397,18 +1413,29 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     }
     // The grid moves a vanished row's highlight to its neighbour. A highlight alone is not permission to act.
     if (table?.mode === 'snapshot') {
-      const guard = this.intent.get(id)
-      if ((guard && guard.key !== key && guard.table !== table) || (row !== undefined && table.departed?.includes(row))) {
-        if (guard) guard.table = undefined
+      let guard = this.intent.get(id)
+      // A gesture on the row already active changes no selection: it chose what its revision last showed.
+      if (guard?.table && guard.table !== table && guard.table === last?.table) guard.key ??= last.key
+      if (guard?.table === table && !key && row !== undefined) this.nameChoice(id, guard, table, row)
+      const departed = row !== undefined && !!table.departed?.includes(row)
+      if (!departed && row !== undefined && guard?.table && guard.table !== table && (guard.key === undefined ? guard.naming?.done === false : !key)) {
+        // The rows changed before the chosen one, or the one now in its place, has a name: nothing to act on until both have.
         if (current) this.patch(id, { selected: undefined })
         return
       }
-      if (key && guard?.table !== table) this.intent.set(id, { key })
-      if (guard?.table === table && key) {
+      if ((guard && guard.key !== key && guard.table !== table) || departed) {
+        if (guard) guard.table = undefined
+        this.cancelPreviewChoice(id)
+        if (current) this.patch(id, { selected: undefined })
+        return
+      }
+      if (key && guard?.table !== table) this.intent.set(id, guard = { key, ...guard?.pending ? { pending: guard.pending } : {} })
+      if (guard && key) {
         guard.key = key
-        if (guard.pending && guard.pending.row === row) {
-          this.schedulePreview(id, key, guard.pending.delay)
+        const pending = guard.pending
+        if (pending && (pending.table !== table || pending.row === row)) {
           guard.pending = undefined
+          this.schedulePreview(id, key, pending.delay)
         }
       }
     }
@@ -1442,6 +1469,22 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.patch(id, { selected: undefined })
       if (!isTransientResultError(error)) onUnexpectedError(error)
     })
+  }
+
+  /** Reads which operation a gesture chose from the revision it was made on, for a refresh that comes before the grid knows. */
+  private nameChoice(id: string, guard: Intent, table: LiveTable, row: number): void {
+    if (guard.naming?.row === row) return
+    const naming: NonNullable<Intent['naming']> = { row, done: false }
+    guard.naming = naming
+    guard.key = undefined
+    const named = (key?: string) => {
+      naming.done = true
+      if (this.intent.get(id) !== guard || guard.naming !== naming) return
+      guard.key ??= key
+      // The grid names the row itself while its revision still shows.
+      if (this.grids.get(id)?.grid.getSnapshot().table !== table) this.selectionChanged(id)
+    }
+    table.handle.getWindow(row, 1, { colStart: 0, colEnd: 1, display: false }).then(window => named(window.count < 1 ? undefined : window.text[0]), () => named())
   }
 
   // --- Verbs -------------------------------------------------------------------------------------------------------------
