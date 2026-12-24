@@ -613,8 +613,8 @@ try {
   await editorTextbox(b).focus()
   await page.keyboard.press('Home')
   await page.keyboard.press('ArrowRight')
-  await focusQueryWindow(application, queryPop)
-  await editorTextbox(child).focus()
+  // A click, as the driver gives both windows the focus: its editor already has it, so focusing it again says nothing.
+  await editorViewLines(child).first().click()
   await queryPop.keyboard.press(`${mod}+Home`)
   // Each status bar gives its own window's query and caret.
   await expect(caretStatus(queryPop)).toHaveText('Ln 1Col 1Ch 1')
