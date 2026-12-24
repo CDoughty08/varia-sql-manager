@@ -450,8 +450,10 @@ export async function clickQueryPlanOption(scope, name, page = 'mainFrame' in sc
 export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
   const box = element => element.getBoundingClientRect(), connection = bar.querySelector('[role="group"][aria-label="Connection"]')
   const control = name => bar.querySelector(`button[aria-label="${name}"]`)
+  // The Plan button is named for the plans it includes.
+  const plan = ['Plan', 'Actual Plan', 'Live Plan', 'Actual + Live'].map(control).find(Boolean)
   return {
-    lefts: ['Parse', 'Plan', 'Include Client Statistics'].map(name => Math.round(box(control(name)).left * 10) / 10),
+    lefts: [control('Parse'), plan, control('Include Client Statistics')].map(button => Math.round(box(button).left * 10) / 10),
     past: Math.round(Math.max(...[...connection.querySelectorAll('select')].map(list => box(list).right)) - box(connection).right)
   }
 })
