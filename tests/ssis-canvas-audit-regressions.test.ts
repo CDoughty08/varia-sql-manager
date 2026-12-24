@@ -671,6 +671,40 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
 
     raf.mockRestore()
   })
+
+  it('clears the selection on a right-click on the background, and keeps it on a selected item', () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1400, bottom: 800, width: 1400, height: 800, x: 0, y: 0, toJSON() {} })
+    const rightClick = (x: number, y: number) => root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 9, button: 2, clientX: x, clientY: y }))
+    const scene = buildControlFlowScene([makeTask('t1', 'Alpha')], [], { nodes: { 'Package\\Alpha': { x: 100, y: 100, width: 228, height: 64 } }, annotations: [] })
+    const onSelectNodes = vi.fn(), onSelectConstraint = vi.fn(), onSelectComponents = vi.fn(), onSelectPath = vi.fn()
+    const common = {
+      root, scene, colors, selectedConstraints: new Set<string>(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select' as const, onSelectNodes, onSelectConstraint,
+      onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    }
+    const control = new SsisCanvasEngine({ ...common, selectedNodes: new Set(['t1']) })
+    rightClick(140, 120)
+    expect(onSelectNodes).not.toHaveBeenCalled()
+    rightClick(900, 600)
+    expect(onSelectNodes).toHaveBeenCalledExactlyOnceWith(new Set())
+    expect(onSelectConstraint).toHaveBeenCalledExactlyOnceWith(null)
+    control.dispose()
+
+    const dfScene = buildDataFlowScene([makeDfComp('1', 'Src', 'Source', 'OleDbSource')], [], { nodes: { 'Package\\DFT\\Src': { x: 100, y: 100, width: 228, height: 90 } }, annotations: [] })
+    const flow = new SsisCanvasEngine({
+      ...common, selectedNodes: new Set(),
+      dataFlow: { scene: dfScene, selectedComponents: new Set(['1']), selectedPaths: new Set(), onSelectComponents, onSelectPath } as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']>
+    })
+    const placed = dfScene.componentById.get('1')!
+    rightClick(placed.x + 60, placed.y + 12)
+    expect(onSelectComponents).not.toHaveBeenCalled()
+    rightClick(1200, 700)
+    expect(onSelectComponents).toHaveBeenCalledExactlyOnceWith(new Set())
+    expect(onSelectPath).toHaveBeenCalledExactlyOnceWith(null)
+    flow.dispose()
+    raf.mockRestore()
+  })
 })
 
 describe('P1-26, P2-02, P2-04, P2-08: Interactive SchemaPropagationDrawer, ColumnLineagePanel, Toolbox & Minimap checks', () => {

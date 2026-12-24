@@ -29,8 +29,9 @@ import {
 } from '../../core/pixi-canvas'
 import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
-import { fit, intersects, viewport, zoomAt, type Camera, type Rect } from '../../plans/geometry'
+import { intersects, viewport, zoomAt, type Camera, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
+import { computeFitCamera } from './canvas-overlays'
 import {
   CONTAINER_HEADER_HEIGHT,
   PORT_RADIUS,
@@ -50,6 +51,7 @@ import {
   DF_CARD_HEADER_HEIGHT,
   DF_PORT_RADIUS,
   buildLineageHighlightSets,
+  lineageDims,
   componentsInMarquee,
   hitTestDataFlowScene,
   type DataFlowHitTarget,
@@ -116,6 +118,8 @@ export interface SsisCanvasOptions {
   resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   renamingNodeId?: string | null
   fitTopInset?: number
+  /** What the minimap takes of the bottom-right corner now (nothing while hidden), so zoom-to-fit keeps clear of it. */
+  minimapSize?(): { readonly width: number; readonly height: number } | undefined
   camera?: Camera
   interactionMode: 'select' | 'pan'
   readonly platform?: Platform
@@ -155,18 +159,6 @@ function scaleBandOf(scale: number): number {
   if (scale < 0.3) return 1
   if (scale < 0.35) return 2
   return 3
-}
-
-/** Computes the zoom-to-fit camera with an optional top inset (applied only on viewports taller than 180px). */
-export function computeFitCamera(bounds: Rect, width: number, height: number, fitTopInset = 0): Camera {
-  const topInset = height > 180 ? fitTopInset : 0
-  const fitted = fit(bounds, Math.max(120, width), Math.max(120, height - topInset))
-  const clampedScale = Math.max(0.2, Math.min(1.0, fitted.scale))
-  return {
-    scale: clampedScale,
-    x: Math.round((width - bounds.width * clampedScale) / 2 - bounds.x * clampedScale),
-    y: Math.round(topInset + (height - topInset - bounds.height * clampedScale) / 2 - bounds.y * clampedScale)
-  }
 }
 
 export class SsisCanvasEngine {
@@ -503,7 +495,7 @@ export class SsisCanvasEngine {
 
   zoomToFit(userInitiated = true): void {
     const b = this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
-    this.moveCamera(computeFitCamera(b, this.width, this.height, this.options.fitTopInset ?? 0), true, userInitiated)
+    this.moveCamera(computeFitCamera(b, this.width, this.height, this.options.fitTopInset ?? 0, this.options.minimapSize?.()), true, userInitiated)
     if (userInitiated) this.host.requestRehydrate()
   }
 
@@ -580,6 +572,10 @@ export class SsisCanvasEngine {
         }
       } else if (hit.kind === 'constraint') {
         this.options.onSelectConstraint(hit.constraintId)
+      } else {
+        // The background's menu acts on the canvas, so nothing stays selected behind it.
+        this.options.onSelectNodes(new Set())
+        this.options.onSelectConstraint(null)
       }
       return
     }
@@ -672,6 +668,9 @@ export class SsisCanvasEngine {
         }
       } else if (hit.kind === 'path') {
         df.onSelectPath(hit.pathId)
+      } else {
+        df.onSelectComponents(new Set())
+        df.onSelectPath(null)
       }
       return
     }
@@ -1577,7 +1576,7 @@ export class SsisCanvasEngine {
       if (!intersects(edge.bounds, cullRect)) continue
       const selected = df.selectedPaths.has(edge.id)
       const lit = lineageSets ? lineageSets.paths.has(edge.id) : false
-      const dimmed = lineageSets !== null && !lit
+      const dimmed = lineageDims(lineageSets, lit, selected)
       this.drawDataFlowPath(edge, selected, lit, dimmed, putLabel)
     }
 
@@ -1586,7 +1585,7 @@ export class SsisCanvasEngine {
       if (!intersects(comp, cullRect)) continue
       const selected = df.selectedComponents.has(comp.id)
       const lit = lineageSets ? lineageSets.components.has(comp.id) : false
-      const dimmed = lineageSets !== null && !lit
+      const dimmed = lineageDims(lineageSets, lit, selected)
       this.drawDataFlowCard(comp, selected, lit, dimmed, lineageSets?.lineageIds ?? null, df.selectedLineageId, putLabel, putIconSprite)
     }
   }

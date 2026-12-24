@@ -10,6 +10,8 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import DockShell, { type WorkspaceShellHandle } from '../src/renderer/src/dock/DockShell'
 import { paneDrag, paneDragType } from '../src/renderer/src/popouts/drag'
+import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
+import { useDataFlowLineagePane, type DataFlowLineagePane } from '../src/renderer/src/ssis-studio/properties/useDataFlowLineagePane'
 import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -384,5 +386,76 @@ describe('DockShell shared outer dock', () => {
     mounted2.unmount()
     unmountGate.resolve(true)
     await flushMicrotasks()
+  })
+
+  describe('the Column Lineage pane a Data Flow brings up', () => {
+    async function mountWithLineage(inFront: 'properties' | 'columnLineage') {
+      const shell = mountSsisDockShell()
+      await flushMicrotasks()
+      act(() => { for (const pane of ['properties', 'columnLineage'] as const) shell.handleRef.current!.reveal(pane) })
+      const store = new ColumnLineageStore()
+      let pane!: DataFlowLineagePane
+      const Probe = () => { pane = useDataFlowLineagePane(shell.handleRef, store); return null }
+      const root = createRoot(document.body.appendChild(document.createElement('div')))
+      act(() => root.render(createElement(Probe)))
+      cleanups.push(() => act(() => root.unmount()))
+      const api = shell.handleRef.current!.getApi()!
+      act(() => {
+        api.getPanel('columnLineage')!.api.moveTo({ group: api.getPanel('properties')!.group })
+        api.getPanel(inFront)!.api.setActive()
+      })
+      const listener = api.onDidLayoutChange(() => pane.layoutChanged())
+      cleanups.push(() => listener.dispose())
+      const front = () => api.getPanel('columnLineage')!.group.activePanel!.id
+      // Dockview reports layout changes a task later.
+      const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve)); await Promise.resolve() })
+      await settle()
+      return { store, api, front, settle, pane: () => pane }
+    }
+
+    it('gives its place back when the Data Flow is left', async () => {
+      const { store, front, settle } = await mountWithLineage('properties')
+      expect(front()).toBe('properties')
+      act(() => store.show('a'))
+      expect(front()).toBe('columnLineage')
+      await settle()
+      // From one Data Flow to another it stays.
+      act(() => { store.show('b'); store.leave('a') })
+      await settle()
+      expect(front()).toBe('columnLineage')
+      act(() => store.leave('b'))
+      expect(front()).toBe('properties')
+      act(() => store.show('a'))
+      expect(front()).toBe('columnLineage')
+    })
+
+    it('stays where the user put it', async () => {
+      const { store, api, front, settle, pane } = await mountWithLineage('properties')
+      act(() => store.show('a'))
+      await settle()
+      // Asked for by a command or a toggle while the Data Flow is open.
+      act(() => pane().chosen())
+      act(() => store.leave('a'))
+      expect(front()).toBe('columnLineage')
+
+      act(() => { api.getPanel('properties')!.api.setActive() })
+      act(() => store.show('a'))
+      await settle()
+      act(() => { api.getPanel('properties')!.api.setActive() })
+      await settle()
+      act(() => { api.getPanel('columnLineage')!.api.setActive() })
+      await settle()
+      act(() => store.leave('a'))
+      expect(front()).toBe('columnLineage')
+    })
+
+    it('stays when it was in front all along', async () => {
+      const { store, front, settle } = await mountWithLineage('columnLineage')
+      expect(front()).toBe('columnLineage')
+      act(() => store.show('a'))
+      await settle()
+      act(() => store.leave('a'))
+      expect(front()).toBe('columnLineage')
+    })
   })
 })

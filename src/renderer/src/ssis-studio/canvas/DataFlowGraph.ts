@@ -2047,6 +2047,11 @@ export function buildLineageHighlightSets(trace: SsisColumnTraceDto | null): {
   }
 }
 
+/** Whether a trace fades an item: everything off the traced path, except what is selected (a new component, say). */
+export function lineageDims(sets: ReturnType<typeof buildLineageHighlightSets>, lit: boolean, selected: boolean): boolean {
+  return sets !== null && !lit && !selected
+}
+
 /**
  * Pure helper creating a Data Flow Script Component backed by a Solution Library shared script
  * (Insert Linked or Insert as Copy) as a single undoable canvas operation (PR 6B).

@@ -35,6 +35,10 @@ export interface ColumnLineageSnapshot {
   readonly revealSeq: number
   /** Bumps when a Data Flow asks the shell to close the Column Lineage pane (toolbar toggle off). */
   readonly closeSeq: number
+  /** Bumps when a Data Flow becomes active and shows the pane by itself, without the user asking. */
+  readonly showSeq: number
+  /** The active Data Flow views the pane is shown for; empty once the last one is left. */
+  readonly shownFor: readonly string[]
 }
 
 /** Owned by `SsisDocumentService` (`ssisDocuments.columnLineage`). */
@@ -42,7 +46,7 @@ export class ColumnLineageStore extends SnapshotStore<ColumnLineageSnapshot> imp
   private disposed = false
 
   constructor() {
-    super({ binding: null, revealSeq: 0, closeSeq: 0 })
+    super({ binding: null, revealSeq: 0, closeSeq: 0, showSeq: 0, shownFor: [] })
   }
 
   get binding(): ColumnLineageBinding | null { return this.getSnapshot().binding }
@@ -74,6 +78,19 @@ export class ColumnLineageStore extends SnapshotStore<ColumnLineageSnapshot> imp
     if (this.disposed) return
     const snap = this.getSnapshot()
     this.publish({ ...snap, closeSeq: snap.closeSeq + 1 })
+  }
+
+  /** Shows the pane for a Data Flow that has just become active, until `leave`. */
+  show(ownerKey: string): void {
+    if (this.disposed) return
+    const snap = this.getSnapshot()
+    this.publish({ ...snap, showSeq: snap.showSeq + 1, shownFor: [...snap.shownFor.filter(key => key !== ownerKey), ownerKey] })
+  }
+
+  leave(ownerKey: string): void {
+    if (this.disposed) return
+    const snap = this.getSnapshot()
+    if (snap.shownFor.includes(ownerKey)) this.publish({ ...snap, shownFor: snap.shownFor.filter(key => key !== ownerKey) })
   }
 
   disposeAll(): void {

@@ -25,6 +25,7 @@ import {
   type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
+import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import type { SsisCanvasColors, SsisCanvasEngine } from './SsisCanvasEngine'
@@ -43,6 +44,8 @@ export interface ControlFlowCanvasHandle {
   cancelInteraction(): boolean
   getViewportCenterWorld(): Point
   panToNode(nodeId: string): boolean
+  /** Pans just enough to show the given nodes clear of what floats over the canvas, once they are in the scene. */
+  revealNodes(nodeIds: readonly string[]): void
 }
 
 export interface ControlFlowCanvasViewProps {
@@ -181,6 +184,7 @@ export default function ControlFlowCanvasView({
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const pendingPanNodeIdRef = useRef<string | null>(null)
+  const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly from: ControlFlowScene } | null>(null)
   const pendingZoomToFitRef = useRef(false)
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingViewportRef = useRef<{
@@ -353,9 +357,10 @@ export default function ControlFlowCanvasView({
           } satisfies SsisCanvasTarget
         }
       }
+      return { kind: 'ssisCanvas', packageId: cur.packageId, scopeKey: cur.scopeKey, targetKind: 'canvas' } satisfies SsisCanvasTarget
     }
 
-    // Keyboard context menu (Shift+F10) falls back to active selection
+    // The keyboard's context menu (Shift+F10) has no position and is for the selection; a click on the background is not.
     if (selNodes.size > 0) {
       const firstId = [...selNodes][0]!
       const node = curScene.nodeById.get(firstId)
@@ -458,6 +463,18 @@ export default function ControlFlowCanvasView({
     if (nextCam) eng.setCamera(nextCam, true)
   }, [active, failed, renamingNodeId, renameTarget, engineReadyTick])
 
+  // Shows nodes just added, once the scene has them; a scene without them (a collapsed container) drops the request.
+  const applyPendingReveal = useCallback((current: ControlFlowScene) => {
+    const pending = pendingRevealRef.current, eng = engineRef.current
+    if (!pending || !eng?.isReady()) return
+    const placed = pending.ids.flatMap(id => current.nodeById.get(id) ?? [])
+    if (placed.length < pending.ids.length && current === pending.from) return
+    pendingRevealRef.current = null
+    const bounds = unionRect(placed)
+    const next = bounds && computeRevealCamera(bounds, eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current))
+    if (next) eng.setCamera(next, true)
+  }, [])
+
   // M-02: Mount PixiJS SsisCanvasEngine ONCE per canvas view (never destroy/recreate WebGL on scopeKey or sub-tab switch!).
   useEffect(() => {
     const element = hostRef.current
@@ -483,7 +500,8 @@ export default function ControlFlowCanvasView({
         portabilityTiers: cur.portabilityTiers,
         resolveTaskIcon: cur.resolveTaskIcon,
         renamingNodeId: cur.renamingNodeId,
-        fitTopInset: 48,
+        fitTopInset: CANVAS_TOP_INSET,
+        minimapSize: () => measureCanvasOverlays(element).minimap,
         ...(restoredCamera ? { camera: restoredCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
@@ -529,6 +547,7 @@ export default function ControlFlowCanvasView({
               }, true)
             }
           }
+          applyPendingReveal(latestRef.current.scene)
         },
         onFailed: () => { if (!disposed) setFailed(true) }
       })
@@ -608,8 +627,9 @@ export default function ControlFlowCanvasView({
           }, true)
         }
       }
+      applyPendingReveal(scene)
     }
-  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers, renamingNodeId])
+  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers, renamingNodeId, applyPendingReveal])
 
   useEffect(() => {
     engineRef.current?.colors(palette)
@@ -659,10 +679,15 @@ export default function ControlFlowCanvasView({
           scale: cam.scale
         }, true)
         return true
+      },
+      revealNodes: nodeIds => {
+        const current = latestRef.current.scene
+        pendingRevealRef.current = { ids: nodeIds, from: current }
+        applyPendingReveal(current)
       }
     }
     return () => { canvasHandleRef.current = null }
-  }, [canvasHandleRef])
+  }, [canvasHandleRef, applyPendingReveal])
 
   const handleResetZoom = useCallback(() => { engineRef.current?.resetZoom() }, [])
   const handleMinimapNavigate = useCallback((nextCam: Camera) => { engineRef.current?.setCamera(nextCam, true) }, [])

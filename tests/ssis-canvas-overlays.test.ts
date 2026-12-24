@@ -1,0 +1,152 @@
+// @vitest-environment happy-dom
+// What floats over the SSIS canvases, and what keeps their content and toolbars clear of it.
+import { readFileSync } from 'node:fs'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
+import { CANVAS_TOP_INSET, computeFitCamera, computeRevealCamera, measureCanvasOverlays, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import DesignerSaveState from '../src/renderer/src/ssis-studio/canvas/DesignerSaveState'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+afterEach(() => { vi.useRealTimers(); document.body.replaceChildren() })
+
+const minimap = { width: 172, height: 148 }
+const nav = { width: 150, height: 44 }
+const overlays = { top: CANVAS_TOP_INSET, minimap, nav }
+const onScreen = (rect: Rect, camera: Camera): Rect => ({ x: rect.x * camera.scale + camera.x, y: rect.y * camera.scale + camera.y, width: rect.width * camera.scale, height: rect.height * camera.scale })
+const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+const corner = (width: number, height: number): Rect => ({ x: width - minimap.width, y: height - minimap.height, ...minimap })
+
+describe('zoom to fit and the minimap', () => {
+  it('leaves content alone that does not reach the minimap', () => {
+    const bounds = { x: 0, y: 0, width: 300, height: 120 }
+    expect(computeFitCamera(bounds, 1200, 800, CANVAS_TOP_INSET, minimap)).toEqual(computeFitCamera(bounds, 1200, 800, CANVAS_TOP_INSET))
+  })
+
+  it.each([
+    ['tall content goes beside it', { x: -40, y: 10, width: 500, height: 900 }, 460, 500],
+    ['wide content goes above it', { x: 0, y: 0, width: 1600, height: 260 }, 700, 460],
+    ['large content still clears it', { x: 0, y: 0, width: 2000, height: 1500 }, 900, 640]
+  ] as const)('%s', (_name, bounds, width, height) => {
+    expect(meets(onScreen(bounds, computeFitCamera(bounds, width, height, CANVAS_TOP_INSET)), corner(width, height))).toBe(_name !== 'wide content goes above it')
+    const camera = computeFitCamera(bounds, width, height, CANVAS_TOP_INSET, minimap)
+    expect(meets(onScreen(bounds, camera), corner(width, height))).toBe(false)
+  })
+})
+
+describe('bringing added items into view', () => {
+  const view = { width: 900, height: 600 }
+  const camera: Camera = { x: 0, y: 0, scale: 1 }
+  const card = (x: number, y: number): Rect => ({ x, y, width: 228, height: 64 })
+
+  it('does not move a canvas that already shows the item', () => {
+    expect(computeRevealCamera(card(300, 200), camera, view, overlays)).toBeNull()
+  })
+
+  it.each([
+    ['past the right edge', 880, 200], ['below', 300, 700], ['far to the left', -900, 100],
+    ['under the selection bar', 300, 4], ['under the minimap', 660, 500], ['under the zoom buttons', 4, 560]
+  ])('pans to an item %s without changing the zoom', (_name, x, y) => {
+    const next = computeRevealCamera(card(x, y), camera, view, overlays)!
+    const shown = onScreen(card(x, y), next)
+    expect(next.scale).toBe(1)
+    expect(shown.x).toBeGreaterThanOrEqual(0)
+    expect(shown.y).toBeGreaterThanOrEqual(CANVAS_TOP_INSET)
+    expect(shown.x + shown.width).toBeLessThanOrEqual(view.width)
+    expect(shown.y + shown.height).toBeLessThanOrEqual(view.height)
+    expect(meets(shown, corner(view.width, view.height))).toBe(false)
+    expect(meets(shown, { x: 0, y: view.height - nav.height, ...nav })).toBe(false)
+  })
+
+  it('shows the start of something larger than the canvas', () => {
+    const next = computeRevealCamera({ x: 2000, y: 2000, width: 3000, height: 2000 }, camera, view, overlays)!
+    expect(2000 + next.x).toBeGreaterThanOrEqual(0)
+    expect(2000 + next.x).toBeLessThan(view.width / 4)
+    expect(2000 + next.y).toBeGreaterThanOrEqual(CANVAS_TOP_INSET)
+    expect(2000 + next.y).toBeLessThan(CANVAS_TOP_INSET + 40)
+  })
+
+  it('takes several items as one rectangle', () => {
+    expect(unionRect([])).toBeNull()
+    expect(unionRect([card(0, 0), card(300, 100)])).toEqual({ x: 0, y: 0, width: 528, height: 164 })
+  })
+
+  it('counts the minimap only while it is drawn', () => {
+    document.body.innerHTML = '<div class="ssis-canvas-shell"><div id="surface"></div><div class="ssis-minimap"></div></div>'
+    const shell = document.querySelector<HTMLElement>('.ssis-canvas-shell')!, map = document.querySelector<HTMLElement>('.ssis-minimap')!
+    const size = (element: HTMLElement, values: Record<string, number>) => { for (const [name, value] of Object.entries(values)) Object.defineProperty(element, name, { value, configurable: true }) }
+    size(shell, { clientWidth: 900, clientHeight: 600 })
+    size(map, { offsetWidth: 160, offsetHeight: 136, offsetLeft: 728, offsetTop: 452 })
+    const surface = document.getElementById('surface')
+    expect(measureCanvasOverlays(surface).minimap).toEqual({ width: 172, height: 148 })
+    size(map, { offsetWidth: 0, offsetHeight: 0, offsetLeft: 0, offsetTop: 0 })
+    expect(measureCanvasOverlays(surface).minimap).toBeUndefined()
+  })
+})
+
+describe('column lineage emphasis', () => {
+  it('never fades what is selected', () => {
+    const sets = { components: new Set<string>(), paths: new Set<string>(), lineageIds: new Set<string>() } as unknown as Parameters<typeof lineageDims>[0]
+    expect(lineageDims(sets, false, false)).toBe(true)
+    expect(lineageDims(sets, false, true)).toBe(false)
+    expect(lineageDims(sets, true, false)).toBe(false)
+    expect(lineageDims(null, false, false)).toBe(false)
+  })
+})
+
+describe('the save state of a designer', () => {
+  const render = (props: Partial<Parameters<typeof DesignerSaveState>[0]>) => createElement(DesignerSaveState, {
+    dirty: false, dirtyLabel: 'Unsaved Data Flow', dirtyTitle: 'unsaved', cleanLabel: 'Data Flow Clean', cleanTitle: 'clean', layoutSaving: false, ...props
+  })
+
+  it('says nothing about a quick layout save, reserves its width and reads one text', () => {
+    vi.useFakeTimers()
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const reserved = () => [host.textContent, ...[...host.querySelectorAll('[data-reserve]')].map(item => item.getAttribute('data-reserve'))].sort()
+    const all = ['Data Flow Clean', 'Saving layout…', 'Unsaved Data Flow']
+    act(() => root.render(render({})))
+    expect(host.textContent).toBe('Data Flow Clean')
+    expect(reserved()).toEqual(all)
+    act(() => root.render(render({ layoutSaving: true })))
+    act(() => { vi.advanceTimersByTime(900) })
+    expect(host.textContent).toBe('Data Flow Clean')
+    act(() => { vi.advanceTimersByTime(200) })
+    expect(host.textContent).toBe('Saving layout…')
+    expect(reserved()).toEqual(all)
+    act(() => root.render(render({})))
+    expect(host.textContent).toBe('Data Flow Clean')
+    act(() => root.render(render({ dirty: true, layoutSaving: true })))
+    expect(host.textContent).toBe('Unsaved Data Flow')
+    expect(reserved()).toEqual(all)
+    expect([...host.querySelectorAll('[data-reserve]')].every(item => item.getAttribute('aria-hidden') === 'true')).toBe(true)
+    act(() => root.unmount())
+  })
+})
+
+describe('designer layout rules', () => {
+  const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+  const rule = (selector: string) => css.split('\n').find(line => line.startsWith(`${selector} {`)) ?? ''
+
+  it('lets the Data Flow view shrink with its pane and folds its toolbar instead of scrolling it', () => {
+    expect(rule('.ssis-df-view')).toContain('min-width: 0;')
+    expect(rule('.ssis-df-bar')).not.toContain('overflow-x')
+    const view = readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')
+    const bar = view.slice(view.indexOf('className="ssis-df-bar"'), view.indexOf('<ToolbarOverflow />'))
+    for (const label of ['Undo Data Flow', 'Toggle Data Flow Toolbox', 'Toggle Column Lineage Panel', 'Toggle Data Flow Minimap']) {
+      const button = bar.slice(bar.lastIndexOf('<button', bar.indexOf(`aria-label="${label}"`)), bar.indexOf(`aria-label="${label}"`))
+      expect(button, label).toContain('{...overflowItem}')
+    }
+    const save = bar.slice(bar.lastIndexOf('<button'))
+    expect(save).toContain('Save Data Flow')
+    expect(save).not.toContain('overflowItem')
+  })
+
+  it('hides the minimap where it would cover the zoom buttons', () => {
+    expect(rule('.ssis-canvas-shell')).toContain('container-type: size;')
+    expect(css).toContain('@container (max-width: 439px) { .ssis-minimap { display: none; } }')
+  })
+})

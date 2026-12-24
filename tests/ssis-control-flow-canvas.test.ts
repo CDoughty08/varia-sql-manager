@@ -38,7 +38,7 @@ import {
   type PackageDesignerModel
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { computeSafeRenamePan, validateCanvasInlineRename } from '../src/renderer/src/ssis-studio/canvas/CanvasInlineRename'
-import { computeFitCamera } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
+import { computeFitCamera } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 
 function makeTask(id: string, name: string, kind: SsisExecutableDto['kind'] = 'ExecuteSql', parentRef = 'Package'): SsisExecutableDto {
   return {

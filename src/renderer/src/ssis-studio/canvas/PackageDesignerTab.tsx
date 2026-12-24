@@ -16,6 +16,7 @@ import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properti
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import { observeResize } from '../../core/windows'
 import ModalPortal from '../../kit/ModalPortal'
+import ReservedLabel from '../../kit/ReservedLabel'
 import { SplitSash } from '../../kit/ResizableSplit'
 import type { SplitSizeBounds } from '../../kit/resizable-split'
 import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
@@ -91,6 +92,7 @@ import ConnectionManagersTray from '../ConnectionManagersTray'
 import DataViewerPanel from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
 import ToolbarOverflow, { overflowItem } from '../ToolbarOverflow'
+import DesignerSaveState from './DesignerSaveState'
 import PortabilityDrawer from '../PortabilityDrawer'
 import type { ExecutionOutputKnownNode } from '../ExecutionOutputLog'
 import SsisPerfImportModal from '../SsisPerfImportModal'
@@ -1252,6 +1254,13 @@ export default function PackageDesignerTab({
     }
   }, [durableSession, durableStore, packageId, syncDataFlowsAcrossHistoryStep, scheduleLayoutSave, pruneSelectionAgainst])
 
+  /** Selects items just added to the canvas and brings them into view. */
+  const selectAdded = useCallback((ids: readonly string[]) => {
+    setSelectedNodes(new Set(ids))
+    setSelectedConstraints(new Set())
+    getActiveCanvasHandle()?.revealNodes(ids)
+  }, [getActiveCanvasHandle])
+
   const handleDropToolboxItem = useCallback((kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => {
     let createdId = ''
     commitScopeMutation('logical', (scope, scopeKey) => {
@@ -1259,11 +1268,8 @@ export default function PackageDesignerTab({
       createdId = res.created.id
       return res.state
     })
-    if (createdId) {
-      setSelectedNodes(new Set([createdId]))
-      setSelectedConstraints(new Set())
-    }
-  }, [commitScopeMutation])
+    if (createdId) selectAdded([createdId])
+  }, [commitScopeMutation, selectAdded])
 
   const handleDropExtensionTask = useCallback((extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => {
     let createdId = ''
@@ -1272,11 +1278,8 @@ export default function PackageDesignerTab({
       createdId = res.created.id
       return res.state
     })
-    if (createdId) {
-      setSelectedNodes(new Set([createdId]))
-      setSelectedConstraints(new Set())
-    }
-  }, [commitScopeMutation])
+    if (createdId) selectAdded([createdId])
+  }, [commitScopeMutation, selectAdded])
 
   const computeNextToolboxInsertTarget = useCallback((): { readonly position: Point; readonly parentId: string | null } => {
     const center = getActiveCanvasHandle()?.getViewportCenterWorld() ?? { x: 160, y: 120 }
@@ -2545,8 +2548,7 @@ export default function PackageDesignerTab({
         createdId = res.createdId
         return res.state
       })
-      setSelectedNodes(new Set([createdId]))
-      setSelectedConstraints(new Set())
+      selectAdded([createdId])
       if (prepared.isLinked) {
         openBindingInspectorForScript(prepared.targetId, prepared.displayName, prepared.sourcePath, true)
       } else {
@@ -2557,7 +2559,7 @@ export default function PackageDesignerTab({
         setSaveError(error instanceof Error ? error.message : 'Could not insert shared script.')
       }
     }
-  }, [graphMeta, subTab, packageId, ssisStudio, commitScopeMutation, openBindingInspectorForScript])
+  }, [graphMeta, subTab, packageId, ssisStudio, commitScopeMutation, selectAdded, openBindingInspectorForScript])
 
   const handleInsertSharedScriptFromToolbox = useCallback((entry: SsisSharedScriptIndexEntry, mode: SsisLibraryInsertMode) => {
     const { position, parentId } = computeNextToolboxInsertTarget()
@@ -3441,11 +3443,14 @@ export default function PackageDesignerTab({
         {totalViewerCount > 0 && <span className="ssis-sub-tab-count">{totalViewerCount}</span>}
       </button>
 
-      <span className="ssis-clean-git-status" title={anyLogicalDirty ? (dataFlowDirty && !isLogicalDirty ? 'Unsaved logical Data Flow changes to .dtsx XML' : 'Unsaved logical changes to .dtsx XML') : layoutSaving ? 'Saving geometry to .varia.json…' : 'Clean Git: layout lives in .varia.json without dirtying .dtsx'}>
-        {anyLogicalDirty ? <span className="ssis-pill warn">Unsaved .dtsx</span>
-          : layoutSaving ? <span className="ssis-pill neutral">Saving .varia.json…</span>
-            : <span className="ssis-pill ok">.dtsx Clean</span>}
-      </span>
+      <DesignerSaveState
+        dirty={anyLogicalDirty}
+        dirtyLabel="Unsaved .dtsx"
+        dirtyTitle={dataFlowDirty && !isLogicalDirty ? 'Unsaved logical Data Flow changes to .dtsx XML' : 'Unsaved logical changes to .dtsx XML'}
+        cleanLabel=".dtsx Clean"
+        cleanTitle="Clean Git: layout lives in .varia.json without dirtying .dtsx"
+        layoutSaving={layoutSaving}
+      />
 
       <button
         type="button"
@@ -3456,7 +3461,7 @@ export default function PackageDesignerTab({
         onClick={() => { void ensureAllPackageChangesSaved() }}
       >
         <Icon name="save" />
-        <span>{saving ? 'Saving…' : 'Save'}</span>
+        <ReservedLabel text={saving ? 'Saving…' : 'Save'} options={['Saving…', 'Save']} />
       </button>
       <ToolbarOverflow />
     </div>
@@ -4110,10 +4115,7 @@ export default function PackageDesignerTab({
           result.addedLayoutNodes,
           targetContainer
         ))
-        if (addedExecs.length > 0) {
-          setSelectedNodes(new Set(addedExecs.map(e => e.id)))
-          setSelectedConstraints(new Set())
-        }
+        if (addedExecs.length > 0) selectAdded(addedExecs.map(e => e.id))
         setWinFormsNotice(`Inserted blueprint "${bindings.blueprintName}" (${addedExecs.length} ${addedExecs.length === 1 ? 'node' : 'nodes'}) as a single undoable operation.`)
       }}
       onClose={() => setInstantiateRequest(null)}

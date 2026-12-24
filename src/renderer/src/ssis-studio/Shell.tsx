@@ -10,6 +10,7 @@ import { countLiveSqlConnections } from '../services/connection-availability'
 import './canvas/DataFlowView'
 import SsisColumnLineagePane from './properties/SsisColumnLineagePane'
 import SsisPropertiesPane from './properties/SsisPropertiesPane'
+import { useDataFlowLineagePane } from './properties/useDataFlowLineagePane'
 import { createSsisTabAdapter, SsisShellActionsContext, type SsisShellActions } from './SsisDocumentPanels'
 import { SsisExplorerPane, SsisSearchPane, SsisVariablesPane } from './SsisOuterPanes'
 import SsisStudioModals from './SsisStudioModals'
@@ -65,6 +66,7 @@ export default function SsisStudioShell({
 
   const [localNotice, setLocalNotice] = useState('')
   const outerShellRef = useRef<WorkspaceShellHandle<SsisPaneId> | null>(null)
+  const lineagePane = useDataFlowLineagePane(outerShellRef, ssisDocuments.columnLineage)
   const activeRef = useRef(active)
   activeRef.current = active
   const onLayoutRef = useRef(onActiveLayoutChange)
@@ -246,6 +248,7 @@ export default function SsisStudioShell({
         const pkg = ws.standalonePackage ?? loaded?.packages[0]
         if (pkg) ssisDocuments.variables.followActivePackage({ ...(loaded && !ws.standalonePackage ? { projectId: loaded.id } : {}), packageId: pkg.id, packageName: pkg.name })
       }
+      if (pane === 'columnLineage') lineagePane.chosen()
       outerShellRef.current?.reveal(pane, options)
     },
     manageLayouts: mode => outerShellRef.current?.manage(mode),
@@ -257,7 +260,7 @@ export default function SsisStudioShell({
     movePaneToWindow: pane => outerShellRef.current?.moveToWindow(pane),
     movePaneToMainWindow: pane => outerShellRef.current?.moveToMainWindow(pane),
     canPopOut: pane => isSsisPopoutPane(pane)
-  }), [ssisDocuments, ssisStudio])
+  }), [ssisDocuments, ssisStudio, lineagePane.chosen])
 
   useEffect(() => {
     if (!onShellHost) return
@@ -366,8 +369,9 @@ export default function SsisStudioShell({
   useEffect(() => {
     if (lineageRevealSeq === lastLineageRevealRef.current) return
     lastLineageRevealRef.current = lineageRevealSeq
+    lineagePane.chosen()
     outerShellRef.current?.reveal('columnLineage', { raise: true })
-  }, [lineageRevealSeq])
+  }, [lineageRevealSeq, lineagePane.chosen])
   const lastLineageCloseRef = useRef(lineageCloseSeq)
   useEffect(() => {
     if (lineageCloseSeq === lastLineageCloseRef.current) return
@@ -429,6 +433,7 @@ export default function SsisStudioShell({
       onPublishVisibility={(_api, { showing, location }) => {
         const each = <T,>(read: (id: SsisPaneId) => T) => Object.fromEntries(ssisPaneIds.map(id => [id, read(id)])) as Record<SsisPaneId, T>
         ssisPanes.set(each(showing), each(location))
+        lineagePane.layoutChanged()
       }}
     />
     <SsisStudioModals liveConnections={liveConnections} />
