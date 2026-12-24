@@ -11,6 +11,7 @@ import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { densities, densityUse } from '../src/shared/theme/metrics'
 import { connectionAccent, connectionColorNames } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
+import { computed } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { documentUri } from '../src/renderer/src/services/documents'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
@@ -428,6 +429,18 @@ describe('query bar', () => {
     expect([value('.query-bar[data-connection-accent]::before', 'opacity'), value(':root[data-theme-type="light"] .query-bar[data-connection-accent]::before', 'opacity')]).toEqual(['0.08', '0.065'])
     expect([value('.query-bar[data-connection-accent]::after', 'height'), value('.query-bar[data-connection-accent]::after', 'opacity'), value(':root[data-theme-type="light"] .query-bar[data-connection-accent]::after', 'opacity')]).toEqual(['1px', '0.38', '0.32'])
     expect(value('.query-connection[data-connection-accent]::before', 'opacity')).toBe('0.42')
+  })
+  it('turns Execute into Cancel and back at once under the pointer', () => {
+    const button = ['button', '.ui-button', '.query-bar-action', '.query-run', ':hover', ':not(:disabled)']
+    const execute = computed([...button, '.execute', '.primary']), cancel = computed([...button, '.cancel'])
+    expect(execute.get('background-color')).not.toBe(cancel.get('background-color'))
+    expect([execute.get('transition'), cancel.get('transition')]).toEqual(['none', 'none'])
+  })
+  it('fills only the Plan menu row under the pointer or the keyboard, not one that is on', () => {
+    const row = (...states: string[]) => computed(['button', '.plan-menu-item', ...states]), on = '[aria-checked="true"]'
+    expect([row().get('background-color'), row(on).get('background-color')]).toEqual(['transparent', 'transparent'])
+    expect(row(on).get('color')).toBe(row().get('color'))
+    for (const state of [[':hover', ':not(:disabled)'], [':focus-visible']]) expect(row(on, ...state).get('background-color')).toBe('var(--varia-menu-selectionBackground)')
   })
   it('gives every list an opaque fill: Chromium draws an open list on its background, white for a transparent one', () => {
     // In Dark the options keep the list's light text, which on white is all but invisible.

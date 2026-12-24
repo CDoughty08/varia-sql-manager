@@ -238,7 +238,7 @@ export function renderMetricDocs(): string {
     '',
     `One easing curve, \`--varia-motion-ease\` (\`${motionEasing}\`). With reduced motion on (Tools › Options › Environment › General › Reduce motion when the system asks, off by default, while the system asks for it), ${reducedMotion.map(name => `\`--varia-motion-${name}\``).join(' and ')} are 0 ms, and every looping animation stops, Monaco's codicon spinners included. The renderer marks it with the root class \`${reducedMotionClass}\`; styles.css never reads \`prefers-reduced-motion\` itself.`,
     '',
-    'Only `:hover` rules carry the fast transition, and rules that mark a state (a selected row, the current page or tab, a menu moved to with the keys) set `transition: none`, so state changes are instant.',
+    'Only `:hover` rules carry the fast transition, and rules that mark a state (a selected row, the current page or tab, a menu moved to with the keys) set `transition: none`, so state changes are instant. So does the hover of a button that turns into another under the pointer (Execute and Cancel), whose colors would otherwise fade through each other.',
     '',
     table(['Token', 'ms', 'Use'], Object.entries(motion).map(([name, entry]) => [`\`--varia-motion-${name}\``, entry.ms, entry.use])),
     '',

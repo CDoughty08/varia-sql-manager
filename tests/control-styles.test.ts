@@ -260,7 +260,6 @@ describe('forced colors', () => {
     const marked = new Set(allRules.filter(({ at, declarations }) => at.includes('@media (forced-colors: active)') && declarations.some(({ value }) => /Highlight|CanvasText/.test(value)))
       .flatMap(({ selector }) => selectorAlternatives(selector)).flatMap(stateOf))
     const shownOtherwise = new Set([
-      '.plan-menu-item[aria-checked="true"]', // a check mark
       '.monaco-preview-indent.is-active', // a picture of the editor's indentation guide
       '.ssis-port-badge-btn.is-pressed', // also an .ssis-run-btn.is-pressed
       '.title-bar-menus *.active' // marked by its aria-expanded

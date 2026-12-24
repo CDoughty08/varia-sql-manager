@@ -84,6 +84,9 @@
 - **IntelliSense status is about IntelliSense:** An error in your query no longer turns the whole IntelliSense panel red as if the service had failed. The error count has the color instead.
 - **Easier to read Format With Profile:** Descriptions wrap to two lines instead of being cut off, a profile's base is shown by name, and the list no longer has a second outline.
 - **Tidier problem details and Find box:** The panel that Next SQL Issue (Alt+F8) opens no longer shows an internal ID in its heading. An error tooltip's footer has one even background and links in Varia's accent color. The buttons in the Find box and the problem panel are full size and in line.
+- **Execute and Cancel swap at once:** With the pointer on the button, it no longer fades through a muddy color with unreadable text when a query starts or stops.
+- **The Plan menu highlights one row:** A plan option that is on shows its check mark, and only the row under the pointer or the keyboard is filled.
+- **Typed confirmations start empty:** When you must type a database, project or table name to confirm a Production change, the empty field no longer shows that name in gray as if it were already filled in.
 
 #### Results and output
 
