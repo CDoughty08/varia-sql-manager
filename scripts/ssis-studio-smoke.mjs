@@ -22,6 +22,7 @@ import {
   menubar,
   menuItemNames,
   openMenus,
+  paneGroup,
   popoutTab,
   popoutTabs,
   ssisDocumentTab,
@@ -1433,11 +1434,7 @@ try {
   // to make its room but the one it shares it with.
   await nativeLayout('window.togglePanelTabs')
   await expect(ssisPaneTab(page, 'properties')).toBeVisible()
-  // The group holds a pane's tab and the pane, as the compass shows them.
-  const dockedBox = async id => {
-    const tab = await ssisPaneTab(page, id).boundingBox(), box = await ssisPane(page, id).boundingBox()
-    return { x: box.x, y: tab.y, width: box.width, height: box.y + box.height - tab.y }
-  }
+  const dockedBox = id => paneGroup(ssisPaneTab(page, id)).boundingBox()
   for (const [id, target, side, kept] of [
     ['properties', 'solutionExplorer', 'bottom', 'solutionExplorer'],
     ['solutionExplorer', 'properties', 'bottom', 'properties'],

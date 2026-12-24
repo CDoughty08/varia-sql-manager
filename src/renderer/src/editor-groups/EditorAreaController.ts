@@ -270,7 +270,8 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     const open = new Set(list.map(document => document.id))
     const focused = this.focusedDocument()
     const tabFocusLeaves = !!focused && !open.has(focused)
-    const closingPane = [...this.panes.values()].find(pane => pane.api.panels.some(panel => !open.has(panel.id) && panel.group.activePanel === panel && this.losesFocus(panel)))
+    // The window the user closes in, when the keyboard goes with the tab or the document.
+    const leaving = [...this.panes.values()].find(pane => pane.api.panels.some(panel => !open.has(panel.id) && (panel.id === focused || panel.group.activePanel === panel && this.losesFocus(panel))))
     let mainOnlyOpenedFromPopout = false
 
     for (const [docId, winId] of [...this.popoutCoordinator.owners]) {
@@ -331,22 +332,18 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
         this.reconciling = true
         try { ownerPane.api.getPanel(activeId)?.api.setActive() } finally { this.reconciling = false }
       }
-      if (tabFocusLeaves && ownerPane) {
-        focusWindowOf(ownerPane.root)
-        ownerPane.root.querySelector(`[data-tab-id="${CSS.escape(activeId)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()
-      } else if (closingPane && closingPane === ownerPane) {
-        focusWindowOf(ownerPane.root)
-        this.focusLater(ownerPane.root.ownerDocument)
-      } else if (emptyPopouts.length > 0 && ownerPane) {
-        focusWindowOf(ownerPane.root)
-        this.focusLater(ownerPane.root.ownerDocument)
-      } else if (closingPane) {
-        // The active document is in another window, which stays behind the one the user closed a tab in.
-        this.activateWindow(closingPane.windowId)
-        if (closingPane.api.panels.length) this.focusLater(closingPane.root.ownerDocument)
-        else this.focusEmpty(closingPane)
+      // The keyboard stays in that window: the active document can be in another one, left behind it.
+      const stay = leaving && leaving !== ownerPane && !emptyPopouts.includes(leaving.windowId ?? '') ? leaving : undefined
+      const pane = stay ?? (leaving || emptyPopouts.length ? ownerPane : undefined)
+      if (stay) this.activateWindow(stay.windowId)
+      const shown = pane?.api.activePanel?.id
+      if (pane && !shown) this.focusEmpty(pane)
+      else if (pane && shown) {
+        focusWindowOf(pane.root)
+        if (tabFocusLeaves) pane.root.querySelector(`[data-tab-id="${CSS.escape(shown)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()
+        else this.focusLater(pane.root.ownerDocument)
       }
-    } else if (!open.size && (tabFocusLeaves || closingPane || emptyPopouts.length > 0)) {
+    } else if (!open.size && (leaving || emptyPopouts.length > 0)) {
       focusWindowOf(mainPane.root)
       this.focusEmpty(mainPane)
     }

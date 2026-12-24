@@ -828,6 +828,8 @@ const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
 const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
 export const pane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="sql"]`)
 export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="sql"]`)
+/** The docked group a panel's tab is in: its header and the panel. */
+export const paneGroup = tab => tab.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " dv-groupview ")][1]')
 /** Drags a panel by its tab onto a cell of the compass over another, and holds it there. Gives the box the compass shows. */
 export async function aimGuide(source, target, position, scope = 'panel') {
   const page = source.page(), shown = selector => page.locator(selector).filter({ visible: true })

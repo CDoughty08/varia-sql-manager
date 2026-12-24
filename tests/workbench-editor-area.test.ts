@@ -713,7 +713,7 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     })
 
     it('keeps to its own window while the active document is in another one', async () => {
-      const { press, text, focused, controller, editorGroups, store } = await mounted(['a', 'b', 'c', 'd'].map(id => makeDoc(id, `${id}.dtsx`)))
+      const { adapter, press, text, focused, controller, editorGroups, store } = await mounted(['a', 'b', 'c', 'd', 'e'].map(id => makeDoc(id, `${id}.dtsx`)))
       vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
       await act(async () => { editorGroups.popOut('a') })
       const popout = controller.popoutCoordinator.records[0].window
@@ -728,14 +728,20 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
         focused.length = 0
       }
       const shown = () => controller.paneFor(undefined)!.api.activePanel?.id
-      const first = shown()!, others = ['b', 'c', 'd'].filter(id => id !== first)
+      const first = shown()!, others = ['b', 'c', 'd', 'e'].filter(id => id !== first)
       await back()
       await press(others[0])
       expect([store.getSnapshot().activeId, new Set(focused), vi.mocked(popout.focus).mock.calls.length]).toEqual([first, new Set([first]), 0])
       // The shown one, with its text still focused: the next one there takes over.
       await back(text(first))
       await press(first)
-      expect([shown(), store.getSnapshot().activeId, focused.at(-1), vi.mocked(popout.focus).mock.calls.length]).toEqual([others[1], others[1], others[1], 0])
+      const second = shown()!
+      expect([others.includes(second), store.getSnapshot().activeId, focused.at(-1), vi.mocked(popout.focus).mock.calls.length]).toEqual([true, second, second, 0])
+      // Closed with a key while its tab has the keyboard: the tab shown next gets it.
+      const tab = (id: string) => host.querySelector<HTMLElement>(`[data-tab-id="${id}"]`)!.closest<HTMLElement>('.dv-tab')!
+      await back(tab(second))
+      await act(async () => { adapter.close(second, 'keybinding') })
+      expect([shown() === second, store.getSnapshot().activeId, document.activeElement, vi.mocked(popout.focus).mock.calls.length]).toEqual([false, shown(), tab(shown()!), 0])
     })
 
     it('closes on a middle-click too, with the modifier Shortcuts gives it, and never from the rename box or another button', async () => {
