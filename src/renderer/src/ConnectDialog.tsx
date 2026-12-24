@@ -308,6 +308,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // A federation configuration whose token file the user has not confirmed yet.
   const [sourcePrompt, setSourcePrompt] = useState<PickedKeyFile>()
   const bigQueryEdited = useRef(false)
+  // Of the settings that do not say which connection this is (`connectionKey`), the ones the user set in this form.
+  const bigQueryOwn = useRef(new Set<'location' | 'maximumBytesBilled'>())
   // The form as editing began; its shape is taken when compared, against the saved choices as they are then.
   const bigQueryBaseline = useRef<{ readonly options: BigQueryConnectionOptions; readonly autoReconnect: ConnectionDetails['autoReconnect'] } | undefined>(undefined)
   // A dialog opened with nothing chosen (no target, the default form) takes the type of the connection used last.
@@ -635,7 +637,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       setBigQuerySelectedId(undefined)
       setBigQueryFolderDraft(undefined)
       setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(nextBq))
-      bigQuerySettled(); bigQueryLabelsOf.begin(beginBigQuery(nextBq, request.targetId || request.autoReconnect !== undefined ? request.autoReconnect ?? 'inherit' : undefined))
+      beginBigQueryForm(nextBq, request.targetId || request.autoReconnect !== undefined ? request.autoReconnect ?? 'inherit' : undefined)
     } else {
       const nextSql: ConnectionOptions = { ...nextOptions, password: '' }
       const nextReconnect = request.autoReconnect ?? 'inherit'
@@ -994,7 +996,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       setNotice(typed ? 'Saved to History. The saved password was forgotten, and the typed one was not kept.' : 'Saved to History. The saved password was forgotten.')
       return 'saved'
     }
-    // Remember password unchecked is the user's choice, which the note under Password stated before Save.
+    // Remember password unchecked is the user's choice, which the note under Remember password stated before Save.
     if (typed) { setNotice(rememberable ? 'Saved to History. The password was not kept; check Remember password to keep it.' : 'Saved to History. The password was not kept.'); return 'saved' }
     setNotice('Saved to History.')
     return 'saved'
@@ -1024,11 +1026,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       }
       // BigQuery's form: an edited saved entry, or a new connection whose settings no entry has yet.
       if (!bigQueryEdited.current) return undefined
-      const form = bigQueryShape(bigQuery, bigQueryReconnect, bigQuery.costPrompt ?? savedCostPrompt(bigQueryLibrary.profiles, bigQuery), bigQuery.costThreshold ?? savedCostThreshold(bigQueryLibrary.profiles, bigQuery))
+      const formShape = (from: BigQueryConnectionOptions) => bigQueryShape(from, bigQueryReconnect, bigQuery.costPrompt ?? savedCostPrompt(bigQueryLibrary.profiles, bigQuery), bigQuery.costThreshold ?? savedCostThreshold(bigQueryLibrary.profiles, bigQuery))
       const baseline = bigQueryBaseline.current
-      if (!bigQueryAdvancedError && baseline && form === bigQueryShape(baseline.options, baseline.autoReconnect, baseline.options.costPrompt ?? savedCostPrompt(bigQueryLibrary.profiles, baseline.options), baseline.options.costThreshold ?? savedCostThreshold(bigQueryLibrary.profiles, baseline.options))) return undefined
+      if (!bigQueryAdvancedError && baseline && formShape(bigQuery) === bigQueryShape(baseline.options, baseline.autoReconnect, baseline.options.costPrompt ?? savedCostPrompt(bigQueryLibrary.profiles, baseline.options), baseline.options.costThreshold ?? savedCostThreshold(bigQueryLibrary.profiles, baseline.options))) return undefined
       const target = bigQuerySelected ?? bigQueryEntry
-      if (target) return !bigQueryAdvancedError && form === bigQueryShape(target.options, target.autoReconnect ?? 'inherit') ? undefined : { bigQueryTarget: target }
+      if (target) return !bigQueryAdvancedError && formShape(bigQueryKept(bigQuery, target)) === bigQueryShape(target.options, target.autoReconnect ?? 'inherit') ? undefined : { bigQueryTarget: target }
       const key = bigQueryKey(bigQuery)
       if (!loaded || !key || !bigQueryReady(bigQuery) || bigQueryLibrary.profiles.some(profile => connectionKey(profile.options) === key)) return undefined
       return {}
@@ -1108,6 +1110,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   function bigQueryUpdate(patch: Partial<BigQueryConnectionOptions>) {
     markBigQueryEdited()
+    for (const field of ['location', 'maximumBytesBilled'] as const) if (field in patch) bigQueryOwn.current.add(field)
     setBigQuery(current => ({ ...current, ...patch })); clearOutcome()
   }
   function bigQueryDraftChange(next: BigQueryAdvancedDraft) {
@@ -1119,6 +1122,17 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setBigQuery(current => withAuthentication(current, mode)); clearOutcome()
   }
   function bigQuerySettled() { bigQueryEdited.current = false; bigQueryBaseline.current = undefined }
+  /** BigQuery's form is another connection's, or this one just saved: nothing in it is the user's edit yet. */
+  function beginBigQueryForm(from: BigQueryConnectionOptions, reconnect?: ConnectionDetails['autoReconnect']) {
+    bigQuerySettled(); bigQueryOwn.current.clear(); bigQueryLabelsOf.begin(beginBigQuery(from, reconnect))
+  }
+  /** `from` for a saved entry its settings came to name: Location and Maximum bytes billed stay the entry's unless the user
+   *  set them here, since the form never showed the entry's. A chosen entry's are in the form already. */
+  function bigQueryKept(from: BigQueryConnectionOptions, entry: BigQueryConnectionProfile | undefined): BigQueryConnectionOptions {
+    if (!entry || entry.id === bigQuerySelected?.id) return from
+    const { location, maximumBytesBilled } = entry.options, own = bigQueryOwn.current
+    return { ...from, ...own.has('location') ? {} : { location }, ...own.has('maximumBytesBilled') ? {} : { maximumBytesBilled } }
+  }
   function chooseBigQuery(profile: BigQueryConnectionProfile) {
     closeChangePassword()
     setServerType({ type: 'bigquery' })
@@ -1126,7 +1140,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const chosen = withoutCostPreferences(profile.options)
     setBigQuery(chosen); setBigQuerySelectedId(profile.id); setSelectedId(undefined); setBigQueryFolderDraft(undefined)
     setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(chosen))
-    setBigQueryReconnect(profile.autoReconnect ?? 'inherit'); bigQuerySettled(); bigQueryLabelsOf.begin(beginBigQuery(chosen, profile.autoReconnect ?? 'inherit'))
+    setBigQueryReconnect(profile.autoReconnect ?? 'inherit'); beginBigQueryForm(chosen, profile.autoReconnect ?? 'inherit')
     clearOutcome(); setFailure(undefined)
   }
   /** Browse…: main's open dialog. A federation configuration that reads a token file not confirmed yet asks first, before its content reaches Google. */
@@ -1165,11 +1179,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   /** Saves BigQuery's form (or a History row's star) to History; with `how`, it stays there though it never connected. */
   async function saveBigQuery(favorite?: boolean, profile?: BigQueryConnectionProfile, how?: 'save'): Promise<'saved' | false> {
     if (!profile && bigQueryAdvancedError) return false
-    const labelled = profile ? profile.options : bigQueryLabelled()
+    // The entry Cancel asks about, else the first with these settings, as main would find it.
+    const previous = profile ?? bigQuerySelected ?? bigQueryEntry ?? bigQueryMatches[0]
+    const labelled = profile ? profile.options : bigQueryLabelled(bigQueryKept(bigQuery, previous))
     if (!labelled) return false
     setSaving(true); clearOutcome()
     try {
-      const previous = profile ?? bigQuerySelected
       const value = unwrap(await window.varia.saveConnectionProfile({ ...previous ? { id: previous.id } : {}, options: labelled, ...favorite !== undefined ? { favorite } : {}, autoReconnect: profile ? profile.autoReconnect ?? 'inherit' : bigQueryReconnect, ...how ? { saved: true } : {} }))
       // A cost-prompt choice or threshold Save named is now the saved entry's: a live connection with these settings
       // follows it at once (its chip too), rather than at its next prompt.
@@ -1184,7 +1199,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         const nextKey = connectionFolderMemberKey({ options: saved?.options ?? labelled })
         applyDraftFolder(nextKey, bigQueryFolderDraft, previousKey, value.library.profiles, profiles)
         setBigQueryFolderDraft(undefined)
-        setBigQuerySelectedId(saved?.id); bigQuerySettled(); bigQueryLabelsOf.begin(beginBigQuery(labelled, bigQueryReconnect))
+        // The form now edits this entry, so it shows what the entry kept.
+        const { location, maximumBytesBilled } = labelled
+        setBigQuery(current => ({ ...current, location, maximumBytesBilled }))
+        if (maximumBytesBilled !== bigQuery.maximumBytesBilled) { const { amount, unit } = bigQueryAdvancedDraftFrom(labelled); setBigQueryAdvancedDraft(current => ({ ...current, amount, unit })) }
+        setBigQuerySelectedId(saved?.id); beginBigQueryForm(labelled, bigQueryReconnect)
       }
       if (how) setNotice('Saved to History.')
       return 'saved'
@@ -1841,7 +1860,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     // Reset clears the shown type's form only, its Reconnect on startup included.
     if (isBigQuery) {
       const defaults = bigQueryDefaults()
-      setBigQuerySelectedId(undefined); setBigQueryFolderDraft(undefined); setBigQuery(defaults); setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(defaults)); setBigQueryReconnect('inherit'); bigQuerySettled(); bigQueryLabelsOf.begin(beginBigQuery(defaults, 'inherit'))
+      setBigQuerySelectedId(undefined); setBigQueryFolderDraft(undefined); setBigQuery(defaults); setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(defaults)); setBigQueryReconnect('inherit'); beginBigQueryForm(defaults, 'inherit')
       return
     }
     setAutoReconnect('inherit'); setSelectedId(undefined); setSqlFolderDraft(undefined); rememberEdited.current = false; setShowPassword(false)

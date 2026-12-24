@@ -33,7 +33,7 @@ import {
 import { buildQueryStoreChartData } from '../src/renderer/src/query-store/QueryStoreChart'
 import QueryStoreDocument, { buildRankedTable } from '../src/renderer/src/query-store/QueryStoreDocument'
 import { queryStoreContribution } from '../src/renderer/src/contributions/query-store'
-import PlanComparison from '../src/renderer/src/plans/PlanComparison'
+import PlanComparisonTab from '../src/renderer/src/query-store/PlanComparisonTab'
 import { MountedPlans } from '../src/renderer/src/plans/mounted-plans'
 import { rowName } from '../src/renderer/src/explorer/ExplorerRow'
 import { sortOrder } from '../src/renderer/src/grid/local-source'
@@ -794,7 +794,8 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
       documents: Object.assign(new SnapshotStore({ documents: [], busy: false }), { getModel: () => undefined, isFilling: () => false, openText: vi.fn(), focusActive: vi.fn() }),
       planPreparation: { load: () => new Promise(() => {}), close: vi.fn(), evict: vi.fn(), mounted: new MountedPlans() },
       files: { open: vi.fn() },
-      connections: new SnapshotStore([])
+      connections: new SnapshotStore([]),
+      queryStore: new SnapshotStore({ documents: {}, comparisons: { 'tab-compare': { documentId: 'tab-compare', connectionId: connId, inputs: [leftInput, rightInput] } } })
     }
 
     const host = document.createElement('div')
@@ -803,10 +804,12 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: fakeWorkbench as never,
-        children: createElement(PlanComparison, { initialInputs: [leftInput, rightInput], active: true, close: vi.fn() })
+        children: createElement(PlanComparisonTab, { documentId: 'tab-compare' })
       }))
     })
 
+    // What the workbench finds the page by, to give it the focus.
+    expect(host.querySelector('[data-plan-comparison="tab-compare"] select')).not.toBeNull()
     expect(host.textContent).not.toContain('Input unavailable')
     expect(host.textContent).not.toContain('revision undefined')
     expect(host.textContent).toContain('Query #42 · Plan #107 (Forced)')
@@ -1207,7 +1210,9 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
       cancelQueryStore: vi.fn(async () => ({ ok: true, value: { cancelled: 0 } })), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn()
     } as unknown as QueryStoreBackendApi
     let opened = 0
+    const focus = vi.fn()
     const service = new QueryStoreService({
+      focus,
       documents: {
         openCustom: (_kind: string, _title: string, connectionId: string) => { const id = `tab-${++opened}`; tabs.set({ ...tabs.getSnapshot(), [id]: connectionId }); return { id } as never },
         activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(),
@@ -1221,6 +1226,10 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     service.seedDocument({ ...service.getSnapshot().documents[store], selectedQueryId: 7, detail: { queryId: 7, sqlText: 'SELECT 1', plans: [plan(1), plan(2)] } as never })
     const comparison = (await service.comparePlans(store, 1, 2))!
     expect(comparison).toBeDefined()
+    // Each page takes the focus its tab is given.
+    providers.get('queryStore')!.focus(store)
+    providers.get('planComparison')!.focus(comparison)
+    expect(focus.mock.calls).toEqual([[store], [comparison]])
     // TargetService asks each page's provider before it moves the tab.
     expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-1')).toBe(true)
     expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-2')).toBe(false)

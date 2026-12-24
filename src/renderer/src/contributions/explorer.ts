@@ -65,7 +65,7 @@ export function explorerContribution({ commands, documents, connections, explore
   const filterNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && filterable(node) ? node : undefined }
   let disposed = false
   const folderConnectRuns = new Map<string, { readonly controller: AbortController; readonly inFlight: Set<string> }>()
-  /** The offline servers of Object Explorer each Connect Folder last asked to reconnect. */
+  /** The offline servers of Object Explorer each folder's Connect Folder asked to reconnect, however often it ran. */
   const folderReconnects = new Map<string, readonly string[]>()
   const cancelFolderConnect = (folderId: string) => {
     for (const id of folderReconnects.get(folderId) ?? []) if (connections.connectionTargets.get(id)?.lifecycle.state !== 'connected') startupReconnect?.cancel(id)
@@ -235,7 +235,11 @@ export function explorerContribution({ commands, documents, connections, explore
           return
         }
         const startedOffline = offlineTargets.length && startupReconnect ? startupReconnect.reconnectTargets(state.generation, offlineTargets) : 0
-        if (startedOffline) folderReconnects.set(folderId, offlineTargets)
+        if (startedOffline) {
+          // One an earlier Connect Folder still has under way is not offline now, but Disconnect Folder ends it too.
+          const pending = (folderReconnects.get(folderId) ?? []).filter(id => { const state = connections.connectionTargets.get(id)?.lifecycle.state; return !!state && state !== 'connected' })
+          folderReconnects.set(folderId, [...new Set([...pending, ...offlineTargets])])
+        }
         const canOpenSaved = connectableProfiles.length > 0 && !!api.connect && !!api.acceptConnectionRequest && !!api.cancelConnectionRequests
         const startedProfiles = canOpenSaved ? connectableProfiles.length : 0
         if (canOpenSaved) {

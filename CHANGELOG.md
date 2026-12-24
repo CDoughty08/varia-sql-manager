@@ -67,7 +67,8 @@
 - **Typed connections show their saved labels:** typing the server and sign-in of a saved connection fills in its name,
   color and read-only choice along with its environment. Cancel no longer asks to save changes you did not make, and
   Connect no longer offers to clear those labels. Going on to another saved connection shows that one's labels, saved
-  or not, so neither Save nor Connect writes one connection's name, color or production tag over another's.
+  or not, so neither Save nor Connect writes one connection's name, color or production tag over another's. Saving a
+  BigQuery connection found by typing its project keeps its saved location and maximum bytes billed unless you change them.
 - **A steady Connect form:** typing a password, checking Remember password, loading databases, projects or datasets and
   changing the server type no longer move the fields, in a narrow window too. Only a list that could not be loaded may take
   more lines, for its error. What Save does with the password is now said under Remember password.

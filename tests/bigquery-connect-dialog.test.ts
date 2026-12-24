@@ -10,6 +10,8 @@ import type { ConnectionLibrary } from '../src/shared/connections'
 import type { BigQueryConnectionOptions, ProviderConnectionOptions, VariaApi } from '../src/shared/contracts'
 import type { BigQueryConnectionProfile, BigQueryProfileInput } from '../src/shared/bigquery-connections'
 import { connectionDefaults, connectionKey } from '../src/shared/connections'
+import { bigQueryTargetOptions } from '../src/shared/connection-targets'
+import { detailsOf } from '../src/renderer/src/services/connections'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -18,9 +20,11 @@ afterEach(() => { cleanups.splice(0).reverse().forEach(cleanup => cleanup()); vi
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
 const keyFile = '6f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f'
 
-async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: BigQueryConnectionProfile[]; sqlLastConnected?: string; initialEngine?: 'sqlserver' | 'bigquery' } = {}) {
+async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: BigQueryConnectionProfile[]; sqlLastConnected?: string; initialEngine?: 'sqlserver' | 'bigquery'; opened?: BigQueryConnectionOptions } = {}) {
   const workbench = workbenchFixture(), host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
   workbench.api.push(readyBackend())
+  // The Object Explorer connection the dialog is opened for.
+  if (setup.opened) workbench.connections.connectionTargets.restore({ version: 1, targets: [{ id: id(50), options: bigQueryTargetOptions(setup.opened), details: detailsOf(setup.opened, 'inherit'), inExplorer: true, resumeWanted: false }] })
   let bigQuery: BigQueryConnectionProfile[] = setup.bigQuery ?? []
   const sql: ConnectionLibrary = { version: 1, profiles: setup.sqlLastConnected ? [{ id: id(9), options: { ...connectionDefaults('win32'), server: 'sql01' }, favorite: false, registered: false, lastConnected: setup.sqlLastConnected }] : [] }
   const api = {
@@ -50,7 +54,7 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
   const onConnected = vi.fn<ComponentProps<typeof ConnectDialog>['onConnected']>(async () => {}), onClose = vi.fn()
   const theme = { ...workbench.theme, getSnapshot: () => workbench.theme.state, subscribe: () => () => {}, accent: (color?: string) => color }
   const renderer = { ...workbench, platform: 'win32', theme } as unknown as Workbench
-  const render = (incomingRequest?: ConnectIncomingRequest) => act(async () => root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement(ConnectDialog, { initial: setup.initial ?? connectionDefaults('win32'), initialEngine: setup.initialEngine, incomingRequest, onConnected, onClose }) })))
+  const render = (incomingRequest?: ConnectIncomingRequest) => act(async () => root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement(ConnectDialog, { initial: setup.opened ?? setup.initial ?? connectionDefaults('win32'), initialTargetId: setup.opened && id(50), initialEngine: setup.initialEngine, incomingRequest, onConnected, onClose }) })))
   await render()
   cleanups.push(() => {
     act(() => root.unmount()); workbench.dispose(); host.remove()
@@ -330,6 +334,80 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.library()).toEqual([])
   })
 
+  it("keeps a saved connection's Location and cost cap when only its project was typed", async () => {
+    const cap = 2 ** 30
+    const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName: 'Prod', location: 'EU', maximumBytesBilled: cap }, favorite: true, autoReconnect: 'inherit' }
+    const other: BigQueryConnectionProfile = { ...saved, id: id(2), options: { ...saved.options, project: 'varia-beta', displayName: 'Beta', location: 'US', maximumBytesBilled: 4 * cap } }
+    const view = await mount({ bigQuery: [saved, other], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    const prompt = () => document.body.querySelector('.sub-dialog')?.textContent
+    const inPrompt = (label: string) => act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(item => item.textContent === label)!.click())
+    const stored = (value = 1) => { const { location, maximumBytesBilled, displayName } = view.library().find(profile => profile.id === id(value))!.options; return [displayName, location, maximumBytesBilled] }
+    // Nothing was changed: neither for a project typed into an empty form, nor over another connection's.
+    await view.set('#connect-bq-project', 'varia-alpha')
+    await view.click('Cancel')
+    expect([prompt(), view.onClose.mock.calls.length]).toEqual([undefined, 1])
+    await act(async () => [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.textContent?.includes('Beta'))!.click())
+    await view.set('#connect-bq-project', 'varia-alpha')
+    await view.click('Cancel')
+    expect([prompt(), view.onClose.mock.calls.length]).toEqual([undefined, 2])
+    // Saving the one label changed keeps both, and the form then shows them.
+    await view.click('Reset')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    await view.set('#connect-name', 'Production')
+    await view.click('Cancel')
+    expect(prompt()).toContain('Save changes to Prod?')
+    await inPrompt('Save')
+    expect(stored()).toEqual(['Production', 'EU', cap])
+    expect(view.$<HTMLSelectElement>('#connect-bq-location')!.value).toBe('EU')
+    await view.click('Advanced (1 set)')
+    expect(view.$<HTMLInputElement>('#bq-max-bytes')!.value).toBe('1')
+    // Set or cleared here, they are changes like any other.
+    await view.click('Reset Form')
+    await view.click('Connection Properties')
+    await view.set('#connect-bq-project', 'varia-beta')
+    await view.click('Advanced')
+    await view.set('#bq-max-bytes', '2')
+    await view.set('#bq-max-bytes', '')
+    await view.click('Cancel')
+    expect(prompt()).toContain('Save changes to Beta?')
+    await inPrompt('Save')
+    expect(stored(2)).toEqual(['Beta', 'US', undefined])
+    await view.click('Connection Properties')
+    await view.set('#connect-bq-location', '')
+    await view.click('Save')
+    expect(stored(2)).toEqual(['Beta', undefined, undefined])
+  })
+
+  it('saves to the entry Cancel names when several have its settings', async () => {
+    const saved = (value: number, displayName: string): BigQueryConnectionProfile => ({ id: id(value), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName }, favorite: true, autoReconnect: 'inherit' })
+    const view = await mount({ bigQuery: [saved(1, 'First'), saved(2, 'Second')], initial: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName: 'Second' } })
+    await view.set('#connect-bq-location', 'EU')
+    await view.click('Cancel')
+    expect(document.body.querySelector('.sub-dialog')?.textContent).toContain('Save changes to Second?')
+    await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(item => item.textContent === 'Save')!.click())
+    expect(view.library().map(profile => [profile.options.displayName, profile.options.location])).toEqual([['First', undefined], ['Second', 'EU']])
+  })
+
+  it('forgets a label edited before Reset', async () => {
+    const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName: 'Alpha' }, favorite: true }
+    const view = await mount({ bigQuery: [saved] })
+    await act(async () => view.host.querySelector<HTMLButtonElement>('.connection-choice')!.click())
+    await view.set('#connect-name', 'Mine')
+    await view.click('Reset')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect(view.$<HTMLInputElement>('#connect-name')!.value).toBe('Alpha')
+  })
+
+  it('keeps naming the connection it was opened for while a Custom environment is still blank', async () => {
+    const options: BigQueryConnectionOptions = { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }
+    const view = await mount({ bigQuery: [{ id: id(1), options: { ...options, displayName: 'Alpha' }, favorite: true }], opened: { ...options, environment: 'Development' } })
+    const name = () => view.$<HTMLInputElement>('#connect-name')!.value
+    expect(name()).toBe('')
+    // It shows its own labels, not those of the saved connection with its settings.
+    await view.set('#connect-environment', 'custom')
+    expect([view.$<HTMLSelectElement>('#connect-environment')!.value, name()]).toEqual(['custom', ''])
+  })
+
   it("keeps a saved label with its project, and takes a Reconnect request's own", async () => {
     const saved = (value: number, project: string, displayName: string): BigQueryConnectionProfile => ({ id: id(value), options: { provider: 'bigquery', project, authentication: 'gcloud', displayName }, favorite: true, autoReconnect: 'inherit' })
     const view = await mount({ bigQuery: [saved(1, 'varia-alpha', 'Alpha'), saved(2, 'varia-beta', 'Beta'), { ...saved(3, 'varia-alpha', 'Alpha sales'), options: { ...saved(3, 'varia-alpha', 'Alpha sales').options, dataset: 'sales' } }], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
@@ -390,6 +468,9 @@ describe('Connect dialog: BigQuery', () => {
     view.api.discoverDatabases.mockResolvedValueOnce({ ok: false, error: 'Access denied.' })
     await view.click('Load datasets')
     expect(note('#connect-bq-dataset')).toEqual(['Could not load datasets: Access denied. You can type a dataset name.', 'warning', true])
+    view.api.discoverDatabases.mockRejectedValueOnce(new Error('The backend stopped.'))
+    await view.click('Load datasets')
+    expect(note('#connect-bq-dataset')).toEqual(['Could not load datasets: The backend stopped. You can type a dataset name.', 'warning', true])
     // The same failure where Browse lists the projects.
     view.api.bigQueryProjects.mockResolvedValueOnce({ ok: false, error: 'Access denied.' })
     await view.click('Browse')
@@ -424,6 +505,14 @@ describe('Connect dialog: BigQuery', () => {
     await view.setServerType('bigquery')
     await view.click('Undo')
     expect([view.serverType(), view.$<HTMLSelectElement>('#connect-auto-reconnect')!.value]).toEqual(['sqlserver', 'on'])
+    // Changed for a saved BigQuery connection, it stays as changed, for Connect and Save alike.
+    await act(async () => row.click())
+    await view.set('#connect-auto-reconnect', 'on')
+    expect(view.$<HTMLSelectElement>('#connect-auto-reconnect')!.value).toBe('on')
+    await view.click('Connect')
+    expect(view.connect.mock.calls.at(-1)![1]).toMatchObject({ autoReconnect: 'on' })
+    await view.click('Save')
+    expect(view.api.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ id: profile.id, autoReconnect: 'on' }))
   })
 
   it('asks about unsaved edits in the type not shown before closing, showing that type', async () => {
@@ -502,7 +591,7 @@ describe('Connect dialog: BigQuery', () => {
     // Out of range: an alert, and nothing named.
     await view.set('#bq-cost-threshold', '0')
     expect(view.text()).toContain('Enter Prompt above as a whole number of GiB')
-    expect(field().getAttribute('aria-invalid')).toBe('true')
+    expect([field().getAttribute('aria-invalid'), field().getAttribute('aria-describedby')]).toEqual(['true', 'connect-advanced-error bq-cost-threshold-note'])
     await view.set('#bq-cost-threshold', '20')
     expect(view.text()).not.toContain('Enter Prompt above')
     await view.click('Connect')

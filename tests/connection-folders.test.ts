@@ -669,46 +669,93 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   })
 
-  it('Disconnect Folder ends the reconnects Connect Folder started, answered, running or still queued', async () => {
+  /** Servers 1 to `count` of one folder in Object Explorer, those of `online` connected, each with a query. */
+  async function folderOfServers(count: number, online: readonly number[]) {
     const fixture = workbenchFixture({ startupReady: Promise.resolve() })
     const uuid = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
-    const principal = { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' }
+    const principal = { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' }, auth = { principal }
     const optionsOf = (value: number) => ({ server: `srv-${value}`, database: 'master', authentication: 'windows' as const, trustServerCertificate: true })
-    const states = () => [1, 2, 3, 4].map(value => fixture.connectionTargets.get(uuid(value))?.lifecycle.state)
-    const answer = deferred<void>()
+    const info = (value: number) => ({ id: uuid(100 + value), targetId: uuid(value), generation: 1, server: `srv-${value}`, database: 'master', serverVersion: '16.0', authentication: auth })
+    const servers = Array.from({ length: count }, (_, index) => index + 1)
+    fixture.connectionTargets.restore({ version: 1, targets: servers.map(value => ({ id: uuid(value), options: connectionTargetOptions(optionsOf(value)), details: { autoReconnect: 'off' as const }, inExplorer: true, resumeWanted: true, expectedPrincipal: principal })) })
+    await fixture.settings.load()
+    fixture.api.push(readyBackend(1))
+    await fixture.commands.execute('explorer.groupConnectionsByFolder', undefined, 'api')
+    for (const value of online) {
+      fixture.connections.accept(info(value), optionsOf(value), uuid(value), auth, fixture.connections.beginConnect(optionsOf(value), 1, uuid(value))!)
+      fixture.documents.update(fixture.documents.newQuery('SELECT 1').id, { connectionId: info(value).id, targetId: uuid(value) })
+    }
+    const keyOf = (value: number) => connectionFolderMemberKey({ options: optionsOf(value) })
+    fixture.connectionFolders.createFolder('Batch', folderAId)
+    for (const value of servers) fixture.connectionFolders.assignConnection(keyOf(value), folderAId)
+    const folder = () => fixture.explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'connectionFolder')!
+    const node = fixture.explorer.menuNode(folder().id)!
+    return {
+      ...fixture, info, folder, keyOf,
+      states: () => servers.map(value => fixture.connectionTargets.get(uuid(value))?.lifecycle.state),
+      run: (command: 'explorer.connectFolder' | 'explorer.disconnectFolder') => fixture.commands.execute(command, { target: { kind: 'explorer', node } }, 'api'),
+      answer: (choice: 'keep-tabs' | 'cancel') => fixture.disconnectPrompts.answer(fixture.disconnectPrompts.getSnapshot()!.promptId, choice)
+    }
+  }
+
+  it('Disconnect Folder ends the reconnects Connect Folder started, answered, running or still queued', async () => {
+    const view = await folderOfServers(4, [1]), answer = deferred<void>()
     try {
       // The first of them answers during the question, the second never, and the third waits for its turn.
-      fixture.api.connect.mockImplementation(async (options, context) => {
+      view.api.connect.mockImplementation(async options => {
         if ((options as { server: string }).server !== 'srv-2') return new Promise(() => {})
         await answer.promise
-        return { ok: true, value: { id: uuid(12), targetId: context!.targetId, generation: 1, server: 'srv-2', database: 'master', serverVersion: '16.0', authentication: { principal } } }
+        return { ok: true, value: view.info(2) }
       })
-      fixture.connectionTargets.restore({ version: 1, targets: [1, 2, 3, 4].map(value => ({ id: uuid(value), options: connectionTargetOptions(optionsOf(value)), details: { autoReconnect: 'off' as const }, inExplorer: true, resumeWanted: true, expectedPrincipal: principal })) })
-      await fixture.settings.load()
-      fixture.api.push(readyBackend(1))
-      await fixture.commands.execute('explorer.groupConnectionsByFolder', undefined, 'api')
-      const auth = { principal }
-      fixture.connections.accept({ id: uuid(11), targetId: uuid(1), server: 'srv-1', database: 'master', serverVersion: '16.0', generation: 1, authentication: auth }, optionsOf(1), uuid(1), auth, fixture.connections.beginConnect(optionsOf(1), 1, uuid(1))!)
-      fixture.connectionFolders.createFolder('Batch', folderAId)
-      for (const value of [1, 2, 3, 4]) fixture.connectionFolders.assignConnection(connectionFolderMemberKey({ options: optionsOf(value) }), folderAId)
-      const query = fixture.documents.newQuery('SELECT 1')
-      fixture.documents.update(query.id, { connectionId: uuid(11), targetId: uuid(1) })
-      const node = fixture.explorer.menuNode(fixture.explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'connectionFolder')!.id)!
-      const run = (command: 'explorer.connectFolder' | 'explorer.disconnectFolder') => fixture.commands.execute(command, { target: { kind: 'explorer', node } }, 'api')
-      await run('explorer.connectFolder')
-      await vi.waitFor(() => expect(fixture.api.connect).toHaveBeenCalledTimes(2))
-      const disconnecting = run('explorer.disconnectFolder')
-      await vi.waitFor(() => expect(fixture.disconnectPrompts.getSnapshot()).toBeDefined())
-      const waits = vi.spyOn(fixture.documents, 'subscribe')
+      await view.run('explorer.connectFolder')
+      await vi.waitFor(() => expect(view.api.connect).toHaveBeenCalledTimes(2))
+      const disconnecting = view.run('explorer.disconnectFolder')
+      await vi.waitFor(() => expect(view.disconnectPrompts.getSnapshot()).toBeDefined())
+      const waits = vi.spyOn(view.documents, 'subscribe')
       answer.resolve()
       await vi.waitFor(() => expect(waits).toHaveBeenCalled())
-      expect(states()).toEqual(['connected', 'connecting', 'connecting', 'disconnected'])
-      fixture.disconnectPrompts.answer(fixture.disconnectPrompts.getSnapshot()!.promptId, 'keep-tabs')
+      expect(view.states()).toEqual(['connected', 'connecting', 'connecting', 'disconnected'])
+      view.answer('keep-tabs')
       await disconnecting
-      await vi.waitFor(() => expect(states()).toEqual(['disconnected', 'disconnected', 'disconnected', 'disconnected']))
-      expect(fixture.api.connect).toHaveBeenCalledTimes(2)
+      await vi.waitFor(() => expect(view.states()).toEqual(['disconnected', 'disconnected', 'disconnected', 'disconnected']))
+      expect(view.api.connect).toHaveBeenCalledTimes(2)
     } finally {
-      fixture.dispose()
+      view.dispose()
+    }
+  })
+
+  it('Disconnect Folder ends a reconnect an earlier Connect Folder still has under way', async () => {
+    const view = await folderOfServers(4, [1])
+    try {
+      view.api.connect.mockImplementation(async options => (options as { server: string }).server === 'srv-2' ? new Promise(() => {}) : { ok: false, error: 'Refused.' })
+      await view.run('explorer.connectFolder')
+      await vi.waitFor(() => { expect(view.api.connect).toHaveBeenCalledTimes(3); expect(view.states()).toEqual(['connected', 'connecting', 'disconnected', 'disconnected']) })
+      // Again, for the two that were refused.
+      await view.run('explorer.connectFolder')
+      await vi.waitFor(() => { expect(view.api.connect).toHaveBeenCalledTimes(5); expect(view.states()).toEqual(['connected', 'connecting', 'disconnected', 'disconnected']) })
+      const disconnecting = view.run('explorer.disconnectFolder')
+      await vi.waitFor(() => expect(view.disconnectPrompts.getSnapshot()).toBeDefined())
+      view.answer('keep-tabs')
+      await disconnecting
+      await vi.waitFor(() => expect(view.states()).toEqual(['disconnected', 'disconnected', 'disconnected', 'disconnected']))
+    } finally {
+      view.dispose()
+    }
+  })
+
+  it('Disconnect Folder lists its servers in the order the folder shows them', async () => {
+    const view = await folderOfServers(3, [1, 2, 3])
+    try {
+      view.connectionFolders.reorderConnection(folderAId, view.keyOf(3), 0, [1, 2, 3].map(view.keyOf))
+      const shown = view.folder().children!.map(child => child.label)
+      expect(shown).toEqual(['srv-3', 'srv-1', 'srv-2'])
+      const disconnecting = view.run('explorer.disconnectFolder')
+      await vi.waitFor(() => expect(view.disconnectPrompts.getSnapshot()).toBeDefined())
+      expect(view.disconnectPrompts.getSnapshot()!.servers.map(server => server.name)).toEqual(shown)
+      view.answer('cancel')
+      await disconnecting
+    } finally {
+      view.dispose()
     }
   })
 
