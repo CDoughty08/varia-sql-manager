@@ -64,7 +64,7 @@ try {
   await show.getByRole('radio', { name: 'Run', exact: true }).click()
   await expect(passes.getByRole('row')).toHaveCount(7)
   // The run box is in the run's panel, so the toolbar keeps its place.
-  await expect(inspectorPanel(job).getByRole('region', { name: /^Run/ }).filter({ has: runBox })).toBeVisible()
+  await expect(inspectorPanel(job).getByRole('region', { name: /^Run/ }).getByRole('combobox', { name: 'Run to draw', exact: true })).toBeVisible()
   expect(await add.boundingBox()).toEqual(addAt)
   await expect(job.getByText('Failed at step 3 (Update statistics)')).toBeVisible()
   await expect(item(1)).toHaveAccessibleName(/This run: ran 2 times: succeeded in 00:00:15 after 1 retry, then succeeded in 00:00:12\.$/)
