@@ -275,8 +275,9 @@ try {
         const line = row.getBoundingClientRect(), shownName = name.getBoundingClientRect(), gone = box.top >= line.bottom - 0.5
         const space = (gone ? line.right - parseFloat(getComputedStyle(row).paddingRight) : box.left) - shownName.right
         if (name.scrollWidth > name.clientWidth + 1 && space > (gone ? 1.5 : 9)) seen.apart.push([width, space])
-        // Without room for the glyph and the count the whole chip wraps out of the row, but never a button.
-        if (gone) { if (kind === part.explorerPinnedItem) seen.cut.push([width, 'gone']); continue }
+        // Without room for the glyph and the count the whole chip wraps out of the row, but never a pinned row's, with its
+        // button, in a pane of the least width (its rows are some 185 px).
+        if (gone) { if (kind === part.explorerPinnedItem && width >= 185) seen.cut.push([width, 'gone']); continue }
         if (fits && shown.width <= parseFloat(getComputedStyle(label).textIndent) + 1 && inside(glyph)) { seen.gone++; if (seen.whole) seen.again.push(width) }
         else if (fits && shown.width >= words.width - 0.5 && words.right <= shown.right + 0.5) seen.whole++
         else seen.cut.push([width, box.width, shown.width, words.width])
