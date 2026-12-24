@@ -631,7 +631,7 @@ function loginDocs(): string[] {
     'run, the preflight reads only the login\'s own rows, never what it owns, so another session\'s open change to other',
     'logins (a New Login in its transaction) holds back neither it nor Script Action.',
     '',
-    'Rename uses Object Explorer\'s inline box, as for a table. A SQL Server login\'s name cannot hold a backslash: "' + loginMessages.sqlBackslash + '"',
+    'Rename uses Object Explorer\'s inline box, as for a table (where a schema in front of the name shows but stays as it is). A SQL Server login\'s name cannot hold a backslash: "' + loginMessages.sqlBackslash + '"',
     'SQL Server would refuse it (15021). No login may take a name in SQL Server\'s own form: "' + loginMessages.systemName + '"',
     'SQL Server would accept it, and Varia would then take the login for one of SQL Server\'s own. The box stays open with',
     'either message, which leaves the banner when the box closes. The backend refuses a name another login or server role',
