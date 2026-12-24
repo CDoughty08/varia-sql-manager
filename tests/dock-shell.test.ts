@@ -120,11 +120,29 @@ function mountSsisDockShell(options?: {
   return { f, host, handleRef, loadLayouts, saveLayouts, unmount }
 }
 
-/** Nothing is laid out here: each panel is where its size puts it in a 1440 x 800 dock with Variables open, and all else is the whole dock. */
-function placeWithVariables(api: DockviewApi) {
-  const places: Record<string, DOMRect> = { solutionExplorer: new DOMRect(0, 0, 278, 800), editor: new DOMRect(278, 0, 830, 560), variables: new DOMRect(278, 560, 830, 240), properties: new DOMRect(1108, 0, 332, 800) }
+/** Nothing is laid out here: each docked group is where the sizes in the dock put it now, and all else is the whole dock. */
+function placePanels(api: DockviewApi) {
+  type Node = ReturnType<DockviewApi['toJSON']>['grid']['root']
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    return places[api.panels.find(({ group }) => group.element === this)?.id ?? ''] ?? new DOMRect(0, 0, 1440, 800)
+    const dock = new DOMRect(0, 0, api.width, api.height), wanted = api.groups.find(group => group.element === this)
+    if (!wanted) return dock
+    const { root, orientation } = api.toJSON().grid
+    let found = dock
+    const place = (node: Node, x: number, y: number, across: boolean): { width: number; height: number } => {
+      if (node.type === 'leaf') {
+        const group = api.groups.find(({ id }) => id === (node.data as { id: string }).id)!, { width, height } = group.api
+        if (group === wanted) found = new DOMRect(x, y, width, height)
+        return { width, height }
+      }
+      let along = 0, size = { width: 0, height: 0 }
+      for (const child of node.data as Node[]) {
+        size = place(child, across ? x + along : x, across ? y : y + along, !across)
+        along += across ? size.width : size.height
+      }
+      return across ? { width: along, height: size.height } : { width: size.width, height: along }
+    }
+    place(root, 0, 0, orientation === 'HORIZONTAL')
+    return found
   })
 }
 
@@ -344,7 +362,7 @@ describe('DockShell shared outer dock', () => {
     const sizes = () => Object.fromEntries(api.panels.map(({ id, group }) => [id, [group.api.width, group.api.height]]).sort())
     const before = sizes()
     expect(before).toMatchObject({ solutionExplorer: [278, 800], variables: [830, 240], properties: [332, 800] })
-    placeWithVariables(api)
+    placePanels(api)
     // The editor never leaves the main window, so nothing closes.
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     act(() => { dock.moveToWindow('editor') })
@@ -368,9 +386,30 @@ describe('DockShell shared outer dock', () => {
     const sizes = () => Object.fromEntries(api.panels.map(({ id, group }) => [id, [group.api.width, group.api.height]]))
     act(() => { api.layout(1440, 800); dock.reset(); dock.reveal('variables') })
     expect(sizes()).toEqual({ solutionExplorer: [278, 800], editor: [830, 560], variables: [830, 240], properties: [332, 800] })
-    placeWithVariables(api)
+    placePanels(api)
     act(() => { change(dock) })
     expect(sizes()).toEqual(expected)
+  })
+
+  it.each<[string, (dock: WorkspaceShellHandle<SsisPaneId>) => void]>([
+    ['docks on the other side', dock => dock.dockAt('solutionExplorer', 'right')],
+    ['was tabbed with another', dock => { dock.tabWith('solutionExplorer', 'properties'); dock.dockAt('solutionExplorer', 'left') }],
+    ['was left alone and closed', dock => {
+      for (const id of ['properties', 'variables', 'editor', 'solutionExplorer'] as const) dock.close(id)
+      dock.reveal('editor')
+      dock.reveal('solutionExplorer')
+    }]
+  ])('gives a panel the width its divider was dragged to when it %s', async (_change, change) => {
+    const { handleRef } = mountSsisDockShell()
+    await flushMicrotasks()
+    const dock = handleRef.current!, api = dock.getApi()!, width = () => api.getPanel('solutionExplorer')!.group.api.width
+    act(() => { api.layout(1440, 800); dock.reset(); dock.reveal('variables') })
+    placePanels(api)
+    // Not its default, which a panel whose width was lost would get.
+    act(() => { api.getPanel('solutionExplorer')!.group.api.setSize({ width: 400 }) })
+    expect(width()).toBe(400)
+    act(() => { change(dock) })
+    expect(width()).toBe(400)
   })
 
   it('scopes paneDrag by workspace and disables pointer events on nested docks while .dock-dragging', () => {

@@ -51,7 +51,7 @@ export default function UnsavedDocumentsDialog({ documents }: { readonly documen
       <p className="field-note" id="unsaved-text">{documents.length} documents have unsaved changes. Selected ones are saved before they close; the others close without saving.</p>
       <table className="recovery-grid">
         <thead><tr>
-          <th scope="col"><input type="checkbox" aria-label="Select all documents" checked={chosen.length === documents.length} onChange={event => setUnselected(event.target.checked ? new Set() : new Set(documents.map(item => item.id)))} /></th>
+          <th scope="col"><input type="checkbox" aria-label="Select all documents" ref={box => { if (box) box.indeterminate = chosen.length > 0 && chosen.length < documents.length }} checked={chosen.length === documents.length} onChange={event => setUnselected(event.target.checked ? new Set() : new Set(documents.map(item => item.id)))} /></th>
           <th scope="col">Name</th><th scope="col">File</th>
         </tr></thead>
         <tbody>{documents.map(item => <tr key={item.id}>

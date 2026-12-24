@@ -7,6 +7,8 @@ import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider, useServiceSnapshot } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { UnsavedReviewService } from '../src/renderer/src/services/unsaved-review'
+import RecoveryDialog from '../src/renderer/src/RecoveryDialog'
+import { SnapshotStore } from '../src/renderer/src/core/store'
 import UnsavedDocumentsDialog from '../src/renderer/src/UnsavedDocumentsDialog'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -85,6 +87,24 @@ describe('the Save Changes dialog', () => {
     await f.ask()
     await f.check('Select all documents')
     expect([...f.dialog()!.querySelectorAll('button')].find(button => button.textContent === 'Save Selected')!.disabled).toBe(true)
+  })
+  it('shows Select all as mixed while only some are selected, as Recover Unsaved Queries does', async () => {
+    const f = harness()
+    await f.ask()
+    const recovery = new SnapshotStore({ entries: listed.map(({ id, name }) => ({ id, name, savedAt: '2026-01-01T00:00:00Z' })) })
+    const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: { recovery, documents: {} } as unknown as Workbench, children: createElement(RecoveryDialog) })) })
+    cleanups.push(() => { act(() => { root.unmount() }); container.remove() })
+    for (const [dialog, all, one, other] of [[f.dialog()!, 'Select all documents', 'Save a.sql', 'Save b.sql'], [container, 'Select all queries', 'Recover a.sql', 'Recover b.sql']] as const) {
+      const box = (label: string) => dialog.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+      const after = async (label: string) => { await act(async () => { box(label).click() }); return [box(all).checked, box(all).indeterminate] }
+      expect([box(all).checked, box(all).indeterminate]).toEqual([true, false])
+      expect(await after(one)).toEqual([false, true])
+      expect(await after(other)).toEqual([false, false])
+      expect(await after(one)).toEqual([false, true])
+      expect(await after(all)).toEqual([true, false])
+      expect(box(other).checked).toBe(true)
+    }
   })
   it('opens in the window the command came from, and cancels when that window closes', async () => {
     const f = harness(), page = document.implementation.createHTMLDocument('Query window')

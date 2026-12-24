@@ -86,6 +86,18 @@ describe('shared control styles', () => {
     expect(narrow('.query-tab .tab-select')).toEqual([expect.objectContaining({ property: 'padding-inline', value: '6px var(--varia-space-0)' })])
   })
 
+  it('gives a query in the list of hidden tabs the icon its tab has: the tint of its language, and what the icon options and forced colors make of it', () => {
+    const icon = (selector: string, property: string, from = base) => from.filter(rule => selectorAlternatives(rule.selector).includes(`${selector} .tab-icon`)).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    for (const [dialect, token] of [['tsql', 'tsql'], ['bigquery', 'bigquery'], ['cross', 'crossEngine']]) {
+      expect([`.query-tab[data-dialect="${dialect}"]`, `.query-shelf-overflow > [data-dialect="${dialect}"]`].map(selector => icon(selector, 'color')), dialect).toEqual(Array(2).fill(`var(--varia-documentTabs-${token}IconForeground)`))
+    }
+    const plain = '.editor-groups[data-icon-tint="monochrome"]', off = '.editor-groups[data-dialect-icons="false"]'
+    expect([`${plain} .query-tab[data-dialect]`, `${plain} .query-shelf-overflow > button[data-dialect]`].map(selector => icon(selector, 'color'))).toEqual(Array(2).fill('var(--varia-documentTabs-iconForeground)'))
+    expect([`${off} .query-tab[data-query]`, `${off} .query-shelf-overflow > [data-dialect]`].map(selector => icon(selector, 'display'))).toEqual(['none', 'none'])
+    const system = rules.filter(({ at }) => at.some(rule => rule.includes('forced-colors')))
+    expect(['.query-tab[data-dialect]', '.editor-groups .query-shelf-overflow > [data-dialect]'].map(selector => [icon(selector, 'color', system), icon(selector, 'forced-color-adjust', system)])).toEqual(Array(2).fill(['inherit', 'auto']))
+  })
+
   it('never fades a document tab under the pointer more than at rest', () => {
     expect(value('.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover', 'opacity')).toBe('max(0.94, var(--tab-inactive-opacity))')
   })
