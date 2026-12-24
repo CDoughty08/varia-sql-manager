@@ -210,7 +210,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .time-field[data-disabled] > :is(input, button):disabled { opacity: 1; }
 /* Outranks the dialogs' and property rows' input padding and height (.connection-modal input…), which would hide the digits. */
 .time-field > input.time-field-part[type="text"][data-part] { width: 2.2ch; height: var(--varia-line-sm); min-width: 0; padding: 0; line-height: var(--varia-line-sm); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; text-align: center; caret-color: transparent; cursor: default; }
-.time-field > input.time-field-part[type="text"][data-part="meridiem"] { width: 2.8ch; margin-inline-start: var(--varia-space-1); }
+.time-field > input.time-field-part[type="text"][data-part="meridiem"] { width: 3.4ch; text-overflow: clip; margin-inline-start: var(--varia-space-1); }
 .time-field-part::selection { background: transparent; }
 /* The focus rules carry the part's own selector, which they must outrank. */
 .time-field > input.time-field-part[type="text"][data-part]:focus { outline: none; background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
@@ -4009,6 +4009,14 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 }
 .document-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .document-verb { display: inline-flex; align-items: center; gap: 6px; height: var(--varia-control); padding: 0 10px; }
+/* A verb whose words change keeps room for its longest ones, in a row of no height under them, and draws its own in the middle. */
+.document-verb[data-reserve] { display: inline-grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; gap: 0; }
+.document-verb[data-reserve] > .codicon { grid-column: 2; margin-inline-end: 6px; }
+.document-verb[data-reserve] > .document-verb-label { grid-column: 3; }
+.document-verb[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; padding-inline-start: calc(var(--varia-space-4) + 6px); overflow: hidden; visibility: hidden; white-space: nowrap; }
+/* A verb that cannot run now but has the focus keeps it (aria-disabled), drawn as a disabled one is. */
+.document-verb[aria-disabled="true"], .document-verb[aria-disabled="true"]:hover:not(:disabled) { opacity: .4; cursor: default; background: transparent; color: var(--varia-button-secondaryForeground); transition: none; }
+.document-verb.primary[aria-disabled="true"], .document-verb.primary[aria-disabled="true"]:hover:not(:disabled) { background: var(--varia-button-background); color: var(--varia-button-foreground); }
 /* Secondary verbs are borderless, as Calm Pro's are; an outline verb (and a danger one) has the neutral button border. */
 .document-verb.outline, .document-verb.danger { border-color: var(--varia-button-border); }
 /* Stop execution, Kill session…: words in the error colour, hovered or not, so a verb that ends something never looks like the primary one. */
@@ -4016,7 +4024,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* A toggle verb (Split View) that is on: the current section's colours and an accent edge, hovered or not. */
 .document-verb[aria-pressed="true"], .document-verb[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-panelTitle-activeBorder); transition: none; }
 .document-facts { display: flex; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-4); flex: none; margin: 0; padding: 0 var(--varia-space-4) var(--varia-space-2); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.document-facts > div { display: flex; gap: 6px; min-width: 0; max-width: 100%; }
+.document-facts > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
 .document-facts dt { flex: none; color: var(--varia-descriptionForeground); }
 .document-facts dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); font-variant-numeric: tabular-nums; unicode-bidi: isolate; }
 .document-frame > .document-body, .document-frame > .document-content { border-top: 1px solid var(--varia-panel-border); }
@@ -4169,8 +4177,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-job-facts dd { margin: 0; }
 /* The job document's Steps (AG-6b): the steps list beside the selected step's editor. */
 .agent-job-steps { display: flex; flex-direction: column; gap: var(--varia-space-2); }
-.agent-step-banner { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); font-size: var(--varia-size-sm); border-left: 2px solid var(--varia-warningForeground); background: var(--varia-list-hoverBackground); }
-.agent-step-banner-text { flex: 1; }
 .agent-step-body { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: var(--varia-space-4); align-items: start; }
 .agent-step-list { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
 .agent-step-list [role="listbox"] { display: flex; flex-direction: column; gap: 1px; }
@@ -4192,6 +4198,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-step-add { display: flex; gap: var(--varia-space-1); }
 .agent-step-add select { width: auto; }
 .agent-step-edit { display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; }
+/* Outside, as the docked editor's fields reach its edge. */
+.agent-step-edit:focus-visible { outline-offset: var(--varia-space-0); }
 .agent-step-tools { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .agent-step-tools button.danger { color: var(--varia-errorForeground); }
 .agent-step-grid { display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -4206,10 +4214,17 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-step-edit .agent-step-row .agent-step-type-pick > select.property-input { flex: none; width: auto; }
 .agent-step-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .agent-step-inline label, .agent-step-row > label:has(input) { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.agent-step-short { width: 8ch; }
-.agent-step-path { width: 420px; max-width: 100%; font-family: var(--varia-font-mono); }
+/* Both outrank .property-input's own width: a short number stays inside its sentence, and a path is as wide as the row's other text boxes. */
+.agent-step-inline > .property-input.agent-step-short { flex: none; width: 10ch; }
+.agent-step-inline:has(> .agent-step-path) { display: flex; }
+.agent-step-inline > .property-input.agent-step-path { flex: none; width: 100%; font-family: var(--varia-font-mono); }
 .agent-step-command { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .agent-step-command-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+/* The end of List's editor and of Flow's docked one. The icon and the words of its two labels are centered on their list. */
+.agent-step-foot { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
+.agent-step-foot-targets { display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-step-foot-targets > .agent-step-row { align-items: center; }
+.agent-step-foot-ok, .agent-step-foot-bad { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-step-editor { position: relative; height: 220px; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); resize: vertical; overflow: hidden; min-height: 96px; }
 .agent-step-editor-host { position: absolute; inset: 0; }
 .agent-step-parse { font-size: var(--varia-size-sm); }
@@ -4328,7 +4343,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Show: Steps | Run | Live run, and Run's run box (mocks rx-flow-lastrun, rx-flow-running). */
 .agent-flow-label { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .agent-flow-show .segmented-option { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.agent-flow-run { width: auto; max-width: 260px; }
+.agent-flow-run { width: 100%; max-width: none; }
 .agent-flow-passes { width: 100%; font-size: var(--varia-size-sm); }
 .agent-flow-passes tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .agent-flow-agent-message { display: block; margin-top: var(--varia-space-1); font-size: var(--varia-size-xs); }
@@ -4450,12 +4465,17 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
    control. A field's description shows whole in the hint strip under the sections while its row is hovered or holds focus. The sections column is the container the sheet's layout follows. */
 .document-sections { container: document-sections / inline-size; }
 .properties-fields { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-/* Catalog Properties: the maintenance note, its icon at the first line. */
-.ssis-catalog-fields > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
-.ssis-catalog-fields > .field-note > .codicon { display: inline-flex; flex: none; align-items: center; height: calc(var(--varia-size-xs) * 1.6); font-size: var(--varia-size-sm); }
+/* A note that starts with an icon, in the Agent documents and Catalog Properties (its maintenance note): the icon at the first line, apart
+   from the words. */
+:is([data-agent-job], [data-agent-schedules], [data-agent-proxy], [data-credential], [data-agent-alert], [data-agent-operator]) p.field-note:has(> .codicon:first-child),
+.ssis-catalog-fields > .field-note, .agent-step-edit .field-note:has(> .codicon) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
+:is([data-agent-job], [data-agent-schedules], [data-agent-proxy], [data-credential], [data-agent-alert], [data-agent-operator]) p.field-note > .codicon:first-child,
+.ssis-catalog-fields > .field-note > .codicon, .agent-step-edit .field-note > .codicon { display: inline-flex; flex: none; align-items: center; height: calc(var(--varia-size-xs) * 1.6); font-size: var(--varia-size-sm); }
 .property-field { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 360px); align-items: center; column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
 .property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-1); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
 .property-field[data-changed] .property-field-label { font-weight: 600; }
+/* A dialog's text is a size smaller than a document's. */
+.sub-dialog .property-field-label, .object-dialog-delete .property-field-label { font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .property-field-changed { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; white-space: nowrap; }
 .property-field-control { display: flex; align-items: center; min-width: 0; }
 .property-field-note, .property-field-error { grid-column: 2 / -1; margin: var(--varia-space-0) 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
@@ -4480,6 +4500,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .property-field-note, .property-field-error { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
 .property-field-note { color: var(--varia-descriptionForeground); }
 .property-field-error { color: var(--varia-errorForeground); }
+/* Room for the error the field shows once it is left empty: its words unseen, after its icon's width. */
+.property-field-reserve { visibility: hidden; padding-inline-start: calc(var(--varia-size-sm) + var(--varia-space-1)); }
+.property-field-reserve::before { content: attr(data-reserve); }
 /* The icon's box is one text line tall with its glyph centred, so it sits on the first line's middle, not its top. */
 .property-field-note > .codicon, .property-field-error > .codicon { display: inline-flex; flex: none; align-items: center; height: var(--varia-line-xs); font-size: var(--varia-size-sm); }
 /* Inset, as the inspector's: a field's note sits just below its control, and the global ring (2px out, 2px offset) would cover it. */
@@ -4490,9 +4513,14 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 textarea.property-input { height: auto; padding-block: var(--varia-space-1); resize: vertical; }
 .property-input[data-changed] { font-weight: 600; }
+/* A value that cannot be changed here reads as text, not as a box to type in; the focus ring stays, since its text can be selected and copied: the
+   padding holds it clear of the words, which start where the facts' do. Marked, not every read-only input: one that a picker button fills is a
+   field. No border at all, since forced colors paint a transparent one. */
+input.property-input[data-fixed] { margin-inline-start: calc(-1 * var(--varia-space-1)); padding-inline: var(--varia-space-1); border: 0; background: transparent; color: var(--varia-foreground); cursor: text; }
+input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* An inset focus ring, as the inspector's and Agent's fields: drawn outside it would cover the error line beneath. */
 .property-field-control .property-input:focus-visible { outline-offset: calc(-1 * var(--varia-space-0)); }
-.property-input[aria-invalid="true"]:not(:focus-visible) { border-color: var(--varia-errorForeground); }
+:is(.property-input, .password-field)[aria-invalid="true"]:not(:focus-visible) { border-color: var(--varia-errorForeground); }
 /* Every property control greys the same way, the words beside a switch with it. */
 .property-input:disabled, .property-browse:disabled, .segmented-option:disabled, .segmented-option[aria-disabled="true"], .switch:disabled, .switch:disabled + .switch-state { opacity: .5; }
 .property-value { min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; unicode-bidi: isolate; user-select: text; }
@@ -5376,7 +5404,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .lfv-details-head > button { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .lfv-message { flex: 1; margin: 0; padding: var(--varia-space-1) var(--varia-space-2); overflow: auto; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .lfv-message-empty { margin: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
-.agent-step-banner > button[aria-label="Dismiss"], .agent-last-run-head > button { justify-content: center; }
+.agent-last-run-head > button { justify-content: center; }
 .lfv-delete-jobs { max-height: 140px; margin: var(--varia-space-2) 0; overflow: auto; }
 .lfv-delete-scope { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0; padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); }
 .lfv-delete-older { display: flex; gap: var(--varia-space-1); padding-left: var(--varia-space-5); }
@@ -5390,6 +5418,9 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
    operator document, and the Operators and notifications grid with its side pane. A pressed toggle, a changed cell and the selected operator
    column read from colour and weight, and from the system colours in forced colours. */
 .agent-alert-raise, .agent-alert-condition, .agent-alert-include, .agent-alert-count, .agent-operator-email, .agent-operator-days { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); }
+/* Checkboxes in a value column start where its fields do, on every line they wrap to; the room between two is the row's own gap. */
+:is(.agent-alert-include, .agent-operator-days, .agent-step-inline, .agent-proxy-checks) > label > input, .agent-step-row > label > input { margin-inline-start: 0; }
+.agent-alert-include, .agent-operator-days, .agent-step-inline:has(> label > input) { column-gap: var(--varia-space-3); }
 .agent-alert-condition > .property-input { flex: 1 1 120px; min-width: 0; }
 .agent-alert-condition > select.property-input { flex: 0 0 auto; }
 .agent-alert-wmi { margin: 0; padding: var(--varia-space-2); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); }
@@ -5422,9 +5453,11 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-operators-side { flex: 0 0 260px; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-left: 1px solid var(--varia-panel-border); }
 .agent-operators-side-actions, .agent-operators-tools { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); margin: 0; }
 .agent-operators-jobs { margin-top: var(--varia-space-3); }
-.agent-recommended-list { margin: var(--varia-space-2) 0; padding: 0; list-style: none; max-height: 240px; overflow: auto; }
+/* Room at its edges for the focus ring of its checkboxes, which a scroller would cut; the boxes stay in line with the text above. */
+.agent-recommended-list { margin: var(--varia-space-2) calc(-1 * var(--varia-space-1)); padding: 0 var(--varia-space-1); list-style: none; max-height: 240px; overflow: auto; }
 .agent-recommended-list > li { padding: var(--varia-space-0) 0; }
-.agent-operator-reassign, .object-dialog-reassign { display: flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-2); }
+.agent-recommended-by { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); min-height: var(--varia-control); }
+.agent-recommended .property-input[type="number"] { width: 80px; }
 @media (forced-colors: active) {
   .agent-alert-method[aria-pressed="true"], .agent-operators-grid [data-selected] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .agent-operators-grid td[data-changed] .agent-operators-cell { border-color: Highlight; }
@@ -5447,12 +5480,23 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-schedule-preview h3, .agent-schedule-removed h3, .agent-schedules-detail h3 { display: flex; align-items: center; gap: var(--varia-space-2); margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
 .agent-schedule-removed label { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-schedule-sentence { margin: 0; }
+.agent-schedule-editor > .agent-schedule-sentence { display: grid; }
+.agent-schedule-editor > .agent-schedule-sentence > * { grid-area: 1 / 1; min-width: 0; }
+.agent-schedule-sentence > [data-reserve] { visibility: hidden; font-weight: bolder; }
+.agent-schedule-sentence > [data-reserve]::before { content: attr(data-reserve) / ''; }
 .agent-schedule-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--varia-space-3); }
 .agent-schedule-runs li, .agent-schedule-jobs li { display: flex; align-items: center; gap: var(--varia-space-1); line-height: var(--varia-row); font-size: var(--varia-size-sm); }
 .agent-schedule-runs li { font-family: var(--varia-font-mono); }
-.agent-schedule-editor { display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-schedule-editor { container: schedule-editor / inline-size; display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-schedule-presets { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
-.agent-schedule-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.agent-schedule-row { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: var(--varia-space-2); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* The words and fields that read as one ("every 1 week(s) on") go to the next line together. */
+.agent-schedule-phrase { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-2); max-width: 100%; white-space: nowrap; }
+.agent-schedule-row > .chip-group { flex: 1 0 100%; }
+/* A row over the unseen variants of itself that wrap most: as tall as the tallest at this width, so a preset moves none of the fields under it. */
+.agent-schedule-rows { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; }
+.agent-schedule-rows > .agent-schedule-row { grid-area: 1 / 1; }
+.agent-schedule-row[data-kept] { visibility: hidden; }
 .agent-schedule-number { width: 72px; }
 .agent-schedules-doc { display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; height: 100%; min-height: 360px; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
 .agent-schedules-time { margin-left: auto; white-space: nowrap; }
@@ -5588,9 +5632,13 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .inspector-frame { container: inspector-frame / inline-size; position: relative; }
 .inspector-frame[data-inspector-surface="peek"] > .document-header { padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-2) var(--varia-space-4); }
 .inspector-kpi-strip { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-5); margin: 0; padding: 0 var(--varia-space-4) var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.inspector-kpi-item { display: inline-flex; align-items: center; gap: var(--varia-space-2); min-width: 0; }
+.inspector-kpi-item { display: inline-flex; align-items: baseline; gap: var(--varia-space-2); min-width: 0; }
 .inspector-kpi-label { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.inspector-kpi-value { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin: 0; color: var(--varia-tab-activeForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
+.inspector-kpi-value { display: inline-flex; align-items: baseline; gap: var(--varia-space-1); margin: 0; color: var(--varia-tab-activeForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
+.inspector-kpi-value[data-reserve] { display: inline-grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 0 var(--varia-space-1); }
+.inspector-kpi-value[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
+/* A value alone takes the room of both columns, not the gap before a second one too. */
+.inspector-kpi-value[data-reserve] > :only-child { grid-column: 1 / -1; }
 .inspector-kpi-sub { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 /* Horizontal tab bar with edge fade, contextual steppers and +N jump menu. No CSS scroll-behavior: smooth on the strip. */
 .inspector-tab-bar { position: relative; flex: none; display: flex; align-items: stretch; min-width: 0; border-top: 1px solid var(--varia-panel-border); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
@@ -5606,7 +5654,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 /* The tabs between a page's sections: one underlined look for every page, window and pane. Switches between views of one
    thing (a query's output, a package's canvases) are the smaller filled tabs instead: .output-views, .ssis-sub-tab. */
 .page-tab { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); height: 32px; min-height: 0; padding: 0 var(--varia-space-3); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 400; white-space: nowrap; }
-.inspector-tab:first-child, .connection-tabs > [role="tab"]:first-child { margin-left: calc(-1 * var(--varia-space-3)); }
+.connection-tabs > [role="tab"]:first-child { margin-left: calc(-1 * var(--varia-space-3)); }
 .page-tab:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease); }
 .page-tab[aria-selected="true"] { border-bottom-color: var(--varia-panelTitle-activeBorder); color: var(--varia-panelTitle-activeForeground); font-weight: 600; transition: none; }
 .page-tab:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
@@ -5614,8 +5662,21 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .tab-label::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .inspector-tab-count { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 .inspector-tab-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--varia-panelTitle-activeBorder); }
-.inspector-tab-idx { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 var(--varia-space-0); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); font-size: var(--varia-size-xs); line-height: 1; font-variant-numeric: tabular-nums; opacity: 0; }
+/* The dot of an edit before the words, the problem mark and the key's digit after them, all in the tab's own padding: none moves its words or the
+   tabs after it as it comes and goes, and the first tab, whose words start close to the pane's edge, has room for each. */
+.inspector-tab { position: relative; padding: 0 calc(var(--varia-space-4) + var(--varia-space-1)); }
+/* The first tab's words start where the document's do, so its padding before them is that inset and no more. */
+.inspector-tab:first-child { margin-left: calc(-1 * var(--varia-space-4)); padding-inline-start: var(--varia-space-4); }
+.inspector-tab > .inspector-tab-dot { position: absolute; top: calc(50% - 2px); inset-inline-start: calc(var(--varia-space-2) + var(--varia-space-0)); }
+.inspector-tab:first-child > .inspector-tab-dot { inset-inline-start: calc(var(--varia-space-1) + var(--varia-space-0)); }
+.inspector-tab-mark { position: absolute; inset-inline-end: var(--varia-space-1); top: calc(50% - 8px); display: inline-grid; place-items: center; width: var(--varia-space-3); height: 16px; }
+.inspector-tab-mark > * { grid-area: 1 / 1; }
+.inspector-tab-mark > .codicon { font-size: var(--varia-glyph-sm); }
+:is(.inspector-tab-mark, .inspector-tab-menu-problem)[data-problem="error"] > .codicon { color: var(--varia-errorForeground); }
+:is(.inspector-tab-mark, .inspector-tab-menu-problem)[data-problem="warning"] > .codicon { color: var(--varia-warningForeground); }
+.inspector-tab-idx { display: inline-flex; align-items: center; justify-content: center; min-width: 12px; height: 16px; border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); font-size: var(--varia-size-xs); line-height: 1; font-variant-numeric: tabular-nums; opacity: 0; }
 .inspector-frame[data-mod-held] .inspector-tab-idx { opacity: 1; }
+.inspector-frame[data-mod-held] .inspector-tab-idx + .codicon { visibility: hidden; }
 .inspector-tab[aria-selected="true"] .inspector-tab-idx { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); }
 .inspector-tab-overflow { flex: none; display: flex; align-items: center; gap: var(--varia-space-0); padding: 0 var(--varia-space-2) 0 var(--varia-space-1); border-left: 1px solid var(--varia-sideBarSectionHeader-border); background: var(--varia-panelTitle-background); }
 .inspector-tab-nav { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); }
@@ -5623,6 +5684,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .inspector-tab-nav:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .inspector-tab-more { display: inline-flex; align-items: center; gap: var(--varia-space-0); height: 22px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .inspector-tab-more:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
+/* The current section's tab is out of the strip's view: its button says so in the tab's place. */
+.inspector-tab-more[data-holds-selected], .inspector-tab-more[data-holds-selected]:hover:not(:disabled) { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
 .inspector-tab-more[aria-expanded="true"] { border-color: var(--varia-chip-activeBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
 .inspector-tab-more:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .inspector-tab-nav > .codicon, .inspector-tab-more > .codicon { font-size: var(--varia-glyph-sm); }
@@ -5752,8 +5815,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
   .page-tab:not([aria-selected="true"]), .page-tab:not([aria-selected="true"]):hover:not(:disabled) { padding-bottom: 2px; border-bottom-width: 0; background: transparent; }
   .page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled) { forced-color-adjust: none; border-bottom-color: Highlight; background: Highlight; color: HighlightText; }
   .page-tab[aria-selected="true"]:focus-visible { outline: 2px solid HighlightText; outline-offset: -4px; }
-  .page-tab[aria-selected="true"] > .inspector-tab-count { color: inherit; }
-  .page-tab[aria-selected="true"] > :is(.inspector-tab-dot, .inspector-tab-idx, .connect-tab-badge, .ssis-ed-badge, .ssis-sub-tab-count, .agent-job-diff-badge) { forced-color-adjust: auto; }
+  .page-tab[aria-selected="true"] > .inspector-tab-count, .page-tab[aria-selected="true"] > .inspector-tab-mark > .codicon { color: inherit; }
+  .page-tab[aria-selected="true"] > :is(.inspector-tab-dot, .connect-tab-badge, .ssis-ed-badge, .ssis-sub-tab-count, .agent-job-diff-badge), .page-tab[aria-selected="true"] .inspector-tab-idx { forced-color-adjust: auto; }
   .varia-sash::after { forced-color-adjust: none; background: CanvasText; }
   .varia-sash:not([aria-disabled="true"]):hover::after, .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after { forced-color-adjust: none; background: Highlight; }
   .cap-chip, .cap-chip.on { border-color: CanvasText; }
@@ -5775,21 +5838,30 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-several-sep { align-self: stretch; width: 1px; background: var(--varia-widget-border); }
 .agent-several-end { display: inline-flex; align-items: center; gap: var(--varia-space-2); margin-left: auto; }
 .agent-several-attention { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-warningForeground); }
-.agent-several-panel { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
+.state-chip-popover.agent-several-panel { box-sizing: border-box; width: max-content; min-width: min(420px, calc(100vw - 16px)); max-width: min(720px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.agent-several-panel textarea.property-input { flex: none; width: 100%; }
 .agent-several-panel p { margin: 0; }
-.agent-several-columns { display: flex; flex-wrap: wrap; gap: var(--varia-space-3); max-height: 18em; overflow: auto; }
+.agent-several-columns { display: flex; flex-wrap: wrap; gap: var(--varia-space-3); }
 .agent-several-columns fieldset { display: flex; flex-direction: column; gap: var(--varia-space-0); margin: 0; padding: 0 var(--varia-space-2); border: 0; border-left: 1px solid var(--varia-widget-border); }
 .agent-several-columns legend { padding: 0; font-weight: 600; }
-.agent-several-scroll { overflow: auto; max-height: 50vh; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
-.agent-several-table { border-collapse: collapse; font-size: var(--varia-size-sm); }
+.agent-several-scroll { container: several-table / inline-size; overflow: auto; max-height: 50vh; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
+.agent-several-table { border-collapse: separate; border-spacing: 0; font-size: var(--varia-size-sm); }
+/* Check, at the frame's edge, takes what width the columns leave. */
+.agent-several-scroll > .agent-several-table { min-width: 100%; }
+.agent-several-scroll > .agent-several-table > thead .agent-several-check { width: 100%; }
 .agent-several-table th, .agent-several-table td { padding: var(--varia-space-0) var(--varia-space-1); text-align: left; white-space: nowrap; border-bottom: 1px solid var(--varia-widget-border); }
 .agent-several-table thead th { position: sticky; top: 0; background: var(--varia-editor-background); font-weight: 600; }
 .agent-several-table tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); }
 .agent-several-table tr[data-locked] { color: var(--varia-descriptionForeground); }
 .agent-several-num { min-width: 2.5em; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.agent-several-cell { border-left: 2px solid transparent; }
-.agent-several-cell[data-changed] { border-left-color: var(--varia-focusBorder); }
-.agent-several-cell[data-error] { border-left-color: var(--varia-errorForeground); }
+.agent-several-cell[data-changed] { box-shadow: inset 2px 0 0 var(--varia-focusBorder); }
+.agent-several-cell[data-error] { box-shadow: inset 2px 0 0 var(--varia-errorForeground); }
+/* What is wrong with a row stays in view however wide the table is, over the columns that scroll under it. */
+.agent-several-table .agent-several-check { position: sticky; right: 0; background: var(--varia-editor-background); box-shadow: inset 1px 0 0 var(--varia-widget-border); padding-inline: var(--varia-space-2); }
+.agent-several-table thead .agent-several-check { z-index: 1; }
+.agent-several-table tr[aria-selected="true"] > .agent-several-check { background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)), var(--varia-editor-background); }
+/* A long message asks for no more than this, so the pinned cell stays narrow over a wide table; its pill still fills what width the cell gets. */
+.agent-several-table > tbody .agent-several-check { max-width: min(316px, 40cqi); }
 .agent-several-cell .property-input { width: 14em; min-width: 8em; }
 .agent-several-cell textarea.property-input { width: 20em; }
 .agent-several-cell[data-inherited] select.property-input { color: var(--varia-descriptionForeground); }
@@ -5802,7 +5874,11 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-several-results tr[data-state="skipped"] { color: var(--varia-descriptionForeground); }
 .agent-several-failed { color: var(--varia-errorForeground); }
 @media (forced-colors: active) {
+  /* Forced colors drop shadows: every cell keeps the mark's width as a border there. */
+  .agent-several-cell { border-left: 2px solid Canvas; }
   .agent-several-cell[data-changed] { border-left-color: Highlight; }
+  .agent-several-cell[data-error] { border-left: 2px dashed CanvasText; }
+  .agent-several-table .agent-several-check { border-left: 1px solid CanvasText; }
 }
 /* The Schedules Timeline (AG-14, rx-timeline): TimelineView draws the bars, ticks and now line into the lanes. */
 .agent-timeline-wrap { display: flex; flex-direction: column; gap: var(--varia-space-2); flex: 1; min-height: 0; }
@@ -6742,7 +6818,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 
 /* === AP-2: Job Document === */
-/* Header Start split button alignment with DocumentHeader verbs (.document-verb = var(--varia-control)). */
+/* The header's Compare, Copy and Start are as tall as its verbs, so the header does not grow as a created job gets them. */
+.agent-job-tool { height: var(--varia-control); }
 .agent-job-start-split > button { height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .agent-job-start-split > button:first-child:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .agent-job-start-split > button + button { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
@@ -6774,6 +6851,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* Job Document Vitals rail (272px default via workbench.inspector.vitals.full). */
 .agent-job-vitals-ok { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; }
 .agent-job-vitals-problems { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0; padding: 0; list-style: none; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.agent-job-vitals-problems + .field-note { margin-top: var(--varia-space-1); }
 .agent-job-vitals-problems li { margin: 0; }
 .agent-job-vitals-problem { display: flex; align-items: flex-start; gap: var(--varia-space-1); width: 100%; padding: var(--varia-space-0) var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-warningForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .agent-job-vitals-problems li[data-severity="error"] .agent-job-vitals-problem { color: var(--varia-errorForeground); }
@@ -6784,13 +6862,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 /* Job › Steps (fill layout + ResizableSplit + balanced 3-col step cards + full-height Monaco). */
 .inspector-pane-fill .agent-job-steps-fill { flex: 1; min-width: 0; min-height: 0; gap: 0; overflow: hidden; }
-.agent-job-steps-fill .agent-step-banner { flex: none; }
 .agent-job-steps-fill .agent-step-body-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .agent-job-steps-fill .agent-job-steps-split { flex: 1; min-width: 0; min-height: 0; }
 .agent-job-steps-fill .agent-step-list { background: var(--varia-sideBar-background); gap: 0; }
 .agent-job-steps-fill .agent-step-list-head { flex: none; padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
-.agent-job-steps-fill .agent-step-list [role="listbox"] { flex: 1; min-height: 0; overflow-y: auto; padding: var(--varia-space-1); gap: var(--varia-space-0); }
-.agent-job-steps-fill .agent-step-list-foot { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
+.agent-job-steps-fill .agent-step-list [role="listbox"] { flex: 1; min-height: 0; overflow-y: auto; padding: var(--varia-space-1) calc(var(--varia-space-1) - 1px); gap: var(--varia-space-0); }
+.agent-job-steps-fill .agent-step-list [role="listbox"] > .field-note { margin-inline: calc(var(--varia-space-2) + 1px); }
+.agent-job-steps-fill .agent-step-list-foot { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); }
 .agent-job-steps-fill .agent-step-list-foot .field-note { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .agent-job-steps-fill .agent-step-item { grid-template-columns: 20px minmax(0, 1fr) auto; grid-template-areas: "no name tags" "no flow flow"; gap: var(--varia-space-0) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid transparent; border-top: 2px solid transparent; border-radius: var(--varia-radius-sm); }
 .agent-job-steps-fill .agent-step-item[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
@@ -6812,27 +6890,30 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-tools { flex: none; padding-bottom: var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 .agent-job-steps-fill .varia-split-main .agent-step-grid { flex: none; }
 .agent-job-steps-fill .varia-split-main .agent-step-row { grid-template-columns: 160px minmax(0, 1fr); gap: var(--varia-space-2); align-items: center; }
-.agent-job-steps-fill .varia-split-main .agent-step-row > label,
+.agent-job-steps-fill .varia-split-main .agent-step-row:has(.agent-step-path) { align-items: baseline; }
+.agent-job-steps-fill .varia-split-main .agent-step-row > label:first-child,
 .agent-job-steps-fill .varia-split-main .agent-step-row > span:first-child { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-job-steps-fill .varia-split-main .agent-step-inline,
 .agent-job-steps-fill .varia-split-main .segmented { flex-wrap: wrap; max-width: 100%; }
-.agent-job-steps-fill .varia-split-main .agent-step-command { flex: 1 0 185px; min-height: 185px; }
+.agent-job-steps-fill .varia-split-main .agent-step-command { flex: 1 0 185px; min-height: max-content; }
 .agent-job-steps-fill .varia-split-main .agent-step-command-head { flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-2); }
 .agent-job-steps-fill .varia-split-main .agent-step-editor { flex: 1; height: auto; min-height: 110px; resize: none; }
 .agent-job-steps-fill .varia-split-main .agent-step-ssis { flex: none; overflow: visible; }
-.agent-job-steps-fill .varia-split-main .agent-step-foot { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
-.agent-job-steps-fill .varia-split-main .agent-step-foot-targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); }
-.agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: max-content minmax(0, 1fr); }
-.agent-job-steps-fill .varia-split-main .agent-step-foot-ok { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-successForeground); font-weight: 600; }
-.agent-job-steps-fill .varia-split-main .agent-step-foot-bad { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-errorForeground); font-weight: 600; }
+/* Side by side only where both lists show the usual choices ("Quit the job reporting failure") whole. */
+@container step-edit (min-width: 640px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); }
+  .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: max-content minmax(26ch, 1fr); }
+}
+.agent-job-steps-fill .varia-split-main .agent-step-foot-ok, .agent-job-steps-fill .varia-split-main .agent-step-foot-bad { font-weight: 600; }
+/* Over the label color of a row above, in List's editor and Flow's. */
+.agent-step-edit .agent-step-foot-targets > .agent-step-row > label.agent-step-foot-ok { color: var(--varia-successForeground); }
+.agent-step-edit .agent-step-foot-targets > .agent-step-row > label.agent-step-foot-bad { color: var(--varia-errorForeground); }
 @container step-edit (max-width: 440px) {
   .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: calc(50% - 1px); }
   .agent-job-steps-fill .varia-split-main .agent-ssis-foot { display: none; }
   /* The path needs the room: the status keeps its icon (and its name for screen readers and on hover). */
   .agent-job-steps-fill .varia-split-main .agent-ssis-status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-job-steps-fill .varia-split-main .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); align-items: stretch; }
-  .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-2); }
-  .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
 }
 /* Too narrow for two type labels side by side: one per line rather than truncated. */
 @container step-edit (max-width: 300px) {
@@ -6840,14 +6921,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 
 /* Flow view scoped inside fill tab without disturbing styles.css:2966-2992 tests. */
-.inspector-pane-fill .agent-flow { flex: 1; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); }
+/* It scrolls at any width: a container query never matches its own container, so no width can be asked for here. Unstacked, all of it fits. */
+.inspector-pane-fill .agent-flow { flex: 1; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); overflow-y: auto; }
 .inspector-pane-fill .agent-flow-body { flex: 1; min-height: 0; height: auto; }
 @container agent-flow (max-width: 760px) {
-  .inspector-pane-fill .agent-flow { overflow-y: auto; }
   .inspector-pane-fill .agent-flow-body, .inspector-pane-fill .agent-flow-body[data-wide] { flex: none; height: auto; }
 }
 @container agent-flow (min-width: 761px) and (max-width: 1040px) {
-  .inspector-pane-fill .agent-flow:has(.agent-flow-body[data-wide]) { overflow-y: auto; }
   .inspector-pane-fill .agent-flow-body[data-wide] { flex: none; height: auto; }
 }
 
@@ -6856,13 +6936,19 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-schedules-fill .agent-job-schedules-rail { background: var(--varia-sideBar-background); }
 .agent-job-schedules-fill .agent-job-schedules-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 .agent-job-schedules-fill .agent-job-schedules-head .agent-schedule-add { margin-top: 0; }
-.agent-job-schedules-fill .agent-job-schedules-search { flex: none; padding: var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
-.agent-job-schedules-fill .agent-job-schedules-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--varia-space-2); display: flex; flex-direction: column; gap: var(--varia-space-1); }
+/* A row's own padding and border bring its icon to the headings' edge, 12 px in; what is not a row is padded to the same edge. */
+.agent-job-schedules-fill .agent-job-schedules-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--varia-space-2) calc(var(--varia-space-1) - 1px); display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .agent-job-schedules-fill .agent-job-schedules-scroll ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1px; }
+.agent-job-schedules-fill .agent-job-schedules-scroll > :not(ul) { margin-inline: calc(var(--varia-space-2) + 1px); }
+.agent-job-schedules-fill .agent-schedule-item-text { flex: 1; }
+.agent-job-schedules-fill .agent-schedule-item-text > span { display: flex; min-width: 0; white-space: pre; }
+.agent-job-schedules-fill .agent-schedule-item-text > span > span { flex: none; }
+.agent-job-schedules-fill .agent-schedule-item-text > span > :first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.agent-job-schedules-fill .agent-job-schedules-errors { flex: none; padding: var(--varia-space-1) var(--varia-space-3) var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
 .agent-job-schedules-fill .agent-job-schedules-add-head { margin-top: var(--varia-space-2); }
 .agent-job-schedules-fill .agent-schedule-item[aria-current] { transition: none; }
 .agent-job-schedules-fill .agent-schedule-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
-.agent-job-schedules-fill .agent-job-schedules-main { container-type: inline-size; container-name: job-schedules-main; overflow-y: auto; padding: var(--varia-space-3) var(--varia-space-4); }
+.agent-job-schedules-fill .agent-job-schedules-main { container-type: inline-size; container-name: job-schedules-main; overflow-y: auto; scrollbar-gutter: stable; padding: var(--varia-space-3) var(--varia-space-4); }
 .agent-job-schedules-main > .agent-schedule-detail:has(> .empty-state) { height: 100%; }
 .agent-job-schedules-main .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
 .agent-job-schedules-main .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -6881,14 +6967,15 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-schedules-main .agent-schedule-facts > section { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
 
 /* Job › History (scoped under .agent-job-history-fill so FlowRunPanel.tsx keeps its 240px cap). */
-.agent-job-history-fill { flex: 1; min-width: 0; min-height: 0; gap: 0; overflow: hidden; }
+.agent-job-history-fill { flex: 1; min-width: 0; min-height: 0; gap: 0; overflow: hidden auto; }
 .agent-job-history-fill .agent-job-history-running { flex: none; padding: var(--varia-space-2) var(--varia-space-4); max-height: 180px; overflow-y: auto; }
 .agent-job-history-fill .agent-job-history-topbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-3); flex-wrap: wrap; padding: var(--varia-space-2) var(--varia-space-4); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .agent-job-history-fill .agent-job-history-summary { display: flex; align-items: center; gap: var(--varia-space-3); min-width: 0; }
 .agent-job-history-fill .agent-job-history-summary-text { display: flex; flex-direction: column; gap: 1px; font-size: var(--varia-size-sm); }
 .agent-job-history-fill .agent-job-history-summary-text .field-note { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .agent-job-history-fill .agent-job-history-controls { display: flex; align-items: center; gap: var(--varia-space-3); flex-wrap: wrap; }
-.agent-job-history-fill .agent-job-history-split { flex: 1; min-width: 0; min-height: 0; }
+/* The runs and the chosen one's steps keep room to read where the figures and the chart above them wrap: the section then scrolls. */
+.agent-job-history-fill .agent-job-history-split { flex: 1; min-width: 0; min-height: 320px; }
 .agent-job-history-fill .agent-job-history-rail { background: var(--varia-sideBar-background); }
 .agent-job-history-fill .agent-job-history-runs { flex: 1; min-height: 0; max-height: none; overflow-y: auto; padding: var(--varia-space-1); }
 .agent-job-history-fill .agent-job-history-runs button:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
@@ -6917,10 +7004,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* Create several full-height fill layout (removes 50vh trap & outer scroll). */
 .document-frame[data-agent-several] > .agent-several { flex: 1; min-height: 0; overflow: hidden; }
 .document-frame[data-agent-several] .agent-several-bar,
-.document-frame[data-agent-several] .agent-several-panel,
 .document-frame[data-agent-several] .agent-several-details { flex: none; }
-.document-frame[data-agent-several] .agent-several-panel { max-height: 36vh; overflow-y: auto; }
-.document-frame[data-agent-several] .agent-several-columns { max-height: none; overflow: visible; }
 .document-frame[data-agent-several] .agent-several-details { max-height: 34vh; overflow-y: auto; }
 .document-frame[data-agent-several] .agent-several-scroll { flex: 1 1 0; min-height: 120px; max-height: none; }
 .document-frame[data-agent-several] .agent-several-results { flex: 1; min-height: 0; overflow: auto; }
@@ -7230,21 +7314,33 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .agent-schedules-grid tbody tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
   .agent-schedules-grid tbody tr[data-disabled]:not([aria-selected="true"]) { color: var(--varia-descriptionForeground); }
 }
-.agent-schedules-row { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; overflow: hidden; text-overflow: ellipsis; transition: none; }
+.agent-schedules-row { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; overflow: hidden; transition: none; }
+.agent-schedules-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.agent-schedules-row > .agent-schedule-tag { flex: none; }
 .agent-schedules-rail { background: var(--varia-sideBar-background); }
 .agent-schedules-detail { flex: 1; min-height: 0; gap: 0; padding: 0; border-left: 0; overflow: hidden; }
 .agent-schedules-detail-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
-.agent-schedules-detail-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.agent-schedules-detail-title > h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
+/* As tall for a new schedule, which has no owner line yet, so creating it moves none of its fields. */
+.agent-schedules-detail-title { flex: 1; min-width: 0; min-height: calc(var(--varia-line-md) + 2px + var(--varia-line-xs)); display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.agent-schedules-detail-title > .field-note { height: var(--varia-line-xs); line-height: var(--varia-line-xs); }
+.agent-schedules-detail-title > h3 { display: block; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
 .agent-schedules-detail-actions { flex: none; display: flex; align-items: center; gap: var(--varia-space-1); }
-.agent-schedules-detail-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-3); }
+.agent-schedules-detail-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .agent-schedules-split[data-stacked="true"] .agent-schedules-detail,
 .agent-schedules-split[data-stacked="true"] .agent-schedules-detail-body,
 .agent-schedules-split[data-stacked="true"] .agent-schedules-grid-wrap { overflow: visible; }
 .agent-schedule-editor .property-field { grid-template-columns: 160px minmax(0, 1fr); align-items: start; }
 .agent-schedule-editor .property-field-label { min-height: var(--varia-control); align-items: center; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* Under this width the names go above their fields, so a row's phrases fit one under another. */
+@container schedule-editor (max-width: 460px) {
+  .agent-schedule-editor .property-field { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
+  .agent-schedule-editor .property-field-label { min-height: 0; }
+  .agent-schedule-editor .property-field-note, .agent-schedule-editor .property-field-error { grid-column: 1; }
+}
 .agent-schedule-row { width: 100%; min-width: 0; }
-.agent-schedule-row > .property-input:not(.agent-schedule-number), .agent-schedule-row > .time-field, .agent-schedule-presets > .property-input { width: auto; max-width: 100%; flex: 0 1 auto; }
+.agent-schedule-row > .property-input:not(.agent-schedule-number), .agent-schedule-phrase > .property-input:not(.agent-schedule-number), .agent-schedule-presets > .property-input { width: auto; max-width: 100%; min-width: 0; flex: 0 1 auto; }
+/* It gives way to the words beside it, down to its shorter choices. */
+.agent-schedule-row > .property-input.agent-schedule-type { flex: 1 1 150px; max-width: 260px; }
 .agent-schedules-detail .agent-schedule-sentence { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-schedules-detail .agent-schedule-facts { gap: var(--varia-space-2); }
 .agent-schedules-detail .agent-schedule-facts > section { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); min-width: 0; }
@@ -7287,9 +7383,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-object-flow > .agent-eyebrow { margin: var(--varia-space-2) 0 0; }
 .agent-object-flow > .agent-eyebrow:first-child { margin-top: 0; }
 .inspector-pane-flow .agent-object-flow .property-field { grid-template-columns: 160px minmax(0, 1fr); column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
-.inspector-pane-flow .agent-object-flow .fact-grid:not(.compact) { grid-template-columns: 160px minmax(0, 1fr); }
+/* A fact's label holds the gap itself, so its line runs unbroken: the column takes it in, and the values start where the fields do. */
+.inspector-pane-flow .agent-object-flow .fact-grid:not(.compact), .agent-props-facts { grid-template-columns: calc(160px + var(--varia-space-3)) minmax(0, 1fr); }
 .inspector-pane-flow .agent-object-flow .property-field-label { padding-right: 0; }
-.inspector-pane-flow .agent-object-flow .fact-grid:not(.compact) .fact-grid-row > dt { padding-right: var(--varia-space-3); }
+.inspector-pane-flow .agent-object-flow .fact-grid:not(.compact) .fact-grid-row > dt, .agent-props-facts .fact-grid-row > dt { padding-right: var(--varia-space-3); }
 .inspector-pane-flow .agent-object-flow .properties-fields > .field-note,
 .inspector-pane-flow .agent-object-flow .agent-proxy-new-credential > .field-note { padding-inline-start: calc(160px + var(--varia-space-3)); }
 .inspector-pane-flow .agent-object-flow .property-field-control > .property-input, .inspector-pane-flow .agent-object-flow .property-field-control > select, .agent-object-flow .password-field { width: min(100%, 420px); }
@@ -7375,7 +7472,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-props-section { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
 .agent-props-section > .agent-eyebrow { margin: 0; }
 .agent-props-section > .agent-eyebrow .field-note { font-weight: 400; }
-.agent-props-facts { grid-template-columns: 160px minmax(0, 1fr); }
 .agent-properties .property-field { grid-template-columns: 160px minmax(0, 1fr); column-gap: var(--varia-space-3); min-height: var(--varia-control); padding: var(--varia-space-0) 0; }
 .agent-properties .property-field-label { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-properties .agent-history-input > input.ui-field { flex: 0 1 140px; min-width: 0; height: var(--ui-control-height); }
@@ -14546,6 +14642,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .object-diff-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; overflow: clip; }
 .object-diff-editor-slot { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: clip; }
 .object-diff-monaco-host { position: absolute; inset: 0; }
+.object-diff-monaco-host[data-fits] .diffOverview .diffViewport { visibility: hidden; }
 /* Text comparisons. The tints of added and removed lines are faint, so that comments stay readable on them. The kind also
    shows in the + and - signs, in a bar in the margin as in a results comparison (side by side only: inline, the two margins
    sit next to each other), and in a thin mark where text went in or out between two characters. A tinted line keeps the current line's highlight in the margin alone. */
@@ -14878,12 +14975,19 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .agent-step-track { position: relative; height: 10px; border-radius: var(--varia-radius-sm); background: var(--varia-panel-border); overflow: visible; }
 .agent-step-track > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: var(--varia-radius-sm); }
 .agent-step-track > b { position: absolute; top: -2px; bottom: -2px; width: 0; border-left: 1px dashed var(--varia-foreground); }
-.agent-step-delta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.agent-step-delta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .agent-step-delta[data-tone="warning"] { color: var(--varia-warningForeground); font-weight: 600; }
 
 /* Cross-Server Job Compare (JobDiffDocument) */
 .agent-job-diff-ver { font-weight: 400; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
-.agent-job-diff-promote-btn { color: var(--varia-list-highlightForeground); font-weight: 500; }
+/* One left edge with the header's path: the sides, and the words of the first tab. */
+.agent-job-diff-document .object-diff-side-header { padding-inline: var(--varia-space-4); }
+.agent-job-diff-document .agent-job-diff-subbar { padding-inline: var(--varia-space-1) var(--varia-space-4); }
+/* A narrow comparison keeps its jobs' names readable: the verbs beside the one that writes show their icons only. */
+@container (max-width: 860px) {
+  .agent-job-diff-document .document-verb:not(.outline) { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .agent-job-diff-document .document-verb:not(.outline) > .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .agent-job-diff-subbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-editorGroup-border); overflow-x: auto; overflow-y: hidden; }
 .agent-job-diff-tabs { display: flex; align-self: flex-end; }
 .agent-job-diff-badge { padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
@@ -14909,8 +15013,9 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .agent-job-diff-step-detail { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .agent-job-diff-step-meta-wrap { flex: 0 1 auto; max-height: 44%; overflow: auto; padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-job-diff-step-detail-head { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
+.agent-job-diff-command-head > .segmented { margin-left: auto; }
 .agent-job-diff-command-pane { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; overflow: hidden; }
-.agent-job-diff-command-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: var(--varia-space-1) var(--varia-space-3); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
+.agent-job-diff-command-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .agent-job-diff-monaco { flex: 1 1 0; min-height: 120px; position: relative; overflow: clip; }
 .agent-job-diff-command-fallback { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); overflow: auto; }
 .agent-job-diff-command-col { padding: var(--varia-space-2) var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-1); }
@@ -15369,6 +15474,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .fleet-server-chip[aria-pressed="true"],
     .cap-chips-toggle[aria-pressed="true"],
     .inspector-tab-menu-item[aria-checked="true"],
+    .inspector-tab-more[data-holds-selected],
     .object-dialog-pages > button[aria-current="page"],
     .object-search-toggle[aria-pressed="true"],
     .dependencies-row[aria-selected="true"],

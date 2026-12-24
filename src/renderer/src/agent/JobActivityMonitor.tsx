@@ -474,7 +474,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
       onSelect: () => void workbench.commands.execute('agent.copyJobToServer', { tabId: documentId }, 'toolbar')
     }
   ]
-  return <DocumentFrame id={`agent-jobs-${documentId}`} title={jobActivityTitle} subtitle="SQL Server Agent"
+  return <DocumentFrame id={`agent-jobs-${documentId}`} title={jobActivityTitle}
     crumbs={[{ label: state.label }, { label: 'SQL Server Agent' }]}
     state={<>
       {pill}

@@ -862,6 +862,40 @@ describe('ChartView', () => {
     expect(canvas.getAttribute('aria-describedby')).toBe(view.keysId)
     view.dispose()
   })
+  it('caps the width of a few bars, each in the middle of its slot with its label under it, and names the median beside the plot', () => {
+    const drawn = (count: number, width: number) => {
+      const ring = new MetricRing(count, 1)
+      for (let i = 0; i < count; i++) ring.push(i, [30], 0)
+      const { view, canvas, env } = chart({
+        ringValue: ring, width, height: 104, variant: 'bars', labels: 'axes',
+        series: [{ index: 0, label: 'Duration', color: 'charts.blue' }], scale: { unit: 'seconds', min: 0, max: 60 }, window: { spanMs: Math.max(1, count - 1), end: count - 1 },
+        bars: { colorAt: () => 'charts.blue', median: 30, medianLabel: 'median 00:00:30', xLabels: [{ index: 0, text: 'Nov 1' }, { index: count - 1, text: 'Nov 20' }], revision: 'few' }
+      })
+      env.flush()
+      const bars = canvas.context.fills.filter(fill => fill.style === dark['charts.blue']).map(fill => ({ x: fill.x!, width: fill.width! }))
+      const text = (words: string) => canvas.context.texts.find(item => item.text === words)
+      const centers = [0, count - 1].map(index => view.barCenter(index)!.x)
+      view.dispose()
+      return { bars, centers, median: text('median 00:00:30'), labels: [text('Nov 1')!.x, text('Nov 20')!.x] }
+    }
+    const few = drawn(2, 1000)
+    expect(few.bars.map(bar => bar.width)).toEqual([40, 40])
+    few.bars.forEach((bar, index) => expect(bar.x + bar.width / 2).toBeCloseTo(few.centers[index]!, 6))
+    expect(few.labels).toEqual(few.centers)
+    // The labels of narrow bars at the ends are wider than their bars: they stay inside the plot rather than run past it.
+    const many = drawn(60, 1000), [first, end] = many.centers as [number, number], halfSlot = (end - first) / 59 / 2
+    expect(halfSlot).toBeLessThan(15)
+    expect(many.labels[0]).toBeCloseTo(first - halfSlot + 'Nov 1'.length * 3, 6)
+    expect(many.labels[1]).toBeCloseTo(end + halfSlot - 'Nov 20'.length * 3, 6)
+    // Past the last bar, however many there are.
+    for (const shown of [few, many]) {
+      const last = shown.bars.at(-1)!
+      expect(shown.median!.x).toBeGreaterThan(last.x + last.width)
+      expect(shown.median!.x + 'median 00:00:30'.length * 6).toBeLessThanOrEqual(1000)
+    }
+    // Too narrow for both, the bars have the room; the line stays.
+    expect(drawn(2, 160).median).toBeUndefined()
+  })
   it('draws a hollow bar as an outline, and as a broken column where the bars are too narrow for one', () => {
     const drawn = (count: number) => {
       const ring = new MetricRing(count, 1)

@@ -918,6 +918,16 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
     await act(async () => { moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.body.querySelector('[role="menu"][aria-label="More actions"]')).toBeNull()
+    // Picking an item returns the focus to the menu's button, with the mouse (which leaves it on the item that goes) as with the keyboard.
+    for (const detail of [1, 0]) {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      await act(async () => { moreTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })) })
+      const item = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More actions"] [role="menuitem"]')].find(button => button.textContent === 'Change Owner…')!
+      item.focus()
+      await act(async () => { item.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })) })
+      expect(document.body.querySelector('[role="menu"][aria-label="More actions"]')).toBeNull()
+      expect(document.activeElement, `detail ${detail}`).toBe(moreTrigger)
+    }
 
     // 1 selected job + expanded Last Run split drawer with truncated message -> agentHistoryMessage fetches full text,
     // and Open Job / Log File Viewer open directly on state.expanded.
