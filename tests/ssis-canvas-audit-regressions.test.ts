@@ -714,6 +714,49 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     raf.mockRestore()
   })
 
+  it('lets go of the port a connector was dragged from, and brings lost content back on Reset Zoom', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    root.setPointerCapture = () => {}
+    root.releasePointerCapture = () => {}
+    root.hasPointerCapture = () => false
+    Object.defineProperty(root, 'clientWidth', { value: 900 })
+    Object.defineProperty(root, 'clientHeight', { value: 600 })
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 900, bottom: 600, width: 900, height: 600, x: 0, y: 0, toJSON() {} })
+    const scene = buildControlFlowScene([makeTask('t1', 'Alpha')], [], { nodes: { 'Package\\Alpha': { x: 100, y: 100, width: 228, height: 64 } }, annotations: [] })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {},
+      onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    ;(engine as unknown as { host: { resize(): void } }).host.resize()
+    const port = scene.nodeById.get('t1')!.outputPort
+    const lit = () => (engine as unknown as { hoveredPort: unknown }).hoveredPort
+    const pointer = (type: string, x: number, y: number, buttons: number) => root.dispatchEvent(new PointerEvent(type, { pointerId: 4, button: 0, buttons, clientX: x, clientY: y }))
+    const dragConnector = () => {
+      pointer('pointermove', port.x, port.y, 0)
+      expect(lit()).toEqual({ nodeId: 't1', port: 'out' })
+      pointer('pointerdown', port.x, port.y, 1)
+      pointer('pointermove', 600, 400, 1)
+    }
+    dragConnector()
+    expect(engine.cancelInteraction()).toBe(true)
+    expect(lit()).toBeNull()
+    dragConnector()
+    pointer('pointerup', 600, 400, 0)
+    expect(lit()).toBeNull()
+
+    engine.setCamera({ x: -3_000, y: -3_000, scale: 0.5 })
+    engine.resetZoom()
+    const camera = engine.getCamera()
+    expect(camera.scale).toBe(1)
+    expect(100 + camera.x).toBeGreaterThan(0)
+    expect(100 + camera.y).toBeGreaterThan(0)
+    expect(164 + camera.y).toBeLessThan(600)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
   it('clears the selection on a right-click on the background, and keeps it on a selected item', () => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
     const root = document.createElement('div')

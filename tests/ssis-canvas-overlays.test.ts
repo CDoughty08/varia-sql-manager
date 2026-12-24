@@ -5,7 +5,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
-import { CANVAS_TOP_INSET, computeFitCamera, computeRevealCamera, measureCanvasOverlays, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import { lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import DesignerSaveState from '../src/renderer/src/ssis-studio/canvas/DesignerSaveState'
 import { toolboxFits } from '../src/renderer/src/ssis-studio/canvas/package-designer-session-types'
@@ -96,6 +96,36 @@ describe('keeping a fitted diagram fitted', () => {
     expect(needsRefit(fit, { ...bounds }, 800, 600)).toBe(false)
     expect(needsRefit(fit, { ...bounds, width: 500 }, 400, 600)).toBe(false)
     expect(needsRefit(undefined, bounds, 400, 600)).toBe(false)
+  })
+})
+
+describe('Reset Zoom', () => {
+  const view = { width: 900, height: 600 }
+  const card = (x: number, y: number): Rect => ({ x, y, width: 228, height: 64 })
+  const nodes = [card(100, 100), card(100, 220)], bounds = { x: 60, y: 60, width: 320, height: 264 }
+  const shown = (camera: Camera, items: readonly Rect[]) => items.some(item => meets(onScreen(item, camera), { x: 0, y: CANVAS_TOP_INSET, width: view.width, height: view.height - CANVAS_TOP_INSET }))
+  const reset = (camera: Camera, items: readonly Rect[] = nodes, content: Rect = bounds) => computeResetCamera(camera, view, items, content, CANVAS_TOP_INSET, minimap)
+
+  it('keeps the middle of the canvas in place while something is in view', () => {
+    expect(reset({ x: 200, y: 100, scale: 0.5 })).toEqual({ x: -50, y: -100, scale: 1 })
+    expect(reset({ x: 20, y: 30, scale: 1 })).toEqual({ x: 20, y: 30, scale: 1 })
+    expect(reset({ x: -5_000, y: 0, scale: 2 }, [])).toMatchObject({ scale: 1 })
+  })
+
+  it('brings the content back when none of it would be in view', () => {
+    const back = reset({ x: 0, y: -2_000, scale: 1 })
+    expect(back).toEqual(computeFitCamera(bounds, view.width, view.height, CANVAS_TOP_INSET, minimap))
+    expect(back.scale).toBe(1)
+    // A sliver at the edge, or a card behind the selection bar, is not in view.
+    expect(shown(reset({ x: 0, y: -260, scale: 1 }), nodes)).toBe(true)
+    expect(reset({ x: 0, y: -270, scale: 1 })).toEqual(back)
+  })
+
+  it('goes to the nearest item where the middle of a large diagram is empty', () => {
+    const far = [card(0, 0), card(6_000, 3_000), card(6_000, 3_100)]
+    const camera = reset({ x: 9_000, y: 0, scale: 1 }, far, { x: -40, y: -40, width: 6_308, height: 3_244 })
+    expect(camera.scale).toBe(1)
+    expect(shown(camera, far)).toBe(true)
   })
 })
 

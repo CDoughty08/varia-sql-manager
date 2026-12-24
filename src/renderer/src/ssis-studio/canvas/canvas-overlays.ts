@@ -1,6 +1,6 @@
 // What floats over an SSIS canvas (the selection bar, the minimap and the zoom buttons) and the cameras that keep content
 // clear of it. The camera math is pure; only `measureCanvasOverlays` reads layout.
-import { fit, type Camera, type Rect } from '../../plans/geometry'
+import { fit, zoomAt, type Camera, type Rect } from '../../plans/geometry'
 
 interface Size { readonly width: number; readonly height: number }
 
@@ -70,6 +70,27 @@ export function computeFitCamera(bounds: Rect, width: number, height: number, fi
 export function needsRefit(fit: CanvasCamera['fit'], bounds: Rect, width: number, height: number): boolean {
   if (!fit || (fit.width === width && fit.height === height)) return false
   return fit.bounds.x === bounds.x && fit.bounds.y === bounds.y && fit.bounds.width === bounds.width && fit.bounds.height === bounds.height
+}
+
+/**
+ * The camera at 100% about the middle of the canvas. Where that shows none of `nodes`, it centers the content, or the node
+ * nearest to its middle when the middle itself is empty.
+ */
+export function computeResetCamera(camera: Camera, { width, height }: Size, nodes: readonly Rect[], bounds: Rect, topInset = 0, minimap?: Size): Camera {
+  const top = height > 180 ? topInset : 0
+  const shows = (view: Camera) => nodes.some(node => node.x + view.x < width - REVEAL_MARGIN && node.x + node.width + view.x > REVEAL_MARGIN
+    && node.y + view.y < height - REVEAL_MARGIN && node.y + node.height + view.y > top + REVEAL_MARGIN)
+  const centerOn = (x: number, y: number): Camera => ({ scale: 1, x: Math.round(width / 2 - x), y: Math.round(top + (height - top) / 2 - y) })
+  const reset = { ...zoomAt(camera, width / 2, height / 2, 1 / camera.scale), scale: 1 }
+  if (nodes.length === 0 || width <= 0 || height <= 0 || shows(reset)) return reset
+  const fitted = computeFitCamera(bounds, width, height, topInset, minimap)
+  if (fitted.scale === 1) return fitted
+  const middle = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+  const centered = centerOn(middle.x, middle.y)
+  if (shows(centered)) return centered
+  const away = (node: Rect) => Math.hypot(node.x + node.width / 2 - middle.x, node.y + node.height / 2 - middle.y)
+  const nearest = nodes.reduce((best, node) => away(node) < away(best) ? node : best)
+  return centerOn(nearest.x + nearest.width / 2, nearest.y + nearest.height / 2)
 }
 
 function overlap(a: Rect, b: Rect): number {

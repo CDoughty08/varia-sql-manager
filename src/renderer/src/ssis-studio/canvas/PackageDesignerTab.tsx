@@ -49,6 +49,7 @@ import {
   listEventHandlerTargets,
   mergeBlueprintIntoControlFlowScope,
   moveNodesLayoutOnly,
+  settleDroppedNodes,
   rekeyDataFlowLayoutsForChanges,
   rekeySidecarLayoutsOnRename,
   renameExecutable,
@@ -1335,6 +1336,8 @@ export default function PackageDesignerTab({
   ) => {
     const ids = draggedIds && draggedIds.size > 0 ? draggedIds : selectedNodes
     if (ids.size === 0 || (dx === 0 && dy === 0)) return
+    // A drag gives way to the nodes it is dropped on. A nudge from the keyboard goes where it is told.
+    const settle = (scope: GraphScopeState, next: GraphScopeState, scopeKey: string) => draggedIds?.size ? settleDroppedNodes(scope, next, ids, scopeKey) : next
     if (reparentTarget?.reparent) {
       let refIdChanges: readonly { readonly oldRefId: string; readonly newRefId: string }[] = []
       commitScopeMutation(
@@ -1343,12 +1346,12 @@ export default function PackageDesignerTab({
           const res = reparentExecutables(scope, ids, reparentTarget.targetContainerId, dx, dy, scopeKey)
           refIdChanges = res.refIdChanges
           if (res.reparentedIds.length === 0) {
-            return {
+            return settle(scope, {
               ...scope,
               layout: moveNodesLayoutOnly(scope.executables, scope.precedenceConstraints, scope.layout, ids, dx, dy, scopeKey)
-            }
+            }, scopeKey)
           }
-          return res.state
+          return settle(scope, res.state, scopeKey)
         },
         sidecar => {
           let next = sidecar
@@ -1360,10 +1363,10 @@ export default function PackageDesignerTab({
       )
       return
     }
-    commitScopeMutation('layout', (scope, scopeKey) => ({
+    commitScopeMutation('layout', (scope, scopeKey) => settle(scope, {
       ...scope,
       layout: moveNodesLayoutOnly(scope.executables, scope.precedenceConstraints, scope.layout, ids, dx, dy, scopeKey)
-    }))
+    }, scopeKey))
   }, [selectedNodes, commitScopeMutation])
 
   const handleToggleContainerCollapse = useCallback((containerId: string) => {
@@ -4121,12 +4124,13 @@ export default function PackageDesignerTab({
         }
         const addedExecs = result.addedExecutables ?? []
         const addedConstraints = result.addedConstraints ?? []
-        commitScopeMutation('logical', scope => mergeBlueprintIntoControlFlowScope(
+        commitScopeMutation('logical', (scope, scopeKey) => mergeBlueprintIntoControlFlowScope(
           scope,
           addedExecs,
           addedConstraints,
           result.addedLayoutNodes,
-          targetContainer
+          targetContainer,
+          scopeKey
         ))
         if (addedExecs.length > 0) selectAdded(addedExecs.map(e => e.id))
         setWinFormsNotice(`Inserted blueprint "${bindings.blueprintName}" (${addedExecs.length} ${addedExecs.length === 1 ? 'node' : 'nodes'}) as a single undoable operation.`)

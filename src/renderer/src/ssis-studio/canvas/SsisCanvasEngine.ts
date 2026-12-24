@@ -31,7 +31,7 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { computeFitCamera, needsRefit, type CanvasCamera } from './canvas-overlays'
+import { computeFitCamera, computeResetCamera, needsRefit, type CanvasCamera } from './canvas-overlays'
 import {
   CONTAINER_HEADER_HEIGHT,
   CONTAINER_ICON_LEFT,
@@ -482,15 +482,22 @@ export class SsisCanvasEngine {
   }
 
   resetZoom(): void {
-    this.zoomAbout(this.width / 2, this.height / 2, 1 / this.camera.scale)
+    const nodes = this.options.dataFlow ? this.options.dataFlow.scene.components : this.options.scene.nodes
+    this.moveCamera(computeResetCamera(this.camera, { width: this.width, height: this.height }, nodes, this.contentBounds(), this.options.fitTopInset ?? 0, this.options.minimapSize?.()), true, true)
     this.host.requestRehydrate()
+  }
+
+  /** Ends a connector drag. Nothing tracks the hovered port during one, so the port it started on would stay lit. */
+  private endConnectDrag(): void {
+    this.connectDrag = undefined
+    this.hoveredPort = null
   }
 
   /** Cancels any active pan, node drag, connector drag, or marquee drag (e.g., on Escape). Returns true if an interaction was cancelled. */
   cancelInteraction(): boolean {
     let hadActiveDrag = false
     if (this.panDrag) { this.panDrag = undefined; hadActiveDrag = true }
-    if (this.connectDrag) { this.connectDrag = undefined; hadActiveDrag = true }
+    if (this.connectDrag) { this.endConnectDrag(); hadActiveDrag = true }
     if (this.nodeDrag) { this.nodeDrag = undefined; hadActiveDrag = true }
     if (this.marqueeDrag) { this.marqueeDrag = undefined; hadActiveDrag = true }
     if (!hadActiveDrag) return false
@@ -930,7 +937,7 @@ export class SsisCanvasEngine {
 
     if (this.connectDrag?.id === event.pointerId) {
       const { fromNodeId, isErrorOutput, overNodeId } = this.connectDrag
-      this.connectDrag = undefined
+      this.endConnectDrag()
       this.overlayDirty = true
       this.invalidate()
       if (overNodeId) {
@@ -994,7 +1001,7 @@ export class SsisCanvasEngine {
   private onPointerCancel = (event: PointerEvent) => {
     let hadActiveDrag = false
     if (this.panDrag?.id === event.pointerId) { this.panDrag = undefined; hadActiveDrag = true }
-    if (this.connectDrag?.id === event.pointerId) { this.connectDrag = undefined; hadActiveDrag = true }
+    if (this.connectDrag?.id === event.pointerId) { this.endConnectDrag(); hadActiveDrag = true }
     if (this.nodeDrag?.id === event.pointerId) { this.nodeDrag = undefined; hadActiveDrag = true }
     if (this.marqueeDrag?.id === event.pointerId) { this.marqueeDrag = undefined; hadActiveDrag = true }
     if (!hadActiveDrag) return

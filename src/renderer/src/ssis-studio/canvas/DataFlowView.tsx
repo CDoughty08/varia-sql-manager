@@ -78,6 +78,7 @@ import {
   collectUpstreamColumns,
   deleteDataFlowSelection,
   moveComponentsLayoutOnly,
+  settleDroppedComponents,
   renameDataFlowComponent,
   replaceDataFlowComponent,
   toComponentEdits,
@@ -128,7 +129,8 @@ const emptyControlFlowScene: ControlFlowScene = {
   nodeByRefId: new Map(),
   constraints: [],
   constraintById: new Map(),
-  bounds: { x: 0, y: 0, width: 0, height: 0 }
+  bounds: { x: 0, y: 0, width: 0, height: 0 },
+  shifts: new Map()
 }
 
 const DF_TOOLBOX_BOUNDS: SplitSizeBounds = {
@@ -1456,10 +1458,11 @@ export default function DataFlowView({
   const handleCommitDrag = useCallback((dx: number, dy: number, draggedIds?: ReadonlySet<string>) => {
     const ids = draggedIds && draggedIds.size > 0 ? draggedIds : selectedComponents
     if (ids.size === 0 || (dx === 0 && dy === 0)) return
-    commitMutation('layout', cur => ({
-      ...cur,
-      layout: moveComponentsLayoutOnly(cur.components, cur.paths, cur.layout, ids, dx, dy)
-    }))
+    commitMutation('layout', cur => {
+      const next = { ...cur, layout: moveComponentsLayoutOnly(cur.components, cur.paths, cur.layout, ids, dx, dy) }
+      // A drag gives way to the components it is dropped on. A nudge from the keyboard goes where it is told.
+      return draggedIds?.size ? settleDroppedComponents(cur, next, ids) : next
+    })
   }, [selectedComponents, commitMutation])
 
   const handleConnectPath = useCallback((fromComponentId: string, isErrorOutput: boolean, toComponentId: string) => {

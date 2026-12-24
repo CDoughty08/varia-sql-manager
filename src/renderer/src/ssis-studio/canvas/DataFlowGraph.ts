@@ -21,6 +21,7 @@ import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
 import type { Rect } from '../../plans/geometry'
 import { isValidSsisObjectName, placeCanvasAnnotations, rekeySidecarLayoutsOnRename, type PlacedCanvasAnnotation, type Point } from './ControlFlowGraph'
+import { cardsTooClose, nearestFreeOffset, type CardSpacing } from './free-spot'
 
 export const DF_CARD_WIDTH = 246
 export const DF_CARD_HEADER_HEIGHT = 56
@@ -34,6 +35,7 @@ export const DF_PORT_RADIUS = 5.5
 export const DF_HIT_EDGE_DISTANCE = 9
 export const DF_LAYER_GAP_X = 310
 export const DF_ROW_GAP_Y = 166
+const CARD_SPACING: CardSpacing = { minX: 56, minY: 36, gapX: 136, gapY: 44 }
 
 export interface PlacedColumnPill {
   readonly componentId: string
@@ -415,10 +417,6 @@ export function buildDataFlowScene(
   // and side-branch error destinations expanded to Varia's 246px column-pill cards) without disturbing already
   // well-spaced layouts.
   if (placedComponents.length >= 2) {
-    const MIN_H_CLEARANCE = 56
-    const TARGET_H_GAP = 136
-    const MIN_V_CLEARANCE = 36
-    const TARGET_V_GAP = 44
     const indices = placedComponents.map((_, idx) => idx).sort((ia, ib) => {
       const a = placedComponents[ia]!
       const b = placedComponents[ib]!
@@ -453,22 +451,19 @@ export function buildDataFlowScene(
         for (let j = i + 1; j < indices.length; j++) {
           const a = placedComponents[indices[i]!]!
           const b = placedComponents[indices[j]!]!
-          const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
-          const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
-          const tooCloseVertically = overlapX > 0 && overlapY > -MIN_V_CLEARANCE
-          const tooCloseHorizontally = overlapY > 0 && overlapX > -MIN_H_CLEARANCE
+          const { vertically: tooCloseVertically, horizontally: tooCloseHorizontally } = cardsTooClose(a, b, CARD_SPACING)
           if (!tooCloseVertically && !tooCloseHorizontally) continue
 
           const dxCenter = (b.x + b.width / 2) - (a.x + a.width / 2)
           const dyCenter = (b.y + b.height / 2) - (a.y + a.height / 2)
           if (tooCloseVertically && (!tooCloseHorizontally || Math.abs(dyCenter) >= Math.abs(dxCenter) * 0.6)) {
-            const ny = Math.round(a.y + a.height + TARGET_V_GAP)
+            const ny = Math.round(a.y + a.height + CARD_SPACING.gapY)
             if (ny > b.y) {
               repositionAt(indices[j]!, b.x, ny)
               moved = true
             }
           } else {
-            const nx = Math.round(a.x + a.width + TARGET_H_GAP)
+            const nx = Math.round(a.x + a.width + CARD_SPACING.gapX)
             if (nx > b.x) {
               repositionAt(indices[j]!, nx, b.y)
               moved = true
@@ -862,6 +857,38 @@ export function moveComponentsLayoutOnly(
   return { ...layout, nodes: nextNodes }
 }
 
+/**
+ * Finishes a drop: the dropped components move to the nearest free spot, and the ones already there stay where `before`
+ * drew them. `after` is the change with the dropped components saved where they were let go.
+ */
+export function settleDroppedComponents(before: DataFlowModelState, after: DataFlowModelState, droppedIds: ReadonlySet<string>): DataFlowModelState {
+  const was = buildDataFlowScene(before.components, before.paths, before.layout)
+  const now = buildDataFlowScene(after.components, after.paths, after.layout)
+  const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
+  const save = (comp: PlacedDataFlowComponent, x: number, y: number) => {
+    nodes[comp.refId || comp.id] = { x: Math.round(x), y: Math.round(y), width: comp.width, height: comp.height }
+  }
+  const dropped = now.components.filter(comp => droppedIds.has(comp.id)).map(comp => {
+    const saved = findDataFlowGeometry(comp, after.layout.nodes, new Map())
+    return { comp, rect: { x: saved?.x ?? comp.x, y: saved?.y ?? comp.y, width: comp.width, height: comp.height } }
+  })
+  if (dropped.length === 0) return after
+  const others = now.components.filter(comp => !droppedIds.has(comp.id)).map(comp => was.componentById.get(comp.id) ?? comp)
+  const offset = nearestFreeOffset(dropped.map(card => card.rect), others, CARD_SPACING)
+  let changed = offset.x !== 0 || offset.y !== 0
+  if (changed) for (const { comp, rect } of dropped) save(comp, rect.x + offset.x, rect.y + offset.y)
+  // An automatic layout makes room for a new component, and separating compact cards starts from their saved positions.
+  // Either would still move a component, so one that would move is saved where it stood.
+  const next = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })
+  for (const stood of others) {
+    const comp = next.componentById.get(stood.id)
+    if (!comp || (comp.x === stood.x && comp.y === stood.y)) continue
+    changed = true
+    save(stood, stood.x, stood.y)
+  }
+  return changed ? { ...after, layout: { ...after.layout, nodes } } : after
+}
+
 export function autoLayoutDataFlowOnly(
   components: readonly SsisDataFlowComponentDto[],
   paths: readonly SsisDataFlowPathDto[],
@@ -1177,15 +1204,8 @@ export function addDataFlowComponentFromToolbox(
     }
   }
 
-  return {
-    created,
-    state: {
-      ...state,
-      components: [...state.components, created],
-      paths: state.paths,
-      layout: nextLayout
-    }
-  }
+  const next: DataFlowModelState = { ...state, components: [...state.components, created], layout: nextLayout }
+  return { created, state: settleDroppedComponents(state, next, new Set([created.id])) }
 }
 
 /** Inserts a dynamically discovered 3rd-party / Feature Pack Data Flow component onto the canvas (PR 3C-5). */
@@ -1282,15 +1302,8 @@ export function addDataFlowExtensionFromToolbox(
     }
   }
 
-  return {
-    created,
-    state: {
-      ...state,
-      components: [...state.components, created],
-      paths: state.paths,
-      layout: nextLayout
-    }
-  }
+  const next: DataFlowModelState = { ...state, components: [...state.components, created], layout: nextLayout }
+  return { created, state: settleDroppedComponents(state, next, new Set([created.id])) }
 }
 
 export function addDataFlowPath(
@@ -1852,13 +1865,16 @@ export function applyPropagationSnapshotToModel(
         }
       }
     : state.layout
-  return {
+  const next: DataFlowModelState = {
     components: propagated.components,
     paths: propagated.paths,
     layout: nextLayout,
     tracesByLineageId: propagated.tracesByLineageId,
     diagnostics: propagated.diagnostics
   }
+  if (nextLayout === state.layout) return next
+  const existing = new Set(state.components.map(comp => comp.id))
+  return settleDroppedComponents(state, next, new Set(propagated.components.filter(comp => !existing.has(comp.id)).map(comp => comp.id)))
 }
 
 /** Collects upstream columns flowing into `targetComponentId` via incoming Data Flow paths. */
@@ -2107,23 +2123,21 @@ export function addLibraryScriptComponentToDataFlow(
     ]
   }
 
-  return {
-    created,
-    state: {
-      ...state,
-      components: [...state.components, created],
-      layout: {
-        ...state.layout,
-        nodes: {
-          ...state.layout.nodes,
-          [refId]: {
-            x: Math.round(position.x),
-            y: Math.round(position.y),
-            width: DF_CARD_WIDTH,
-            height: DF_CARD_HEADER_HEIGHT
-          }
+  const next: DataFlowModelState = {
+    ...state,
+    components: [...state.components, created],
+    layout: {
+      ...state.layout,
+      nodes: {
+        ...state.layout.nodes,
+        [refId]: {
+          x: Math.round(position.x),
+          y: Math.round(position.y),
+          width: DF_CARD_WIDTH,
+          height: DF_CARD_HEADER_HEIGHT
         }
       }
     }
   }
+  return { created, state: settleDroppedComponents(state, next, new Set([created.id])) }
 }

@@ -18,6 +18,7 @@ import {
 } from '../../../../shared/ssis-studio/graph.ts'
 import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions.ts'
 import type { Rect } from '../../plans/geometry'
+import { cardsTooClose, nearestFreeOffset, type CardSpacing } from './free-spot.ts'
 
 export const TASK_WIDTH = 228
 export const TASK_HEIGHT = 64
@@ -92,7 +93,11 @@ export interface ControlFlowScene {
   readonly constraintById: ReadonlyMap<string, PlacedConstraint>
   readonly annotations?: readonly PlacedCanvasAnnotation[]
   readonly bounds: Rect
+  /** How far the separation of overlapping siblings moved a node, with its containers, from its saved position. */
+  readonly shifts: ReadonlyMap<string, Point>
 }
+
+const CARD_SPACING: CardSpacing = { minX: 20, minY: 20, gapX: 26, gapY: 26 }
 
 /** Rejects SSIS object names containing characters forbidden in DTS:refId / SSIS ObjectName (C-09). */
 export function isValidSsisObjectName(name: string): boolean {
@@ -394,6 +399,7 @@ export function buildControlFlowScene(
   const nodeByRefId = new Map<string, PlacedControlFlowNode>()
   const placedConstraints: PlacedConstraint[] = []
   const constraintById = new Map<string, PlacedConstraint>()
+  const shifts = new Map<string, Point>()
   const lowerNodes = new Map<string, SsisNodeGeometryDto>()
   for (const [key, geom] of Object.entries(layout.nodes)) {
     const lower = key.toLowerCase()
@@ -525,6 +531,8 @@ export function buildControlFlowScene(
       placedList[i] = updated
       nodeById.set(updated.id, updated)
       nodeByRefId.set(updated.refId, updated)
+      const shifted = shifts.get(updated.id)
+      shifts.set(updated.id, { x: (shifted?.x ?? 0) + dx, y: (shifted?.y ?? 0) + dy })
       const ownedAnns = annotationsByContainerId.get(updated.id)
       if (ownedAnns) {
         for (const annIdx of ownedAnns) {
@@ -537,8 +545,6 @@ export function buildControlFlowScene(
 
   const resolveScopeOverlaps = (scopeIds: readonly string[]): void => {
     if (scopeIds.length < 2) return
-    const MIN_CLEARANCE = 20
-    const TARGET_GAP = 26
     const ordered = [...scopeIds].sort((aId, bId) => {
       const a = nodeById.get(aId)!
       const b = nodeById.get(bId)!
@@ -553,25 +559,21 @@ export function buildControlFlowScene(
         for (let j = i + 1; j < ordered.length; j++) {
           const a = nodeById.get(ordered[i]!)!
           const b = nodeById.get(ordered[j]!)!
-          const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
-          const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
-
-          // Separate nodes that overlap OR were squeezed below MIN_CLEARANCE along their stacking axis
+          // Separate nodes that overlap OR were squeezed below the minimum clearance along their stacking axis
           // (e.g. SSDT 150x42 tasks expanding to Varia's 64px height collapses a 24px arrow gap to 2px).
-          const tooCloseVertically = overlapX > 0 && overlapY > -MIN_CLEARANCE
-          const tooCloseHorizontally = overlapY > 0 && overlapX > -MIN_CLEARANCE
+          const { vertically: tooCloseVertically, horizontally: tooCloseHorizontally } = cardsTooClose(a, b, CARD_SPACING)
           if (!tooCloseVertically && !tooCloseHorizontally) continue
 
           const dxCenter = (b.x + b.width / 2) - (a.x + a.width / 2)
           const dyCenter = (b.y + b.height / 2) - (a.y + a.height / 2)
           if (tooCloseVertically && (!tooCloseHorizontally || Math.abs(dyCenter) >= Math.abs(dxCenter) * 0.6)) {
-            const dy = Math.round(a.y + a.height + TARGET_GAP - b.y)
+            const dy = Math.round(a.y + a.height + CARD_SPACING.gapY - b.y)
             if (dy > 0) {
               shiftPlacedSubtree(b.id, 0, dy)
               moved = true
             }
           } else {
-            const dx = Math.round(a.x + a.width + TARGET_GAP - b.x)
+            const dx = Math.round(a.x + a.width + CARD_SPACING.gapX - b.x)
             if (dx > 0) {
               shiftPlacedSubtree(b.id, dx, 0)
               moved = true
@@ -798,7 +800,8 @@ export function buildControlFlowScene(
     constraints: placedConstraints,
     constraintById,
     annotations: placedAnnotations,
-    bounds
+    bounds,
+    shifts
   }
 }
 
@@ -1078,14 +1081,12 @@ export function addExecutableFromToolbox(
     }
   }
 
-  return {
-    created,
-    state: {
-      executables: nextExecutables,
-      precedenceConstraints: state.precedenceConstraints,
-      layout: { ...state.layout, nodes: nextNodes }
-    }
+  const next: GraphScopeState = {
+    executables: nextExecutables,
+    precedenceConstraints: state.precedenceConstraints,
+    layout: { ...state.layout, nodes: nextNodes }
   }
+  return { created, state: settleDroppedNodes(state, next, new Set([created.id]), rootScopeRefId) }
 }
 
 /** Inserts a dynamically discovered 3rd-party / Feature Pack SSIS Control Flow task onto the canvas (PR 3C-5). */
@@ -1162,14 +1163,12 @@ export function addExtensionTaskFromToolbox(
     }
   }
 
-  return {
-    created,
-    state: {
-      executables: nextExecutables,
-      precedenceConstraints: state.precedenceConstraints,
-      layout: { ...state.layout, nodes: nextNodes }
-    }
+  const next: GraphScopeState = {
+    executables: nextExecutables,
+    precedenceConstraints: state.precedenceConstraints,
+    layout: { ...state.layout, nodes: nextNodes }
   }
+  return { created, state: settleDroppedNodes(state, next, new Set([created.id]), rootScopeRefId) }
 }
 
 /** Pure layout-only move: updates node coordinates (and rigidly moves descendants of moved containers, including hidden descendants of collapsed containers) without touching logical XML! */
@@ -1230,6 +1229,85 @@ export function moveNodesLayoutOnly(
   translateHidden(executables)
 
   return { ...layout, nodes: nextNodes }
+}
+
+/**
+ * Finishes a drop: the dropped nodes move to the nearest free spot of their container (or the package), and the nodes
+ * already there stay where `before` drew them. `after` is the change with the dropped nodes saved where they were let go.
+ */
+export function settleDroppedNodes(
+  before: GraphScopeState,
+  after: GraphScopeState,
+  droppedIds: ReadonlySet<string>,
+  rootScopeKey = 'Package'
+): GraphScopeState {
+  const was = buildControlFlowScene(before.executables, before.precedenceConstraints, before.layout, rootScopeKey)
+  const now = buildControlFlowScene(after.executables, after.precedenceConstraints, after.layout, rootScopeKey)
+  const none: Point = { x: 0, y: 0 }
+  const groups = new Map<string | null, PlacedControlFlowNode[]>()
+  for (const node of now.nodes) {
+    if (!droppedIds.has(node.id) || [...droppedIds].some(id => id !== node.id && isAncestorInScene(now, id, node.parentId))) continue
+    groups.set(node.parentId, [...groups.get(node.parentId) ?? [], node])
+  }
+
+  const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
+  let changed = false
+  const translate = (exec: SsisExecutableDto, dx: number, dy: number): void => {
+    const saved = findGeometry(exec, nodes)
+    if (saved) nodes[layoutKeyOf(exec)] = { ...saved, x: Math.round(saved.x + dx), y: Math.round(saved.y + dy) }
+    for (const child of exec.executables) translate(child, dx, dy)
+  }
+
+  const scopes = [...groups].map(([parentId, dropped]) => {
+    const ids = new Set(dropped.map(node => node.id))
+    const siblings = now.nodes.filter(node => node.parentId === parentId && !ids.has(node.id)).map(node => {
+      const stood = was.nodeById.get(node.id)
+      return stood?.parentId === parentId ? stood : node
+    })
+    const container = parentId ? was.nodeById.get(parentId) : undefined
+    // Drawn positions include how far the container itself was moved; saved ones do not.
+    const shift = (parentId && was.shifts.get(parentId)) || none
+    const offset = nearestFreeOffset(
+      dropped.map(node => {
+        const saved = findGeometry(node.executable, after.layout.nodes)
+        return { x: saved?.x ?? node.x, y: saved?.y ?? node.y, width: node.width, height: node.height }
+      }),
+      siblings,
+      CARD_SPACING,
+      container && { x: container.x + CONTAINER_PAD_X, y: container.y + CONTAINER_PAD_TOP }
+    )
+    const dx = offset.x - shift.x, dy = offset.y - shift.y
+    if (dx !== 0 || dy !== 0) {
+      changed = true
+      for (const node of dropped) translate(node.executable, dx, dy)
+    }
+    return { parentId, siblings, shift }
+  })
+
+  // An automatic layout makes room for a new node, and separating compact cards starts from their saved positions. Either
+  // would still move a sibling, so one that would move is saved where it stood.
+  const settled = changed ? { ...after.layout, nodes: { ...nodes } } : after.layout
+  const next = buildControlFlowScene(after.executables, after.precedenceConstraints, settled, rootScopeKey)
+  for (const { parentId, siblings, shift } of scopes) {
+    const nextShift = (parentId && next.shifts.get(parentId)) || none
+    for (const stood of siblings) {
+      const node = next.nodeById.get(stood.id)
+      if (!node || node.width !== stood.width || node.height !== stood.height) continue
+      if (node.x - nextShift.x === stood.x - shift.x && node.y - nextShift.y === stood.y - shift.y) continue
+      changed = true
+      for (const id of collectDescendantIds(stood.executable, new Set([stood.id]))) {
+        const drawn = was.nodeById.get(id)
+        if (!drawn) continue
+        const saved = findGeometry(drawn.executable, nodes)
+        const x = Math.round(drawn.x - shift.x), y = Math.round(drawn.y - shift.y)
+        nodes[layoutKeyOf(drawn.executable)] = drawn.collapsed
+          ? { width: CONTAINER_MIN_WIDTH, height: CONTAINER_MIN_HEIGHT, ...saved, x, y, collapsed: true }
+          : { ...saved, x, y, width: drawn.width, height: drawn.height }
+        if (drawn.collapsed && saved) for (const child of drawn.executable.executables) translate(child, x - saved.x, y - saved.y)
+      }
+    }
+  }
+  return changed ? { ...after, layout: { ...after.layout, nodes } } : after
 }
 
 export interface DragReparentTarget {
@@ -2449,9 +2527,11 @@ export function mergeBlueprintIntoControlFlowScope(
   addedExecutables: readonly SsisExecutableDto[],
   addedConstraints: readonly SsisPrecedenceConstraintDto[],
   addedLayoutNodes: Readonly<Record<string, SsisNodeGeometryDto>>,
-  targetContainerId: string | null
+  targetContainerId: string | null,
+  rootScopeKey = 'Package'
 ): GraphScopeState {
   if (addedExecutables.length === 0) return scope
+  const settle = (next: GraphScopeState) => settleDroppedNodes(scope, next, new Set(addedExecutables.map(exec => exec.id)), rootScopeKey)
 
   const nextNodes: Record<string, SsisNodeGeometryDto> = { ...scope.layout.nodes }
   for (const [k, geom] of Object.entries(addedLayoutNodes)) {
@@ -2459,11 +2539,11 @@ export function mergeBlueprintIntoControlFlowScope(
   }
 
   if (!targetContainerId) {
-    return {
+    return settle({
       executables: [...scope.executables, ...addedExecutables],
       precedenceConstraints: [...scope.precedenceConstraints, ...addedConstraints],
       layout: { ...scope.layout, nodes: nextNodes }
-    }
+    })
   }
 
   let inserted = false
@@ -2486,17 +2566,17 @@ export function mergeBlueprintIntoControlFlowScope(
 
   const updatedExecs = visit(scope.executables)
   if (!inserted) {
-    return {
+    return settle({
       executables: [...scope.executables, ...addedExecutables],
       precedenceConstraints: [...scope.precedenceConstraints, ...addedConstraints],
       layout: { ...scope.layout, nodes: nextNodes }
-    }
+    })
   }
-  return {
+  return settle({
     executables: updatedExecs,
     precedenceConstraints: scope.precedenceConstraints,
     layout: { ...scope.layout, nodes: nextNodes }
-  }
+  })
 }
 
 /**
@@ -2557,7 +2637,8 @@ export function addLibraryScriptTaskToScope(
         height: TASK_HEIGHT
       }
     },
-    parentExec ? parentExec.id : null
+    parentExec ? parentExec.id : null,
+    scopeKey
   )
   return { state: nextState, createdId: created.id }
 }
