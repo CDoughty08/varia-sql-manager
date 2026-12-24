@@ -1173,7 +1173,10 @@ try {
 
   // However narrow the canvas, the bar has no hole where the task's kind did not fit.
   const cfPane = cfToolbar.locator('..')
-  for (const width of [760, 720, 700, 680, 660, 640, 620]) {
+  // The narrowest bar with the names of the tabs, where it is fullest. Its pane may reach under the next one here, so only the bar's own room counts.
+  await cfPane.evaluate(node => { node.style.flex = 'none'; node.style.width = '760px' })
+  await expect.poll(async () => ({ names: await designTabs.getByText('Event Handlers', { exact: true }).evaluate(name => name.getBoundingClientRect().width > 1), overflow: (await toolbarReach(cfToolbar)).overflow }), { message: 'Designer toolbar at 760 px' }).toEqual({ names: true, overflow: 0 })
+  for (const width of [720, 700, 680, 660, 640, 620]) {
     await barsFitAt(cfPane, [cfToolbar], width)
     await expect.poll(async () => await widestGap(selectionBar) <= 12 && (await toolbarReach(selectionBar)).overflow <= 0, { message: `Selection bar at ${width} px` }).toBe(true)
   }
