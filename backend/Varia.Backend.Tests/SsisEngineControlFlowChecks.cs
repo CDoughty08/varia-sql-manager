@@ -792,6 +792,23 @@ internal static class SsisEngineControlFlowChecks
                     },
                     new DtsxExecutable
                     {
+                        // The destination exists by now, so this succeeds only when the expressions are used.
+                        ObjectName = "CopyOver",
+                        CreationName = "Microsoft.FileSystemTask",
+                        PropertyExpressions =
+                        {
+                            new SsisPropertyExpression("OverwriteDestinationFile", "TRUE"),
+                            new SsisPropertyExpression("IsSourcePathVariable", "TRUE"),
+                            new SsisPropertyExpression("IsDestinationPathVariable", "TRUE"),
+                        },
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("FileSystemData",
+                                new XAttribute("TaskOperationType", "CopyFile"),
+                                new XAttribute("TaskSourcePath", "User::SrcFile"),
+                                new XAttribute("TaskDestinationPath", "User::RenamedFile"))),
+                    },
+                    new DtsxExecutable
+                    {
                         ObjectName = "RunDotnetVersion",
                         CreationName = "Microsoft.ExecuteProcess",
                         RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
@@ -806,13 +823,14 @@ internal static class SsisEngineControlFlowChecks
                 {
                     new DtsxPrecedenceConstraint { From = "MkDir", To = "CopySrc" },
                     new DtsxPrecedenceConstraint { From = "CopySrc", To = "RenameCopy" },
-                    new DtsxPrecedenceConstraint { From = "RenameCopy", To = "RunDotnetVersion" },
+                    new DtsxPrecedenceConstraint { From = "RenameCopy", To = "CopyOver" },
+                    new DtsxPrecedenceConstraint { From = "CopyOver", To = "RunDotnetVersion" },
                 },
             };
 
             var fsRes = await executor.ExecutePackageAsync(fsPkg, new SsisExecutionOptions { MaxConcurrentExecutablesOverride = 1, WorkspaceTrusted = true });
             check(fsRes.Succeeded && File.Exists(renamedFile) && File.ReadAllText(renamedFile) == "hello-ssis" && !File.Exists(copiedFile),
-                "FileSystemTaskRunner creates directory, copies file, and renames file accurately");
+                "FileSystemTaskRunner creates directory, copies file, renames file, and overwrites by expression accurately");
             var procOut = fsRes.FinalVariables["User::ProcOut"]?.ToString()?.Trim() ?? "";
             check(procOut.Length > 0 && char.IsDigit(procOut[0]),
                 "ExecuteProcessTaskRunner captures stdout into StandardOutputVariable");
@@ -920,13 +938,19 @@ internal static class SsisEngineControlFlowChecks
                 {
                     ObjectName = "NotifyMail",
                     CreationName = "Microsoft.SendMailTask",
-                    PropertyExpressions = { new SsisPropertyExpression("Subject", "@[User::MailSubject] + \" (\" + @[User::Tag] + \")\"") },
+                    PropertyExpressions =
+                    {
+                        new SsisPropertyExpression("Subject", "@[User::MailSubject] + \" (\" + @[User::Tag] + \")\""),
+                        new SsisPropertyExpression("MessageSourceType", "2"),
+                    },
                     RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
                         new XElement("SendMailTaskData",
                             new XAttribute("SMTPServer", "SmtpConn"),
                             new XAttribute("From", "etl@example.test"),
                             new XAttribute("To", "ops@example.test"),
-                            new XAttribute("MessageSource", "All done."))),
+                            new XAttribute("MessageSource", "User::Tag"),
+                            new XAttribute("FileAttachments", "ignored.txt"),
+                            new XElement("Attachments", new XAttribute("FileName", "a.txt|b.txt")))),
                 },
                 new DtsxExecutable
                 {
@@ -952,6 +976,9 @@ internal static class SsisEngineControlFlowChecks
         check(parentRes.Succeeded, "Parent package with ExecutePackageTask, SendMailTask, and FtpTask succeeds");
         check(capturedMail is { SmtpServer: "mail.example.test", Port: 587, EnableSsl: true, Subject: "ETL Complete (batch-42)" },
             "SendMailTaskRunner resolves SMTP connection and evaluates dynamic Subject PropertyExpression");
+        check(capturedMail?.Body == "batch-42", "SendMailTaskRunner takes the message from a variable when the MessageSourceType expression says so");
+        check(capturedMail?.Attachments.Select(Path.GetFileName).SequenceEqual(["a.txt", "b.txt"]) == true,
+            "SendMailTaskRunner attaches the files of the Attachments element, where SSIS keeps them");
         check(capturedFtp is { ServerName: "ftp.example.test", ServerPort: 2121, Operation: "Send", OverwriteDestination: true },
             "FtpTaskRunner resolves FTP connection and operation parameters");
 

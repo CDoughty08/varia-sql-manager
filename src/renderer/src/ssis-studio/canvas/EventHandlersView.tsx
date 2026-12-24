@@ -28,6 +28,7 @@ export interface EventHandlersViewProps {
   readonly selectedConstraints: ReadonlySet<string>
   readonly interactionMode: 'select' | 'pan'
   readonly showMinimap: boolean
+  readonly onMinimapFits?: (fits: boolean) => void
   readonly active?: boolean
   readonly onSelectTargetId: (targetId: string) => void
   readonly onSelectEventName: (eventName: string) => void
@@ -69,6 +70,7 @@ export default function EventHandlersView({
   selectedConstraints,
   interactionMode,
   showMinimap,
+  onMinimapFits,
   active = true,
   onSelectTargetId,
   onSelectEventName,
@@ -202,6 +204,7 @@ export default function EventHandlersView({
         selectedConstraints={selectedConstraints}
         interactionMode={interactionMode}
         showMinimap={showMinimap}
+        onMinimapFits={onMinimapFits}
         active={active && !!activeHandler}
         onInteractionModeChange={onInteractionModeChange}
         onSelectNodes={onSelectNodes}

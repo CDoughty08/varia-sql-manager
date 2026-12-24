@@ -105,6 +105,18 @@ export interface PackageDesignerSession {
 /** Whether a designer this wide opens with its Toolbox; a narrower one leaves the room to the canvas. */
 export const toolboxFits = (width: number | undefined) => width === undefined || width >= 600
 
+/** Whether a designer this wide can show its Toolbox at all, with readable names beside a canvas that keeps its zoom buttons. */
+export const toolboxHasRoom = (width: number | undefined) => width === undefined || width >= 400
+
+/** What a designer's Toolbox button shows and does: off, with the reason, where the designer has no room for it. */
+export const toolboxToggleProps = (name: string, shown: boolean, hasRoom: boolean) => ({
+  className: `ui-button icon-button${shown ? ' is-active' : ''}`,
+  title: hasRoom ? `Toggle ${name}` : `The designer is too narrow for the ${name}`,
+  'aria-label': `Toggle ${name}`,
+  'aria-pressed': shown,
+  disabled: !hasRoom
+})
+
 export const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
 
 export function createPackageDesignerSession(

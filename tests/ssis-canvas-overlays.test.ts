@@ -5,10 +5,10 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
-import { CANVAS_TOP_INSET, computeFitCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import { lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import DesignerSaveState from '../src/renderer/src/ssis-studio/canvas/DesignerSaveState'
-import { toolboxFits } from '../src/renderer/src/ssis-studio/canvas/package-designer-session-types'
+import { toolboxFits, toolboxHasRoom } from '../src/renderer/src/ssis-studio/canvas/package-designer-session-types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -188,7 +188,9 @@ describe('designer layout rules', () => {
     expect(save).toContain('Save Data Flow')
     expect(save).not.toContain('overflowItem')
     // The Toolbox starts closed in a narrow designer, so the button that opens it stays.
-    const toolbox = bar.slice(bar.lastIndexOf('<button', bar.indexOf('aria-label="Toggle Data Flow Toolbox"')), bar.indexOf('aria-label="Toggle Data Flow Toolbox"'))
+    const toolboxAt = bar.indexOf("{...toolboxToggleProps('Data Flow Toolbox'")
+    expect(toolboxAt).toBeGreaterThan(0)
+    const toolbox = bar.slice(bar.lastIndexOf('<button', toolboxAt), toolboxAt)
     expect(toolbox).not.toContain('overflowItem')
   })
 
@@ -218,6 +220,23 @@ describe('designer layout rules', () => {
 
   it('starts the Toolbox closed only where it would take most of the canvas', () => {
     expect([undefined, 415, 599, 600, 1200].map(width => toolboxFits(width))).toEqual([true, false, false, true, true])
+    expect([undefined, 243, 399, 400].map(width => toolboxHasRoom(width))).toEqual([true, false, false, true])
+  })
+
+  it('gives names and values in the grids the room they need at the default pane widths', () => {
+    const grid = readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')
+    const block = (selector: string) => grid.slice(grid.indexOf(`\n${selector} {`), grid.indexOf('}', grid.indexOf(`\n${selector} {`)))
+    // Half of a 332 px pane, and never less than the names had.
+    expect(block('.ssis-props-row-main')).toContain('grid-template-columns: max(120px, 44%, min(164px, 50%)) minmax(0, 1fr);')
+    // Neither the mark of a changed value nor the button for an expression takes room from the name.
+    expect(block('.ssis-props-key')).toContain('position: relative;')
+    for (const selector of ['.ssis-props-mod-dot', '.ssis-props-fx-btn:not(.has-expr)']) expect(block(selector), selector).toContain('position: absolute;')
+    const share = (column: string) => Number(/width: ([\d.]+)%/.exec(rule(`.ssis-col-var-${column}`))![1])
+    expect(share('scope')).toBeGreaterThanOrEqual(18.5)
+    expect(share('expr')).toBeGreaterThanOrEqual(18)
+    expect(rule('.ssis-grid-select')).toContain('text-overflow: ellipsis;')
+    // The level itself says enough where the words before it would cut it.
+    expect(css).toContain('@container ssis-params (max-width: 879px) { .ssis-protection-kind { display: none; } }')
   })
 
   it('gives the expression preview one height', () => {
@@ -255,6 +274,9 @@ describe('designer layout rules', () => {
 
   it('hides the minimap where it would cover the zoom buttons', () => {
     expect(rule('.ssis-canvas-shell')).toContain('container-type: size;')
-    expect(css).toContain('@container (max-width: 439px) { .ssis-minimap { display: none; } }')
+    const hiddenAt = (axis: string) => Number(new RegExp(`@container \\(max-${axis}: (\\d+)px\\) \\{ \\.ssis-minimap \\{ display: none; \\} \\}`).exec(css)![1])
+    const width = hiddenAt('width'), height = hiddenAt('height')
+    // The toggle in the toolbar goes by the same sizes.
+    expect([minimapFits({ width, height: 900 }), minimapFits({ width: 900, height }), minimapFits({ width: width + 1, height: height + 1 })]).toEqual([false, false, true])
   })
 })

@@ -145,6 +145,8 @@ const gridPitch = 18
 const gridDotRadius = 1.15
 const gridTileSize = 36
 const zoomSettleMs = 140
+/** The height of capitals in a UI font, as a share of its size. */
+const CAP_HEIGHT = 0.7
 const minCardTitleWidth = 64
 const dashLen = 6
 const dashGap = 4
@@ -186,6 +188,7 @@ export class SsisCanvasEngine {
   private readonly toned = new Map<string, TextStyle>()
   private readonly fitted = new Map<string, string>()
   private readonly measured = new Map<string, number>()
+  private readonly ascents = new Map<string, number>()
   private pool?: LabelPool<Text>
   private readonly iconTextures = new ComponentIconTextureCache({
     onTextureReady: () => {
@@ -1071,6 +1074,17 @@ export class SsisCanvasEngine {
     return width
   }
 
+  /** Where a label starts so that its capitals are centred on `middle`: a line box has more room above them than below. */
+  private labelTop(middle: number, style: TextStyle): number {
+    const key = `${style.fontSize}:${style.fontWeight}`
+    let ascent = this.ascents.get(key)
+    if (ascent === undefined) {
+      ascent = CanvasTextMetrics.measureText('H', style).fontProperties.ascent
+      this.ascents.set(key, ascent)
+    }
+    return middle + style.fontSize * CAP_HEIGHT / 2 - ascent
+  }
+
   private fitText(text: string, maxWidth: number, style: TextStyle): string {
     const key = `${style.fontSize}:${style.fontWeight}:${Math.floor(maxWidth)}:${text}`
     const cached = this.fitted.get(key)
@@ -1808,7 +1822,7 @@ export class SsisCanvasEngine {
       g.circle(ix, iy, 5.2).stroke({ color: c.accent, width: 1, alpha: 0.45 })
     }
 
-    putLabel(key, label, bx + iconSpace + (bw - iconSpace) / 2, by + 2.5, style, 0.5, 1)
+    putLabel(key, label, bx + iconSpace + (bw - iconSpace) / 2, this.labelTop(centerY, style), style, 0.5, 1)
     return bx - 6
   }
 
@@ -1853,7 +1867,7 @@ export class SsisCanvasEngine {
       .fill({ color: tone, alpha: (this.options.colors.isDark ? 0.2 : 0.14) * Math.max(0.75, alpha) })
       .stroke({ color: tone, width: 1.25, alpha: 0.92 })
 
-    putLabel(key, label, bx + bw / 2, by + 2.5, style, 0.5, 1)
+    putLabel(key, label, bx + bw / 2, this.labelTop(centerY, style), style, 0.5, 1)
     return bx - 6
   }
 
@@ -1905,7 +1919,7 @@ export class SsisCanvasEngine {
     g.roundRect(bx, by, bw, bh, 4)
       .fill({ color: tone, alpha: (c.isDark ? 0.2 : 0.14) * Math.max(0.75, alpha) })
       .stroke({ color: tone, width: 1, alpha: 0.78 * alpha })
-    putLabel(key, label, bx + bw / 2, by + 1.5, style, 0.5, alpha)
+    putLabel(key, label, bx + bw / 2, this.labelTop(centerY, style), style, 0.5, alpha)
     return bx - 5
   }
 
@@ -1972,7 +1986,7 @@ export class SsisCanvasEngine {
       g.circle(bx + 7, centerY, 2.6).fill({ color: tone, alpha: 1 })
     }
 
-    putLabel(key, label, bx + critDotSpace + (bw - critDotSpace) / 2, by + 1.5, style, 0.5, 1)
+    putLabel(key, label, bx + critDotSpace + (bw - critDotSpace) / 2, this.labelTop(centerY, style), style, 0.5, 1)
     return bx - 6
   }
 
@@ -2248,6 +2262,8 @@ export class SsisCanvasEngine {
 
     // Header band
     const hdrH = node.collapsed ? node.height : CONTAINER_HEADER_HEIGHT
+    // The toggle, the icon, the title and the badges share this line.
+    const middle = node.y + Math.round(hdrH / 2)
     g.roundRect(node.x + 1, node.y + 1, node.width - 2, hdrH - 1, r - 1)
       .fill({ color: c.cardHeader, alpha: 0.92 * alpha })
 
@@ -2292,7 +2308,7 @@ export class SsisCanvasEngine {
     const iconPath = iconPaths.get(spec.icon)
     if (iconPath) {
       g.context.save()
-        .setTransform(0.95, 0, 0, 0.95, node.x + CONTAINER_ICON_LEFT, node.y + Math.round((hdrH - 15) / 2) + 1)
+        .setTransform(0.95, 0, 0, 0.95, node.x + CONTAINER_ICON_LEFT, middle - 0.95 * 8)
         .path(iconPath)
         .stroke({ color: accent, width: iconStroke / 0.95, alpha })
         .restore()
@@ -2323,24 +2339,25 @@ export class SsisCanvasEngine {
     let rightCursor = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
     if (diffOverlay) {
-      rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+      rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, minRightCursor, middle, alpha, putLabel)
     }
     if (execStatus) {
-      rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+      rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, minRightCursor, middle, alpha, putLabel)
     }
     if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
-      rightCursor = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+      rightCursor = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightCursor, minRightCursor, middle, alpha, putLabel)
     }
     if (heatMetric && this.camera.scale >= 0.35) {
-      rightCursor = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, false, putLabel)
+      rightCursor = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightCursor, minRightCursor, middle, alpha, false, putLabel)
     }
     if (node.executable.propertyExpressions.length > 0 && rightCursor - 22 >= minRightCursor) {
       const fxW = 22
       rightCursor -= fxW
-      g.roundRect(rightCursor, node.y + Math.round((hdrH - 16) / 2), fxW, 16, 4)
+      g.roundRect(rightCursor, middle - 8, fxW, 16, 4)
         .fill(c.accentSurface)
         .stroke({ color: c.accent, width: 1, alpha: 0.45 })
-      putLabel(`fx:${node.id}`, 'fx', rightCursor + fxW / 2, node.y + Math.round((hdrH - 13) / 2), this.styled(this.styles.badge, c.textAccent), 0.5, alpha)
+      const fxStyle = this.styled(this.styles.badge, c.textAccent)
+      putLabel(`fx:${node.id}`, 'fx', rightCursor + fxW / 2, this.labelTop(middle, fxStyle), fxStyle, 0.5, alpha)
       rightCursor -= 6
     }
 
@@ -2350,10 +2367,10 @@ export class SsisCanvasEngine {
       const countW = Math.ceil(this.measure(countText, badgeStyle)) + 10
       if (rightCursor - countW >= minRightCursor) {
         rightCursor -= countW
-        g.roundRect(rightCursor, node.y + Math.round((hdrH - 16) / 2), countW, 16, 8)
+        g.roundRect(rightCursor, middle - 8, countW, 16, 8)
           .fill(c.overlay)
           .stroke({ color: c.border, width: 1 })
-        putLabel(`cnt:${node.id}`, countText, rightCursor + countW / 2, node.y + Math.round((hdrH - 13) / 2), badgeStyle, 0.5, alpha)
+        putLabel(`cnt:${node.id}`, countText, rightCursor + countW / 2, this.labelTop(middle, badgeStyle), badgeStyle, 0.5, alpha)
         rightCursor -= 6
       }
     }
@@ -2366,7 +2383,7 @@ export class SsisCanvasEngine {
         `ct:${node.id}`,
         this.fitText(node.executable.objectName, titleMaxW, titleStyle),
         titleLeft,
-        node.y + Math.round((hdrH - 16) / 2),
+        this.labelTop(middle, titleStyle),
         titleStyle,
         0,
         alpha

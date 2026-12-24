@@ -1087,7 +1087,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
   })
 
   it('FE-5 (M-03 / M-07 / L-01): SsisCanvasEngine caches measure(), scales dot grid smoothly, and appends ellipsis when drawAnnotationNote overflows', () => {
-    const measureSpy = vi.spyOn(CanvasTextMetrics, 'measureText').mockImplementation(text => ({ width: text.length * 7 } as ReturnType<typeof CanvasTextMetrics.measureText>))
+    const measureSpy = vi.spyOn(CanvasTextMetrics, 'measureText').mockImplementation(text => ({ width: text.length * 7, fontProperties: { ascent: 11 } } as ReturnType<typeof CanvasTextMetrics.measureText>))
     try {
       const fakeGraphics = {
         clear() { return this },

@@ -4,7 +4,7 @@ import type { Rect } from '../src/renderer/src/plans/geometry'
 import { classifyExecutableKind, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisNodeGeometryDto } from '../src/shared/ssis-studio/graph'
 import {
   addExecutableFromToolbox, addExtensionTaskFromToolbox, addLibraryScriptTaskToScope, buildControlFlowScene, mergeBlueprintIntoControlFlowScope, moveNodesLayoutOnly,
-  reparentExecutables, settleDroppedNodes, type GraphScopeState
+  reparentExecutables, settleDroppedNodes, toggleContainerCollapsedLayoutOnly, type GraphScopeState
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import {
   addDataFlowComponentFromToolbox, addDataFlowExtensionFromToolbox, addLibraryScriptComponentToDataFlow, applyPropagationSnapshotToModel, buildDataFlowScene, moveComponentsLayoutOnly,
@@ -119,6 +119,56 @@ describe('dropping on the Control Flow canvas', () => {
       const before = scope(tasks, Object.fromEntries(tasks.map(task => [task.refId, { x: random(700), y: random(500), width: 150, height: 42 }])))
       const { state, created } = addExecutableFromToolbox(before, round % 3 ? 'ScriptTask' : 'Sequence', { x: random(700), y: random(500) }, null)
       expect(places(state, [created.id]), `round ${round}`).toEqual(places(before))
+
+      const ids = new Set([`T${random(8)}`]), except = [...ids]
+      const dragged = settleDroppedNodes(before, { ...before, layout: moveNodesLayoutOnly(tasks, [], before.layout, ids, random(600) - 300, random(400) - 200) }, ids)
+      expect(places(dragged, except), `drag in round ${round}`).toEqual(places(before, except))
+    }
+  })
+
+  // A package from Visual Studio has 42 px tasks at a 66 px pitch, so every task is drawn below its saved place.
+  const compactTask = (y: number) => ({ x: 100, y, width: 150, height: 42 })
+
+  it('leaves a compact column alone when a task leaves it for a container', () => {
+    const column = scope([exec('A'), exec('B'), exec('C'), exec('D'), exec('Box', [exec('Inside', undefined, 'Package\\Box')])], {
+      'Package\\A': compactTask(60), 'Package\\B': compactTask(126), 'Package\\C': compactTask(192), 'Package\\D': compactTask(258),
+      'Package\\Box': { x: 700, y: 60, width: 600, height: 500 }, 'Package\\Box\\Inside': saved(740, 130)
+    })
+    expect(places(column)['D']![1]).toBeGreaterThan(258)
+    const b = drawn(column).nodeById.get('B')!
+    const moved = settleDroppedNodes(column, reparentExecutables(column, new Set(['B']), 'Box', 740 - b.x, 400 - b.y).state, new Set(['B']))
+    expect(drawn(moved).nodeById.get('B')).toMatchObject({ parentId: 'Box', x: 740, y: 400 })
+    expect(places(moved, ['B'])).toEqual(places(column, ['B']))
+  })
+
+  it('leaves a container and its tasks where they are when the task above is dropped into it', () => {
+    const nested = scope([exec('Top'), exec('Box', [exec('Inside', undefined, 'Package\\Box')]), exec('Below')], {
+      'Package\\Top': compactTask(60), 'Package\\Box': { x: 100, y: 126, width: 600, height: 400 }, 'Package\\Box\\Inside': compactTask(190), 'Package\\Below': compactTask(560)
+    })
+    const top = drawn(nested).nodeById.get('Top')!, box = drawn(nested).nodeById.get('Box')!
+    expect(box.y).toBeGreaterThan(126)
+    const moved = settleDroppedNodes(nested, reparentExecutables(nested, new Set(['Top']), 'Box', 400 - top.x, box.y + 250 - top.y).state, new Set(['Top']))
+    expect(drawn(moved).nodeById.get('Top')!.parentId).toBe('Box')
+    expect(places(moved, ['Top'])).toEqual(places(nested, ['Top']))
+  })
+
+  it('returns every task to its place when a container in a compact package collapses and expands, however often', () => {
+    const above = scope([exec('Top'), exec('Box', [exec('Inside', undefined, 'Package\\Box')]), exec('Below')], {
+      'Package\\Top': compactTask(60), 'Package\\Box': { x: 100, y: 126, width: 300, height: 200 }, 'Package\\Box\\Inside': compactTask(190), 'Package\\Below': compactTask(350)
+    })
+    const inner = scope([exec('Top'), exec('Out', [exec('Box', [exec('Leaf', undefined, 'Package\\Out\\Box')], 'Package\\Out'), exec('Side', undefined, 'Package\\Out')])], {
+      'Package\\Top': compactTask(60), 'Package\\Out': { x: 100, y: 126, width: 500, height: 400 }, 'Package\\Out\\Box': { x: 120, y: 180, width: 300, height: 200 },
+      'Package\\Out\\Box\\Leaf': { ...compactTask(240), x: 140 }, 'Package\\Out\\Side': { ...compactTask(410), x: 120 }
+    })
+    for (const start of [above, inner]) {
+      const boxes = (state: GraphScopeState) => drawn(state).nodes.map(({ id, x, y, width, height }) => ({ id, x, y, width, height }))
+      const toggle = drawn(start).nodeById.get('Box')!.collapseButtonRect
+      let state = start
+      for (let round = 0; round < 6; round++) {
+        state = { ...state, layout: toggleContainerCollapsedLayoutOnly(state.executables, [], state.layout, 'Box') }
+        expect(drawn(state).nodeById.get('Box')!.collapseButtonRect, `toggle ${round}`).toEqual(toggle)
+        if (round % 2) expect(boxes(state), `toggle ${round}`).toEqual(boxes(start))
+      }
     }
   })
 })
@@ -152,5 +202,18 @@ describe('dropping on the Data Flow canvas', () => {
     expect(at(dragged)[1]).toEqual([460, 80])
     const auto = { ...flow, layout: empty.layout }
     expect(at(addDataFlowComponentFromToolbox(auto, 'Sort', { x: 64, y: 400 }, task).state)).toEqual(at(auto))
+  })
+
+  it('never moves the components a dragged one leaves behind, whatever the arrangement', () => {
+    let seed = 7, crowded: DataFlowModelState = empty
+    const random = (limit: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % limit }
+    for (let index = 0; index < 8; index++) crowded = addDataFlowComponentFromToolbox(crowded, 'Sort', { x: 0, y: 0 }, task).state
+    for (let round = 0; round < 60; round++) {
+      const nodes = Object.fromEntries(crowded.components.map(component => [component.refId, { x: random(800), y: random(600), width: 150, height: 42 }]))
+      const before = { ...crowded, layout: { nodes, annotations: [] } }, dragged = crowded.components[random(8)]!.id, ids = new Set([dragged])
+      const after = settleDroppedComponents(before, { ...before, layout: moveComponentsLayoutOnly(before.components, [], before.layout, ids, random(600) - 300, random(600) - 300) }, ids)
+      const rest = (state: DataFlowModelState) => scene(state).components.flatMap(({ id, x, y }) => id === dragged ? [] : [[id, x, y]])
+      expect(rest(after), `round ${round}`).toEqual(rest(before))
+    }
   })
 })

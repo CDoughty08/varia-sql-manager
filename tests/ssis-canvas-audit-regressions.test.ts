@@ -114,7 +114,7 @@ vi.mock('pixi.js', () => {
     Text,
     TextStyle,
     Texture,
-    CanvasTextMetrics: { measureText: (value: string) => ({ width: value.length * 7 }) },
+    CanvasTextMetrics: { measureText: (value: string, style: TextStyle) => ({ width: value.length * 7, fontProperties: { ascent: style.fontSize } }) },
     TexturePool: { clear: vi.fn() }
   }
 })
@@ -753,6 +753,68 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     expect(100 + camera.x).toBeGreaterThan(0)
     expect(100 + camera.y).toBeGreaterThan(0)
     expect(164 + camera.y).toBeLessThan(600)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  it('centres a container header on its toggle, and fits clear of the minimap', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 900 })
+    Object.defineProperty(root, 'clientHeight', { value: 600 })
+    const child = makeTask('t1', 'Inside', 'ExecuteSql', 'Package\\Batch'), batch = { ...makeContainer('s1', 'Batch', [child]), propertyExpressions: [{ name: 'Description', expression: '"x"' }] }
+    let minimap: { width: number; height: number } | undefined
+    const box = { x: 100, y: 100, width: 900, height: 560 }, inside = { x: 140, y: 170, width: 228, height: 64 }
+    const placed = (collapsed: boolean) => buildControlFlowScene([batch], [], { nodes: { [batch.refId]: { ...box, collapsed }, [child.refId]: inside }, annotations: [] })
+    const engine = new SsisCanvasEngine({
+      root, scene: placed(false), colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', minimapSize: () => minimap, onSelectNodes() {},
+      onSelectConstraint() {}, onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    const labels = vi.spyOn(engine as unknown as { labelTop(middle: number, style: { fontSize: number }): number }, 'labelTop')
+    for (const collapsed of [false, true]) {
+      const scene = placed(collapsed), toggle = scene.nodeById.get('s1')!.collapseButtonRect!
+      engine.update(scene, new Set(), new Set(), 'select')
+      labels.mockClear()
+      ;(engine as unknown as { draw(): void }).draw()
+      // The title and the expression badge, and the number of tasks once the container is collapsed.
+      expect(labels.mock.calls.map(([middle]) => middle)).toEqual(Array(collapsed ? 3 : 2).fill(toggle.y + toggle.height / 2))
+      for (const [index, [middle, style]] of labels.mock.calls.entries()) expect(labels.mock.results[index]!.value + style.fontSize - style.fontSize * 0.7 / 2).toBeCloseTo(middle)
+    }
+
+    engine.update(placed(false), new Set(), new Set(), 'select')
+    const right = () => { engine.zoomToFit(); const camera = engine.getCamera(); return camera.x + 1000 * camera.scale }
+    const bottom = () => { const camera = engine.getCamera(); return camera.y + 660 * camera.scale }
+    expect(right() > 900 - 200 && bottom() > 600 - 160).toBe(true)
+    minimap = { width: 200, height: 160 }
+    expect(right() > 900 - 200 && bottom() > 600 - 160).toBe(false)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  it('never fades a selected component or path while a column is traced', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1400 })
+    Object.defineProperty(root, 'clientHeight', { value: 800 })
+    const [src, mid, end] = [makeDfComp('1', 'Src', 'Source', 'OleDbSource'), makeDfComp('2', 'Mid', 'Transform', 'Sort'), makeDfComp('3', 'End', 'Transform', 'Sort')]
+    const path = (id: string, from: typeof src, to: typeof src) => ({ id, refId: id, name: id, sourceComponentId: from.id, targetComponentId: to.id, isErrorOutput: false, carriedLineageIds: [] }) as unknown as Parameters<typeof buildDataFlowScene>[1][number]
+    const paths = [path('p1', src, mid), path('p2', mid, end)]
+    const scene = buildDataFlowScene([src, mid, end], paths, { nodes: Object.fromEntries([src, mid, end].map((comp, index) => [comp.refId, { x: 60 + index * 420, y: 100, width: 228, height: 90 }])), annotations: [] })
+    const trace = { highlightedComponentIds: ['1'], highlightedPathIds: [], highlightedLineageIds: ['10'] } as unknown as SsisColumnTraceDto
+    const engine = new SsisCanvasEngine({
+      root, scene: buildControlFlowScene([], [], { nodes: {}, annotations: [] }), colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select',
+      dataFlow: { scene, selectedComponents: new Set(['2']), selectedPaths: new Set(['p2']), activeLineage: trace, selectedLineageId: '10', onSelectComponents() {}, onSelectPath() {} } as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']>,
+      onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    type Draw = (item: { readonly id: string }, selected: boolean, lit: boolean, dimmed: boolean) => void
+    const drawing = engine as unknown as { draw(): void; drawDataFlowCard: Draw; drawDataFlowPath: Draw }
+    const cards = vi.spyOn(drawing, 'drawDataFlowCard'), lines = vi.spyOn(drawing, 'drawDataFlowPath')
+    drawing.draw()
+    const faded = (calls: readonly Parameters<Draw>[]) => Object.fromEntries(calls.map(([item, , , dimmed]) => [item.id, dimmed]))
+    expect(faded(cards.mock.calls)).toEqual({ 1: false, 2: false, 3: true })
+    expect(faded(lines.mock.calls)).toEqual({ p1: true, p2: false })
     engine.dispose()
     raf.mockRestore()
   })

@@ -1,0 +1,218 @@
+// @vitest-environment happy-dom
+// What the two SSIS designers hand to their canvas, Toolbox, menus and Properties; the rules themselves have tests of their own.
+import { readFileSync } from 'node:fs'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SsisDataFlowComponentDto, SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
+import type { SsisExecutableDto, SsisNodeGeometryDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import type { MenuTarget } from '../src/renderer/src/menus/targets'
+import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
+import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
+import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
+import type { SsisCanvasOptions } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
+import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
+import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+interface Placed extends Rect { readonly id: string }
+interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[] }
+const engines = vi.hoisted((): FakeEngine[] => [])
+vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
+  SsisCanvasEngine: class {
+    items: readonly Placed[]
+    selected: ReadonlySet<string> = new Set()
+    readonly cameras: Camera[] = []
+    constructor(readonly options: SsisCanvasOptions) {
+      this.items = options.dataFlow?.scene.components ?? options.scene.nodes
+      engines.push(this)
+      queueMicrotask(() => { options.onInitialized?.() })
+    }
+    isReady() { return true }
+    getCamera() { return { x: 0, y: 0, scale: 1 } }
+    getViewportSize() { return { width: 320, height: 240 } }
+    setCamera(camera: Camera) { this.cameras.push(camera) }
+    zoomToFit() {}
+    update(scene: { nodes: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.nodes; this.selected = selected }
+    updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.components; this.selected = selected }
+    hitTestClient() { return { kind: 'canvas' } }
+    hitTestDataFlowClient() { return { kind: 'canvas' } }
+    setColors() {}
+    setSurface() {}
+    setActive() {}
+    dispose() {}
+  }
+}))
+
+const cleanups: (() => void)[] = []
+afterEach(() => { while (cleanups.length) cleanups.pop()!(); engines.length = 0; vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+const packageId = '11111111-1111-4111-8111-111111111111', flowId = '{44444444-4444-4444-8444-444444444444}', flowRef = 'Package\\Load'
+const saved = (x: number, y: number): SsisNodeGeometryDto => ({ x, y, width: 228, height: 64 })
+const task = (id: string, name: string, kind: SsisExecutableDto['kind']): SsisExecutableDto => ({
+  id, refId: `Package\\${name}`, dtsId: id, objectName: name, creationName: `Microsoft.${kind}`, kind, isContainer: false, disabled: false, delayValidation: false, hasDataFlow: kind === 'DataFlow',
+  dataFlowComponentCount: 0, propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: []
+})
+const component = (id: string, kind: SsisDataFlowComponentDto['kind']): SsisDataFlowComponentDto => ({
+  id, refId: `${flowRef}\\${id}`, name: id, componentClassId: `Microsoft.${kind}`, kind, role: 'Transform', displayLabel: kind, inputs: [], outputs: [], columns: []
+})
+const loadTask = task(flowId, 'Load', 'DataFlow')
+const graph = {
+  packageId, packageName: 'Nightly', relativePath: 'Nightly.dtsx', dtsId: `{${packageId}}`, refId: 'Package', protectionLevel: 'DontSaveSensitive',
+  packageProperties: { objectName: 'Nightly', dtsId: `{${packageId}}`, protectionLevel: 'DontSaveSensitive', delayValidation: false, disableEventHandlers: false, propertyExpressions: [] },
+  executables: [task('a', 'Child', 'ExecutePackage'), task('b', 'Prepare', 'ExecuteSql')], precedenceConstraints: [], eventHandlers: [],
+  layout: { schemaVersion: 1, packageName: 'Nightly', seededFromDesignTime: false, controlFlow: { nodes: { 'Package\\Child': saved(60, 80), 'Package\\Prepare': saved(60, 220) }, annotations: [] }, dataFlows: {}, eventHandlers: {} }
+} as SsisPackageGraphDto
+const flow = {
+  packageId, packageName: 'Nightly', taskId: flowId, taskRefId: flowRef, taskName: 'Load', protectionLevel: 'DontSaveSensitive', components: [component('a', 'Sort'), component('b', 'Aggregate')], paths: [],
+  tracesByLineageId: {}, diagnostics: [], hasCycles: false, cycleComponentIds: [], layout: graph.layout, taskLayout: { nodes: { [`${flowRef}\\a`]: saved(60, 80), [`${flowRef}\\b`]: saved(60, 260) }, annotations: [] },
+  fileSha256: 'a'.repeat(64)
+} as SsisDataFlowGraphDto
+const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
+
+async function mountDesigner(designer: 'Control Flow' | 'Data Flow') {
+  let width = 1000
+  const height = 700, resized = new Set<() => void>()
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(readonly callback: () => void) {}
+    observe() { resized.add(this.callback) }
+    disconnect() { resized.delete(this.callback) }
+  })
+  const stub = (key: 'clientWidth' | 'clientHeight' | 'offsetWidth' | 'offsetLeft' | 'offsetTop', read: (element: Element) => number) => {
+    vi.spyOn(HTMLElement.prototype, key, 'get').mockImplementation(function (this: Element) { return read(this) })
+  }
+  const minimap = (value: () => number) => (element: Element) => element.classList.contains('ssis-minimap') ? value() : 0
+  stub('clientWidth', () => width)
+  stub('clientHeight', () => height)
+  stub('offsetWidth', minimap(() => 186))
+  stub('offsetLeft', minimap(() => width - 198))
+  stub('offsetTop', minimap(() => height - 152))
+
+  const snapshot = {
+    workspace: { kind: 'standalone', name: 'Nightly.dtsx', displayLocation: 'Nightly.dtsx', trusted: true, projects: [], hostState: { supported: false, state: { status: 'unsupported', reason: 'windows-only' } } },
+    packageReloadSeqByPackage: {}, extensions: null, extensionsTargetKey: null, extensionsLoading: false, extensionsError: '', winFormsSession: null, executionsByPackage: {}, attachedViewersByPackage: {},
+    liveViewersByPackage: {}, diagnosticsByPackage: {}, executionTargets: { selectedTargetId: 'auto', targets: [] }, perfByPackage: {}, heatMapEnabledByPackage: {}, portabilityByPackage: {}, sharedScripts: [],
+    blueprints: [], connectionsByProject: { [packageId]: connections }, testResults: {}, testingConnectionIds: [], busy: false
+  }
+  const subscribe = () => () => {}, constant = (value: unknown) => ({ getSnapshot: () => value, subscribe })
+  const studio: Record<string, unknown> = { ...constant(snapshot), loadPackageGraph: async () => graph, loadDataFlow: async () => flow, registerActiveDocumentSaveHandler: () => () => {}, registerDirtyDocument: () => ({ dispose() {} }) }
+  const properties = new SsisPropertiesStore()
+  const menus = new Map<Element, (element: Element, from: Element) => MenuTarget | null>()
+  const workbench = {
+    platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
+    connections: constant([]), gestures: { ...constant({}), onGesture: subscribe }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
+    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisDocuments: { properties, columnLineage: new ColumnLineageStore() },
+    ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) })
+  } as unknown as Workbench
+  const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+  cleanups.push(() => { act(() => root.unmount()); host.remove() })
+  const view = designer === 'Control Flow' ? createElement(PackageDesignerTab, { packageId, packageName: 'Nightly.dtsx' }) : createElement(DataFlowView, {
+    packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn()
+  })
+  act(() => root.render(createElement(WorkbenchProvider, { workbench, children: view })))
+  await act(async () => {})
+  // The package designer keeps the canvas of its event handlers beside this one.
+  const engine = await vi.waitFor(async () => {
+    await act(async () => {})
+    return engines.findLast(item => item.items.length === 2) ?? expect.fail('No canvas shows the two items.')
+  })
+  return {
+    host, engine, properties, menus,
+    resize: (next: number) => act(() => { width = next; for (const callback of [...resized]) callback() }),
+    button: (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!,
+    toolbox: () => host.querySelector<HTMLElement>('.ssis-toolbox'),
+    at: (id: string) => { const item = engine.items.find(placed => placed.id === id)!; return { x: item.x, y: item.y } }
+  }
+}
+const designers = [
+  { designer: 'Control Flow', toolbox: 'SSIS Toolbox', minimap: 'Toggle Minimap', kind: '[data-ssis-toolbox-kind="ScriptTask"]' },
+  { designer: 'Data Flow', toolbox: 'Data Flow Toolbox', minimap: 'Toggle Data Flow Minimap', kind: '[data-ssis-df-toolbox-kind="Sort"]' }
+] as const
+const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+
+describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap, kind }) => {
+  it('brings an item added from the Toolbox into view, selected', async () => {
+    const { host, engine } = await mountDesigner(designer)
+    engine.cameras.length = 0
+    await act(async () => { host.querySelector(kind)!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(engine.items).toHaveLength(3)
+    const added = engine.items.find(item => item.id !== 'a' && item.id !== 'b')!, camera = engine.cameras.at(-1)!
+    expect([...engine.selected]).toEqual([added.id])
+    expect(camera).toBeDefined()
+    expect(added.x + camera.x).toBeGreaterThanOrEqual(0)
+    expect(added.y + camera.y + added.height).toBeLessThanOrEqual(240)
+  })
+
+  const select = (engine: FakeEngine, id: string) => act(() => { if (designer === 'Data Flow') engine.options.dataFlow!.onSelectComponents(new Set([id])); else engine.options.onSelectNodes(new Set([id])) })
+
+  it('makes a dragged item give way to what is there', async () => {
+    const { engine, at } = await mountDesigner(designer)
+    const stood = at('b'), start = at('a')
+    await act(async () => { engine.options.onCommitDrag(20, 130, undefined, new Set(['a'])) })
+    expect(at('b')).toEqual(stood)
+    expect(at('a')).not.toEqual(start)
+    const [a, b] = ['a', 'b'].map(id => engine.items.find(item => item.id === id)!)
+    expect(meets(a!, b!)).toBe(false)
+  })
+
+  it('zooms to fit clear of the minimap', async () => {
+    const { engine, button } = await mountDesigner(designer)
+    expect(engine.options.minimapSize!()).toEqual({ width: 198, height: 152 })
+    act(() => button(minimap).click())
+    expect(engine.options.minimapSize!()).toBeUndefined()
+  })
+
+  it('opens its Toolbox and shows its minimap only where there is room, and says so', async () => {
+    const { button, toolbox: shown, resize } = await mountDesigner(designer), open = `Toggle ${toolbox}`
+    const state = (label: string) => { const toggle = button(label); return { pressed: toggle.getAttribute('aria-pressed'), disabled: toggle.disabled, title: toggle.title } }
+    expect(shown()).not.toBeNull()
+    expect([state(open), state(minimap)]).toEqual([{ pressed: 'true', disabled: false, title: open }, { pressed: 'true', disabled: false, title: 'Toggle Minimap' }])
+
+    // Half a window: closed until the user opens it.
+    resize(500)
+    expect(shown()).toBeNull()
+    act(() => button(open).click())
+    expect(shown()).not.toBeNull()
+
+    // A narrower half has no room for it at all, and it is back as soon as there is.
+    resize(243)
+    expect(shown()).toBeNull()
+    expect([state(open), state(minimap)]).toEqual([
+      { pressed: 'false', disabled: true, title: `The designer is too narrow for the ${toolbox}` }, { pressed: 'false', disabled: true, title: 'The minimap is hidden in a canvas this small' }
+    ])
+    resize(500)
+    expect(shown()).not.toBeNull()
+    expect(state(minimap).pressed).toBe('true')
+    act(() => button(open).click())
+    resize(1000)
+    expect(shown()).toBeNull()
+  })
+
+  it('gives the background its own menu while something is selected', async () => {
+    const { engine, menus } = await mountDesigner(designer)
+    select(engine, 'a')
+    const surface = engine.options.root, [element, provider] = [...menus].find(([registered]) => registered.contains(surface) || surface.contains(registered))!
+    expect(provider(element, element)).toMatchObject({ kind: 'ssisCanvas', targetKind: 'task', nodeId: 'a' })
+    act(() => { surface.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 300, clientY: 10 })) })
+    expect(provider(element, element)).toMatchObject({ kind: 'ssisCanvas', targetKind: 'canvas' })
+  })
+})
+
+describe('what the designers pass on', () => {
+  it('offers the package\'s connections in Properties', async () => {
+    const { properties } = await mountDesigner('Control Flow')
+    const target = { kind: 'executable', packageId, executableId: 'a' } as Parameters<NonNullable<ReturnType<typeof properties.liveSource>>['describe']>[0]
+    const row = properties.liveSource(liveSourceKeyForPackage(packageId))!.describe(target)!.find(item => item.label === 'Connection')!
+    expect(row.options!.map(option => option.label)).toEqual(['(None)', 'Child.dtsx'])
+  })
+
+  it('keeps Column Lineage once the user asks for it, by command or toggle, and follows their tab changes', () => {
+    const shell = readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')
+    expect(shell).toMatch(/if \(pane === 'columnLineage'\) lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\(pane, options\)/)
+    expect(shell).toMatch(/lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\('columnLineage', \{ raise: true \}\)/)
+    expect(shell).toMatch(/ssisPanes\.set\(each\(showing\), each\(location\)\)\n\s*lineagePane\.layoutChanged\(\)/)
+  })
+})

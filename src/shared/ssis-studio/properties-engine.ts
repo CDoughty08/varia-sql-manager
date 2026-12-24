@@ -877,11 +877,11 @@ const allExecutableStandardSpecs: readonly StandardExecutableAttributeSpec[] = [
 ]
 
 /** A list of the connections by name instead of the id the package stores; plain text while the connections are not known. */
-function connectionValue(value: string, connections: readonly SsisConnectionManagerView[], kind?: SsisConnectionKind): Pick<SsisPropertyDescriptor, 'type' | 'options'> {
+function connectionValue(value: string, connections: readonly SsisConnectionManagerView[], kinds?: readonly SsisConnectionKind[]): Pick<SsisPropertyDescriptor, 'type' | 'options'> {
   if (connections.length === 0) return { type: 'string' }
   const current = connectionByReference(value, connections)
-  const ofKind = connections.filter(c => c === current || c.kind === kind)
-  const offered = kind && ofKind.some(c => c.kind === kind) ? ofKind : connections
+  const fits = (c: SsisConnectionManagerView) => !kinds || kinds.includes(c.kind)
+  const offered = connections.some(fits) ? connections.filter(c => c === current || fits(c)) : connections
   const label = (c: SsisConnectionManagerView) => offered.some(other => other !== c && other.name === c.name) ? `${c.name} (${c.scope === 'project' ? 'Project' : 'Package'})` : c.name
   return {
     type: 'enum',
@@ -1103,7 +1103,7 @@ export function buildExecutablePropertyDescriptors(
       ...(spec.options ? { options: [...(spec.options.includes(value) ? [] : [value]), ...spec.options].map(v => ({ value: v, label: v })) } : {}),
       ...(spec.expressionName ? { supportsExpression: true, expressionName: spec.expressionName, expression: findExpression(exec.propertyExpressions, spec.expressionName) } : {}),
       ...(spec.assignment ? { expressionEditor: true, expressionAssigns: true } : {}),
-      ...(refersToConnection ? connectionValue(value, connections, spec.connection!.kind) : {}),
+      ...(refersToConnection ? connectionValue(value, connections, spec.connection!.kinds) : {}),
       description: spec.description
     })
   }

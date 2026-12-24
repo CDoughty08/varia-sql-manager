@@ -23,6 +23,9 @@ export interface CanvasOverlays {
 export const CANVAS_TOP_INSET = 48
 const REVEAL_MARGIN = 16
 
+/** Whether a canvas has room for the minimap beside its zoom buttons; styles.css hides it in a smaller one. */
+export const minimapFits = ({ width, height }: Size) => width >= 440 && height >= 240
+
 export function measureCanvasOverlays(surface: HTMLElement | null | undefined): CanvasOverlays {
   const shell = surface?.closest<HTMLElement>('.ssis-canvas-shell')
   if (!shell) return { top: CANVAS_TOP_INSET }

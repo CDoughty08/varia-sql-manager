@@ -254,7 +254,8 @@
 
 .ssis-props-row-main {
   display: grid;
-  grid-template-columns: minmax(120px, 44%) minmax(0, 56%);
+  /* Wide enough at the default pane width for all but the longest names, also in bold. */
+  grid-template-columns: max(120px, 44%, min(164px, 50%)) minmax(0, 1fr);
   align-items: center;
   min-height: var(--varia-control);
 }
@@ -272,9 +273,12 @@
   font-size: var(--varia-size-sm);
 }
 
+/* In the cell's padding, so a name does not move or lose room when its value changes. */
 .ssis-props-mod-dot {
-  width: 5px;
-  height: 5px;
+  position: absolute;
+  inset-inline-start: 2px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
   background: var(--varia-focusBorder);
   flex: none;

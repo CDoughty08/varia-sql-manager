@@ -41,7 +41,7 @@ describe('settings of tasks without an editor', () => {
   it('reads what SSIS wrote', () => {
     expect(rows(task('ExpressionTask', `<DTS:ObjectData ${dts}><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>`))).toEqual({ Expression: '@[User::X] = 1' })
     expect(rows(task('FileSystem', `<DTS:ObjectData ${dts}><FileSystemData TaskOperationType="DeleteFile" TaskIsSourceVariable="True" TaskSourcePath="User::File" /></DTS:ObjectData>`))).toEqual({
-      Operation: 'DeleteFile', IsSourcePathVariable: 'True', Source: 'User::File', IsDestinationPathVariable: 'False', Destination: '', OverwriteDestination: 'False'
+      Operation: 'DeleteFile', IsSourcePathVariable: 'True', Source: 'User::File', IsDestinationPathVariable: 'False', Destination: '', OverwriteDestination: 'False', Attributes: 'Normal'
     })
     expect(rows(task('SendMail', `<DTS:ObjectData ${dts}><SendMailTask:SendMailTaskData SendMailTask:SMTPServer="Smtp" SendMailTask:To="ops@example.test" SendMailTask:Subject="Done" xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" /></DTS:ObjectData>`)))
       .toMatchObject({ SmtpConnection: 'Smtp', To: 'ops@example.test', Subject: 'Done', From: '', MessageSourceType: 'DirectInput', Priority: 'Normal' })
@@ -63,6 +63,50 @@ describe('settings of tasks without an editor', () => {
     expect(referenced.indexOf('<UseProjectReference>True<')).toBeGreaterThan(0)
     expect(referenced.indexOf('<UseProjectReference>')).toBeLessThan(referenced.indexOf('<PackageName>Child.dtsx<'))
     expect(referenced).toContain('<BindedVariableOrParameterName>User::Tag<')
+  })
+
+  it('keeps attachments where SSIS reads them', () => {
+    // As Microsoft's runtime saves a task with attachments.
+    const saved = `<DTS:ObjectData ${dts}><SendMailTask:SendMailTaskData SendMailTask:Subject="s" xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask"><SendMailTask:Attachments SendMailTask:FileName="C:\\a.txt|C:\\b.txt" /></SendMailTask:SendMailTaskData></DTS:ObjectData>`
+    const mail = task('SendMail', saved)
+    expect(rows(mail)).toMatchObject({ Subject: 's', Attachments: 'C:\\a.txt|C:\\b.txt' })
+    expect(applyExecutablePropertyChange(mail, 'task:FileAttachments', 'C:\\a.txt|C:\\b.txt')).toBe(mail)
+    const edited = applyExecutablePropertyChange(mail, 'task:FileAttachments', 'C:\\c.txt')
+    expect(edited.objectDataXml).toContain('<SendMailTask:Attachments SendMailTask:FileName="C:\\c.txt" />')
+    expect(edited.objectDataXml).not.toContain('FileAttachments')
+    expect(rows(applyExecutablePropertyChange(edited, 'task:FileAttachments', undefined))).toMatchObject({ Subject: 's', Attachments: '' })
+    expect(applyExecutablePropertyChange(task('SendMail'), 'task:FileAttachments', 'C:\\a.txt').objectDataXml).toContain('<SendMailTask:Attachments SendMailTask:FileName="C:\\a.txt" />')
+    // The attribute SSIS ignores is still read, and gone after an edit.
+    const attribute = task('SendMail', saved.replace(/<SendMailTask:Attachments[^>]*>/, '').replace('Subject="s"', 'Subject="s" SendMailTask:FileAttachments="old.txt"'))
+    expect(rows(attribute)).toMatchObject({ Attachments: 'old.txt' })
+    const moved = applyExecutablePropertyChange(attribute, 'task:FileAttachments', 'new.txt')
+    expect(moved.objectDataXml).not.toContain('old.txt')
+    expect(moved.objectDataXml).toContain('SendMailTask:FileName="new.txt"')
+  })
+
+  it('offers the file attributes SetAttributes sets, however they are ordered', () => {
+    const file = task('FileSystem', `<DTS:ObjectData ${dts}><FileSystemData TaskOperationType="SetAttributes" TaskFileAttributes="readonly,Archive" /></DTS:ObjectData>`)
+    const row = buildExecutablePropertyDescriptors(file).find(item => item.label === 'Attributes')!
+    expect(row).toMatchObject({ type: 'enum', value: 'Archive, ReadOnly', defaultValue: 'Normal' })
+    expect(row.options!.map(option => option.value)).toEqual(expect.arrayContaining(['Normal', 'Archive', 'Hidden', 'ReadOnly', 'System', 'Hidden, ReadOnly', 'Archive, Hidden, ReadOnly, System']))
+    expect(row.options).toHaveLength(16)
+    expect(applyExecutablePropertyChange(file, row.id, 'Hidden, ReadOnly').objectDataXml).toContain('TaskFileAttributes="Hidden, ReadOnly"')
+  })
+
+  it('names expressions as the runtime does', () => {
+    // The names Microsoft's tasks accept; SSIS drops an expression on any other when it opens the package.
+    const names = (kind: SsisExecutableKind) => buildExecutablePropertyDescriptors(task(kind)).filter(item => item.category === 'Task Properties').map(item => item.expressionName)
+    expect(names('FileSystem')).toEqual(['Operation', 'IsSourcePathVariable', 'Source', 'IsDestinationPathVariable', 'Destination', 'OverwriteDestinationFile', 'Attributes'])
+    expect(names('SendMail')).toEqual(['SmtpConnection', 'FromLine', 'ToLine', 'CCLine', 'BCCLine', 'Subject', 'MessageSourceType', 'MessageSource', 'Priority', 'FileAttachments'])
+    expect(names('ExecutePackage')).toEqual(['UseProjectReference', 'ExecuteOutOfProcess', 'PackageName', 'Connection'])
+  })
+
+  it('offers every kind of connection a setting can use, and only those', () => {
+    const connections = [['Child.dtsx', 'file'], ['SqlServer', 'oledb'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package' })) as unknown as Parameters<typeof buildExecutablePropertyDescriptors>[1]
+    const offered = (kind: SsisExecutableKind, label: string) => buildExecutablePropertyDescriptors(task(kind), connections).find(item => item.label === label)!.options!.map(option => option.label)
+    expect(offered('ExecutePackage', 'Connection')).toEqual(['(None)', 'Child.dtsx', 'SqlServer'])
+    expect(offered('FileSystem', 'Source')).toEqual(['(None)', 'Child.dtsx'])
+    expect(offered('SendMail', 'SmtpConnection')).toEqual(['(None)', 'Mail'])
   })
 
   it('starts the settings of a task that has none yet, and writes nothing for a default', () => {

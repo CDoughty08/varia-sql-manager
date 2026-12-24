@@ -28,9 +28,11 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
         }
 
         var operation = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, fsEl, "Operation", "TaskOperationType") ?? "CopyFile";
-        var overwrite = TaskXmlHelper.ParseBool(TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, fsEl, "OverwriteDestination", "TaskOverwriteDestFile"));
-        var isSourceVar = TaskXmlHelper.ParseBool(TaskXmlHelper.GetAttr(fsEl, "TaskIsSourceVariable"));
-        var isDestVar = TaskXmlHelper.ParseBool(TaskXmlHelper.GetAttr(fsEl, "TaskIsDestinationVariable"));
+        var overwrite = TaskXmlHelper.ParseBool(
+            TaskXmlHelper.GetOverride(context.PropertyOverrides, "OverwriteDestinationFile")
+            ?? TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, fsEl, "OverwriteDestination", "TaskOverwriteDestFile"));
+        var isSourceVar = TaskXmlHelper.ParseBool(TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, fsEl, "IsSourcePathVariable", "TaskIsSourceVariable"));
+        var isDestVar = TaskXmlHelper.ParseBool(TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, fsEl, "IsDestinationPathVariable", "TaskIsDestinationVariable"));
         var rawSource = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, fsEl, "Source", "TaskSourcePath");
         var rawDest = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, fsEl, "Destination", "TaskDestinationPath");
 

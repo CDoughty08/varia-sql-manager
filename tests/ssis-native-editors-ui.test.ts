@@ -111,6 +111,14 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('offers the connections of the package in the editor of a task without one of its own', () => {
+    const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package' })) as unknown as Parameters<typeof SsisEditorModal>[0]['connections']
+    const executable = makeExec({ creationName: 'Microsoft.ExecutePackageTask', kind: 'ExecutePackage' })
+    const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable, onApply: vi.fn() }, packageId: 'pkg-1', connections, onClose: vi.fn() }))
+    const list = host.querySelector<HTMLSelectElement>('select[aria-label="Connection"]')!
+    expect([...list.options].map(option => option.text)).toEqual(['(None)', 'Child.dtsx'])
+  })
+
   it('re-mounts child editor on target switch and prompts confirmation before switching view or closing when dirty', () => {
     const onClose = vi.fn()
     const execA = makeExec({ id: 'exec-a', refId: 'Package\\TaskA', objectName: 'Task A' })

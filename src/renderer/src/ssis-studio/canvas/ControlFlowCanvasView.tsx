@@ -28,6 +28,7 @@ import {
 } from './ControlFlowGraph'
 import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
+import { useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import type { SsisCanvasColors, SsisCanvasEngine } from './SsisCanvasEngine'
 import {
@@ -63,6 +64,8 @@ export interface ControlFlowCanvasViewProps {
   readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   readonly interactionMode: 'select' | 'pan'
   readonly showMinimap: boolean
+  /** Whether the canvas has room for the minimap, whenever that changes and when the canvas becomes active. */
+  readonly onMinimapFits?: (fits: boolean) => void
   readonly onInteractionModeChange: (mode: 'select' | 'pan') => void
   readonly onSelectNodes: (ids: ReadonlySet<string>) => void
   readonly onSelectConstraint: (id: string | null) => void
@@ -157,6 +160,7 @@ export default function ControlFlowCanvasView({
   resolveTaskIcon,
   interactionMode,
   showMinimap,
+  onMinimapFits,
   onInteractionModeChange,
   onSelectNodes,
   onSelectConstraint,
@@ -215,6 +219,9 @@ export default function ControlFlowCanvasView({
       return () => { cameraListenersRef.current.delete(listener) }
     }
   }), [])
+
+  const minimapHasRoom = useMinimapFits(hostRef)
+  useLayoutEffect(() => { if (active) onMinimapFits?.(minimapHasRoom) }, [active, minimapHasRoom, onMinimapFits])
 
   const [failed, setFailed] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
@@ -855,7 +862,7 @@ export default function ControlFlowCanvasView({
       cameraSource={cameraSource}
       selectedNodes={selectedNodes}
       colors={palette}
-      active={active}
+      active={active && minimapHasRoom}
       onNavigate={handleMinimapNavigate}
     />}
   </div>

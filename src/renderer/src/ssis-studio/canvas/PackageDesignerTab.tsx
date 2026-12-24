@@ -82,9 +82,10 @@ import {
   resolveExtensionTaskIcon,
   type SsisExtensionTaskView
 } from '../../../../shared/ssis-studio/extensions'
-import { toolboxFits, type PackageGraphMeta } from './package-designer-session-types'
+import { toolboxFits, toolboxHasRoom, toolboxToggleProps, type PackageGraphMeta } from './package-designer-session-types'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 import { buildSingleExecOverflowItems, type SelectionOverflowItem } from './CanvasSelectionOverflow'
+import { minimapToggleProps } from './useMinimapFits'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
@@ -397,6 +398,7 @@ export default function PackageDesignerTab({
   const [interactionMode, setInteractionMode] = useState<'select' | 'pan'>(() => durableSession?.interactionMode ?? 'select')
   const [showToolbox, setShowToolbox] = useState(() => durableSession?.showToolbox ?? null)
   const [showMinimap, setShowMinimap] = useState(() => durableSession?.showMinimap ?? true)
+  const [minimapHasRoom, setMinimapHasRoom] = useState(true)
   const [activeDataFlowId, setActiveDataFlowId] = useState<string | null>(() => durableSession?.activeDataFlowId ?? null)
   const [pauseAtStart, setPauseAtStart] = useState(false)
   const [outputOpen, setOutputOpen] = useState(false)
@@ -3130,7 +3132,8 @@ export default function PackageDesignerTab({
   const bottomDockSashOverhead = (dataViewerOpen ? 1 : 0) + (outputOpen ? 1 : 0) + (connTrayCollapsed ? 0 : 1)
   const bottomDocks = useFlexPanes(designerMetrics.height, designerMetrics.headersHeight + bottomDockSashOverhead, 160, bottomDockSpecs)
 
-  const toolboxShown = showToolbox ?? toolboxFits(bodyWidth)
+  const toolboxRoom = toolboxHasRoom(bodyWidth === undefined ? undefined : bodyWidth - (portabilityOpen ? PORTABILITY_BOUNDS.minSize : 0))
+  const toolboxShown = toolboxRoom && (showToolbox ?? toolboxFits(bodyWidth))
   const bodyRailSpecs = useMemo(() => ([
     { id: 'cfToolbox' as const, storageKey: 'ssis.cf.toolbox', bounds: CF_TOOLBOX_BOUNDS, open: subTab !== 'dataFlow' && toolboxShown },
     { id: 'portability' as const, storageKey: 'ssis.pkg.portability', bounds: PORTABILITY_BOUNDS, open: portabilityOpen }
@@ -3404,10 +3407,7 @@ export default function PackageDesignerTab({
         {/* Never folds: in a narrow designer the Toolbox starts closed, and this is how it opens. */}
         <button
           type="button"
-          className={`ui-button icon-button${toolboxShown ? ' is-active' : ''}`}
-          title="Toggle SSIS Toolbox"
-          aria-label="Toggle SSIS Toolbox"
-          aria-pressed={toolboxShown}
+          {...toolboxToggleProps('SSIS Toolbox', toolboxShown, toolboxRoom)}
           onClick={() => setShowToolbox(!toolboxShown)}
         >
           <Icon name="tools" />
@@ -3415,10 +3415,8 @@ export default function PackageDesignerTab({
         <button
           type="button"
           {...overflowItem}
-          className={`ui-button icon-button${showMinimap ? ' is-active' : ''}`}
-          title="Toggle Minimap"
+          {...minimapToggleProps(showMinimap, minimapHasRoom)}
           aria-label="Toggle Minimap"
-          aria-pressed={showMinimap}
           onClick={() => setShowMinimap(v => !v)}
         >
           <Icon name="window" />
@@ -3594,6 +3592,7 @@ export default function PackageDesignerTab({
             portabilityTiers={portabilityEntry?.report?.nodeTiers}
             interactionMode={interactionMode}
             showMinimap={showMinimap}
+            onMinimapFits={setMinimapHasRoom}
             active={active && subTab === 'controlFlow'}
             onInteractionModeChange={setInteractionMode}
             onSelectNodes={ids => { setSelectedNodes(ids); if (ids.size > 0) setSelectedConstraints(new Set()) }}
@@ -3642,6 +3641,7 @@ export default function PackageDesignerTab({
             selectedConstraints={selectedConstraints}
             interactionMode={interactionMode}
             showMinimap={showMinimap}
+            onMinimapFits={setMinimapHasRoom}
             active={active && subTab === 'eventHandlers'}
             onSelectTargetId={id => { setEhTargetId(id); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
             onSelectEventName={name => { setEhEventName(name); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}

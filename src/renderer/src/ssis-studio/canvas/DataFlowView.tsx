@@ -105,10 +105,11 @@ import type {
   SsisScriptTier,
   SsisSharedScriptIndexEntry
 } from '../../../../shared/ssis-studio/scripts'
+import { minimapToggleProps, useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { DataFlowTaskSession } from './PackageDesignerSessionStore'
-import { toolboxFits } from './package-designer-session-types'
+import { toolboxFits, toolboxHasRoom, toolboxToggleProps } from './package-designer-session-types'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
 import SsisEditorModal, {
   type SsisEditScriptRequest,
@@ -2569,6 +2570,7 @@ export default function DataFlowView({
 
   // P0-15: Mount PixiJS SsisCanvasEngine ONCE on permanent hostRef (survives task switches & errors without detached blank canvas!).
   const hasTasks = dataFlowTasks.length > 0
+  const minimapHasRoom = useMinimapFits(hostRef, hasTasks)
   useEffect(() => {
     const element = hostRef.current
     if (!element || !hasTasks) return
@@ -3011,7 +3013,8 @@ export default function DataFlowView({
     return () => observer.dispose()
   }, [hasDataFlowTasks])
 
-  const toolboxShown = showToolbox ?? toolboxFits(dfBodyWidth)
+  const toolboxRoom = toolboxHasRoom(dfBodyWidth)
+  const toolboxShown = toolboxRoom && (showToolbox ?? toolboxFits(dfBodyWidth))
   const dfRailSpecs = useMemo(() => ([
     { id: 'dfToolbox' as const, storageKey: 'ssis.df.toolbox', bounds: DF_TOOLBOX_BOUNDS, open: toolboxShown }
   ]), [toolboxShown])
@@ -3113,10 +3116,7 @@ export default function DataFlowView({
       {/* Never folds: in a narrow designer the Toolbox starts closed, and this is how it opens. */}
       <button
         type="button"
-        className={`ui-button icon-button${toolboxShown ? ' is-active' : ''}`}
-        title="Toggle Data Flow Toolbox"
-        aria-label="Toggle Data Flow Toolbox"
-        aria-pressed={toolboxShown}
+        {...toolboxToggleProps('Data Flow Toolbox', toolboxShown, toolboxRoom)}
         onClick={() => setShowToolbox(!toolboxShown)}
       >
         <Icon name="tools" />
@@ -3138,10 +3138,8 @@ export default function DataFlowView({
       <button
         type="button"
         {...overflowItem}
-        className={`ui-button icon-button${showMinimap ? ' is-active' : ''}`}
-        title="Toggle Minimap"
+        {...minimapToggleProps(showMinimap, minimapHasRoom)}
         aria-label="Toggle Data Flow Minimap"
-        aria-pressed={showMinimap}
         onClick={() => setShowMinimap(v => !v)}
       >
         <Icon name="window" />
@@ -3659,7 +3657,7 @@ export default function DataFlowView({
             cameraSource={cameraSource}
             selectedNodes={selectedComponents}
             colors={palette}
-            active={active}
+            active={active && minimapHasRoom}
             onNavigate={handleMinimapNavigate}
           />}
         </div>

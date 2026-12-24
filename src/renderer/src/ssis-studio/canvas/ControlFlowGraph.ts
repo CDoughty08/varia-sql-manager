@@ -1231,9 +1231,68 @@ export function moveNodesLayoutOnly(
   return { ...layout, nodes: nextNodes }
 }
 
+/** Moves the saved positions of a node and everything in it, collapsed or not. */
+function translateSaved(exec: SsisExecutableDto, dx: number, dy: number, nodes: Record<string, SsisNodeGeometryDto>): void {
+  const saved = findGeometry(exec, nodes)
+  if (saved) nodes[layoutKeyOf(exec)] = { ...saved, x: Math.round(saved.x + dx), y: Math.round(saved.y + dy) }
+  for (const child of exec.executables) translateSaved(child, dx, dy, nodes)
+}
+
 /**
- * Finishes a drop: the dropped nodes move to the nearest free spot of their container (or the package), and the nodes
- * already there stay where `before` drew them. `after` is the change with the dropped nodes saved where they were let go.
+ * Keeps nodes where `was` drew them. Separating compact cards starts from their saved positions and an automatic layout
+ * makes room for new nodes, so a change can move nodes it is not about; one that would move is saved where it stood.
+ * A node that still has to give way, to a container that grew, does so from there. `held` lists containers before their children.
+ */
+function holdNodesInPlace(was: ControlFlowScene, after: GraphScopeState, held: readonly PlacedControlFlowNode[], rootScopeKey: string): GraphScopeState {
+  const none: Point = { x: 0, y: 0 }
+  const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
+  const build = () => buildControlFlowScene(after.executables, after.precedenceConstraints, { ...after.layout, nodes: { ...nodes } }, rootScopeKey)
+  const wasShift = (id: string | null): Point => (id && was.shifts.get(id)) || none
+  let next = build()
+  let changed = false
+
+  const automatic = held.filter(node => !findGeometry(node.executable, nodes))
+  if (automatic.some(stood => {
+    const node = next.nodeById.get(stood.id)
+    return node && (node.x !== stood.x || node.y !== stood.y)
+  })) {
+    for (const { id, x, y, width, height, executable } of automatic) nodes[layoutKeyOf(executable)] = { x: x - wasShift(id).x, y: y - wasShift(id).y, width, height }
+    changed = true
+    next = build()
+  }
+
+  /** How far the saved positions of a node were moved here, with its containers. */
+  const applied = new Map<string, Point>()
+  const appliedTo = (id: string | null): Point => (id && applied.get(id)) || none
+  // Holding one node can change what separates the others, so look again until all of them stay.
+  for (let round = 0; round < 12; round++) {
+    let moved = false
+    const strayed = (id: string | null): Point => {
+      const shift = (id && next.shifts.get(id)) || none
+      return { x: shift.x + appliedTo(id).x - wasShift(id).x, y: shift.y + appliedTo(id).y - wasShift(id).y }
+    }
+    for (const { id, parentId, executable } of held) {
+      if (!next.nodeById.has(id)) continue
+      const own = strayed(id), container = strayed(parentId)
+      if (own.x === container.x && own.y === container.y) continue
+      const dx = appliedTo(parentId).x + wasShift(id).x - wasShift(parentId).x - appliedTo(id).x
+      const dy = appliedTo(parentId).y + wasShift(id).y - wasShift(parentId).y - appliedTo(id).y
+      if (dx === 0 && dy === 0) continue
+      translateSaved(executable, dx, dy, nodes)
+      for (const inside of collectDescendantIds(executable, new Set([id]))) applied.set(inside, { x: appliedTo(inside).x + dx, y: appliedTo(inside).y + dy })
+      moved = true
+    }
+    if (!moved) break
+    changed = true
+    next = build()
+  }
+  return changed ? { ...after, layout: { ...after.layout, nodes } } : after
+}
+
+/**
+ * Finishes a drop: the dropped nodes move to the nearest free spot of their container (or the package), and all others stay
+ * where `before` drew them, also those the dropped nodes left behind. `after` is the change with the dropped nodes saved
+ * where they were let go.
  */
 export function settleDroppedNodes(
   before: GraphScopeState,
@@ -1243,22 +1302,16 @@ export function settleDroppedNodes(
 ): GraphScopeState {
   const was = buildControlFlowScene(before.executables, before.precedenceConstraints, before.layout, rootScopeKey)
   const now = buildControlFlowScene(after.executables, after.precedenceConstraints, after.layout, rootScopeKey)
-  const none: Point = { x: 0, y: 0 }
+  const insideDropped = (id: string | null) => [...droppedIds].some(dropped => isAncestorInScene(now, dropped, id))
   const groups = new Map<string | null, PlacedControlFlowNode[]>()
   for (const node of now.nodes) {
-    if (!droppedIds.has(node.id) || [...droppedIds].some(id => id !== node.id && isAncestorInScene(now, id, node.parentId))) continue
+    if (!droppedIds.has(node.id) || insideDropped(node.parentId)) continue
     groups.set(node.parentId, [...groups.get(node.parentId) ?? [], node])
   }
 
   const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
   let changed = false
-  const translate = (exec: SsisExecutableDto, dx: number, dy: number): void => {
-    const saved = findGeometry(exec, nodes)
-    if (saved) nodes[layoutKeyOf(exec)] = { ...saved, x: Math.round(saved.x + dx), y: Math.round(saved.y + dy) }
-    for (const child of exec.executables) translate(child, dx, dy)
-  }
-
-  const scopes = [...groups].map(([parentId, dropped]) => {
+  for (const [parentId, dropped] of groups) {
     const ids = new Set(dropped.map(node => node.id))
     const siblings = now.nodes.filter(node => node.parentId === parentId && !ids.has(node.id)).map(node => {
       const stood = was.nodeById.get(node.id)
@@ -1266,7 +1319,7 @@ export function settleDroppedNodes(
     })
     const container = parentId ? was.nodeById.get(parentId) : undefined
     // Drawn positions include how far the container itself was moved; saved ones do not.
-    const shift = (parentId && was.shifts.get(parentId)) || none
+    const shift = (parentId && was.shifts.get(parentId)) || { x: 0, y: 0 }
     const offset = nearestFreeOffset(
       dropped.map(node => {
         const saved = findGeometry(node.executable, after.layout.nodes)
@@ -1277,37 +1330,13 @@ export function settleDroppedNodes(
       container && { x: container.x + CONTAINER_PAD_X, y: container.y + CONTAINER_PAD_TOP }
     )
     const dx = offset.x - shift.x, dy = offset.y - shift.y
-    if (dx !== 0 || dy !== 0) {
-      changed = true
-      for (const node of dropped) translate(node.executable, dx, dy)
-    }
-    return { parentId, siblings, shift }
-  })
-
-  // An automatic layout makes room for a new node, and separating compact cards starts from their saved positions. Either
-  // would still move a sibling, so one that would move is saved where it stood.
-  const settled = changed ? { ...after.layout, nodes: { ...nodes } } : after.layout
-  const next = buildControlFlowScene(after.executables, after.precedenceConstraints, settled, rootScopeKey)
-  for (const { parentId, siblings, shift } of scopes) {
-    const nextShift = (parentId && next.shifts.get(parentId)) || none
-    for (const stood of siblings) {
-      const node = next.nodeById.get(stood.id)
-      if (!node || node.width !== stood.width || node.height !== stood.height) continue
-      if (node.x - nextShift.x === stood.x - shift.x && node.y - nextShift.y === stood.y - shift.y) continue
-      changed = true
-      for (const id of collectDescendantIds(stood.executable, new Set([stood.id]))) {
-        const drawn = was.nodeById.get(id)
-        if (!drawn) continue
-        const saved = findGeometry(drawn.executable, nodes)
-        const x = Math.round(drawn.x - shift.x), y = Math.round(drawn.y - shift.y)
-        nodes[layoutKeyOf(drawn.executable)] = drawn.collapsed
-          ? { width: CONTAINER_MIN_WIDTH, height: CONTAINER_MIN_HEIGHT, ...saved, x, y, collapsed: true }
-          : { ...saved, x, y, width: drawn.width, height: drawn.height }
-        if (drawn.collapsed && saved) for (const child of drawn.executable.executables) translate(child, x - saved.x, y - saved.y)
-      }
-    }
+    if (dx === 0 && dy === 0) continue
+    changed = true
+    for (const node of dropped) translateSaved(node.executable, dx, dy, nodes)
   }
-  return changed ? { ...after, layout: { ...after.layout, nodes } } : after
+
+  const others = was.nodes.filter(node => now.nodeById.get(node.id)?.parentId === node.parentId && !insideDropped(node.id))
+  return holdNodesInPlace(was, changed ? { ...after, layout: { ...after.layout, nodes } } : after, others, rootScopeKey)
 }
 
 export interface DragReparentTarget {
@@ -1718,23 +1747,32 @@ export function toggleContainerCollapsedLayoutOnly(
   if (!exec || !(exec.isContainer || isContainerKind(exec.kind))) return layout
   const scene = buildControlFlowScene(executables, constraints, layout, rootScopeKey)
   const placed = scene.nodeById.get(containerId)
-  const key = layoutKeyOf(exec)
   const existing = findGeometry(exec, layout.nodes)
   const nextCollapsed = !(existing?.collapsed ?? false)
-  // Collapsing starts from the box on screen, which can be larger than the saved one, so the toggle stays where it was clicked.
-  const shown = placed && !placed.collapsed ? placed : undefined
-  const from = nextCollapsed ? shown ?? existing : existing ?? shown
-  const nextNodes: Record<string, SsisNodeGeometryDto> = {
-    ...layout.nodes,
-    [key]: {
-      x: Math.round(from?.x ?? placed?.x ?? 64),
-      y: Math.round(from?.y ?? placed?.y ?? 56),
-      width: Math.round(from?.width ?? CONTAINER_MIN_WIDTH),
-      height: Math.round(from?.height ?? CONTAINER_MIN_HEIGHT),
-      collapsed: nextCollapsed
+  // Collapsing starts from the corner on screen, which can lie outside the saved box, so the toggle stays where it was
+  // clicked. How far the separation of siblings moved it is not saved: that is worked out again for every drawing.
+  const shift = scene.shifts.get(containerId) ?? { x: 0, y: 0 }
+  const shown = placed && !placed.collapsed ? { x: placed.x - shift.x, y: placed.y - shift.y, width: placed.width, height: placed.height } : undefined
+  const from = nextCollapsed && shown && (shown.x !== existing?.x || shown.y !== existing.y) ? shown : existing ?? shown
+  const toggled: SsisCanvasLayoutDto = {
+    ...layout,
+    nodes: {
+      ...layout.nodes,
+      [layoutKeyOf(exec)]: {
+        x: Math.round(from?.x ?? placed?.x ?? 64),
+        y: Math.round(from?.y ?? placed?.y ?? 56),
+        width: Math.round(from?.width ?? CONTAINER_MIN_WIDTH),
+        height: Math.round(from?.height ?? CONTAINER_MIN_HEIGHT),
+        collapsed: nextCollapsed
+      }
     }
   }
-  return { ...layout, nodes: nextNodes }
+  // The new size can change how far that is. Then everything outside the container keeps its place, so that the toggle stays
+  // under the pointer and the next click gives the same picture again.
+  const now = buildControlFlowScene(executables, constraints, toggled, rootScopeKey).nodeById.get(containerId)
+  if (!placed || !now || (now.x === placed.x && now.y === placed.y)) return toggled
+  const outside = scene.nodes.filter(node => node.id === containerId || !isAncestorInScene(scene, containerId, node.id))
+  return holdNodesInPlace(scene, { executables, precedenceConstraints: constraints, layout: toggled }, outside, rootScopeKey).layout
 }
 
 /** Explicit collapse/expand layout-only setter (M-15). */

@@ -65,7 +65,12 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
         var bcc = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "BCCLine", "BCC");
         var subject = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "Subject", "Subject") ?? string.Empty;
         var body = await ResolveMessageBodyAsync(context, mailEl, cancellationToken).ConfigureAwait(false);
-        var attachmentsRaw = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "FileAttachments", "FileAttachments");
+        // SSIS keeps the files in <SendMailTask:Attachments SendMailTask:FileName="a|b" />.
+        var attachmentsEl = mailEl.Elements()
+            .FirstOrDefault(e => e.Name.LocalName.Equals("Attachments", StringComparison.OrdinalIgnoreCase));
+        var attachmentsRaw = TaskXmlHelper.GetOverride(context.PropertyOverrides, "FileAttachments")
+            ?? TaskXmlHelper.GetAttr(attachmentsEl, "FileName")
+            ?? TaskXmlHelper.GetAttr(mailEl, "FileAttachments");
         var rawAttachments = string.IsNullOrWhiteSpace(attachmentsRaw)
             ? Array.Empty<string>()
             : attachmentsRaw.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -120,7 +125,14 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
         System.Xml.Linq.XElement mailEl,
         CancellationToken cancellationToken)
     {
-        var sourceType = TaskXmlHelper.GetAttr(mailEl, "MessageSourceType") ?? "DirectInput";
+        // An expression gives the number of the source type, the package its name.
+        var sourceType = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "MessageSourceType")?.Trim() switch
+        {
+            null or "0" => "DirectInput",
+            "1" => "FileConnection",
+            "2" => "Variable",
+            var name => name,
+        };
         var source = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "MessageSource") ?? string.Empty;
         if (sourceType.Equals("Variable", StringComparison.OrdinalIgnoreCase))
         {

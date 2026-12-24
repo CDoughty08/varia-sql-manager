@@ -878,13 +878,21 @@ export function settleDroppedComponents(before: DataFlowModelState, after: DataF
   let changed = offset.x !== 0 || offset.y !== 0
   if (changed) for (const { comp, rect } of dropped) save(comp, rect.x + offset.x, rect.y + offset.y)
   // An automatic layout makes room for a new component, and separating compact cards starts from their saved positions.
-  // Either would still move a component, so one that would move is saved where it stood.
-  const next = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })
-  for (const stood of others) {
-    const comp = next.componentById.get(stood.id)
-    if (!comp || (comp.x === stood.x && comp.y === stood.y)) continue
+  // Either would still move a component, so one that would move is saved where it stood. That can change what separates the
+  // others, so look again until all of them stay.
+  const held = new Set<string>()
+  for (let round = 0; round < 12; round++) {
+    const next = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })
+    const strayed = others.filter(stood => {
+      const comp = next.componentById.get(stood.id)
+      return comp && !held.has(stood.id) && (comp.x !== stood.x || comp.y !== stood.y)
+    })
+    if (strayed.length === 0) break
     changed = true
-    save(stood, stood.x, stood.y)
+    for (const stood of strayed) {
+      held.add(stood.id)
+      save(stood, stood.x, stood.y)
+    }
   }
   return changed ? { ...after, layout: { ...after.layout, nodes } } : after
 }

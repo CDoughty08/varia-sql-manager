@@ -7683,7 +7683,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   & > .ssis-toolbar-field > select { min-width: 0; }
   & > .ssis-toolbar-search { min-width: 88px; }
 }
-@container ssis-params (max-width: 719px) { .ssis-protection-kind { display: none; } }
+/* What the level means for Git goes before the level itself is cut. */
+@container ssis-params (max-width: 879px) { .ssis-protection-kind { display: none; } }
 @container ssis-params (max-width: 539px) {
   .ssis-params-add-label, .ssis-params-tab .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-params-tab > .ssis-studio-toolbar { gap: var(--varia-space-1); }
@@ -7732,11 +7733,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-col-param-desc { width: 14%; }
 .ssis-vars-grid .ssis-col-actions { width: 60px; }
 .ssis-col-var-name { width: 20%; }
-.ssis-col-var-scope { width: 130px; }
+.ssis-col-var-scope { width: 18.5%; }
 .ssis-col-var-type { width: 96px; }
 .ssis-col-var-value { width: auto; }
 .ssis-col-var-expr { width: 18%; }
-.ssis-col-var-preview { width: 15%; }
+.ssis-col-var-preview { width: 13%; }
 .ssis-grid-empty { text-align: center; padding: var(--varia-space-5) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 
 .ssis-param-name-cell, .ssis-secret-cell, .ssis-secret-editor { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; min-width: 0; }
@@ -7744,7 +7745,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-ns-prefix { color: var(--varia-descriptionForeground); font-weight: 600; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); flex: none; }
 .ssis-grid-input { height: 22px; padding: 0 6px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); width: 100%; min-width: 0; flex: 1 1 0; box-sizing: border-box; }
 .ssis-val-input { min-width: 0; }
-.ssis-grid-select { height: 22px; padding: 0 5px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; }
+.ssis-grid-select { height: 22px; padding: 0 5px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; text-overflow: ellipsis; }
 .ssis-desc-input { font-family: var(--varia-font-ui); width: 100%; min-width: 0; }
 .ssis-mini-btn { height: 21px; padding: 0 7px; font-size: var(--varia-size-xs); flex: none; }
 .ssis-toggle-cell { cursor: pointer; }

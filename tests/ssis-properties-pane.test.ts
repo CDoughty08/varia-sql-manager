@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
-import type { SsisPackageGraphDto, SsisPackagePropertiesDto } from '../src/shared/ssis-studio/graph'
-import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
-import type { SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
+import type { SsisExecutableDto, SsisPackageGraphDto, SsisPackagePropertiesDto } from '../src/shared/ssis-studio/graph'
+import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
+import { buildExecutablePropertyDescriptors, type SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
 import {
   ControlFlowHistory,
   type PackageDesignerModel
@@ -16,6 +16,7 @@ import {
 } from '../src/renderer/src/ssis-studio/properties/package-live-source'
 import {
   liveSourceKeyForDataFlow,
+  liveSourceKeyForPackage,
   propertiesDirtyDocId,
   SsisPropertiesStore,
   type SsisLivePropertySource
@@ -297,6 +298,34 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
 })
 
 describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
+  it('edits the expression of an Expression Task as an assignment, and a property expression as a value', async () => {
+    const requests: SsisExpressionEditorRequest[] = []
+    cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted: false, expression: '' } }))
+    const executable = {
+      id: 't1', refId: 'Package\\Set', dtsId: '{T1}', objectName: 'Set', creationName: 'Microsoft.ExpressionTask', kind: 'ExpressionTask', isContainer: false, disabled: false, delayValidation: false, hasDataFlow: false,
+      dataFlowComponentCount: 0, propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: [], objectDataXml: '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>'
+    } satisfies SsisExecutableDto
+    const store = new SsisPropertiesStore(), target = { kind: 'executable' as const, packageId: 'pkg-1', executableId: 't1' }
+    const descriptors = buildExecutablePropertyDescriptors(executable)
+    store.registerLiveSource({
+      key: liveSourceKeyForPackage('pkg-1'), packageId: 'pkg-1', packageName: 'Nightly', revision: () => 1, subscribe: never, describe: () => descriptors, labelOf: () => 'Set', supportsCustomAttributes: () => false,
+      isDirty: () => false, objects: () => []
+    } as unknown as SsisLivePropertySource)
+    store.select(target as Parameters<typeof store.select>[0])
+    const snapshot = initialSsisStudioSnapshot()
+    const workbench = {
+      ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
+      panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
+      menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
+    }
+    const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+    for (const name of ['Expression', 'Description']) {
+      await act(async () => { [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label')?.endsWith(` for ${name}`))!.click(); await Promise.resolve() })
+    }
+    expect(requests.map(request => [request.propertyName, request.allowAssignment])).toEqual([['Expression', true], ['Description', undefined]])
+    store.dispose()
+  })
+
   it('loads .dtproj properties, prompts for write-only password when upgrading ProtectionLevel, and cascades on save', async () => {
     const projectDto: SsisProjectPropertiesDto = {
       projectId: 'proj-1',

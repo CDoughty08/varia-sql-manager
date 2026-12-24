@@ -365,6 +365,18 @@ describe('VariablesDock', () => {
 })
 
 describe('ExpressionEditorModal', () => {
+  it('evaluates an assignment as one only where the caller accepts it', async () => {
+    vi.useFakeTimers()
+    const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
+      valid: true, resultType: 'DT_I4', resultValue: '1', isNull: false, tokens: [], diagnostics: [], referencedVariables: []
+    }))
+    for (const allowAssignment of [true, false]) {
+      mount(createElement(ExpressionEditorModal, { request: { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '@[User::X] = 1', allowAssignment }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+      await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
+      expect(evaluate.mock.lastCall![0].allowAssignment).toBe(allowAssignment || undefined)
+    }
+  })
+
   it('evaluates live with test overrides and supports double-click insert from 3-column picker', async () => {
     vi.useFakeTimers()
     const evalMock = vi.fn(async (input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => {
