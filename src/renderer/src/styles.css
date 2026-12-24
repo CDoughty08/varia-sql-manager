@@ -3465,7 +3465,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .create-catalog-files dt { color: var(--varia-descriptionForeground); }
 .create-catalog-files dd { margin: 0; }
 .create-catalog-path { font-family: var(--varia-font-mono); overflow-wrap: anywhere; user-select: text; }
-.create-catalog-status { display: flex; align-items: center; min-height: calc(2 * var(--varia-line-xs)); padding-inline-start: var(--varia-space-3); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
+.create-catalog-status { display: flex; align-items: center; min-height: calc(2 * var(--varia-line-xs)); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 .create-catalog-status > [role="status"] { display: flex; align-items: center; gap: var(--varia-space-1); }
 .create-catalog-problem { color: var(--varia-errorForeground); }
 .create-catalog-dialog input[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
