@@ -22,7 +22,7 @@ import type { SplitSizeBounds } from '../../kit/resizable-split'
 import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
 import { useFlexPanes } from '../layout/useFlexPanes'
 import Icon from '../../Icon'
-import type { Camera } from '../../plans/geometry'
+import type { CanvasCamera } from './canvas-overlays'
 import { isBigQueryConnection, isLiveConnection } from '../../services/connection-availability'
 import {
   activeWorkspacesFromSnapshot,
@@ -81,9 +81,9 @@ import {
   resolveExtensionTaskIcon,
   type SsisExtensionTaskView
 } from '../../../../shared/ssis-studio/extensions'
-import type { PackageGraphMeta } from './package-designer-session-types'
+import { toolboxFits, type PackageGraphMeta } from './package-designer-session-types'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
-import CanvasSelectionOverflow, { buildSingleExecOverflowItems, type SelectionOverflowItem } from './CanvasSelectionOverflow'
+import { buildSingleExecOverflowItems, type SelectionOverflowItem } from './CanvasSelectionOverflow'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
@@ -394,7 +394,7 @@ export default function PackageDesignerTab({
   const [selectedNodes, setSelectedNodes] = useState<ReadonlySet<string>>(() => durableSession?.selectedNodes ?? new Set())
   const [selectedConstraints, setSelectedConstraints] = useState<ReadonlySet<string>>(() => durableSession?.selectedConstraints ?? new Set())
   const [interactionMode, setInteractionMode] = useState<'select' | 'pan'>(() => durableSession?.interactionMode ?? 'select')
-  const [showToolbox, setShowToolbox] = useState(() => durableSession?.showToolbox ?? true)
+  const [showToolbox, setShowToolbox] = useState(() => durableSession?.showToolbox ?? null)
   const [showMinimap, setShowMinimap] = useState(() => durableSession?.showMinimap ?? true)
   const [activeDataFlowId, setActiveDataFlowId] = useState<string | null>(() => durableSession?.activeDataFlowId ?? null)
   const [pauseAtStart, setPauseAtStart] = useState(false)
@@ -1707,7 +1707,7 @@ export default function PackageDesignerTab({
     })
   }, [selectedConstraints, activeScope, commitScopeMutation])
 
-  const handleControlFlowViewportChanged = useCallback((camera: Camera, scopeKey?: string) => {
+  const handleControlFlowViewportChanged = useCallback((camera: CanvasCamera, scopeKey?: string) => {
     const hist = historyRef.current
     if (!hist || !graphMeta) return
     durableSession?.cameras.set(scopeKey || graphMeta.refId || 'Package', camera)
@@ -1723,7 +1723,7 @@ export default function PackageDesignerTab({
     scheduleLayoutSave(nextLayout)
   }, [durableSession, graphMeta, scheduleLayoutSave])
 
-  const handleEventHandlerViewportChanged = useCallback((camera: Camera, targetScopeKey: string) => {
+  const handleEventHandlerViewportChanged = useCallback((camera: CanvasCamera, targetScopeKey: string) => {
     const hist = historyRef.current
     if (!hist || !graphMeta || !targetScopeKey) return
     durableSession?.cameras.set(targetScopeKey, camera)
@@ -1743,7 +1743,7 @@ export default function PackageDesignerTab({
     scheduleLayoutSave(nextLayout)
   }, [durableSession, graphMeta, activeScope, scheduleLayoutSave])
 
-  const handleCameraLiveChanged = useCallback((camera: Camera, scopeKey: string) => {
+  const handleCameraLiveChanged = useCallback((camera: CanvasCamera, scopeKey: string) => {
     durableSession?.cameras.set(scopeKey, camera)
   }, [durableSession])
 
@@ -3123,10 +3123,11 @@ export default function PackageDesignerTab({
   const bottomDockSashOverhead = (dataViewerOpen ? 1 : 0) + (outputOpen ? 1 : 0) + (connTrayCollapsed ? 0 : 1)
   const bottomDocks = useFlexPanes(designerMetrics.height, designerMetrics.headersHeight + bottomDockSashOverhead, 160, bottomDockSpecs)
 
+  const toolboxShown = showToolbox ?? toolboxFits(bodyWidth)
   const bodyRailSpecs = useMemo(() => ([
-    { id: 'cfToolbox' as const, storageKey: 'ssis.cf.toolbox', bounds: CF_TOOLBOX_BOUNDS, open: subTab !== 'dataFlow' && showToolbox },
+    { id: 'cfToolbox' as const, storageKey: 'ssis.cf.toolbox', bounds: CF_TOOLBOX_BOUNDS, open: subTab !== 'dataFlow' && toolboxShown },
     { id: 'portability' as const, storageKey: 'ssis.pkg.portability', bounds: PORTABILITY_BOUNDS, open: portabilityOpen }
-  ]), [subTab, showToolbox, portabilityOpen])
+  ]), [subTab, toolboxShown, portabilityOpen])
   const bodyRails = useFlexPanes(bodyWidth, 0, 280, bodyRailSpecs)
 
   const customDataFlowView = getSsisDataFlowView()
@@ -3199,6 +3200,7 @@ export default function PackageDesignerTab({
   const floatingSelectionHud = (selectedSingleExec || selectedSingleConstraint || selectedNodes.size > 1) ? <div
     className="ssis-selection-hud"
     role="region"
+    data-overflow-toolbar=""
     aria-label="Selected item properties"
   >
     {selectedSingleExec && <>
@@ -3216,41 +3218,18 @@ export default function PackageDesignerTab({
           <Icon name="ssis-script" />
           <span>Edit Script…</span>
         </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
+        <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
           <Icon name="settings-gear" />
           <span>Configure…</span>
-        </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptTask(selectedSingleExec.id)}>
-          <Icon name="folder-library" />
-          <span>Promote…</span>
         </button>
       </> : <button type="button" className="ui-button primary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
         <Icon name="settings-gear" />
         <span>Edit</span>
       </button>}
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget(selectedSingleExec.id)}>
-        <Icon name="list-tree" />
-        <span>Properties</span>
-      </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleExec.id)}>
-        <Icon name="edit" />
-        <span>Rename</span>
-      </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable(selectedSingleExec.id)}>
-        <Icon name={selectedSingleExec.disabled ? 'play' : 'circle-slash'} />
-        <span>{selectedSingleExec.disabled ? 'Enable' : 'Disable'}</span>
-      </button>
-      {selectedSingleExec.isContainer && <button
-        type="button"
-        className="ui-button"
-        data-control-variant="secondary"
-        onClick={() => handleToggleContainerCollapse(selectedSingleExec.id)}
-      >
-        <Icon name="collapse-all" />
-        <span>Toggle Collapse</span>
-      </button>}
+      {/* The bar folds from its end, so the actions used most come first. */}
       {selectedSingleExec.hasDataFlow && <button
         type="button"
+        {...overflowItem}
         className="ui-button"
         data-control-variant="secondary"
         onClick={() => { setActiveDataFlowId(selectedSingleExec.id); setSubTab('dataFlow') }}
@@ -3258,27 +3237,53 @@ export default function PackageDesignerTab({
         <Icon name="ssis-dataflow" />
         <span>Open Data Flow</span>
       </button>}
-      <CanvasSelectionOverflow selectionKey={`${subTab}:${selectedSingleExec.id}`} items={singleExecOverflowItems} />
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget(selectedSingleExec.id)}>
+        <Icon name="list-tree" />
+        <span>Properties</span>
+      </button>
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleExec.id)}>
+        <Icon name="edit" />
+        <span>Rename</span>
+      </button>
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable(selectedSingleExec.id)}>
+        <Icon name={selectedSingleExec.disabled ? 'play' : 'circle-slash'} />
+        <span>{selectedSingleExec.disabled ? 'Enable' : 'Disable'}</span>
+      </button>
+      {selectedSingleExec.kind === 'ScriptTask' && <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptTask(selectedSingleExec.id)}>
+        <Icon name="folder-library" />
+        <span>Promote…</span>
+      </button>}
+      {selectedSingleExec.isContainer && <button
+        type="button"
+        {...overflowItem}
+        className="ui-button"
+        data-control-variant="secondary"
+        onClick={() => handleToggleContainerCollapse(selectedSingleExec.id)}
+      >
+        <Icon name="collapse-all" />
+        <span>Toggle Collapse</span>
+      </button>}
+      <ToolbarOverflow selectionKey={`${subTab}:${selectedSingleExec.id}`} items={singleExecOverflowItems} />
     </>}
 
     {selectedNodes.size > 1 && <>
       <strong className="ssis-sel-title">{selectedNodes.size} items selected</strong>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget()}>
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget()}>
         <Icon name="list-tree" />
         <span>Properties</span>
       </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable()}>
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable()}>
         <Icon name="circle-slash" />
         <span>Toggle Disabled</span>
       </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
         <Icon name="trash" />
         <span>Delete All</span>
       </button>
-      {multiExecOverflowItems.length > 0 && <CanvasSelectionOverflow
+      <ToolbarOverflow
         selectionKey={`${subTab}:multi:${[...selectedNodes].sort().join(',')}`}
         items={multiExecOverflowItems}
-      />}
+      />
     </>}
 
     {selectedSingleConstraint && <>
@@ -3289,12 +3294,13 @@ export default function PackageDesignerTab({
         <Icon name="settings-gear" />
         <span>Edit…</span>
       </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget(undefined, selectedSingleConstraint.id)}>
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget(undefined, selectedSingleConstraint.id)}>
         <Icon name="list-tree" />
         <span>Properties</span>
       </button>
       <button
         type="button"
+        {...overflowItem}
         className="ui-button"
         data-control-variant="secondary"
         onClick={() => handleUpdateConstraint(selectedSingleConstraint.id, { disabled: !selectedSingleConstraint.disabled })}
@@ -3302,10 +3308,11 @@ export default function PackageDesignerTab({
         <Icon name={selectedSingleConstraint.disabled ? 'play' : 'circle-slash'} />
         <span>{selectedSingleConstraint.disabled ? 'Enable' : 'Disable'}</span>
       </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSingleConstraint.id)}>
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSingleConstraint.id)}>
         <Icon name="trash" />
         <span>Delete</span>
       </button>
+      <ToolbarOverflow selectionKey={`${subTab}:${selectedSingleConstraint.id}`} />
     </>}
   </div> : null
 
@@ -3330,32 +3337,35 @@ export default function PackageDesignerTab({
           type="button"
           role="tab"
           aria-selected={subTab === 'controlFlow'}
+          title="Control Flow"
           className={`ssis-sub-tab${subTab === 'controlFlow' ? ' is-active' : ''}`}
           onClick={() => { setSubTab('controlFlow'); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
         >
           <Icon name="ssis-controlflow" />
-          <span>Control Flow</span>
+          <span className="ssis-sub-tab-label">Control Flow</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={subTab === 'dataFlow'}
+          title="Data Flow"
           className={`ssis-sub-tab${subTab === 'dataFlow' ? ' is-active' : ''}`}
           onClick={() => setSubTab('dataFlow')}
         >
           <Icon name="ssis-dataflow" />
-          <span>Data Flow</span>
+          <span className="ssis-sub-tab-label">Data Flow</span>
           {dataFlowTasks.length > 0 && <span className="ssis-sub-tab-count">{dataFlowTasks.length}</span>}
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={subTab === 'eventHandlers'}
+          title="Event Handlers"
           className={`ssis-sub-tab${subTab === 'eventHandlers' ? ' is-active' : ''}`}
           onClick={() => { setSubTab('eventHandlers'); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
         >
           <Icon name="zap" />
-          <span>Event Handlers</span>
+          <span className="ssis-sub-tab-label">Event Handlers</span>
           {totalEventHandlerCount > 0 && <span className="ssis-sub-tab-count">{totalEventHandlerCount}</span>}
         </button>
       </div>
@@ -3385,14 +3395,14 @@ export default function PackageDesignerTab({
           <Icon name="layout" />
           <span>Auto-Layout</span>
         </button>
+        {/* Never folds: in a narrow designer the Toolbox starts closed, and this is how it opens. */}
         <button
           type="button"
-          {...overflowItem}
-          className={`ui-button icon-button${showToolbox ? ' is-active' : ''}`}
+          className={`ui-button icon-button${toolboxShown ? ' is-active' : ''}`}
           title="Toggle SSIS Toolbox"
           aria-label="Toggle SSIS Toolbox"
-          aria-pressed={showToolbox}
-          onClick={() => setShowToolbox(v => !v)}
+          aria-pressed={toolboxShown}
+          onClick={() => setShowToolbox(!toolboxShown)}
         >
           <Icon name="tools" />
         </button>
@@ -3466,7 +3476,7 @@ export default function PackageDesignerTab({
       <ToolbarOverflow />
     </div>
 
-    {/* PR 5B + PR 7G Calm Pro Local Execution Bar (Run Package, Run Selected (N), Validate Package, Pause at Start, Stop, Problems, Output dock) */}
+    {/* PR 5B + PR 7G Calm Pro Local Execution Bar (Run Package, Run Selected, Validate Package, Pause at Start, Stop, Problems, Output dock) */}
     <RunBar
       status={isStartingNewRun ? 'starting' : execStatus}
       startedAtMs={isStartingNewRun ? (startingAtMs ?? undefined) : execState?.startedAtMs}
@@ -3521,7 +3531,7 @@ export default function PackageDesignerTab({
     </div>
     {/* Main Body: Toolbox + Active Sub-Tab Surface (floating selection HUD renders inside canvas shell with 0px layout shift) */}
     <div ref={designerBodyRef} className="ssis-designer-body">
-      {subTab !== 'dataFlow' && showToolbox && <>
+      {subTab !== 'dataFlow' && toolboxShown && <>
         <Toolbox
           width={bodyRails.cfToolbox.size}
           disabled={subTab === 'eventHandlers' && !activeScope?.handlerExists}

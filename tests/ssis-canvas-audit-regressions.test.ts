@@ -672,6 +672,48 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     raf.mockRestore()
   })
 
+  it('keeps a fitted diagram fitted when the canvas is resized, until the user pans', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    root.setPointerCapture = () => {}
+    root.releasePointerCapture = () => {}
+    root.hasPointerCapture = () => false
+    let width = 1400
+    Object.defineProperty(root, 'clientWidth', { get: () => width })
+    Object.defineProperty(root, 'clientHeight', { value: 800 })
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: 800, width, height: 800, x: 0, y: 0, toJSON() {} })
+    const scene = buildControlFlowScene([makeTask('t1', 'Alpha'), makeTask('t2', 'Beta')], [], {
+      nodes: { 'Package\\Alpha': { x: 100, y: 100, width: 228, height: 64 }, 'Package\\Beta': { x: 520, y: 100, width: 228, height: 64 } }, annotations: []
+    })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+      onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    const resized = (next: number) => { width = next; (engine as unknown as { host: { resize(): void } }).host.resize() }
+    resized(1400)
+    const visible = () => {
+      const camera = engine.getCamera()
+      return camera.x + scene.bounds.x * camera.scale >= 0 && camera.x + (scene.bounds.x + scene.bounds.width) * camera.scale <= width
+    }
+    expect(engine.getCamera().fit).toMatchObject({ width: 1400, height: 800 })
+    resized(500)
+    expect(visible()).toBe(true)
+    expect(engine.getCamera().scale).toBeLessThan(1)
+    // A view that remounts starts from this camera and goes on being fitted.
+    expect(engine.getCamera().fit).toMatchObject({ width: 500 })
+
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, button: 1, clientX: 20, clientY: 20 }))
+    root.dispatchEvent(new PointerEvent('pointermove', { pointerId: 3, buttons: 4, clientX: 60, clientY: 20 }))
+    root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 3, button: 1, clientX: 60, clientY: 20 }))
+    const panned = engine.getCamera()
+    expect(panned.fit).toBeUndefined()
+    resized(900)
+    expect(engine.getCamera()).toEqual(panned)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
   it('clears the selection on a right-click on the background, and keeps it on a selected item', () => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
     const root = document.createElement('div')

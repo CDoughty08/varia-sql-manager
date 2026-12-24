@@ -82,6 +82,12 @@
   border-color: var(--varia-focusBorder);
 }
 
+@media (forced-colors: active) {
+  .ssis-props-search:focus-within {
+    outline: 2px solid Highlight;
+  }
+}
+
 .ssis-props-search-input {
   flex: 1;
   min-width: 0;
@@ -93,6 +99,11 @@
   font-size: var(--varia-size-xs);
   outline: none;
   padding: 0;
+}
+
+/* The box around it shows the focus. */
+.ssis-props-search-input:focus-visible {
+  outline: none;
 }
 
 .ssis-props-search-input::placeholder {

@@ -11,7 +11,7 @@ import {
 import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
 import ToolbarOverflow, { overflowItem } from '../ToolbarOverflow'
-import type { Camera } from '../../plans/geometry'
+import type { CanvasCamera } from './canvas-overlays'
 import { listEventHandlerTargets, type DragReparentTarget, type Point } from './ControlFlowGraph'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 
@@ -44,9 +44,9 @@ export interface EventHandlersViewProps {
   readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
-  readonly onViewportChanged: (camera: Camera, scopeKey: string) => void
-  readonly getInitialCamera?: (scopeKey: string) => Camera | undefined
-  readonly onCameraLiveChanged?: (camera: Camera, scopeKey: string) => void
+  readonly onViewportChanged: (camera: CanvasCamera, scopeKey: string) => void
+  readonly getInitialCamera?: (scopeKey: string) => CanvasCamera | undefined
+  readonly onCameraLiveChanged?: (camera: CanvasCamera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
   readonly renamingNodeId?: string | null
   readonly onCommitRename?: (nodeId: string, nextName: string) => void

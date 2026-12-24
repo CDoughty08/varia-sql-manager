@@ -537,6 +537,7 @@ describe('ExpressionEditorModal', () => {
     }))
 
     // No spinner immediately on mount
+    expect(host.querySelector('.ssis-expr-diag-area')!.childElementCount).toBe(0)
     expect(host.querySelector('.ssis-expr-eval-spinner')).toBeNull()
 
     // Fast eval resolves at 110ms -> error underline applied & no spinner flashed
@@ -546,6 +547,9 @@ describe('ExpressionEditorModal', () => {
     })
     expect(host.querySelector('.ssis-expr-eval-spinner')).toBeNull()
     expect(host.querySelector('.is-diag-error')).not.toBeNull()
+    // The message is said once, in the list, which is there (and announced) before it has anything to say.
+    expect(host.querySelector('.ssis-expr-live-main')!.textContent!.split('Syntax error')).toHaveLength(2)
+    expect(host.querySelector('.ssis-expr-diag-area')!.getAttribute('aria-live')).toBe('polite')
 
     // DT_BOOL "1" and "-1" both render as True
     const flagOne = host.querySelector<HTMLSelectElement>('select[aria-label="Test override for @[User::FlagOne]"]')!

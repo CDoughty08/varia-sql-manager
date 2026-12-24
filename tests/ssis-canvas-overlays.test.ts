@@ -5,9 +5,10 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
-import { CANVAS_TOP_INSET, computeFitCamera, computeRevealCamera, measureCanvasOverlays, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeRevealCamera, measureCanvasOverlays, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import { lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import DesignerSaveState from '../src/renderer/src/ssis-studio/canvas/DesignerSaveState'
+import { toolboxFits } from '../src/renderer/src/ssis-studio/canvas/package-designer-session-types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -87,6 +88,17 @@ describe('bringing added items into view', () => {
   })
 })
 
+describe('keeping a fitted diagram fitted', () => {
+  it('refits after a resize until the camera or the content changed', () => {
+    const bounds = { x: 0, y: 0, width: 300, height: 200 }
+    const fit = { width: 800, height: 600, bounds }
+    expect(needsRefit(fit, bounds, 400, 600)).toBe(true)
+    expect(needsRefit(fit, { ...bounds }, 800, 600)).toBe(false)
+    expect(needsRefit(fit, { ...bounds, width: 500 }, 400, 600)).toBe(false)
+    expect(needsRefit(undefined, bounds, 400, 600)).toBe(false)
+  })
+})
+
 describe('column lineage emphasis', () => {
   it('never fades what is selected', () => {
     const sets = { components: new Set<string>(), paths: new Set<string>(), lineageIds: new Set<string>() } as unknown as Parameters<typeof lineageDims>[0]
@@ -135,16 +147,57 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-df-view')).toContain('min-width: 0;')
     expect(rule('.ssis-df-bar')).not.toContain('overflow-x')
     expect(rule('.ssis-bar-sep:has(+ [data-overflowed])')).toContain('display: none;')
-    expect(css).toContain('@container ssis-df-view (max-width: 459px)')
+    expect(css).toContain('@container ssis-df-view (max-width: 539px)')
     const view = readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')
     const bar = view.slice(view.indexOf('className="ssis-df-bar"'), view.indexOf('<ToolbarOverflow />'))
-    for (const label of ['Undo Data Flow', 'Toggle Data Flow Toolbox', 'Toggle Column Lineage Panel', 'Toggle Data Flow Minimap']) {
+    for (const label of ['Undo Data Flow', 'Toggle Column Lineage Panel', 'Toggle Data Flow Minimap']) {
       const button = bar.slice(bar.lastIndexOf('<button', bar.indexOf(`aria-label="${label}"`)), bar.indexOf(`aria-label="${label}"`))
       expect(button, label).toContain('{...overflowItem}')
     }
     const save = bar.slice(bar.lastIndexOf('<button'))
     expect(save).toContain('Save Data Flow')
     expect(save).not.toContain('overflowItem')
+    // The Toolbox starts closed in a narrow designer, so the button that opens it stays.
+    const toolbox = bar.slice(bar.lastIndexOf('<button', bar.indexOf('aria-label="Toggle Data Flow Toolbox"')), bar.indexOf('aria-label="Toggle Data Flow Toolbox"'))
+    expect(toolbox).not.toContain('overflowItem')
+  })
+
+  it('narrows the designer, run and parameter bars by their own width and never scrolls the designer bar', () => {
+    expect(rule('.ssis-designer-headers')).toContain('container: ssis-designer / inline-size;')
+    expect(rule('.ssis-designer-bar')).not.toContain('overflow-x')
+    expect(css).toMatch(/@container ssis-designer \(max-width: 679px\) \{\s*\.ssis-sub-tab-label \{/)
+    expect(css).toMatch(/@container ssis-designer \(max-width: 919px\) \{\s*\.ssis-run-compactable/)
+    expect(css).not.toMatch(/@media \(max-width: \d+px\) \{\s*\.ssis-(?:run-compactable|port-)/)
+    expect(rule('.ssis-params-tab')).toContain('container: ssis-params / inline-size;')
+  })
+
+  it('keeps the selection bar on one row, cutting the kind first', () => {
+    expect(rule('.ssis-selection-hud')).toContain('flex-wrap: nowrap;')
+    expect(rule('.ssis-sel-title')).toContain('flex: none;')
+    expect(css).toContain('.ssis-selection-hud:not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-sel-title')
+    for (const file of ['PackageDesignerTab', 'DataFlowView']) {
+      const view = readFileSync(`src/renderer/src/ssis-studio/canvas/${file}.tsx`, 'utf8')
+      const huds = view.split('className="ssis-selection-hud').slice(1)
+      expect(huds.length, file).toBeGreaterThan(0)
+      for (const hud of huds) {
+        expect(hud.slice(0, hud.indexOf('>')), file).toContain('data-overflow-toolbar=""')
+        expect(hud, file).toContain('<ToolbarOverflow')
+      }
+    }
+  })
+
+  it('starts the Toolbox closed only where it would take most of the canvas', () => {
+    expect([undefined, 415, 599, 600, 1200].map(width => toolboxFits(width))).toEqual([true, false, false, true, true])
+  })
+
+  it('gives the expression preview one height', () => {
+    expect(rule('.ssis-expr-live-main, .ssis-expr-overrides')).toContain('height: 118px;')
+  })
+
+  it('draws one focus ring around the property search', () => {
+    const grid = readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')
+    expect(grid).toMatch(/\.ssis-props-search-input:focus-visible \{\s*outline: none;/)
+    expect(grid).toMatch(/forced-colors: active\) \{\s*\.ssis-props-search:focus-within \{\s*outline:/)
   })
 
   it('hides the minimap where it would cover the zoom buttons', () => {

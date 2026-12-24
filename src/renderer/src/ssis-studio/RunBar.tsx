@@ -350,7 +350,7 @@ export default function RunBar({
   return <div className="ssis-studio-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
     <button
       type="button"
-      className="ui-button primary ssis-run-btn"
+      className="ui-button primary ssis-run-btn ssis-run-package"
       disabled={runBlocked}
       title={runPackageTitle}
       onClick={onRunPackage}
@@ -361,6 +361,7 @@ export default function RunBar({
 
     <button
       type="button"
+      {...overflowItem}
       className="ui-button ssis-run-btn"
       data-control-variant="secondary"
       disabled={subsetBlocked}
@@ -368,7 +369,7 @@ export default function RunBar({
       onClick={onRunSelected}
     >
       <Icon name="play" />
-      <span>{selectedCount > 0 ? `Run Selected (${selectedCount})` : 'Run Selected'}</span>
+      <span>Run Selected</span>
     </button>
 
     {onValidatePackage && <button
@@ -593,7 +594,7 @@ export default function RunBar({
 
     <span className="ssis-bar-sep" aria-hidden="true" />
 
-    <span className={`ssis-pill ${chip.tone} ssis-run-status-chip`} role="status" aria-live="polite">
+    <span className={`ssis-pill ${chip.tone} ssis-run-status-chip`} title={chip.label} role="status" aria-live="polite">
       <Icon name={chip.icon} spin={chip.spin} />
       <span>{chip.label}</span>
     </span>

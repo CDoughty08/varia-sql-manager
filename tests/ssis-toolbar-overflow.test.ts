@@ -39,6 +39,11 @@ describe('SSIS toolbar overflow', () => {
     expect(bar.querySelectorAll('span')).toHaveLength(0)
   })
 
+  it('counts the More actions button it always has', () => {
+    const bar = toolbar(200, '<button data-overflow-item>A</button><button data-overflow-item>B</button><span data-overflow-trigger style="width: 30px"><button>More</button></span>')
+    expect(fitToolbar(bar, true).map(item => item.textContent)).toEqual(['B'])
+  })
+
   it('never folds unmarked content', () => {
     const bar = toolbar(100, '<select></select><input><button>Save</button>')
     expect(fitToolbar(bar)).toEqual([])
@@ -142,6 +147,28 @@ describe('SSIS toolbar overflow menu', () => {
     expect(document.querySelector('[data-overflowed]')).toBeNull()
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Create Handler')
     await unmount()
+  })
+
+  it('lists the actions that are only in the menu after the folded ones', async () => {
+    const { act, createElement } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { default: ToolbarOverflow } = await import('../src/renderer/src/ssis-studio/ToolbarOverflow')
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const chosen = vi.fn()
+    const render = (fold: boolean) => act(async () => { root.render(createElement('div', { role: 'toolbar' }, createElement('button', { type: 'button' }, 'Edit'),
+      fold ? createElement('button', { type: 'button', 'data-overflow-item': '' }, 'Rename') : null, createElement(ToolbarOverflow, { items: [{ id: 'own', label: 'Copy', onSelect: chosen }] }))) })
+    const labels = async () => {
+      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
+      return [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)
+    }
+    await render(true)
+    expect(await labels()).toEqual(['Rename', 'Copy'])
+    await act(async () => { document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1]!.click() })
+    expect(chosen).toHaveBeenCalledOnce()
+    await render(false)
+    expect(await labels()).toEqual(['Copy'])
+    await act(async () => { root.unmount() })
   })
 
   // The fallback list (every control in the toolbar) came after the unfolded buttons, so focus went to the toolbar's last

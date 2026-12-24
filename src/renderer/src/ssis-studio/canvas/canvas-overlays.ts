@@ -4,6 +4,12 @@ import { fit, type Camera, type Rect } from '../../plans/geometry'
 
 interface Size { readonly width: number; readonly height: number }
 
+/** A camera as an SSIS canvas keeps it, across remounts too. */
+export interface CanvasCamera extends Camera {
+  /** Present while the camera is still what zoom-to-fit chose: the canvas size and the content it was chosen for. */
+  readonly fit?: Size & { readonly bounds: Rect }
+}
+
 export interface CanvasOverlays {
   /** Height kept free at the top for the selection bar, which is centred there. */
   readonly top: number
@@ -58,6 +64,12 @@ export function computeFitCamera(bounds: Rect, width: number, height: number, fi
   // Equally large: the one that moves the content less.
   const moved = (camera: Camera) => Math.hypot(camera.x - whole.x, camera.y - whole.y)
   return moved(beside) <= moved(above) ? beside : above
+}
+
+/** Whether a canvas that is now `width` by `height` should zoom to fit again: nobody has panned, zoomed or changed its content since it last did. */
+export function needsRefit(fit: CanvasCamera['fit'], bounds: Rect, width: number, height: number): boolean {
+  if (!fit || (fit.width === width && fit.height === height)) return false
+  return fit.bounds.x === bounds.x && fit.bounds.y === bounds.y && fit.bounds.width === bounds.width && fit.bounds.height === bounds.height
 }
 
 function overlap(a: Rect, b: Rect): number {

@@ -1767,6 +1767,16 @@ try {
   await expect(splitMenu12).toBeVisible()
   await splitMenu12.getByRole('menuitem', { name: 'Split Right', exact: true }).click()
   await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+  // In half a window every designer keeps Save, the Toolbox button and More actions in view instead of scrolling them away.
+  for (const name of [/LoadSales.*designer toolbar/, /RefreshOps.*designer toolbar/]) {
+    const toolbar = page.getByRole('toolbar', { name }).first()
+    for (const button of [/^Save/, 'Toggle SSIS Toolbox', 'More actions']) {
+      await expect.poll(async () => {
+        const [bar, box] = await Promise.all([toolbar.boundingBox(), toolbar.getByRole('button', { name: button }).first().boundingBox()])
+        return Boolean(bar && box && box.x >= bar.x && box.x + box.width <= bar.x + bar.width + 0.5)
+      }, { message: `${name} keeps ${button} in view` }).toBe(true)
+    }
+  }
   // Switch back to Finance Prod's LoadSales.dtsx locally in the renderer so ssisActiveWorkspaceIndex saves as 0 (not Main's stale last-opened solution).
   await loadSalesTab12.click()
   await expect(loadSalesTab12).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })

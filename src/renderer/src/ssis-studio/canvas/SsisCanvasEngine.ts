@@ -29,9 +29,9 @@ import {
 } from '../../core/pixi-canvas'
 import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
-import { intersects, viewport, zoomAt, type Camera, type Rect } from '../../plans/geometry'
+import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { computeFitCamera } from './canvas-overlays'
+import { computeFitCamera, needsRefit, type CanvasCamera } from './canvas-overlays'
 import {
   CONTAINER_HEADER_HEIGHT,
   PORT_RADIUS,
@@ -120,7 +120,7 @@ export interface SsisCanvasOptions {
   fitTopInset?: number
   /** What the minimap takes of the bottom-right corner now (nothing while hidden), so zoom-to-fit keeps clear of it. */
   minimapSize?(): { readonly width: number; readonly height: number } | undefined
-  camera?: Camera
+  camera?: CanvasCamera
   interactionMode: 'select' | 'pan'
   readonly platform?: Platform
   /** Whether the hosting sub-tab starts active (default `true`). When `false`, WebGL allocation is deferred until `setActive(true)`. */
@@ -133,7 +133,7 @@ export interface SsisCanvasOptions {
   onConnect(fromNodeId: string, toNodeId: string): void
   onDoubleClickNode(nodeId: string): void
   onDoubleClickConstraint(constraintId: string): void
-  onCameraChanged(camera: Camera, viewportWidth: number, viewportHeight: number, userInitiated: boolean): void
+  onCameraChanged(camera: CanvasCamera, viewportWidth: number, viewportHeight: number, userInitiated: boolean): void
   onInitialized?(): void
   onFailed(): void
 }
@@ -204,7 +204,7 @@ export class SsisCanvasEngine {
   })
   private iconPool?: LabelPool<Sprite>
 
-  private camera: Camera
+  private camera: CanvasCamera
   private cameraRequested: boolean
   private placed = false
   private disposed = false
@@ -314,8 +314,10 @@ export class SsisCanvasEngine {
           this.placed = true
           if (this.cameraRequested) this.moveCamera(this.camera, true, false)
           else this.zoomToFit(false)
+          this.refit()
           return false
         }
+        if (this.refit()) return false
         this.options.onCameraChanged({ ...this.camera }, width, height, false)
       },
       onInitialized: () => {
@@ -411,6 +413,7 @@ export class SsisCanvasEngine {
     this.overlayDirty = true
     this.syncLiveTelemetry()
     this.invalidate()
+    this.refit()
   }
 
   updateDataFlow(
@@ -446,6 +449,7 @@ export class SsisCanvasEngine {
     this.overlayDirty = true
     this.syncLiveTelemetry()
     this.invalidate()
+    this.refit()
   }
 
   colors(colors: SsisCanvasColors): void {
@@ -455,7 +459,7 @@ export class SsisCanvasEngine {
     this.invalidate()
   }
 
-  getCamera(): Camera {
+  getCamera(): CanvasCamera {
     return { ...this.camera }
   }
 
@@ -463,9 +467,10 @@ export class SsisCanvasEngine {
     return { width: this.width, height: this.height }
   }
 
-  setCamera(camera: Camera, notify = true): void {
+  setCamera(camera: CanvasCamera, notify = true): void {
     this.cameraRequested = true
     this.moveCamera(camera, notify, true)
+    this.refit()
     this.host.requestRehydrate()
   }
 
@@ -494,9 +499,22 @@ export class SsisCanvasEngine {
   }
 
   zoomToFit(userInitiated = true): void {
-    const b = this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
-    this.moveCamera(computeFitCamera(b, this.width, this.height, this.options.fitTopInset ?? 0, this.options.minimapSize?.()), true, userInitiated)
+    const bounds = this.contentBounds(), width = this.width, height = this.height
+    const camera = computeFitCamera(bounds, width, height, this.options.fitTopInset ?? 0, this.options.minimapSize?.())
+    this.moveCamera(bounds.width > 0 ? { ...camera, fit: { width, height, bounds: { ...bounds } } } : camera, true, userInitiated)
     if (userInitiated) this.host.requestRehydrate()
+  }
+
+  private contentBounds(): Rect {
+    return this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
+  }
+
+  /** Keeps a fitted diagram fitted when its canvas changes size (a split, a pane, another window). */
+  private refit(): boolean {
+    if (!this.placed || this.panDrag || this.nodeDrag || this.marqueeDrag || this.connectDrag) return false
+    if (!needsRefit(this.camera.fit, this.contentBounds(), this.width, this.height)) return false
+    this.zoomToFit(false)
+    return true
   }
 
   clientToWorld(clientX: number, clientY: number): Point {
@@ -523,12 +541,14 @@ export class SsisCanvasEngine {
     this.moveCamera(zoomAt(this.camera, screenX, screenY, nextScale / this.camera.scale), true, true)
   }
 
-  private moveCamera(camera: Camera, notify: boolean, userInitiated = true): void {
+  /** Moves the camera; one without `fit` is a pan or a zoom, which ends refitting. */
+  private moveCamera(camera: CanvasCamera, notify: boolean, userInitiated = true): void {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return
     this.camera = {
       x: camera.x,
       y: camera.y,
-      scale: Math.max(0.15, Math.min(2.5, camera.scale))
+      scale: Math.max(0.15, Math.min(2.5, camera.scale)),
+      ...(camera.fit ? { fit: camera.fit } : {})
     }
     if (notify) this.options.onCameraChanged({ ...this.camera }, this.width, this.height, userInitiated)
     this.invalidate()
@@ -548,7 +568,7 @@ export class SsisCanvasEngine {
       const horizontal = gestures.matches('grid.extendSelection', event)
       const dx = (horizontal && !event.deltaX ? event.deltaY : event.deltaX) * mult
       const dy = (horizontal ? 0 : event.deltaY) * mult
-      this.moveCamera({ ...this.camera, x: this.camera.x - dx, y: this.camera.y - dy }, true, true)
+      this.moveCamera({ x: this.camera.x - dx, y: this.camera.y - dy, scale: this.camera.scale }, true, true)
     }
   }
 
@@ -751,7 +771,7 @@ export class SsisCanvasEngine {
       const dy = event.clientY - this.panDrag.y
       if (Math.abs(dx) + Math.abs(dy) > 2) this.panDrag.moved = true
       if (this.panDrag.moved) {
-        this.moveCamera({ ...this.camera, x: this.camera.x + dx, y: this.camera.y + dy }, true)
+        this.moveCamera({ x: this.camera.x + dx, y: this.camera.y + dy, scale: this.camera.scale }, true)
         this.panDrag.x = event.clientX
         this.panDrag.y = event.clientY
       }

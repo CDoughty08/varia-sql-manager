@@ -195,7 +195,16 @@ export function resolveDataFlowEditorRoute(
   }
 }
 
-/** What the property grid says when it cannot list the item's own settings, only the ones every item has; null otherwise. */
+/** What each column of a component is for, where the columns can only be chosen in Visual Studio. */
+const columnSettingsNotes: Partial<Record<SsisDataFlowComponentDto['kind'], string>> = {
+  Sort: 'Sort keys belong to input columns, and this component has none yet. Choose them in Visual Studio; Varia then lists each column here.',
+  MergeJoin: 'The join uses the sort keys of its two inputs. Its output columns cannot be chosen here yet: choose them in Visual Studio.',
+  Aggregate: 'The columns to group by or aggregate cannot be added here yet. Choose them in Visual Studio; Varia then lists the operation of each column here.',
+  UnionAll: 'How the columns of the inputs line up cannot be set here yet: set it in Visual Studio.',
+  CopyColumn: 'The columns to copy cannot be chosen here yet: choose them in Visual Studio.'
+}
+
+/** What the property grid says when it cannot list settings the item needs; null when it can. */
 export function unlistedSettingsNote(item: {
   readonly executable?: SsisExecutableDto
   readonly component?: SsisDataFlowComponentDto
@@ -204,6 +213,13 @@ export function unlistedSettingsNote(item: {
   readonly nativeEditor?: boolean
 }): string | null {
   const { executable, component, descriptors } = item
+  if (component) {
+    if (resolveDataFlowEditorRoute(component).isNativeEditor) return null
+    // The grid never has a column's data type, however many columns there are.
+    if (component.kind === 'DataConversion') return 'The columns to convert and their data types cannot be set here yet: set them in Visual Studio.'
+    const columnNote = descriptors.some(({ id }) => /^dfCol:(?:in|out)\d+\.\d+:/.test(id)) ? undefined : columnSettingsNotes[component.kind]
+    if (columnNote) return columnNote
+  }
   if (descriptors.some(({ category }) => category === 'Task Properties' || category === 'Component Properties' || category === 'Input & Output Properties')) return null
   if (executable) {
     if (executable.isContainer || resolveExecutableEditorRoute(executable).isNativeEditor) return null
@@ -212,6 +228,6 @@ export function unlistedSettingsNote(item: {
       ? `The settings of this task are encrypted in the package, so only its common properties are listed.${native}`
       : `Only the common properties of this task are listed, not its own settings.${native}`
   }
-  if (component && !resolveDataFlowEditorRoute(component).isNativeEditor) return 'Only the common properties are listed: the package holds no other settings for this component.'
+  if (component) return 'Only the common properties are listed: the package holds no other settings for this component.'
   return null
 }

@@ -61,9 +61,9 @@ import {
   resolveDataFlowPropertySelection,
   type DataFlowLivePropertySourceHandle
 } from './dataflow-properties'
-import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
-import CanvasSelectionOverflow, { type SelectionOverflowItem } from './CanvasSelectionOverflow'
+import type { SelectionOverflowItem } from './CanvasSelectionOverflow'
 import DesignerSaveState from './DesignerSaveState'
 import { CanvasZoomPercentButton, useSsisCanvasColors } from './ControlFlowCanvasView'
 import {
@@ -107,6 +107,7 @@ import type {
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { DataFlowTaskSession } from './PackageDesignerSessionStore'
+import { toolboxFits } from './package-designer-session-types'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
 import SsisEditorModal, {
   type SsisEditScriptRequest,
@@ -295,7 +296,7 @@ export default function DataFlowView({
   const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(() => new Set())
   const [activeLineageId, setActiveLineageId] = useState<string | null>(null)
   const [interactionMode, setInteractionMode] = useState<'select' | 'pan'>('select')
-  const [showToolbox, setShowToolbox] = useState(() => durableSession?.dfShowToolbox ?? true)
+  const [showToolbox, setShowToolbox] = useState(() => durableSession?.dfShowToolbox ?? null)
   const [showMinimap, setShowMinimap] = useState(() => durableSession?.dfShowMinimap ?? true)
   const lineagePaneLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('columnLineage'))
   const isLineageOpen = lineagePaneLocation !== 'closed'
@@ -438,13 +439,13 @@ export default function DataFlowView({
   const [engineReadyTick, setEngineReadyTick] = useState(0)
   const pendingZoomToFitRef = useRef(false)
   const pendingRevealRef = useRef<readonly string[] | null>(null)
-  const pendingInitCameraRef = useRef<Camera | null>(null)
+  const pendingInitCameraRef = useRef<CanvasCamera | null>(null)
   const lastHandledFocusSeqRef = useRef(0)
-  const cameraRef = useRef<Camera>({ x: 0, y: 0, scale: 1 })
+  const cameraRef = useRef<CanvasCamera>({ x: 0, y: 0, scale: 1 })
   const viewportSizeRef = useRef<{ readonly width: number; readonly height: number }>({ width: 960, height: 600 })
   const cameraListenersRef = useRef<Set<() => void>>(new Set())
   const viewportDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingViewportCameraRef = useRef<Camera | null>(null)
+  const pendingViewportCameraRef = useRef<CanvasCamera | null>(null)
   const notifyCameraListeners = useCallback(() => {
     for (const listener of cameraListenersRef.current) listener()
   }, [])
@@ -1749,7 +1750,7 @@ export default function DataFlowView({
     openComponentEditor(id)
   }, [selectedComponents, openComponentEditor])
 
-  const handleViewportChanged = useCallback((nextCam: Camera) => {
+  const handleViewportChanged = useCallback((nextCam: CanvasCamera) => {
     // M-01: Debounce viewport persistence so 60fps wheel/pan frames never churn sidecar objects or layout timers.
     pendingViewportCameraRef.current = nextCam
     if (viewportDebounceTimerRef.current) clearTimeout(viewportDebounceTimerRef.current)
@@ -3007,9 +3008,10 @@ export default function DataFlowView({
     return () => observer.dispose()
   }, [hasDataFlowTasks])
 
+  const toolboxShown = showToolbox ?? toolboxFits(dfBodyWidth)
   const dfRailSpecs = useMemo(() => ([
-    { id: 'dfToolbox' as const, storageKey: 'ssis.df.toolbox', bounds: DF_TOOLBOX_BOUNDS, open: showToolbox }
-  ]), [showToolbox])
+    { id: 'dfToolbox' as const, storageKey: 'ssis.df.toolbox', bounds: DF_TOOLBOX_BOUNDS, open: toolboxShown }
+  ]), [toolboxShown])
   const dfRails = useFlexPanes(dfBodyWidth, 0, 280, dfRailSpecs)
 
   const canUndo = historyRef.current?.canUndo ?? false
@@ -3105,14 +3107,14 @@ export default function DataFlowView({
 
       <span className="ssis-bar-sep" aria-hidden="true" />
 
+      {/* Never folds: in a narrow designer the Toolbox starts closed, and this is how it opens. */}
       <button
         type="button"
-        {...overflowItem}
-        className={`ui-button icon-button${showToolbox ? ' is-active' : ''}`}
+        className={`ui-button icon-button${toolboxShown ? ' is-active' : ''}`}
         title="Toggle Data Flow Toolbox"
         aria-label="Toggle Data Flow Toolbox"
-        aria-pressed={showToolbox}
-        onClick={() => setShowToolbox(v => !v)}
+        aria-pressed={toolboxShown}
+        onClick={() => setShowToolbox(!toolboxShown)}
       >
         <Icon name="tools" />
       </button>
@@ -3283,7 +3285,7 @@ export default function DataFlowView({
 
     {/* Main Data Flow Surface: Toolbox | PixiJS Canvas + HUDs + Minimap (Column Lineage lives in the outer right dock) */}
     <div ref={dfBodyRef} className="ssis-df-body">
-      {showToolbox && <>
+      {toolboxShown && <>
         <DataFlowToolbox
           width={dfRails.dfToolbox.size}
           disabled={loading || !taskMeta}
@@ -3409,6 +3411,7 @@ export default function DataFlowView({
             {(selectedSingleComp || selectedSinglePath || selectedComponents.size > 1) && <div
               className="ssis-selection-hud"
               role="region"
+              data-overflow-toolbar=""
               aria-label="Selected Data Flow item"
             >
               {selectedSingleComp && <>
@@ -3428,13 +3431,9 @@ export default function DataFlowView({
                     <Icon name="ssis-script" />
                     <span>Edit Script…</span>
                   </button>
-                  <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
+                  <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
                     <Icon name="settings-gear" />
                     <span>Configure…</span>
-                  </button>
-                  <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptComp(selectedSingleComp.id)}>
-                    <Icon name="folder-library" />
-                    <span>Promote…</span>
                   </button>
                 </> : <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
                   <Icon name="settings-gear" />
@@ -3442,6 +3441,7 @@ export default function DataFlowView({
                 </button>}
                 <button
                   type="button"
+                  {...overflowItem}
                   className="ui-button"
                   data-control-variant="secondary"
                   title="Inspect component properties (F4)"
@@ -3450,15 +3450,19 @@ export default function DataFlowView({
                   <Icon name="list-flat" />
                   <span>Properties</span>
                 </button>
-                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
+                <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
                   <Icon name="edit" />
                   <span>Rename</span>
                 </button>
-                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openRefreshDrawer(selectedSingleComp.id)}>
+                <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openRefreshDrawer(selectedSingleComp.id)}>
                   <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
                   <span>Refresh Metadata</span>
                 </button>
-                <CanvasSelectionOverflow
+                {selectedSingleComp.kind === 'ScriptComponent' && <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptComp(selectedSingleComp.id)}>
+                  <Icon name="folder-library" />
+                  <span>Promote…</span>
+                </button>}
+                <ToolbarOverflow
                   selectionKey={`df:${selectedSingleComp.id}`}
                   items={[
                     {
@@ -3487,11 +3491,11 @@ export default function DataFlowView({
 
               {selectedComponents.size > 1 && <>
                 <strong className="ssis-sel-title">{selectedComponents.size} components selected</strong>
-                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
+                <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
                   <Icon name="trash" />
                   <span>Delete All</span>
                 </button>
-                <CanvasSelectionOverflow
+                <ToolbarOverflow
                   selectionKey={`df:multi:${[...selectedComponents].sort().join(',')}`}
                   items={[{
                     id: 'save-blueprint',
@@ -3510,6 +3514,7 @@ export default function DataFlowView({
                 <span className="ssis-sel-kind">{selectedSinglePath.carriedLineageIds.length} columns carried</span>
                 <button
                   type="button"
+                  {...overflowItem}
                   className="ui-button"
                   data-control-variant="secondary"
                   title="Inspect path properties (F4)"
@@ -3523,6 +3528,7 @@ export default function DataFlowView({
                     || (!!selectedSinglePath.refId && attachedViewerPathIds.has(selectedSinglePath.refId))
                   return <button
                     type="button"
+                    {...overflowItem}
                     className={`ui-button${isAttached ? ' primary' : ''}`}
                     data-control-variant={isAttached ? undefined : 'secondary'}
                     title={isAttached ? 'Remove live Data Viewer from this Data Flow path' : 'Attach a live Data Viewer tap to inspect rows on this path during Local Run'}
@@ -3532,10 +3538,11 @@ export default function DataFlowView({
                     <span>{isAttached ? 'Remove Data Viewer' : 'Attach Data Viewer'}</span>
                   </button>
                 })()}
-                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSinglePath.id)}>
+                <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSinglePath.id)}>
                   <Icon name="trash" />
                   <span>Delete Path</span>
                 </button>
+                <ToolbarOverflow selectionKey={`df:${selectedSinglePath.id}`} />
               </>}
             </div>}
 

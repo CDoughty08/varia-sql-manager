@@ -497,12 +497,12 @@ export default function ExpressionEditorModal({
                       ? activeResult.isNull
                         ? <span className="ssis-pill neutral">NULL</span>
                         : <span>{activeResult.resultValue ?? ''}</span>
-                      : <span className="ssis-expr-err-text">
-                        {diagnostics.find(d => d.severity === 'error')?.message ?? 'Expression has syntax or type errors.'}
-                      </span>}
+                      : errorCount > 0
+                        ? <span className="ssis-muted-cell">No value while the expression has errors</span>
+                        : <span className="ssis-expr-err-text">Expression has syntax or type errors.</span>}
             </div>
 
-            {diagnostics.length > 0 && <ul className="ssis-expr-diags" aria-label="Expression diagnostics">
+            <div className="ssis-expr-diag-area" aria-live="polite">{diagnostics.length > 0 && <ul className="ssis-expr-diags" aria-label="Expression diagnostics">
               {diagnostics.map((diag, idx) => <li key={`${diag.code}-${diag.start}-${idx}`}>
                 <button
                   type="button"
@@ -515,7 +515,7 @@ export default function ExpressionEditorModal({
                   <span className="ssis-expr-diag-span">pos {diag.start + 1}</span>
                 </button>
               </li>)}
-            </ul>}
+            </ul>}</div>
           </div>
 
           <div className="ssis-expr-overrides" aria-label="Interactive Test Overrides">

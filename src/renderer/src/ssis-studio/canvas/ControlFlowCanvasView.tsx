@@ -25,7 +25,7 @@ import {
   type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
-import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import type { SsisCanvasColors, SsisCanvasEngine } from './SsisCanvasEngine'
@@ -74,9 +74,9 @@ export interface ControlFlowCanvasViewProps {
   readonly onDropBlueprint?: (payload: SsisBlueprintDragPayload, position: Point, parentContainerId: string | null) => void
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
-  readonly onViewportChanged: (camera: Camera, scopeKey: string) => void
-  readonly initialCamera?: Camera
-  readonly onCameraLiveChanged?: (camera: Camera, scopeKey: string) => void
+  readonly onViewportChanged: (camera: CanvasCamera, scopeKey: string) => void
+  readonly initialCamera?: CanvasCamera
+  readonly onCameraLiveChanged?: (camera: CanvasCamera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
   readonly active?: boolean
   readonly emptyMessage?: string
@@ -188,14 +188,14 @@ export default function ControlFlowCanvasView({
   const pendingZoomToFitRef = useRef(false)
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingViewportRef = useRef<{
-    readonly camera: Camera
+    readonly camera: CanvasCamera
     readonly scopeKey: string
-    readonly callback: (camera: Camera, scopeKey: string) => void
+    readonly callback: (camera: CanvasCamera, scopeKey: string) => void
   } | null>(null)
   const lastScopeKeyRef = useRef<string>(`${packageId}::${scopeKey}`)
 
   // M-01: Keep live camera/viewport in refs + subscription set so pan/zoom frames trigger ZERO React re-renders.
-  const cameraRef = useRef<Camera>(
+  const cameraRef = useRef<CanvasCamera>(
     initialCamera
       ?? (layout.viewport
         ? { x: layout.viewport.x, y: layout.viewport.y, scale: layout.viewport.zoom }
@@ -292,7 +292,7 @@ export default function ControlFlowCanvasView({
     }
   }, [])
 
-  const scheduleViewportCommit = useCallback((nextCam: Camera) => {
+  const scheduleViewportCommit = useCallback((nextCam: CanvasCamera) => {
     // M-02: Capture the originating scopeKey + callback at pan/zoom time so switching
     // sub-tabs or Event Handler scopes can never flush a stale viewport into the new scope.
     pendingViewportRef.current = {
