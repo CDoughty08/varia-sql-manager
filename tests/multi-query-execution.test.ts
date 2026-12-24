@@ -425,7 +425,12 @@ describe('executeMultiTab: Cross-Engine orchestration, read-only guard, and mult
     expect(await executeMultiTab(doc.id, checked)).toEqual({ status: 'refused', reason: 'readOnlyViolation' })
     expect(h.docs.documents.active?.id).toBe(elsewhere)
     h.docs.documents.activate(doc.id)
-    await executeMultiTab(doc.id, { ...deps, queries: { ...deps.queries, ownsFocus: () => false } })
+    const checks: string[] = []
+    await executeMultiTab(doc.id, {
+      ...deps, queries: { ...deps.queries, followUser: () => { checks.push('follows'); return () => { checks.push('asks'); return false } } },
+      api: { ...deps.api, classifySafety: async request => { checks.push('checks'); return await deps.api.classifySafety!(request) } }
+    })
+    expect(checks).toEqual(['follows', 'checks', 'asks'])
     expect(reveal).not.toHaveBeenCalled()
     expect(setReadOnlyBlocked.mock.calls.slice(-2).map(call => call[3])).toEqual([false, false])
   })

@@ -446,15 +446,17 @@ export async function clickQueryPlanOption(scope, name, page = 'mainFrame' in sc
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await queryPlanOption(page, name).click()
 }
-/** The bar's width, where its controls lie, and how far its two lists reach past the end of their box (0 or less: they fit). */
+/** The bar's width, the box of its Execute or Cancel button, where its other controls lie, and how far its two lists reach past the end of their box (0 or less: they fit). */
 export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
   const box = element => element.getBoundingClientRect(), connection = bar.querySelector('[role="group"][aria-label="Connection"]')
   const control = name => bar.querySelector(`button[aria-label="${name}"]`)
+  const run = ['Execute', 'Run Selection', 'Cancel'].map(control).find(Boolean)
   // The Plan button is named for the plans it includes.
   const plan = ['Plan', 'Actual Plan', 'Live Plan', 'Actual + Live'].map(control).find(Boolean)
   return {
     width: Math.round(box(bar).width),
-    lefts: [control('Parse'), plan, control('Include Client Statistics')].map(button => Math.round(box(button).left * 10) / 10),
+    run: [box(run).left, box(run).right].map(edge => Math.round(edge * 10) / 10),
+    lefts: [control('Parse'), plan, control('Include Client Statistics'), bar.querySelector('button[aria-label^="Read-Only Lock"]')].map(button => Math.round(box(button).left * 10) / 10),
     past: Math.round(Math.max(...[...connection.querySelectorAll('select')].map(list => box(list).right)) - box(connection).right)
   }
 })

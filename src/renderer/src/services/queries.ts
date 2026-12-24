@@ -275,7 +275,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   readonly statistics = new ClientStatisticsService()
   private disposed = false
   private lastReadOnlyBlockedAt = -1
-  ownsFocus?: (id: string) => boolean
+  /** Called as a run of query `id` starts; the answer says whether the user is still with it, so a refusal may move its caret. */
+  followUser?: (id: string) => () => boolean
   private estimateOrder = 0
   /** Each running execution, so closing its tab can wait for the cancel to land. */
   private readonly runs = new Map<string, Promise<void>>()
@@ -1124,11 +1125,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     void this.results.finish(tabId, queryId, { error: messages[0]!.text, code: 'READ_ONLY_VIOLATION', messages })
     this.update(tabId, { error: messages[0]!.text })
     const first = violations[0]!
-    if (this.hasUser(tabId)) this.documents.revealLine(tabId, first.line, revision, first.dialect)
+    if (this.follow(tabId)()) this.documents.revealLine(tabId, first.line, revision, first.dialect)
     this.events.emit({ type: 'query.outputSelected', tabId, view: 'messages' })
   }
-  /** Whether the user is still in the query, so a refusal may move its caret: never back from something they went on to. */
-  private hasUser(tabId: string): boolean { return this.ownsFocus?.(tabId) ?? this.documents.getSnapshot().activeId === tabId }
+  private follow(tabId: string): () => boolean { return this.followUser?.(tabId) ?? (() => this.documents.getSnapshot().activeId === tabId) }
   /** Runs a multi-server or cross-engine query via `window.varia.executeMulti` with a fresh ephemeral `jobKey` (never persisted). */
   executeMulti(tabId: string, request: MultiExecuteRequest): Promise<void> {
     if (this.disposed || this.documents.getSnapshot().busy || (this.isRunning(tabId) && !this.isGated(tabId))) return Promise.resolve()
@@ -1676,6 +1676,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.clearTxnWarningTimer(tabId)
     const previousTxn = before?.transaction?.connectionId === connection.id ? { ...before.transaction, actionError: undefined } : undefined
     const willGate = !preview && !attach && (this.safetyGate || bigQuery && this.costGate)
+    const withUser = this.follow(tabId)
     // Publishing running may synchronously trigger Cancel before the safety gate starts.
     const reservation = lens ? new AbortController() : undefined
     if (reservation) this.gated.set(tabId, { queryId, stop: reservation, before })
@@ -1728,7 +1729,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       if (!safetyResult.allowed) {
         this.stopGated(tabId, queryId)
         if (!cte && safetyResult.blocked?.length) {
-          const revealed = this.hasUser(tabId) && this.documents.revealLine(tabId, safetyResult.blocked[0]!.startLine, revision, bigQuery ? 'bigquery' : 'sqlserver')
+          const revealed = withUser() && this.documents.revealLine(tabId, safetyResult.blocked[0]!.startLine, revision, bigQuery ? 'bigquery' : 'sqlserver')
           this.setReadOnlyBlocked(tabId, safetyResult.blocked, safetyResult.summary ?? 'Blocked in Read-Only mode.', revealed)
         } else if (lens && safetyResult.unverified) {
           this.notify?.('Varia could not verify statement safety. The statement was not run.')

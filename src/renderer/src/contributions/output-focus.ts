@@ -20,6 +20,17 @@ export function queryOwnsFocus(documents: Workbench['documents'], id: string): b
     active.closest('[data-query-bar]')?.getAttribute('data-tab-id') === id || focusedOutputOwner(active) === id)
 }
 
+/**
+ * Follows the user from the start of a run of query `id`: whether a refusal may still take the caret and the focus there.
+ * Yes while that query is the active one and they are in it, or have done nothing since: Execute leaves the focus where it
+ * was, in Object Explorer for one, and pressing it is not leaving the query.
+ */
+export function followUser(documents: Workbench['documents'], id: string): () => boolean {
+  const view = windows.active(), revision = windows.inputRevision
+  return () => documents.getSnapshot().activeId === id
+    && (queryOwnsFocus(documents, id) || windows.inputRevision === revision && windows.active() === view && !focusHeld())
+}
+
 export function dismissOutput(root?: HTMLElement): void {
   const Event = root?.ownerDocument.defaultView?.Event
   if (Event) root.dispatchEvent(new Event('varia-dismiss-output'))

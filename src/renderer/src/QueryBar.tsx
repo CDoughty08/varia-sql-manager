@@ -502,7 +502,9 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const from = event.target
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !isControl(from) || !controls().includes(from)) return
-    const next = toolbarMove(controls(), from, event.key)
+    // In the order drawn: a narrow bar has the open transaction's chip after the buttons.
+    const drawn = controls().map(control => ({ control, left: control.getBoundingClientRect().left })).sort((a, b) => a.left - b.left).map(({ control }) => control)
+    const next = toolbarMove(drawn, from, event.key)
     if (!next) return
     event.preventDefault()
     next.focus()
@@ -551,7 +553,8 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
           : <><Icon name="play" /><span className="query-bar-label">{scope.selected ? <>Run<span data-long=""> Selection</span></> : scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}</span>
         <RunButtonRoom executeKey={keys.execute?.text} />
       </button>
-      {/* The label's room is there whatever it says, so an open transaction's chip appears in it and moves no button. */}
+      {/* The label's room is there whatever it says, so an open transaction's chip appears in it and moves no button. A bar
+          without that room draws the chip after the buttons. */}
       <span className="query-scope-room"><span className="query-scope-face"><span className="query-scope" data-selection={scope.selected ? '' : undefined} data-statement-preview={scope.statementPreview ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}><span className="query-scope-text">{scope.statementPreview ? <StatementScope pill={scope.pill} lines={scope.detail} /> : scope.pill}</span></span>
         {!isMulti && tab && <ConnectedOpenTransactionChip tabId={tab.id} placement="below" variant="toolbar" />}
       </span></span>

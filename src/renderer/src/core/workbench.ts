@@ -115,7 +115,7 @@ import { menusContribution } from '../contributions/menus'
 import { explorerContribution } from '../contributions/explorer'
 import { QueryOutputService } from '../services/query-output'
 import { outputContribution, revealFinishedOutput, revealRunGrid } from '../contributions/output'
-import { queryOwnsFocus } from '../contributions/output-focus'
+import { followUser } from '../contributions/output-focus'
 import { outputHeld } from '../contributions/output-target'
 import { messagesContribution } from '../contributions/messages'
 import { highlightsContribution } from '../contributions/highlights'
@@ -666,7 +666,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values, retainedPlans,
     (tabId, requestId) => panes.planOnScreen(tabId, 'estimate', requestId))
   // A BigQuery close's note shows in the query's Messages while it stays, else as a notification (docs/bigquery.md, Sessions).
-  queries.ownsFocus = id => queryOwnsFocus(documents, id)
+  queries.followUser = id => followUser(documents, id)
   queries.notify = text => { notifications.notify({ severity: 'warning', message: text }) }
   const txnWarningSettingsSub = settings.subscribe(() => { queries.reconcileTransactionWarnings() })
   // A BigQuery job left running is no tab's any more: its id can be copied to find it in BigQuery's job history.

@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryScopeFit, queryServer, queryTransactionChip, quickInput, quickInputActive, quickInputBox, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryScopeFit, queryServer, queryTransactionChip, queryTransactionChipGap, quickInput, quickInputActive, quickInputBox, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -1468,8 +1468,32 @@ try {
   await page.keyboard.insertText("SELECT 'STMT_AT_CARET_SECOND';")
   await page.keyboard.press('F5')
   await expect(resultGrid(splitRightGroup, 'Result 1')).toContainText('STMT_AT_CARET_SECOND')
+  // In a split's bar too, which has no room for the scope label, a transaction moves no button and changes none, Execute least
+  // of all, which the pointer is on. Its chip comes after them, and the lists stay in their box.
+  await writeFile(join(control, 'report-transactions'), '')
+  try {
+    for (const width of [1440, 1320, 1024]) {
+      await resizeContent(application, page, width, 700)
+      const splitBar = await queryBarLayout(splitRightGroup)
+      expect(splitBar.width).toBeLessThan(700)
+      for (const statement of ['BEGIN TRAN', 'ROLLBACK']) {
+        await rightText.focus()
+        await page.keyboard.press('Control+A')
+        await page.keyboard.insertText(statement)
+        await queryBarButton(splitRightGroup, 'Execute').click()
+        await expect(queryTransactionChip(splitRightGroup)).toHaveCount(statement === 'BEGIN TRAN' ? 1 : 0)
+        await expect(queryBarButton(splitRightGroup, 'Execute')).toBeEnabled()
+        const { past, ...layout } = await queryBarLayout(splitRightGroup)
+        expect(past, `${statement} at ${width}px`).toBeLessThanOrEqual(0)
+        expect({ ...layout, past: splitBar.past }, `${statement} at ${width}px`).toEqual(splitBar)
+        if (statement === 'BEGIN TRAN') expect(await queryTransactionChipGap(splitRightGroup)).toBeGreaterThan(0)
+      }
+    }
+    await resizeContent(application, page, ...windowSize)
+  } finally { await rm(join(control, 'report-transactions'), { force: true }) }
   await page.keyboard.press('Control+Alt+ArrowLeft')
   await expect(editorGroups(page)).toHaveCount(1)
+  console.log('Editor checks: in a split at three widths an open transaction moves and resizes no button of its query bar.')
   console.log('Editor checks: pressing another group\'s output divider moves the keyboard to its query, which F5 then runs.')
   console.log('Editor checks: split-pane Find & Replace Close button stays clickable through compact hover tooltip in both active and inactive panes.')
 

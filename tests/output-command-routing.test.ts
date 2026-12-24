@@ -5,7 +5,7 @@ import { deferred } from './fixtures/documents'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 import { descriptor, summaryOf } from './fixtures/results'
 import { focusWindowOf } from '../src/renderer/src/core/focus'
-import { queryOwnsFocus } from '../src/renderer/src/contributions/output-focus'
+import { followUser, queryOwnsFocus } from '../src/renderer/src/contributions/output-focus'
 import { windows } from '../src/renderer/src/core/windows'
 import { registerGridSource, registerGridTarget } from '../src/renderer/src/grid/anchor'
 import { pickerRequests, stackReveals } from '../src/renderer/src/grid/result-picker'
@@ -87,6 +87,42 @@ describe('output commands addressed to another query', () => {
       expect(queryOwnsFocus(documents, a)).toBe(true)
     } finally { popout.closed = true }
     expect(queryOwnsFocus(documents, a)).toBe(false)
+  })
+
+  it('stays with a user who ran the query from elsewhere in the window, until they go on to something else', async () => {
+    const { a, b, documents } = await pair()
+    const explorer = document.createElement('div'), search = document.createElement('input'), editorBar = document.createElement('div')
+    Object.assign(editorBar.dataset, { queryBar: '', tabId: b })
+    const focused = vi.mocked(windows.activeElement), input = vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(5), active = vi.spyOn(windows, 'active').mockReturnValue(window)
+    try {
+      // Execute was pressed with the focus in Object Explorer, which it leaves there.
+      focused.mockReturnValue(explorer)
+      const still = followUser(documents, b)
+      expect(still()).toBe(true)
+      // Any press or key there since is the user's next task; back in the query, they are with it again.
+      input.mockReturnValue(6)
+      expect(still()).toBe(false)
+      focused.mockReturnValue(search)
+      expect(still()).toBe(false)
+      focused.mockReturnValue(editorBar)
+      expect(still()).toBe(true)
+      input.mockReturnValue(5)
+      documents.activate(a)
+      expect(still()).toBe(false)
+      documents.activate(b)
+      // Another window came forward without a press in it, or a dialog opened.
+      focused.mockReturnValue(explorer)
+      active.mockReturnValue({} as Window)
+      expect(still()).toBe(false)
+      active.mockReturnValue(window)
+      expect(still()).toBe(true)
+      document.body.insertAdjacentHTML('beforeend', '<div aria-modal="true"></div>')
+      expect(still()).toBe(false)
+    } finally {
+      document.querySelector('[aria-modal="true"]')?.remove()
+      input.mockRestore()
+      active.mockRestore()
+    }
   })
 
   it('holds the implicit result through a menu restoring focus on dispatch', async () => {

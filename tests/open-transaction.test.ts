@@ -340,6 +340,11 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     expect(popover.textContent).toContain('AdventureWorks')
     expect(popover.textContent).toContain('58')
 
+    // The query bar's chip can be anywhere in the bar: its popover starts under it, and covers no more of the bar's start.
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({ left: 300, right: 372, top: 80, bottom: 100, width: 72, height: 20 } as DOMRect)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect((popover as HTMLElement).style.left).toBe('300px')
+
     // Copy ROLLBACK
     const copyBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Copy ROLLBACK'))!
     act(() => { copyBtn.click() })

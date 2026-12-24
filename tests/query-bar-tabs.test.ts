@@ -234,6 +234,24 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     expect(focusSpy).toHaveBeenCalledOnce()
   })
 
+  it('moves by arrow keys in the order drawn, with the open transaction\'s chip after the buttons in a narrow bar', async () => {
+    const { connections, documents, queries, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'BEGIN TRAN', 'master', 'a')
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [q.id]: { transaction: { connectionId: 'a', tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() } } })
+    const { host } = await mount(createElement(QueryBar, { tabId: q.id }))
+    const chip = host.querySelector<HTMLButtonElement>('button.query-txn-chip')!, order = [...host.querySelectorAll<HTMLElement>('.query-bar button, .query-bar select')]
+    const name = (element: Element | null) => element?.getAttribute('aria-label')?.replace(/ \(.*| ·.*/, '')
+    const arrow = async (from: HTMLElement) => { await act(async () => { from.focus(); from.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })) }); return name(document.activeElement) }
+    const place = (drawn: readonly HTMLElement[]) => { drawn.forEach((element, index) => { vi.spyOn(element, 'getBoundingClientRect').mockReturnValue({ left: index * 30 } as DOMRect) }) }
+    place(order)
+    expect([await arrow(order[0]!), await arrow(chip)]).toEqual(['Open transaction', 'Parse'])
+    const lock = host.querySelector<HTMLButtonElement>('button.query-lock-button')!, buttons = order.filter(element => element !== chip)
+    buttons.splice(buttons.indexOf(lock) + 1, 0, chip)
+    place(buttons)
+    expect([await arrow(order[0]!), await arrow(lock), await arrow(chip)]).toEqual(['Parse', 'Open transaction', 'Query server'])
+  })
+
   it('gives focus to the query once Roll Back from its open transaction\'s popover is done, in its own window', async () => {
     const { connections, documents, queries, mount } = fixture()
     connections.add(connectionInfo('a'), connectionOptions)

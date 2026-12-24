@@ -333,6 +333,21 @@ describe('Workspace-scoped ContextKeyService, CommandService, MenuService, and M
     for (const elsewhere of ['.explorer-tree', '[type="checkbox"]']) expect(await from(elsewhere), elsewhere).toEqual([[], 0])
     expect(await from('', 'edit.delete')).toEqual([[], 0])
     expect(await from('[type="text"]')).toEqual([[], 1])
+    // A pane of read-only text (release notes, a message) selects that text alone, from the pane or a control in the text. One
+    // with a field or an editor in it, or a list, selects nothing: the selection would run over what is not its text.
+    const selected = () => document.getSelection()!.toString()
+    const pane = document.createElement('div')
+    pane.innerHTML = `<section class="notes" tabindex="-1"><h2>Versions</h2><div class="text" style="user-select: text">Steadier <a href="#" style="user-select: text">bars</a><button></button></div></section>
+      <pre class="message" tabindex="0" style="user-select: text">Step failed</pre>
+      <form class="form" tabindex="-1"><input><p style="user-select: text">Read only</p></form>
+      <div class="list" role="listbox" tabindex="0"><p style="user-select: text">Row</p></div>`
+    document.body.append(pane)
+    for (const [selector, text] of [['.notes', 'VersionsSteadier bars'], ['.notes a', 'Steadier bars'], ['.notes button', 'Steadier bars'], ['.message', 'Step failed'], ['.form', ''], ['.list', '']] as const) {
+      document.getSelection()!.removeAllRanges()
+      expect(await from(selector), selector).toEqual([[], 0])
+      expect(selected(), selector).toBe(text)
+    }
+    pane.remove()
     // Behind its own unanswered prompt, which takes the focus instead, the query is left alone.
     const split = document.createElement('div'), layer = document.createElement('div')
     split.className = 'query-split'

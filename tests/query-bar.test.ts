@@ -451,11 +451,17 @@ describe('query bar', () => {
     const words = rules.filter(rule => rule.at.length && /\[data-long\]|\.query-bar-label$/.test(rule.selector) && !/toggle|has\(/.test(rule.selector) && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
     expect(words.map(rule => [rule.at.join(' '), rule.selector])).toEqual([
       ['@container (max-width: 780px)', '.plan-menu-trigger[data-active] .query-bar-label'],
-      ['@container (max-width: 650px)', '.plan-menu-trigger .query-bar-label'],
+      ['@container (max-width: 680px)', '.plan-menu-trigger .query-bar-label'],
       ['@container (max-width: 560px)', '.query-bar:not([data-bigquery], [data-multi-server]) [data-long]'],
       ['@container (max-width: 500px)', '.query-bar-label'],
       ['@container (width < 1050px)', '.output-indicator .query-bar-label']
     ])
+    // No rule but the ring's asks whether a transaction is open: its start would change Execute under the pointer, or move
+    // what is after it. Without the label's room the chip comes after the buttons, and gives up its own word first.
+    expect(rules.filter(rule => /\.query-bar\S*:has\([^)]*query-txn-chip/.test(rule.selector)).map(rule => rule.selector)).toEqual(['.query-bar:has(.query-txn-chip) .query-run[data-selection]::after'])
+    expect(value('.query-scope-room', 'order', ['@container query-bar (max-width: 700px)'])).toBe('1')
+    expect(rules.filter(rule => rule.declarations.some(item => item.property === 'order') && /\.query-(?!scope-room)/.test(rule.selector)).map(rule => rule.selector)).toEqual([])
+    expect(value('.query-bar .query-txn-chip > span:not(.codicon, .icon)', 'display', ['@container query-bar (max-width: 580px)'])).toBe('none')
     // Until then an icon button is a 16px icon between two 4px paddings: never narrower than in a split's bar.
     expect(value('.query-bar-action', 'padding', ['@container (max-width: 650px)'])).toBe('0 var(--varia-space-1)')
     // Wherever a bar hides its scope label, a ring on Execute says that only the selection runs. It lies over the button and takes no room.
@@ -467,10 +473,11 @@ describe('query bar', () => {
     expect([value('.query-run[data-selection]::after', 'display'), value('.query-run[data-selection]::after', 'position'), value('.query-run[data-selection]::after', 'border')])
       .toEqual(['none', 'absolute', '2px solid var(--varia-warningForeground)'])
     expect(value('.query-run kbd', 'display', ['@container (max-width: 960px)'])).toBe('none')
-    // In a split the time and the divider go first and the buttons keep 24px; only the narrowest bar gives the icon buttons what the lists leave.
+    // In a split the time and the divider go first and the buttons keep 24px; only the narrowest bar narrows the icon buttons, by its own width and never by what the lists leave.
     const split = ['@container (max-width: 500px)'], tight = ['@container (max-width: 380px)']
     expect([value('.query-bar-sep, .query-elapsed', 'display', split), value('.query-bar-action', 'min-width', split), value('.query-bar-actions', 'gap', split)]).toEqual(['none', '24px', 'var(--varia-space-0)'])
-    expect([value('.query-bar-action:is(.parse-button, .actual-plan-toggle, .query-lock-button)', 'max-width', tight), value('.query-bar-action', 'min-width', tight), value('.query-bar-actions', 'flex-grow', tight)]).toEqual(['24px', 'var(--varia-space-4)', '1'])
+    expect([value('.query-bar-action:is(.parse-button, .actual-plan-toggle, .query-lock-button)', 'width', tight), value('.query-bar-action', 'min-width', tight)]).toEqual(['clamp(16px, calc(16px + (100cqw - 332px) / 6), 24px)', 'var(--varia-space-4)'])
+    expect(rules.filter(rule => rule.selector.startsWith('.query-bar-action') && rule.declarations.some(item => item.property === 'flex-grow'))).toEqual([])
     // The environment tag clears the box's border.
     expect(value('.query-connection', '--query-connection-start', ['@container (max-width: 420px)'])).toBe('calc(var(--varia-space-0) + 1px)')
     expect(value('.query-elapsed', 'font-variant-numeric')).toBe('tabular-nums')

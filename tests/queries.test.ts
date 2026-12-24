@@ -94,8 +94,11 @@ describe('query orchestration', () => {
     expect(f.queries.nextReadOnlyBlockedStatement(f.tab.id)).toBe(blocked[next === 'second' ? 1 : 0])
     // A user who went on to something else during the check is not pulled back.
     reveal.mockClear().mockReturnValue(true)
-    f.queries.ownsFocus = () => false
+    const events: string[] = []
+    f.queries.followUser = id => { events.push(`follows ${id === f.tab.id}`); return () => { events.push('asks'); return false } }
+    f.queries.setSafetyGate(async () => { events.push('checks'); return { allowed: false, blocked, summary: 'DELETE is blocked in Read-Only mode.' } })
     await f.queries.execute()
+    expect(events).toEqual(['follows true', 'checks', 'asks'])
     expect(reveal).not.toHaveBeenCalled()
     expect(f.queries.nextReadOnlyBlockedStatement(f.tab.id)).toBe(blocked[0])
     f.queries.dispose()

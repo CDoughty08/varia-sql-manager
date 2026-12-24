@@ -1413,9 +1413,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 @container query-scope (max-width: 10em) { .query-bar .query-scope-text { padding: 0 var(--varia-space-1); } }
 .query-bar:has(.query-txn-chip) .query-run[data-selection]::after { display: block; }
-/* Without that room the chip has only its own width. */
+/* Without that room the chip has only its own width, after every button, so it still moves none of them. */
 @container query-bar (max-width: 700px) {
-  .query-scope-room { grid-template-columns: auto; flex: none; min-width: 0; }
+  .query-scope-room { grid-template-columns: auto; order: 1; flex: none; min-width: 0; }
   .query-scope-face { container-type: normal; min-width: auto; }
   .query-scope-room:not(:has(.query-txn-chip)), .query-bar .query-scope, .query-bar .query-txn-chip-elapsed { display: none; }
   .query-run[data-selection]::after { display: block; }
@@ -1457,17 +1457,17 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* A plan that is on has longer words, which a shorter bar drops for the scope label's room: the button keeps its color,
    icon and tooltip. */
 @container (max-width: 780px) { .plan-menu-trigger[data-active] .query-bar-label { display: none; } }
-/* Below the scope label's room an open transaction takes that of the long words, then of every word, then its own. */
-@container (max-width: 700px) { .query-bar:has(.query-txn-chip) :is([data-long], .plan-menu-trigger .query-bar-label) { display: none; } }
-/* Below this the widest Execute face, a preset environment tag and both lists no longer fit beside the labels in every system's font. */
+/* Below these the widest Execute face, a preset environment tag, an open transaction's chip and both lists no longer fit
+   beside the labels in every system's font. No rule asks whether a transaction is open: its start would move the buttons. */
+@container (max-width: 680px) { .plan-menu-trigger .query-bar-label { display: none; } }
 @container (max-width: 650px) {
-  .plan-menu-trigger .query-bar-label { display: none; }
   .query-bar-action { padding: 0 var(--varia-space-1); }
   .query-connection { --query-connection-start: calc(var(--varia-space-1) + 1px); gap: var(--varia-space-0); }
   /* Reserve compact space for the environment label and both selectors. */
   .query-connection-icon { display: none; }
 }
-@container (max-width: 580px) { .query-bar:has(.query-txn-chip) :is(.query-bar-label, .query-elapsed) { display: none; } }
+/* The chip gives up its own word before Execute does. Its nearest container can be the scope label's room, so its rules name the bar. */
+@container query-bar (max-width: 580px) { .query-bar .query-txn-chip > span:not(.codicon, .icon) { display: none; } }
 /* Two halves of a 1440px window still have the long labels. Below, Execute keeps its word in the room of the running time.
    A BigQuery or multi-server bar has fewer buttons, so it has the room down to the next step. */
 @container (max-width: 560px) { .query-bar:not([data-bigquery], [data-multi-server]) [data-long] { display: none; } }
@@ -1479,19 +1479,18 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-bar-action.query-run { padding: 0 var(--varia-space-1); }
   .query-bar-sep, .query-elapsed { display: none; }
 }
-/* The chip's nearest container can be the scope label's room, so its rules name the bar. */
-@container query-bar (max-width: 500px) { .query-bar .query-txn-chip > span:not(.codicon, .icon) { display: none; } }
 /* The connection's own spacing goes before its names. Its tag still clears the border. */
 @container (max-width: 420px) {
   .query-connection { --query-connection-start: calc(var(--varia-space-0) + 1px); gap: 0; }
   .query-bar-environment .status-pill.small { padding: 0 var(--varia-space-0); }
   .query-connection-divider, .query-connection .connection-swatch { display: none; }
 }
-/* Out of room for that: the icon buttons take what the lists leave, from 16px up. */
+/* Out of room for that: the icon buttons narrow with the bar, from 24px down to 16px. Their size is the bar's alone, not what
+   the lists leave, which an open transaction's chip changes. */
 @container (max-width: 380px) {
-  .query-bar-actions { gap: 0; flex-grow: 1; }
+  .query-bar-actions { gap: 0; }
   .query-bar-action { padding: 0; min-width: var(--varia-space-4); }
-  .query-bar-action:is(.parse-button, .actual-plan-toggle, .query-lock-button) { flex-grow: 1; max-width: 24px; }
+  .query-bar-action:is(.parse-button, .actual-plan-toggle, .query-lock-button) { width: clamp(16px, calc(16px + (100cqw - 332px) / 6), 24px); }
   .query-bar-action .codicon { font-size: var(--varia-glyph-sm); }
   /* In a three-way split the two lists can have less than 128px between them. Keep both arrows reachable. */
   .query-connection select.ui-field { min-width: min(64px, 50%); }

@@ -260,7 +260,7 @@ export interface MultiExecuteDeps {
     executeMulti(tabId: string, request: MultiExecuteRequest & { readonly stopOnError?: boolean }): Promise<void>
     refuseReadOnly(tabId: string, violations: readonly ReadOnlyRefusalItem[]): void
     setReadOnlyBlocked?(tabId: string, statements: readonly ClassifiedStatement[], summary: string, revealed?: boolean): void
-    ownsFocus?(tabId: string): boolean
+    followUser?(tabId: string): () => boolean
   }
   readonly settings: { get<K extends SettingKey>(key: K): SettingValue<K> }
   readonly api: Pick<VariaApi, 'bigQueryDryRun'> & Partial<Pick<VariaApi, 'classifySafety'>>
@@ -568,6 +568,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
   }
 
   const capturedRevision = deps.documents.revision?.(tabId)
+  const withUser = deps.queries.followUser?.(tabId) ?? (() => deps.documents.getSnapshot().activeId === tabId)
   const { sql, startLine, startColumn } = deps.documents.getExecuteText(tabId)
   if (!sql.trim()) {
     deps.notify('There is no SQL to execute.', 'warning')
@@ -614,8 +615,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
       const summary = items[0]?.readOnlyReason ?? 'Tab is locked in Read-Only mode.'
       // As a single-server refusal does: the caret goes to the first statement, which the chip's popover describes. A user
       // who went on to something else during the check stays there.
-      const here = deps.queries.ownsFocus?.(tabId) ?? deps.documents.getSnapshot().activeId === tabId
-      const revealed = here && !!items[0] && capturedRevision !== undefined && !!deps.documents.revealLine?.(tabId, items[0].startLine, capturedRevision, provider)
+      const revealed = withUser() && !!items[0] && capturedRevision !== undefined && !!deps.documents.revealLine?.(tabId, items[0].startLine, capturedRevision, provider)
       deps.queries.setReadOnlyBlocked?.(tabId, items, summary, revealed)
       deps.notify(`Blocked in Read-Only mode: ${summary}`, 'warning')
       return { status: 'refused', reason: 'readOnlyViolation' }

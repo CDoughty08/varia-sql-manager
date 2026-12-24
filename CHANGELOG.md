@@ -75,9 +75,10 @@
   query when its session is gone.
 - **Select All selects the query:** With the focus on a bar around the query, or on nothing, Ctrl+A (⌘A on macOS) and
   **Edit › Select All** now select the active query, not line numbers, placeholders and other labels across the window.
-- **A steady query bar that fits narrow windows:** Selecting text, starting a query, its growing time and, except in
-  narrow splits, an open transaction no longer push the other buttons sideways, and Execute and Cancel swap without
-  fading through an unreadable color. As the window or a split gets narrower, the least important labels go first, so
+  In release notes, a message and other text you can only read, they select that text alone.
+- **A steady query bar that fits narrow windows:** Selecting text, starting a query, its growing time and an
+  open transaction no longer push the other buttons sideways, also in a split, and Execute and Cancel swap without fading
+  through an unreadable color. As the window or a split gets narrower, the least important labels go first, so
   server and database names stay in their box, buttons stay easy to click and Execute keeps its word for longer.
 - **See what will run:** The execution scope is plain text for the whole query and a filled label when only a part of
   it, or both engines, will run. Where the bar has no room for it, an amber ring around Execute says that only the
@@ -87,7 +88,7 @@
   status bar keeps its usual color, and Query Targets says why the targets are locked. The time starts when the query is
   sent. A typed confirmation starts with an empty field that no longer shows the name to type in gray.
 - **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement
-  unless you have moved on to another query, and **Next blocked statement** describes the one it moves to, with its line
+  unless you have moved on to something else, and **Next blocked statement** describes the one it moves to, with its line
   and its place among them, such as `Line 3, 2 of 2`. Queries for several servers do the same.
 - **Buttons that hold still:** Commit, Roll Back and Copy ROLLBACK stay in place while a commit or rollback runs and
   after it fails, and the **Read-Only** button keeps its size when it turns red. In the **Plan** menu, an option that is
