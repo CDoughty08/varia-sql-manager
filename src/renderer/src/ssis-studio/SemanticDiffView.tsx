@@ -386,9 +386,9 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
   return <div className="ssis-diff-canvas-wrap" data-testid="ssis-diff-canvas">
     <div className="ssis-diff-canvas-toolbar">
       <div className="ssis-diff-legend" aria-label="Diff overlay legend">
-        <span className="ssis-diff-legend-chip is-added"><Icon name="add" />Added</span>
-        <span className="ssis-diff-legend-chip is-modified"><Icon name="edit" />Modified</span>
-        <span className="ssis-diff-legend-chip is-removed"><Icon name="remove" />Removed (Ghost)</span>
+        <span className="ssis-diff-legend-chip is-added" title="Added"><Icon name="add" /><span className="ssis-diff-legend-label">Added</span></span>
+        <span className="ssis-diff-legend-chip is-modified" title="Modified"><Icon name="edit" /><span className="ssis-diff-legend-label">Modified</span></span>
+        <span className="ssis-diff-legend-chip is-removed" title="Removed (Ghost)"><Icon name="remove" /><span className="ssis-diff-legend-label">Removed (Ghost)</span></span>
       </div>
       <div className="ssis-diff-canvas-actions">
         <ZoomControls store={zoomStore} disabled={webglFailed} onZoom={factor => engineRef.current?.zoom(factor)}

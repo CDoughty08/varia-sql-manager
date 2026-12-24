@@ -1343,6 +1343,16 @@ try {
   await expect(diffView.getByLabel('Diff overlay legend')).toBeVisible({ timeout: 15_000 })
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   await expect(diffView.getByTestId('ssis-semantic-diff-close')).toBeVisible()
+  // A narrow window leaves the canvas less room than its legend and zoom controls: the bar wraps, and none is cut off.
+  const diffWindow = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(application, page, 1024, 800)
+  await expect.poll(() => diffView.getByTestId('ssis-diff-canvas').evaluate(pane => {
+    const { left, right } = pane.getBoundingClientRect(), legend = pane.querySelector('[aria-label="Diff overlay legend"]')
+    return [...legend.children, ...pane.querySelectorAll('button[aria-label^="Zoom"], button[aria-label="Fit to view"]')]
+      .filter(part => { const box = part.getBoundingClientRect(); return box.left < left || box.right > right }).map(part => part.getAttribute('aria-label') ?? part.textContent)
+  })).toEqual([])
+  await expect(diffView.getByRole('button', { name: 'Fit to view' })).toBeVisible()
+  await resizeContent(application, page, ...diffWindow)
 
   // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through & durable diff restore.
   await overviewTab.click()

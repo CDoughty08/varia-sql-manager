@@ -2587,8 +2587,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 }
 @media (forced-colors: active) {
   /* The selected view's fill is dropped; an outline inside marks it, and focus a ring outside it in another colour. */
-  .output-views button.active { outline: 2px solid Highlight; outline-offset: -2px; }
-  .output-views button.active:focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; }
+  .output-views button.active, .ssis-sub-tab.is-active, .ssis-dock-tab.is-active { outline: 2px solid Highlight; outline-offset: -2px; }
+  .output-views button.active:focus-visible, .ssis-sub-tab.is-active:focus-visible, .ssis-dock-tab.is-active:focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; }
 }
 /* The report fills the pane: tools and status above, the grid (LocalGrid, page) in what is left, the notes under it. */
 .client-statistics { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; padding: var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -5410,7 +5410,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ratio-bar-legend-value { color: var(--varia-foreground); font-weight: 600; }
 @media (forced-colors: active) {
   .inspector-pane-flow .property-field-control > select:focus-visible, .inspector-pane-flow select.property-input:focus-visible { outline-color: Highlight; }
-  .page-tab[aria-selected="true"] { border-bottom-color: Highlight; }
+  /* Forced colors paint every border, the transparent ones included, so the chosen tab is filled and the others lose their line. */
+  .page-tab:not([aria-selected="true"]) { border-bottom-color: Canvas; }
+  .page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled) { forced-color-adjust: none; border-bottom-color: Highlight; background: Highlight; color: HighlightText; }
+  .page-tab[aria-selected="true"]:focus-visible { outline: 2px solid HighlightText; outline-offset: -4px; }
+  .page-tab[aria-selected="true"] > .inspector-tab-count { color: inherit; }
+  .page-tab[aria-selected="true"] > :is(.inspector-tab-dot, .inspector-tab-idx, .connect-tab-badge, .ssis-ed-badge, .ssis-sub-tab-count, .agent-job-diff-badge) { forced-color-adjust: auto; }
   .varia-sash::after { forced-color-adjust: none; background: CanvasText; }
   .varia-sash:not([aria-disabled="true"]):hover::after, .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after { forced-color-adjust: none; background: Highlight; }
   .cap-chip, .cap-chip.on { border-color: CanvasText; }
@@ -6514,7 +6519,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-jobs .agent-tile .tile-value { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .agent-jobs .agent-tile[data-tone="accent"] .tile-value { color: var(--varia-focusBorder); }
 .agent-jobs .agent-tile[data-tone="warning"] .tile-value { color: var(--varia-tile-warningBorder); }
-.agent-jobs .agent-tile[data-tone="muted"] .tile-value { color: var(--varia-descriptionForeground); }
 .agent-jobs .agent-tile[aria-pressed="true"] { transition: none; }
 .agent-jobs .agent-tile[aria-pressed="true"] .tile { border-color: var(--varia-chip-activeBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }
 .agent-jobs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
@@ -10014,6 +10018,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   overflow-x: auto;
 }
 .ssis-diff-canvas-wrap {
+  container: ssis-diff-canvas / inline-size;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -10029,10 +10034,15 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   right: 10px;
   z-index: 2;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   pointer-events: none;
 }
+/* The list that stands in for the canvas scrolls below the bar, however many rows a narrow pane gives it. */
+.ssis-diff-canvas-toolbar:has(+ .ssis-diff-canvas-fallback) { position: static; flex: none; padding: 8px 10px 0; }
+.ssis-diff-canvas-actions { flex: none; margin-left: auto; }
 .ssis-diff-legend,
 .ssis-diff-canvas-actions {
   display: inline-flex;
@@ -10054,6 +10064,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-diff-legend-chip.is-added { color: var(--varia-successForeground); border-color: var(--varia-successForeground); }
 .ssis-diff-legend-chip.is-modified { color: var(--varia-warningForeground); border-color: var(--varia-warningForeground); }
 .ssis-diff-legend-chip.is-removed { color: var(--varia-errorForeground); border-color: var(--varia-errorForeground); border-style: dashed; }
+/* A narrow pane keeps the legend's icons, whose tooltips and names stay, so it shares one row with the zoom controls. */
+@container ssis-diff-canvas (max-width: 480px) {
+  .ssis-diff-legend-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .ssis-diff-canvas-host {
   flex: 1;
   min-height: 0;
@@ -10070,7 +10084,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 40px 14px 12px;
+  padding: 10px 14px 12px;
   overflow-y: auto;
 }
 .ssis-diff-fallback-node {

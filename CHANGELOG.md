@@ -19,7 +19,7 @@
   History or Graph and XML source, the arrow keys only move and Enter or Space picks.
 - **Consistent page tabs:** tabs in properties pages, Activity Monitor, the Deadlock Graph Viewer, the Connect window,
   Execute Package, a package run, job comparisons, Column Lineage, the SSIS editors and SSIS Remote Execution Hosts share one size and
-  style, and selecting a tab no longer shifts the ones beside it.
+  style, and selecting a tab no longer shifts the ones beside it. In high contrast the selected tab is filled.
 - **Matching header buttons:** Refresh and its neighbours look the same at the top of the Deadlock Graph Viewer, Query Store
   and Query History, and Query Store and Query History show only their icons when the pane is narrow. Query Store's
   status and Refresh stay in view while its filters scroll. Table Properties now says Discard Changes, as Database
@@ -28,7 +28,8 @@
   at zero, and a count of failures is red, with a red outline and an icon. The SSIS solution overview uses the
   same tiles.
 - **The same zoom buttons on every graph:** execution plans, deadlock graphs, job flows and the SSIS package comparison all
-  offer zoom out, the current percentage, zoom in and fit, in that order. Choose the percentage to go back to 100%.
+  offer zoom out, the current percentage, zoom in and fit, in that order. Choose the percentage to go back to 100%. In a
+  narrow SSIS comparison the legend shrinks to its icons, so the buttons stay in view.
 - **Clear messages when nothing is selected:** schedules, job runs and compared steps, search results, BigQuery jobs and plan
   stages, plan operators, table columns, Integration Services messages, SSIS comparisons, deadlocks, Query Store, Query
   History, Column Profile and Cell Preview all say what is missing and what to choose, in the same style. A schedule filter that matches nothing offers to clear it.

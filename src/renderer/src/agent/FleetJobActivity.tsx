@@ -531,7 +531,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           onClick={() => service.toggleView('failed')}>
           <Tile caption="Failed" value={formatCount(state.kpis.failed)} {...failureTone(state.kpis.failed)} />
         </button>
-        <button type="button" className="agent-tile" data-tone={state.kpis.disabled > 0 ? 'muted' : undefined} aria-pressed={state.filter.view === 'disabled'}
+        <button type="button" className="agent-tile" aria-pressed={state.filter.view === 'disabled'}
           aria-label={tileName({ caption: 'Disabled', value: formatCount(state.kpis.disabled) })}
           title={state.filter.view === 'disabled' ? 'Show every job' : 'Show only disabled jobs'}
           onClick={() => service.toggleView('disabled')}>

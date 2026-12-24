@@ -794,7 +794,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
       return tiles
     }
     expect(await tones(0)).toEqual([[null, false], [null, false], [null, false]])
-    expect(await tones(2)).toEqual([['accent', false], ['error', true], ['muted', false]])
+    expect(await tones(2)).toEqual([['accent', false], ['error', true], [null, false]])
     vi.restoreAllMocks()
   })
   it('renders 4 KPI tiles without duplicate View chips, a single grouped toolbar with portal menus, and a split Last Run drawer', async () => {
@@ -829,7 +829,8 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     await count(1, [0, 0, 0, 0, 0])
     expect(tones()).toEqual(tiles.map(() => [null, false]))
     await count(2, [2, 2, 2, 2, 2])
-    expect(tones()).toEqual(agentJobTiles.map(tile => [tile.tone, tile.id === 'failed']))
+    // Disabled stays plain, never fainter than a zero.
+    expect(tones()).toEqual([['accent', false], ['error', true], ['warning', false], [null, false]])
 
     const toolbar = host.querySelector('[role="toolbar"][aria-label="Job actions"]')!
     expect(toolbar).not.toBeNull()

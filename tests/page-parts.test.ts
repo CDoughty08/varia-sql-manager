@@ -12,7 +12,7 @@ import BigQuerySessionChip from '../src/renderer/src/BigQuerySessionChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { kindInfo } from '../src/renderer/src/documents'
 import { commandDescriptor } from '../src/shared/commands/catalog'
-import { selectorParts } from './fixtures/css-cascade'
+import { computed, selectorParts } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -167,6 +167,20 @@ describe('tabs', () => {
       if (at < 0) continue
       expect(tabButtons(text.slice(at)).length, file).toBeGreaterThan(0)
       expect(tabButtons(text.slice(at)).every(button => button.includes('page-tab')), file).toBe(true)
+    }
+  })
+  it('show which one is chosen in forced colors, hovered or not', () => {
+    const look = (...states: string[]) => { const style = computed(['button', ...states], true); return ['background-color', 'color', 'border-bottom-color', 'forced-color-adjust'].map(property => style.get(property)) }
+    const chosen = ['.page-tab', '[aria-selected="true"]'], hovered = [':hover', ':not(:disabled)']
+    expect([look(...chosen), look(...chosen, ...hovered)]).toEqual(Array(2).fill(['Highlight', 'HighlightText', 'Highlight', 'none']))
+    // Forced colors paint a transparent border, so the others' line takes the background's color.
+    expect(look('.page-tab', ':not([aria-selected="true"])')[2]).toBe('Canvas')
+    // Inside the fill, where the ring's color shows: at its edge it would run into the page's background.
+    const focused = computed(['button', ...chosen, ':focus-visible'], true)
+    expect([focused.get('outline-color'), focused.get('outline-offset')]).toEqual(['2px solid HighlightText', '-4px'])
+    for (const tab of ['.ssis-sub-tab', '.ssis-dock-tab']) {
+      expect(computed([tab, '.is-active'], true).get('outline-color'), tab).toBe('2px solid Highlight')
+      expect(computed(['button', tab, '.is-active', ':focus-visible'], true).get('outline-color'), tab).toBe('2px solid CanvasText')
     }
   })
   it('keep the room of their selected weight, so choosing one moves nothing', () => {
