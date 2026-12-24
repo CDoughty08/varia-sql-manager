@@ -358,7 +358,7 @@ try {
   const slow = (await stubCalls('scripting.script')).at(-1)
   expect(slow.targets[0].name).toBe('Slow')
   const gapBefore = () => scriptStatus().evaluate((status, text) => Math.round(status.querySelector(text).getBoundingClientRect().left - status.previousElementSibling.getBoundingClientRect().right), part.statusSegmentText)
-  const workspaceTab = name => page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name, exact: true })
+  const workspaceTab = name => page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name })
   const gap = await gapBefore()
   expect(gap).toBeGreaterThan(0)
   expect(gap).toBeLessThan(40)
