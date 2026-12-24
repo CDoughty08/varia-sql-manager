@@ -7739,13 +7739,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 /* What the level means for Git goes before the level itself is cut. */
 @container ssis-params (max-width: 879px) { .ssis-protection-kind { display: none; } }
-@container ssis-params (max-width: 539px) {
+@container ssis-params (max-width: 599px) {
   .ssis-params-add-label, .ssis-params-tab .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-params-tab > .ssis-studio-toolbar { gap: var(--varia-space-1); }
   .ssis-params-tab > .ssis-studio-toolbar > .ssis-toolbar-sep { display: none; }
 }
 /* Below that the list and the filter take a row of their own. */
-@container ssis-params (max-width: 379px) { .ssis-params-tab > .ssis-studio-toolbar { flex-wrap: wrap; } }
+@container ssis-params (max-width: 399px) { .ssis-params-tab > .ssis-studio-toolbar { flex-wrap: wrap; } }
 .ssis-toolbar-search { flex: 0 1 170px; min-width: 120px; max-width: 190px; }
 .ssis-dock-search { flex: 0 1 150px; min-width: 110px; max-width: 165px; }
 /* The two filters give way before the title does, and the title before Save has to. With no package open it always fits. */

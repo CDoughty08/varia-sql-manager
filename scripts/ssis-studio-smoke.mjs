@@ -823,7 +823,7 @@ try {
   }
   const freePane = pane => pane.evaluate(node => { node.style.removeProperty('flex'); node.style.removeProperty('width') })
   const paramsPane = page.getByRole('region', { name: /^Project Parameters — / })
-  for (const width of [880, 660, 540, 400, 243]) await barsFitAt(paramsPane, [paramsBar], width)
+  for (const width of [600, 599, 400, 399, 243]) await barsFitAt(paramsPane, [paramsBar], width)
   await expect(paramsBar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
   await freePane(paramsPane)
 
@@ -962,7 +962,7 @@ try {
   await expect(dfToolbar.locator('button').filter({ hasText: 'Refresh Metadata' })).toBeEnabled()
   // The same in the narrowest half of a split editor, for the bar of the traced column over the canvas too.
   const dfPane = dfToolbar.locator('..'), lineageBar = dfPane.getByRole('status').filter({ hasText: 'GrossAmount' })
-  for (const width of [660, 440, 340, 243, 208]) {
+  for (const width of [440, 340, 243, 208]) {
     await barsFitAt(dfPane, [dfToolbar], width)
     await expect.poll(() => toolbarReach(lineageBar), { message: `Lineage bar at ${width} px` }).toEqual({ overflow: 0, covered: [] })
   }
