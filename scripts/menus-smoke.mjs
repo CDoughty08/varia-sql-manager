@@ -661,7 +661,7 @@ try {
   const panelMenu = menu('Panel tab'), editorButton = paneMenuButton(page, 'editor'), explorerTab = paneTab(page, 'explorer')
   await expect(editorButton).toHaveAttribute('aria-expanded', 'false')
   await editorButton.click()
-  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Close', 'Show Panel Tabs'])
+  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Close Query Editor Panel', 'Show Panel Tabs'])
   await expect(editorButton).toHaveAttribute('aria-expanded', 'true')
   await expect(activeMenuItem(page)).toHaveCount(0)
   await expect(page.locator(part.menuLayer)).toHaveAttribute('data-mnemonics', 'hidden')

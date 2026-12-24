@@ -272,6 +272,8 @@ export const part = {
   dockingGuideCell: '.docking-guide-cell',
   activeDockingGuideCell: '.docking-guide-cell.active',
   dockingPreview: '.docking-preview:not([hidden])',
+  /** The faded tab Dockview draws under the pointer during a drag. */
+  tabGhost: '.dv-tab-ghost-drag',
   editorGroupsRoot: `${sqlScope} .editor-groups-root`,
   sqlEditorGroups: '[data-editor-workspace="sql"] .editor-groups',
   sqlActiveTab: '[data-editor-workspace="sql"] .editor-groups .query-tab.active',

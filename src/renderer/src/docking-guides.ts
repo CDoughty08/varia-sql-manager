@@ -269,7 +269,14 @@ export class DockingGuides implements PositionResolver {
   private hit(x: number, y: number) { return this.cells.find(({ cell }) => contains(cell, x, y))?.cell }
   private owns(event: PointerEvent) { return this.pointerId === undefined || event.pointerId === this.pointerId }
   private pointerCancelled = (event: PointerEvent) => { if (this.owns(event)) this.cancel() }
-  private blurred = () => { if ((this.source && this.pendingEnd === undefined) || this.external) this.cancel() }
+  private blurred = () => { if ((this.source && this.pendingEnd === undefined) || this.external) this.abandon() }
+  /** Ends a drag whose button may still be down. Dockview hears only the pointer, so its tab ghost and drop wash would stay until the release. */
+  private abandon(): void {
+    const pointerId = this.source && this.pendingEnd === undefined ? this.pointerId : undefined
+    this.cancel()
+    if (pointerId === undefined || this.view.closed) return
+    this.view.dispatchEvent(new (this.view as Window & typeof globalThis).PointerEvent('pointercancel', { pointerId, view: this.view, clientX: this.point.x, clientY: this.point.y }))
+  }
   private cancelMoveFrame(): void {
     if (!this.moveFrame) return
     this.view.cancelAnimationFrame(this.moveFrame)
@@ -293,7 +300,7 @@ export class DockingGuides implements PositionResolver {
   private move = (event: PointerEvent) => {
     if (!this.source || !this.owns(event) || this.pendingEnd !== undefined) return
     // Recover if the release happened outside the page and never reached our listeners.
-    if ((event.buttons & 1) === 0) { this.cancel(); return }
+    if ((event.buttons & 1) === 0) { this.abandon(); return }
     this.point = { x: event.clientX, y: event.clientY }
     this.screen = { x: event.screenX, y: event.screenY }
     if (!this.moveFrame) {
@@ -304,7 +311,7 @@ export class DockingGuides implements PositionResolver {
     }
   }
   private key = (event: KeyboardEvent) => {
-    if ((this.source || this.pendingDropToken !== undefined) && event.key === 'Escape') this.cancel()
+    if ((this.source || this.pendingDropToken !== undefined) && event.key === 'Escape') this.abandon()
   }
   private isOutsideViewport(point: { readonly x: number; readonly y: number }): boolean {
     if (!this.view || this.view.closed) return false

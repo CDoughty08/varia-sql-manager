@@ -61,13 +61,14 @@
 - **New queries are ready to type in:** New Query puts the keyboard in the new query even when a tab, not the editor, had it. Before, what you typed next went nowhere.
 - **Panels keep their size:** Closing and reopening a side panel, docking it elsewhere from its menu, or moving it to its own window and back keeps its width or height and leaves the other panels as they were. Before, all of them were made equally wide.
 - **Close All But This keeps pinned tabs:** Pinned queries stay open, as they do with Close to the Right and in SSIS Studio.
-- **Hidden tabs are counted:** When a tab strip has more tabs than it can show, a count beside the New Query button says how many are out of view and lists them. Choose one to go to it.
-- **Drop a tab anywhere on a strip:** A tab dropped on the empty part of a tab strip, its own or another group's, now lands last, where the line shows.
-- **Clearer, steadier tabs:** The tab with the keyboard has a visible outline in every tab style, and a query's name no longer jumps up when the query first runs. The names of inactive tabs are easier to read: Inactive tab opacity now starts at 90 %, and a value you chose stays.
+- **Hidden tabs are counted:** When a tab strip has more tabs than it can show, a count beside the New Query button says how many are out of view and lists them. The list, like the one behind **… more**, shows each tab's icon, environment, running, read-only and unsaved marks, and the arrow keys move through it.
+- **Drop a tab anywhere on a strip:** A tab dropped on the empty part of a tab strip, its own or another group's, now lands last, where the line shows. Escape cancels a drag completely: before, a faded tab and highlight stayed until you let go, and the tab could still move.
+- **Clearer, steadier tabs:** The tab with the keyboard has a visible outline in every tab style, and a query's name no longer jumps up when the query first runs. The names of inactive tabs are easier to read: Inactive tab opacity now starts at 90 %, and a value you chose stays. SSIS Studio's tabs and query windows follow the tab style in **Options** too.
 - **PROD stays whole when disconnected:** A disconnected query's tab shows its environment, the server's name and an unplugged icon. Before, the word Disconnected cut the other two short.
 - **Narrow splits keep the tab's name:** Editor groups no longer shrink until their tabs show no name, and a very narrow tab hides its pin button to make room.
 - **Close a tab and keep typing:** Closing a tab with its X leaves the keyboard in your query, or moves it to the next one when you close the query you are in.
 - **Quicker layout dialog:** Save Window Layout starts in the name and Load Window Layout in the list of saved layouts, and Enter saves or loads. The dialog no longer changes size, and it says how to move panels.
+- **Tidier edges around tabs and panels:** Renaming a tab shows one complete frame, the message in an empty editor sits in the middle, and the foot of a narrow Object Explorer shortens to whole words. The query editor panel's menu says **Close Query Editor Panel**, so it is not mistaken for closing one query.
 
 <!-- ui-fixes:shell -->
 

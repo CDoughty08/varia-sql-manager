@@ -32,6 +32,24 @@ describe('shared control styles', () => {
     expect(own.filter(({ selector, declarations }) => selector !== 'textarea.property-input' && declarations.some(({ property }) => property === 'height')).map(({ selector }) => selector)).toEqual([])
   })
 
+  it('frames a tab\'s rename box once, inside the strip that would cut a ring around it', () => {
+    expect([value('.tab-rename', 'border-color'), value('.tab-rename:focus-visible', 'outline'), value('.editor-groups .dv-tab:has(.tab-rename)::after', 'display')]).toEqual(['var(--varia-focusBorder)', 'none', 'none'])
+    const forced = rules.find(({ selector, at }) => selector === '.tab-rename:focus-visible' && at.some(rule => rule.includes('forced-colors')))
+    expect(forced?.declarations.map(({ property, value: set }) => `${property}: ${set}`)).toEqual(['outline: 1px solid Highlight', 'outline-offset: -1px'])
+  })
+
+  it('drops words, not letters, from Object Explorer\'s footer when the pane is narrow', () => {
+    expect(value('.explorer-footer', 'container-type')).toBe('inline-size')
+    const narrow = rules.find(({ selector, at }) => selector.includes('.explorer-servers-state') && at.some(rule => rule.includes('container')))
+    expect(narrow?.selector.split(',').map(part => part.trim())).toEqual(['.explorer-freshness-scope', '.explorer-freshness-separator', '.explorer-servers-state'])
+    expect(narrow?.declarations.map(({ property, value: set }) => `${property}: ${set}`)).toEqual(['display: none'])
+  })
+
+  it('gives an empty editor group\'s message the whole group to center in', () => {
+    expect(['display', 'flex-direction', 'height'].map(property => value('.editor-empty', property))).toEqual(['flex', 'column', '100%'])
+    expect(value('.empty-state', 'flex')).toMatch(/^1\b/)
+  })
+
   it('draws a document tab\'s ring on the tab itself, where the active tab\'s fill cannot cover it', () => {
     const tab = '.editor-groups .dv-tab:focus-visible'
     expect([value(`${tab} .query-tab`, 'outline'), value(`${tab} .query-tab`, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-2px'])

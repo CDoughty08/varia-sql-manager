@@ -107,6 +107,28 @@ describe('docking guide drag cleanup', () => {
     expect(f.drop()).toHaveBeenCalledOnce()
   })
 
+  it.each(['blur', 'Escape', 'lost release'])('ends Dockview\'s own drag on %s, which its pointer listeners would keep until the release', signal => {
+    const f = fixture(), cancelled: number[] = [], hear = (event: Event) => cancelled.push((event as PointerEvent).pointerId)
+    window.addEventListener('pointercancel', hear)
+    cleanups.push(() => window.removeEventListener('pointercancel', hear))
+    const end = () => {
+      if (signal === 'Escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: signal, bubbles: true }))
+      else if (signal === 'blur') window.dispatchEvent(new Event(signal))
+      else f.root.dispatchEvent(f.pointer('pointermove', 0))
+    }
+    f.start()
+    end()
+    expect(cancelled).toEqual([1])
+    expect(f.ended).toHaveBeenCalledOnce()
+    // Without a drag, and once it was released (Dockview is dropping it), there is nothing to end.
+    end()
+    f.start()
+    f.root.dispatchEvent(f.pointer('pointerup', 0))
+    end()
+    vi.runAllTimers()
+    expect(cancelled).toEqual([1])
+  })
+
   it('does not let a previous release clear a new drag of the same tab', () => {
     const f = fixture()
     f.start()

@@ -1,7 +1,9 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { OVERFLOW_WRAP_TABS_CLASS, type DockviewGroupPanel } from 'dockview-react'
 import { windowGroupId, type EditorTabRows } from '../../../shared/editor-groups'
+import { environmentTag } from '../../../shared/environments'
+import type { IconId } from '../../../shared/icons'
 import { defaultDensity, densities } from '../../../shared/theme/metrics'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { isElement } from '../core/focus'
@@ -9,10 +11,11 @@ import { observeResize, windowOf } from '../core/windows'
 import { useWorkbench } from '../core/WorkbenchContext'
 import type { Workbench } from '../core/workbench'
 import type { QueryTab } from '../documents'
+import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import type { EditorGroupService } from '../services/editor-groups'
 import { afterPointer } from './pointer'
-import type { ExternalStore, TabDocumentItem, TabDocumentSnapshot, TabRenameHost } from './tab-document-host'
+import type { ExternalStore, TabDialect, TabDocumentItem, TabDocumentSnapshot, TabMarks, TabRenameHost } from './tab-document-host'
 
 const tabWidth = 196
 const wheelGestureMs = 220
@@ -33,6 +36,12 @@ export interface ShelfTabItem {
   readonly overflowTooltip?: string
   readonly overflowKey?: string
   readonly overflowBadge?: string
+  readonly icon?: IconId
+  readonly iconLabel?: string
+  readonly dialect?: TabDialect
+  readonly readOnly?: boolean
+  readonly busy?: boolean
+  readonly dirty?: boolean
 }
 
 export interface ShelfState<TTab extends ShelfTabItem = ShelfTabItem> {
@@ -56,6 +65,7 @@ export interface TabShelfAdapter<TTab extends ShelfTabItem = TabDocumentItem> {
   readonly editorGroups: Pick<EditorGroupService, 'getTabRows' | 'setTabRows' | 'subscribe' | 'registerTabRows'>
   readonly store: Pick<ExternalStore<TabDocumentSnapshot>, 'subscribe'>
   readonly tabRename?: Pick<TabRenameHost, 'getSnapshot' | 'subscribe'>
+  readonly useTabMarks?: (id: string) => TabMarks
   get(id: string): TTab | undefined
 }
 
@@ -304,7 +314,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     this.list.style.setProperty('--tab-stack-scroll-top', `${this.scrollTop}px`)
     this.resetScroll()
     this.shelves = shelves.map(shelf => ({ ...shelf, scrollTop: this.scrollTop }))
-    const listed = (items: readonly TTab[]) => items.map(tab => [tab.id, tab.name, tab.overflowKey ?? tab.overflowTooltip ?? tab.tooltip ?? ''])
+    const listed = (items: readonly TTab[]) => items.map(tab => [tab.id, tab.name, tab.overflowKey ?? tab.overflowTooltip ?? tab.tooltip ?? '', tab.icon, tab.readOnly, tab.busy, tab.dirty])
     const signature = JSON.stringify([width, this.viewportHeight, this.scrollTop, shelves.map(shelf => [
       shelf.pinned, shelf.top, shelf.height, shelf.rows, shelf.limit, listed(shelf.hidden)
     ]), listed(outside)])
@@ -438,35 +448,79 @@ export default function TabShelves({ group, windowId, adapter }: {
   }, [group, groupKey, resolvedAdapter, workbench])
   const refreshLayout = useCallback(() => { layout.current?.refresh() }, [])
   const list = group.model.tabsListElement
-  return <>{createPortal(shelves.map(shelf => <ShelfControls key={String(shelf.pinned)} group={group} shelf={shelf} workspace={resolvedAdapter.workspace} overflowNoun={resolvedAdapter.overflowNoun} onRefresh={refreshLayout} />), list)}
+  return <>{createPortal(shelves.map(shelf => <ShelfControls key={String(shelf.pinned)} group={group} shelf={shelf} workspace={resolvedAdapter.workspace} overflowNoun={resolvedAdapter.overflowNoun} useTabMarks={resolvedAdapter.useTabMarks} onRefresh={refreshLayout} />), list)}
     {createPortal(<div className="query-shelf-feedback" role="status" aria-label="Tab stack height" aria-live="polite" aria-atomic="true" hidden={!feedback} style={{ top: feedback?.top ?? 0 }}>{feedback?.message}</div>, group.element)}
-    <TabStripMore group={group} tabs={outside} workspace={resolvedAdapter.workspace} onRefresh={refreshLayout} />
+    <TabStripMore group={group} tabs={outside} workspace={resolvedAdapter.workspace} useTabMarks={resolvedAdapter.useTabMarks} onRefresh={refreshLayout} />
   </>
 }
 
 /** How many tabs are scrolled out of the strip, opening a list of them. */
-function TabStripMore({ group, tabs, workspace, onRefresh }: {
+function TabStripMore({ group, tabs, workspace, useTabMarks, onRefresh }: {
   readonly group: DockviewGroupPanel
   readonly tabs: readonly ShelfTabItem[]
   readonly workspace: WorkspaceId
+  readonly useTabMarks?: (id: string) => TabMarks
   readonly onRefresh: () => void
 }) {
   const { gestures } = useWorkbench()
   const id = `tab-outside-${workspace}-${group.id}`, label = `Show ${tabs.length} ${tabs.length === 1 ? 'tab' : 'tabs'} out of view`
   return <div className="tab-strip-more">
-    {tabs.length > 0 && <button type="button" aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id}>
+    {tabs.length > 0 && <button type="button" aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id} onKeyDown={openerKeyDown}>
       {tabs.length > 99 ? '99+' : tabs.length}<Icon name="chevron-down" />
     </button>}
-    <OverflowList group={group} id={id} label="Tabs out of view" tabs={tabs} onRefresh={onRefresh} />
+    <OverflowList group={group} id={id} label="Tabs out of view" tabs={tabs} useTabMarks={useTabMarks} onRefresh={onRefresh} />
   </div>
 }
 
+const plainKey = (event: KeyboardEvent) => !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+
+/** Down goes from a list's button to its first tab and Up to its last, opening the list if need be, as on a menu button. */
+function openerKeyDown(event: KeyboardEvent<HTMLButtonElement>): void {
+  if ((event.key !== 'ArrowDown' && event.key !== 'ArrowUp') || !plainKey(event)) return
+  const list = event.currentTarget.popoverTargetElement as HTMLElement | null
+  if (!list) return
+  event.preventDefault()
+  // The button's own click opens the list, so it is placed beside the button and Escape comes back to it.
+  if (!list.matches(':popover-open')) event.currentTarget.click()
+  const rows = list.querySelectorAll('button')
+  rows[event.key === 'ArrowDown' ? 0 : rows.length - 1]?.focus()
+}
+
+/** The arrows go around the list, and Home and End to its ends, as in a menu. */
+function listKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+  if (!plainKey(event)) return
+  const rows = [...event.currentTarget.querySelectorAll('button')], at = rows.findIndex(row => row === event.target), last = rows.length - 1
+  const to = event.key === 'ArrowDown' ? at < last ? at + 1 : 0 : event.key === 'ArrowUp' ? at > 0 ? at - 1 : last : event.key === 'Home' ? 0 : event.key === 'End' ? last : undefined
+  if (to === undefined) return
+  event.preventDefault()
+  rows[to]?.focus()
+}
+
+const noMarks = (): TabMarks => ({})
+
+/** One tab in an overflow list, with the marks it would show in the strip. Its name is the tab's; the marks are its description. */
+function OverflowRow({ tab, useTabMarks = noMarks, choose }: { readonly tab: ShelfTabItem; readonly useTabMarks?: (id: string) => TabMarks; readonly choose: () => void }) {
+  const { environment, environmentAbout, run = tab.busy ? 'Running' : undefined, waiting } = useTabMarks(tab.id)
+  const environmentText = environmentTag(environment)?.description
+  const description = [tab.iconLabel, environmentText && (environmentAbout ? `${environmentAbout}: ${environmentText}` : environmentText), tab.readOnly && 'Read-only', run, tab.dirty && 'Unsaved changes'].filter(Boolean).join('. ')
+  return <button type="button" aria-label={tab.name} aria-description={description || undefined} data-dialect={tab.dialect} data-multi-server={tab.overflowBadge || undefined}
+    title={tab.overflowTooltip ?? tab.tooltip ?? tab.name} onClick={choose}>
+    {tab.icon && <Icon name={tab.icon} className="tab-icon" />}
+    <span className="tab-name">{tab.name}</span>
+    {tab.readOnly && <Icon name="lock" className="tab-readonly" />}
+    {run && <Icon name={waiting ? 'warning' : 'loading'} spin={!waiting} className={waiting ? 'tab-running tab-prompt-waiting' : 'tab-running'} />}
+    <EnvironmentTag environment={environment} place="list" about={environmentAbout} />
+    <span className="query-shelf-overflow-dirty">{tab.dirty && <span className="dirty-dot" />}</span>
+  </button>
+}
+
 /** The tabs a strip does not show, as a popover its button opens; choosing one shows it. */
-function OverflowList({ group, id, label, tabs, onRefresh }: {
+function OverflowList({ group, id, label, tabs, useTabMarks, onRefresh }: {
   readonly group: DockviewGroupPanel
   readonly id: string
   readonly label: string
   readonly tabs: readonly ShelfTabItem[]
+  readonly useTabMarks?: (id: string) => TabMarks
   readonly onRefresh: () => void
 }) {
   const overflow = useRef<HTMLDivElement>(null)
@@ -485,24 +539,22 @@ function OverflowList({ group, id, label, tabs, onRefresh }: {
   useLayoutEffect(() => {
     if (!hasOverflow) overflow.current?.hidePopover?.()
   }, [hasOverflow])
-  return <div className="query-shelf-overflow" id={id} popover="auto" ref={overflow} role="group" aria-label={label}>
-    {tabs.map(tab => {
-      const overflowTitle = tab.overflowTooltip ?? tab.tooltip ?? tab.name
-      return <button type="button" key={tab.id} data-multi-server={tab.overflowBadge || undefined} title={overflowTitle} onClick={() => {
-        overflow.current?.hidePopover?.()
-        group.panels.find(panel => panel.id === tab.id)?.api.setActive()
-        onRefresh()
-        group.model.tabsListElement.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(tab.id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus({ preventScroll: true })
-      }}>{tab.name}</button>
-    })}
+  return <div className="query-shelf-overflow" id={id} popover="auto" ref={overflow} role="group" aria-label={label} onKeyDown={listKeyDown}>
+    {tabs.map(tab => <OverflowRow key={tab.id} tab={tab} useTabMarks={useTabMarks} choose={() => {
+      overflow.current?.hidePopover?.()
+      group.panels.find(panel => panel.id === tab.id)?.api.setActive()
+      onRefresh()
+      group.model.tabsListElement.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(tab.id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus({ preventScroll: true })
+    }} />)}
   </div>
 }
 
-function ShelfControls({ group, shelf, workspace, overflowNoun, onRefresh }: {
+function ShelfControls({ group, shelf, workspace, overflowNoun, useTabMarks, onRefresh }: {
   readonly group: DockviewGroupPanel
   readonly shelf: ShelfState<ShelfTabItem>
   readonly workspace: WorkspaceId
   readonly overflowNoun: string
+  readonly useTabMarks?: (id: string) => TabMarks
   readonly onRefresh: () => void
 }) {
   const { gestures } = useWorkbench()
@@ -510,7 +562,7 @@ function ShelfControls({ group, shelf, workspace, overflowNoun, onRefresh }: {
   const label = `Show ${shelf.hidden.length} more ${name} ${shelf.hidden.length === 1 ? 'tab' : 'tabs'}`
   return <div className="query-shelf" data-shelf-controls={shelf.pinned ? 'pinned' : 'unpinned'} data-rows={shelf.rows} style={{ top: `calc(${shelf.top}px - var(--tab-stack-scroll-top, 0px))`, height: shelf.height } as CSSProperties}>
     {shelf.hidden.length > 0 && <button type="button" className="query-shelf-more" aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id}
-      style={{ left: shelf.overflowLeft, top: shelf.overflowTop, width: shelf.cellWidth }} onPointerDown={event => event.stopPropagation()}>… {shelf.hidden.length} more</button>}
-    <OverflowList group={group} id={id} label={`More ${name} tabs`} tabs={shelf.hidden} onRefresh={onRefresh} />
+      style={{ left: shelf.overflowLeft, top: shelf.overflowTop, width: shelf.cellWidth }} onPointerDown={event => event.stopPropagation()} onKeyDown={openerKeyDown}>… {shelf.hidden.length} more</button>}
+    <OverflowList group={group} id={id} label={`More ${name} tabs`} tabs={shelf.hidden} useTabMarks={useTabMarks} onRefresh={onRefresh} />
   </div>
 }

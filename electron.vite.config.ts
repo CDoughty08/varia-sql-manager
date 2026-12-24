@@ -384,7 +384,7 @@ export function patchDockviewMultiWindow(code: string): string {
   next = replaceExact(
     next,
     'if (e && this._animState && this._animState.sourceIndex !== -1 && this._animState.currentInsertionIndex !== null && this.isPointInsideTabsList(e.clientX, e.clientY)) {',
-    'if (e && this._animState && (this._wrapMode ? e.dropped && getPanelData()?.viewId === this.accessor.id : this._animState.sourceIndex !== -1) && this._animState.currentInsertionIndex !== null && this.isPointInsideTabsList(e.clientX, e.clientY)) {',
+    'if (e?.dropped && this._animState && (this._wrapMode ? getPanelData()?.viewId === this.accessor.id : this._animState.sourceIndex !== -1) && this._animState.currentInsertionIndex !== null && this.isPointInsideTabsList(e.clientX, e.clientY)) {',
     'patchDockviewMultiWindow(TabReorderController.handlePointerDragEnd)'
   )
   next = replaceExact(
@@ -567,7 +567,7 @@ export function patchedDockviewMultiWindow(): Plugin {
       if (!/!\(["'`]pointerId["'`]\s*in\s+[\w$]+\)/.test(code)) missing.push('cross-realm pointerId check')
       if (!/\.nodeType===11/.test(code) || !/\.nodeType===9\?[\w$]+\.documentElement:/.test(code)) missing.push('cross-realm isInDocument/Document checks')
       if (!/\.pointerEvent\?\.view&&[\w$]+\.pointerEvent\.view!==this\._tabsList\.ownerDocument\?\.defaultView/.test(code)) missing.push('Tabs PointerDragController view guard')
-      if (!/this\._wrapMode\?[\w$]+\.dropped&&/.test(code)) missing.push('tab drops on empty strip space')
+      if (!/[\w$]+\?\.dropped&&this\._animState/.test(code)) missing.push('tab drops on empty strip space')
       if (!/updateRoot\(([\w$]+)\)\{\1\.prepend\(this\._element\),this\._root=\1,this\._window=/.test(code)) missing.push('PopupService.updateRoot _window update')
       if (!/this\.popupService=new\s+[\w$]+\(this\.element,[\w$]+\?\.ownerDocument\?\.defaultView\?\?globalThis\.window\)/.test(code)) missing.push('DockviewComponent PopupService container window')
       if (!/getWindow\(\)\{return\(this\.location\.type===["'`]popout["'`]\?this\.location\.getWindow\(\):this\._group\?\.element\?\.ownerDocument\?\.defaultView\)\?\?globalThis\.window\}/.test(code)) missing.push('groupApi.getWindow() ownerDocument.defaultView')

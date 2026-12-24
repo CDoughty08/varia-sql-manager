@@ -932,6 +932,55 @@ describe('editor group tab shelves', () => {
     }
   })
 
+  it('keeps each hidden tab\'s marks in the list, and moves through the list with the arrow keys', async () => {
+    const view = fixture(0, 5, { pinned: 1, unpinned: 2 })
+    view.layout.dispose()
+    const doc = (index: number, extra: object = {}) => ({ id: `q${index}`, name: `Query ${index}.sql`, dirty: false, pinned: false, icon: 'query-tsql' as const, iconLabel: 'Query', tooltip: `Query ${index}.sql`, canPin: true, canRename: false, canPopOut: true, ...extra })
+    const store = new TestStore({ documents: [1, 2, 3, 4, 5].map(index => doc(index, index === 4 ? { dirty: true, readOnly: true, dialect: 'tsql' } : {})), activeId: 'q1' })
+    const adapter = {
+      workspace: 'sql' as const, overflowNoun: 'query', editorGroups: view.editorGroups, store, get: (id: string) => store.getSnapshot().documents.find(item => item.id === id),
+      useTabMarks: (id: string) => id === 'q4' ? { environment: 'Production', run: 'Executing' } : {}
+    }
+    const workbench = { editorGroups: view.editorGroups, documents: { get: () => undefined, subscribe: () => () => {} }, tabRename: view.tabRename, theme: view.theme, keybindings: view.keybindings, gestures: new GestureService('win32') } as unknown as Workbench
+    const host = document.createElement('div'), root = createRoot(host), hidePopover = HTMLElement.prototype.hidePopover
+    document.body.append(host)
+    HTMLElement.prototype.hidePopover = vi.fn()
+    try {
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(TabShelves, { group: view.group as unknown as DockviewGroupPanel, adapter }) })) })
+      const opener = view.list.querySelector<HTMLButtonElement>('[data-shelf-controls="unpinned"] .query-shelf-more')!
+      const list = view.list.querySelector<HTMLElement>('[data-shelf-controls="unpinned"] .query-shelf-overflow')!
+      const rows = () => [...list.querySelectorAll<HTMLButtonElement>('button')], row = (name: string) => rows().find(item => item.getAttribute('aria-label') === name)!
+      expect(rows().length).toBeGreaterThan(1)
+      expect(row('Query 4.sql').getAttribute('aria-description')).toBe('Query. Production environment. Read-only. Executing. Unsaved changes')
+      expect(['.tab-icon', '.tab-readonly', '.tab-running', '.environment-tag', '.dirty-dot'].map(mark => !!row('Query 4.sql').querySelector(mark))).toEqual([true, true, true, true, true])
+      expect(row('Query 5.sql').getAttribute('aria-description')).toBe('Query')
+      expect(row('Query 5.sql').querySelector('.tab-readonly, .tab-running, .environment-tag, .dirty-dot')).toBeNull()
+      // A mark that changes while the tab is out of view changes in the list too.
+      await act(async () => { store.set({ ...store.getSnapshot(), documents: store.getSnapshot().documents.map(item => item.id === 'q5' ? { ...item, dirty: true } : item) }); flushFrames() })
+      expect(row('Query 5.sql').querySelector('.dirty-dot')).not.toBeNull()
+
+      const matches = list.matches.bind(list)
+      let open = false
+      list.matches = ((selector: string) => selector === ':popover-open' ? open : matches(selector)) as typeof list.matches
+      Object.defineProperty(opener, 'popoverTargetElement', { configurable: true, get: () => list })
+      opener.addEventListener('click', () => { open = !open })
+      const press = (key: string, extra: KeyboardEventInit = {}) => { const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }); act(() => { document.activeElement!.dispatchEvent(event) }); return event.defaultPrevented }
+      const last = rows().length - 1, at = () => rows().indexOf(document.activeElement as HTMLButtonElement)
+      opener.focus()
+      expect([press('ArrowDown'), open, at()]).toEqual([true, true, 0])
+      const walk = (['ArrowDown', 'End', 'ArrowDown', 'ArrowUp', 'Home'] as const).map(key => { press(key); return at() })
+      expect(walk).toEqual([1, last, 0, last, 0])
+      expect(press('ArrowDown', { ctrlKey: true })).toBe(false)
+      // From the button of an open list, Up goes to its last tab without closing it.
+      opener.focus()
+      expect([press('ArrowUp'), open, at()]).toEqual([true, true, last])
+    } finally {
+      HTMLElement.prototype.hidePopover = hidePopover
+      act(() => { root.unmount() })
+      host.remove()
+    }
+  })
+
   it('batches geometric reads before style writes in refresh() and ignores inner tab mutations (dirty dots / spinners)', () => {
     const view = fixture(4, 6)
     view.resize(338, 288)

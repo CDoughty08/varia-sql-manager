@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewHeaderActionsProps, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps } from 'dockview-react'
-import type { tabEmphasisPresentation } from '../../../shared/theme/tab-emphasis'
+import { tabEmphasisInputFromSettings, tabEmphasisPresentation } from '../../../shared/theme/tab-emphasis'
 import type { ThemeType } from '../../../shared/theme/types'
 import { isElement } from '../core/focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -69,17 +69,25 @@ function WorkbenchWatermark({ group }: IWatermarkPanelProps) {
 const components = { document: WorkbenchPanel }
 const tabComponents = { document: WorkbenchTab }
 
+/** The document tabs' look from Options (Editor Tab and Status Bar): one for both workspaces and every window. */
+function useTabPresentation() {
+  const { settings } = useWorkbench()
+  const read = () => tabEmphasisInputFromSettings(settings.getSnapshot().values)
+  const key = useServiceSelector(settings, () => JSON.stringify(read()))
+  return useMemo(() => tabEmphasisPresentation(read()), [settings, key])
+}
+
 /** Shared Dockview editor surface rendered inside Main Window (`windowId === undefined`) and every OS popout window. */
-export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus, onPaneVersion, tabPresentation }: {
+export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus, onPaneVersion }: {
   readonly controller: EditorAreaController
   readonly adapter: TabDocumentAdapter
   readonly windowId?: string
   readonly localStatus?: EditorStatusService
   readonly onPaneVersion?: (version: number) => void
-  readonly tabPresentation?: ReturnType<typeof tabEmphasisPresentation>
 }) {
   const workbench = useWorkbench()
   const themeType = useServiceSnapshot(workbench.theme).active.type
+  const tabPresentation = useTabPresentation()
   const root = useRef<HTMLDivElement>(null)
   const apiRef = useRef<DockviewApi | null>(null)
   const [restored, setRestored] = useState(false)
@@ -116,20 +124,20 @@ export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus
   }, [controller, windowId])
   useLayoutEffect(() => {
     const groups = root.current?.querySelector<HTMLElement>('.editor-groups')
-    if (!groups || !tabPresentation) return
+    if (!groups) return
     for (const [attr, value] of Object.entries(tabPresentation.attributes)) groups.setAttribute(attr, value)
     for (const [prop, value] of Object.entries(tabPresentation.cssVariables)) groups.style.setProperty(prop, value)
   }, [tabPresentation, themeType, restored])
   useEffect(() => {
     const groups = root.current?.querySelector<HTMLElement>('.editor-groups')
-    if (!groups || !tabPresentation) return
+    if (!groups) return
     for (const [attr, value] of Object.entries(tabPresentation.attributes)) groups.setAttribute(attr, value)
     for (const [prop, value] of Object.entries(tabPresentation.cssVariables)) groups.style.setProperty(prop, value)
   }, [tabPresentation, themeType, restored])
   // Before a popout's sheets load, Dockview's percentage height would follow its own children.
   // An inline zero breaks that feedback loop until the workspace flex layout fills the available height.
-  const style = tabPresentation?.cssVariables as CSSProperties | undefined
-  return <div className="editor-groups-root" data-editor-workspace={adapter.workspace} {...(tabPresentation?.attributes ?? {})}
+  const style: CSSProperties = tabPresentation.cssVariables
+  return <div className="editor-groups-root" data-editor-workspace={adapter.workspace} {...tabPresentation.attributes}
     style={windowId ? { ...style, height: 0 } : style} ref={root} onPointerDown={activateOnPrimaryPress} onFocus={activatePane}>
     <AdapterContext.Provider value={adapter}>
       <PaneWindowContext.Provider value={paneContext}>

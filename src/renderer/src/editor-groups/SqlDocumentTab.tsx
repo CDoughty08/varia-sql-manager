@@ -7,6 +7,7 @@ import { isElement } from '../core/focus'
 import { nextFrame } from '../core/frame'
 import { focusWhenDrawn } from '../core/modal'
 import { observeResize, windowOf } from '../core/windows'
+import type { Workbench } from '../core/workbench'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { documentInfo, documentProvider, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
 import EnvironmentTag from '../EnvironmentTag'
@@ -18,6 +19,7 @@ import { queryConnectionPresentation } from '../query-connection'
 import type { LiveConnection } from '../services/connections'
 import { liveQuerySession } from '../services/queries'
 import TabRenameBox from '../TabRenameBox'
+import type { TabDialect, TabMarks } from './tab-document-host'
 import TabCloseButton from './TabCloseButton'
 import { PaneWindowContext } from './WorkbenchEditorArea'
 
@@ -41,20 +43,9 @@ export function tabTooltip(tab: QueryTab): string {
   return `${what}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
 }
 
-/** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running (or waiting at its own prompt) and unsaved marks, Pin, Close, and inline rename. */
-export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
-  const workbench = useWorkbench(), id = api.id
-  const { windowId } = useContext(PaneWindowContext)
-  const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(document => document.id === id))
-  const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
-  const query = useServiceSelector(workbench.queries, snapshot => snapshot[id]), running = !!query?.running
-  // A run waiting at its own prompt (safety, Run Mode or cost), which shows over this query's editor: marked here too, for
-  // a tab not in view.
-  const waiting = useQueryPromptWaiting(id)
-  const runState = waiting ?? (running && 'Executing')
-  const renaming = useServiceSelector(workbench.tabRename, snapshot => snapshot.id === id)
+/** The connection a tab shows: its own server's, or its enabled targets' when it runs on several. */
+function useTabConnection(workbench: Workbench, tab: QueryTab | undefined) {
   const isMulti = !!tab?.multiMode
-  const isCross = tab?.multiMode === 'cross'
   // Subscribe only to connections and remembered targets referenced by this tab so unrelated connection updates skip re-renders.
   const connRev = useServiceSelector(workbench.connections, list => {
     if (!tab) return ''
@@ -79,7 +70,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     const targetIds = new Set((tab.multiTargets ?? []).map(target => target.targetId).filter((value): value is string => !!value))
     return list.filter(target => targetIds.has(target.id)).map(tabTargetKey).join('|')
   })
-  const { connection, presentation, multiSummary, multiResolved } = useMemo(() => {
+  return useMemo(() => {
     const connections = workbench.connections.getSnapshot()
     const rememberedTargets = workbench.targets.getSnapshot()
     const conn = tab?.connectionId ? connections.find(value => value.id === tab.connectionId) : undefined
@@ -88,6 +79,45 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     const resolved = isMulti && tab ? resolveMultiTargets(tab, connections, rememberedTargets).filter(item => item.target.enabled) : []
     return { connection: conn, presentation: pres, multiSummary: summary, multiResolved: resolved }
   }, [tab, isMulti, connRev, targetRev, workbench.connections, workbench.targets])
+}
+
+/** What the tab's run is doing: executing, or waiting at its own prompt (safety, Run Mode or cost), which shows over this query's editor
+ *  and is marked here too, for a tab not in view. */
+function useTabRun(workbench: Workbench, id: string) {
+  const running = useServiceSelector(workbench.queries, snapshot => !!snapshot[id]?.running)
+  const waiting = useQueryPromptWaiting(id)
+  return { running, waiting, state: waiting ?? (running ? 'Executing' : undefined) }
+}
+
+/** The language that tints a query tab's icon; undefined for any other document. */
+export const tabDialect = (tab: QueryTab): TabDialect | undefined =>
+  !isQueryDocument(tab) ? undefined : tab.multiMode === 'cross' ? 'cross' : documentProvider(tab) === 'bigquery' ? 'bigquery' : 'tsql'
+
+/** The environment and run a query tab keeps in its strip's overflow list. */
+export function useSqlTabMarks(id: string): TabMarks {
+  const workbench = useWorkbench()
+  const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(document => document.id === id))
+  const { state, waiting } = useTabRun(workbench, id)
+  const { presentation, multiSummary } = useTabConnection(workbench, tab)
+  const production = multiSummary?.prodCount
+  return {
+    ...tab?.multiMode ? production ? { environment: 'Production', environmentAbout: `${production} Production` } : {} : { environment: presentation.environment },
+    ...state ? { run: state, waiting: !!waiting } : {}
+  }
+}
+
+/** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running (or waiting at its own prompt) and unsaved marks, Pin, Close, and inline rename. */
+export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
+  const workbench = useWorkbench(), id = api.id
+  const { windowId } = useContext(PaneWindowContext)
+  const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(document => document.id === id))
+  const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
+  const query = useServiceSelector(workbench.queries, snapshot => snapshot[id])
+  const { running, waiting, state: runState } = useTabRun(workbench, id)
+  const renaming = useServiceSelector(workbench.tabRename, snapshot => snapshot.id === id)
+  const isMulti = !!tab?.multiMode
+  const isCross = tab?.multiMode === 'cross'
+  const { connection, presentation, multiSummary, multiResolved } = useTabConnection(workbench, tab)
   const environment = presentation.environment
   const prodTarget = isMulti ? multiResolved.find(item => environmentPreset(item.environment) === 'Production') : undefined
   const multiAccentColor = isMulti ? (prodTarget ? (prodTarget.color ?? redPresetColor) : isCross ? purplePresetColor : multiResolved.find(item => item.color)?.color) : undefined
@@ -159,7 +189,6 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   if (!tab) return null
   const kind = documentInfo(tab), pin = `${tab.pinned ? 'Unpin' : 'Pin'} ${tab.name}`
   const isQuery = isQueryDocument(tab)
-  const dialect = isQuery ? (isCross ? 'cross' : documentProvider(tab) === 'bigquery' ? 'bigquery' : 'tsql') : undefined
   const tabIcon = isMulti ? (isCross ? 'query-cross-engine' : tab.provider === 'bigquery' ? 'query-bigquery' : 'query-tsql') : kind.icon
   const tabIconLabel = isMulti ? (isCross ? 'Cross-Engine SELECT' : tab.provider === 'bigquery' ? 'Multi-Project BigQuery' : 'Multi-Server SQL') : kind.label
   const sid = !isMulti && isQuery && spid !== undefined && <span className="tab-sid" title={session} aria-hidden="true">{`SID ${spid}`}</span>
@@ -171,7 +200,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     data-dirty={tab.dirty || undefined}
     data-pinned={tab.pinned || undefined}
     data-query={isQuery || undefined}
-    data-dialect={dialect}
+    data-dialect={tabDialect(tab)}
     data-multi-server={isMulti || undefined}
     data-cross-engine={isCross || undefined}
     data-tab-accent={tabAccent ? '' : undefined}

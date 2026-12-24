@@ -180,6 +180,12 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       }))
     })
 
+    // The tabs follow Options' Editor Tab settings, as SQL Workbench's do.
+    const area = host.querySelector<HTMLElement>('.editor-groups')!
+    expect(area.dataset.tabStyle).toBe('abCombined')
+    await act(async () => { await f.workbench.settings.update({ 'textEditor.editorTab.activeTabEmphasis': 'leftBar' }) })
+    expect(area.dataset.tabStyle).toBe('leftBar')
+
     // 0 tabs -> watermark visible.
     expect(host.querySelector('[data-watermark="ssis"]')).not.toBeNull()
 

@@ -252,7 +252,7 @@ describe('multi-window Vite patches', () => {
       expect(code).toMatch(/\.ownerDocument\?\.defaultView\?\?window/)
       expect(code).toMatch(/!\(["'`]pointerId["'`]\s*in\s+[\w$]+\)/)
       expect(code).toMatch(/\.pointerEvent\?\.view&&[\w$]+\.pointerEvent\.view!==this\._tabsList\.ownerDocument\?\.defaultView/)
-      expect(code).toMatch(/this\._wrapMode\?[\w$]+\.dropped&&/)
+      expect(code).toMatch(/[\w$]+\?\.dropped&&this\._animState/)
       expect(code).toMatch(/getWindow\(\)\{return\(this\.location\.type===["'`]popout["'`]/)
     }, 120_000)
 

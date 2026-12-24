@@ -82,7 +82,8 @@ Drag a tab along a strip to reorder, onto another strip to move (on a strip's em
 guides over the group under the pointer) to tab into that group or split it, or past the window's edge to tear a text tab
 into a new OS query window. Dragging a text tab over another Varia window lights up that window's live docking compass
 (docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is
-an ordinary drag. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
+an ordinary drag. Escape, or leaving the window for another app, cancels a drag at once, with the button still down
+(`DockingGuides.abandon` also ends Dockview's own drag). While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
 
 Commands (`src/shared/commands/catalog.ts`; Ctrl+1–9 pick query tabs as a browser's do, Go to Query 1 to 8 and Go to
 Last Query, or results while focus is in the results pane):
@@ -108,8 +109,10 @@ Last Query, or results while focus is in the results pane):
   over a shelf adds rows, up removes them; **Increase/Decrease Tab Stack Height** in a tab's menu change its shelf, in
   the palette the active document's. A brief hint reports the row count, when all tabs fit, or the one-row minimum. A
   one-row shelf scrolls horizontally; a taller one uses its last slot for **… N more**, listing tabs outside the shown
-  rows (its entries have no tab context menu). A count beside **+** gives the number of tabs scrolled out of the strip and
-  opens a list of them; its slot is there with or without a count, so tabs never move for it. Row counts and scroll positions are independent per shelf and group.
+  rows. A count beside **+** gives the number of tabs scrolled out of the strip and
+  opens a list of them; its slot is there with or without a count, so tabs never move for it. An entry in either list shows
+  the tab's icon, read-only, running and unsaved marks and its environment (its entries have no tab context menu); Down and Up on the
+  button go to the list's first and last tab, and the arrows, Home and End move through it. Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
 - **Disconnected queries** show their server's name and an unplugged icon in place of the session chip; the tab's tooltip and
@@ -120,7 +123,9 @@ Last Query, or results while focus is in the results pane):
   `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
   the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,
   `floatingPill`, `leftBar`, `contrastSplit`, or `baseline`) configured in **Tools › Options › Text Editor › Editor Tab
-  and Status Bar**.
+  and Status Bar**. The style applies to SSIS Studio's tabs and to every window too.
+- **Closing the panel.** With Panel Tabs shown, the editor's own panel menu says **Close Query Editor Panel** (**Close SSIS
+  Editor Panel** in SSIS Studio): it hides the panel with every open document in it, while **Close** on a tab closes one.
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and
   reconcile); Move Left and Right never cross that boundary. A pinned tab dragged to another group joins its pinned shelf.
   Pins survive hot exit and Reload Window with the groups (docs/hot-exit.md).
