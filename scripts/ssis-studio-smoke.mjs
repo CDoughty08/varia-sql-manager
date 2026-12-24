@@ -599,6 +599,13 @@ try {
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
   const startPage = page.getByRole('main', { name: 'SSIS Studio Start Page' })
   await expect(startPage).toBeVisible()
+  // A small display (a Windows runner's) opens the window narrow, with the docks sharing it equally, and they keep those shares
+  // as it widens. Their own widths leave the editor the room that the toolbar checks need.
+  if (process.platform !== 'darwin') {
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    await openMenus(page).first().getByRole('menuitem', { name: 'Reset Window Layout', exact: true }).click()
+    await expect.poll(async () => (await startPage.boundingBox())?.width ?? 0).toBeGreaterThan(900)
+  }
   await expect(startPage.getByRole('button', { name: /Open Solution \/ Project/ })).toBeVisible()
   await expect(startPage.getByRole('button', { name: /New SSIS Project/ })).toBeVisible()
   await expect(startPage.getByRole('button', { name: /Import from SSISDB/ })).toBeVisible()
