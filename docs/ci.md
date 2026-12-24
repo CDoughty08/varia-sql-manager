@@ -130,6 +130,23 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   commit (excluding `Manual CI result`), and—for stable tags without a prerelease suffix—that the tagged commit is an
   ancestor of `main` (`scripts/release-gate.mjs`).
 
+## Changes that need only part of a full run
+
+`partsForPaths` in `scripts/ci-scope.mjs` leaves a part of a PR's full run out when every changed path is on a list of paths
+that cannot reach it. Documentation paths count as reaching neither part.
+
+| Every changed path is | Left out | Still runs |
+| --- | --- | --- |
+| The app's TypeScript, vitest and smoke files, or their `.ts` and `.mjs` fixtures | The .NET checks: the offline suites in both `Check` jobs, the three live groups, the SQL language service and the BigQuery emulator | Everything else. The Release backend is still built, and vitest, the live vitest suites, Kerberos, smoke and the benchmarks start it |
+| A `tests/*.test.ts` file or a .NET test project | The six smoke jobs | Both `Check` jobs, the live checks, and the benchmarks, several of which run `Varia.Backend.Tests` |
+
+- The lists name what is safe to leave out, so a new or unknown path runs everything. So do `package.json`, workflows,
+  scripts outside the smoke suites, and data files under `tests/fixtures/`, which both languages read.
+- `tests/ci-scope.test.ts` fails when a .NET project includes or reads a TypeScript source the list calls safe, or a smoke
+  suite loads a test file.
+- Like the documentation lane, this applies to PRs only. Main pushes and manual full runs run everything, and a PR whose
+  diff cannot be read does too. `CI result` accepts a skipped job only when the scope job said the change does not need it.
+
 ## Measurements
 
 - **Queueing, not jobs, sets the wall time.** In the 2026-11-07 baseline (50 runs) a busy PR's CI took 25.4 min median
@@ -159,7 +176,7 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   `VITEST_MAX_WORKERS` is capped (`Math.ceil(cpus / 2)`, capped below `cpus`) so vitest and the .NET lanes do not
   oversubscribe the runner. The type check and the electron-vite build run after
   the .NET lanes, not before vitest, as vitest is the longest lane. Windows and macOS `Check`
-  skip tsc and electron-vite build (`VARIA_CHECK_SKIP=typecheck,build`) and run the OS-sensitive scope (`VARIA_CHECK_SCOPE=os`):
+  skip tsc and electron-vite build (`VARIA_CHECK_SKIP=typecheck,build`; `dotnet` leaves the offline .NET suites out) and run the OS-sensitive scope (`VARIA_CHECK_SCOPE=os`):
   all OS/main/FS/scripts/process/sidecar Vitest files (`scripts/vitest-scope.mjs`) and all OS/FS/ICU/process/crypto/network
   offline .NET suites (`OfflineSuites.PureManaged` + packed pass run on Linux and locally). Linux `Check` runs 100% of every
   Vitest file, offline .NET suite, packed pass, tsc and electron-vite build. A check stopped by the step timeout prints what
@@ -262,7 +279,8 @@ Considered and rejected (do not re-propose without new numbers):
   documentation lane keeps them.
 - **Folding bench-linux into Check ubuntu.** `services:` cannot be conditional on a matrix that includes Windows and
   macOS, and the fold saves at most 1 runner-min.
-- **Path-filtering the live or smoke jobs.** A safe filter (anything under `src/`) skipped 0 of 40 recent PRs.
+- **Skipping smoke for changes to one side of the app.** Smoke starts the real app on the real backend, so any product
+  change can reach it. Only test-only changes leave it out (above).
 - **SQL Server 2017 and 2019 in the live job.** CI already runs every live suite on 2022, the low-privilege index checks
   included. Each further version is another job and SQL container on every push (setup plus about 23 s for the container,
   then the suites), past the 12-job budget, for SQL that changes in few PRs. They run weekly on main and by hand instead: on GitHub through

@@ -45,6 +45,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
+      # What a full run needs: 'false' only on a pull request that changes nothing the .NET checks, or the smoke suites, use.
+      dotnet: ${{ steps.scope.outputs.dotnet }}
+      smoke: ${{ steps.scope.outputs.smoke }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -116,7 +119,7 @@ jobs:
         # Windows and macOS while avoiding repeating pure JS/React/docs-lint and pure in-memory managed .NET suites that Linux
         # already proved on the same commit.
         env:
-          VARIA_CHECK_SKIP: ${{ matrix.os != 'ubuntu-24.04' && 'typecheck,build' || '' }}
+          VARIA_CHECK_SKIP: ${{ matrix.os != 'ubuntu-24.04' && 'typecheck,build' || '' }}${{ needs.scope.outputs.dotnet == 'false' && ',dotnet' || '' }}
           VARIA_CHECK_SCOPE: ${{ matrix.os != 'ubuntu-24.04' && 'os' || '' }}
         run: npm run check
 
@@ -130,7 +133,8 @@ jobs:
         # LiveGroups.cs splits the live .NET suites into 3 balanced groups (LiveGroups.CiGroups), each against a SQL Server
         # container of its own. Slot 1 runs group 1/3 plus the Node/language/BigQuery/Kerberos live checks; slot 2 builds once
         # and runs groups 2/3 and 3/3 side by side against two SQL containers (ports 1433 and 1434), removing a full job slot.
-        slot: [1, 2]
+        # A change no .NET check can see runs slot 1 alone, for the live vitest suites and Kerberos.
+        slot: ${{ fromJSON(needs.scope.outputs.dotnet == 'false' && '[1]' || '[1, 2]') }}
     runs-on: ubuntu-24.04
     # Room for every timed step below (tests/ci-workflow.test.ts) plus the setup before them.
     timeout-minutes: 60
@@ -157,7 +161,7 @@ jobs:
         run: |
           if [ "${{ matrix.slot }}" = "1" ]; then
             node scripts/ci-docker.mjs start-sql --name varia-sql --port 1433 --agent --detach
-            node scripts/ci-docker.mjs start-bigquery --detach
+            if [ "${{ needs.scope.outputs.dotnet }}" != "false" ]; then node scripts/ci-docker.mjs start-bigquery --detach; fi
           else
             node scripts/ci-docker.mjs start-sql --name varia-sql-2 --port 1433 --name varia-sql-3 --port 1434 --agent --memory-mb 3072 --detach
           fi
@@ -187,6 +191,7 @@ jobs:
           fi
       - name: Live .NET checks against SQL Server
         id: test
+        if: needs.scope.outputs.dotnet != 'false'
         timeout-minutes: 20
         run: |
           if [ "${{ matrix.slot }}" = "1" ]; then
@@ -202,14 +207,14 @@ jobs:
         run: npx vitest run tests/*-live.test.ts
       - name: SQL language service against SQL Server
         # Runs after other checks fail too, provided their Release build exists; the SQL container is disposable.
-        if: matrix.slot == 1 && (success() || failure()) && hashFiles('backend/Varia.Backend.Tests/bin/Release/net11.0/Varia.Backend.Tests.dll') != ''
+        if: matrix.slot == 1 && needs.scope.outputs.dotnet != 'false' && (success() || failure()) && hashFiles('backend/Varia.Backend.Tests/bin/Release/net11.0/Varia.Backend.Tests.dll') != ''
         timeout-minutes: 5
         run: dotnet run --no-build --project backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj --configuration Release -- --sql-language-live
       - name: BigQuery against its emulator
         # BigQuery in emulator mode against goccy/bigquery-emulator 0.8.1, pinned by digest (docs/bigquery.md, Testing):
         # anonymous credentials, so no Google project or credential is ever involved. Its gRPC port (9060) serves the Storage
         # Read checks. The checks wait for it to answer. Runs after other checks fail too, provided their Release build exists.
-        if: matrix.slot == 1 && (success() || failure()) && hashFiles('backend/Varia.Backend.Tests/bin/Release/net11.0/Varia.Backend.Tests.dll') != ''
+        if: matrix.slot == 1 && needs.scope.outputs.dotnet != 'false' && (success() || failure()) && hashFiles('backend/Varia.Backend.Tests/bin/Release/net11.0/Varia.Backend.Tests.dll') != ''
         timeout-minutes: 5
         env:
           VARIA_TEST_BIGQUERY_ENDPOINT: http://localhost:9050
@@ -234,7 +239,7 @@ jobs:
   smoke-linux:
     name: Smoke (Linux ${{ matrix.shard }}/3)
     needs: scope
-    if: needs.scope.outputs.mode == 'full'
+    if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.smoke != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -333,7 +338,7 @@ jobs:
     # The smoke suites assert Windows/Linux window chrome (controls overlay, hidden menu bar, Ctrl shortcuts), so on macOS
     # they fail at the first check; they run there once its native menu bar and Cmd shortcuts are covered.
     needs: scope
-    if: needs.scope.outputs.mode == 'full'
+    if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.smoke != 'false'
     strategy:
       fail-fast: false
       matrix:

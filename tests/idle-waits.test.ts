@@ -197,6 +197,9 @@ describe('idle waits', () => {
       expect(gated(linuxLayout, 'Release build (SSIS remote host)').sort(), `linux ${cpus}`).toEqual(['Offline SSIS remote host checks'])
       expect(order(plan({ cpus, skip: ['typecheck'], platform: 'linux' }) as Node).sort(), `linux ${cpus}`).toEqual(everyNonWindows.filter(step => step !== 'Type check').sort())
 
+      // Without the .NET checks the backend is still built, for the vitest files that start it.
+      expect(order(plan({ cpus, skip: ['dotnet'], platform: 'win32' }) as Node).sort(), `win32 ${cpus}`).toEqual(['Release build (.NET)', 'Type check', 'electron-vite build', 'vitest', 'vitest (Release backend)'])
+
       const winLayout = plan({ cpus, platform: 'win32' }) as Node
       expect(order(winLayout).sort(), `win32 ${cpus}`).toEqual([...everyWindows].sort())
       expect(gated(winLayout, 'Release build (.NET)').sort(), `win32 ${cpus}`).toEqual(['Offline .NET checks', 'vitest (Release backend)'])
@@ -231,6 +234,7 @@ describe('idle waits', () => {
     expect(parseSkip('')).toEqual([])
     expect(parseSkip(undefined)).toEqual([])
     expect(parseSkip(' typecheck , build ')).toEqual(['typecheck', 'build'])
+    expect(parseSkip(',dotnet')).toEqual(['dotnet'])
     expect(() => parseSkip('tsc')).toThrow(/unknown name 'tsc'.*typecheck/)
     expect(() => parseSkip('typecheck,vitest')).toThrow(/'vitest'/)
     expect(parseScope('')).toBe('full')

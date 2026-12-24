@@ -2,10 +2,13 @@
 import { pathToFileURL } from 'node:url'
 
 export const fullJobs = ['check', 'live', 'smoke-linux', 'smoke-windows', 'bench-linux']
+/** The jobs a change that cannot reach the smoke suites leaves out (ci-scope.mjs, smoke). */
+export const smokeJobs = ['smoke-linux', 'smoke-windows']
 export function resultProblems(needs) {
-  const mode = needs.scope?.outputs?.mode
+  const { mode, dotnet, smoke } = needs.scope?.outputs ?? {}
   if (needs.scope?.result !== 'success' || !['full', 'docs', 'regressions'].includes(mode)) return ['CI scope did not succeed with a known mode.']
-  const required = mode === 'full' ? fullJobs : [mode]
+  if (![dotnet, smoke].every(part => part === 'true' || part === 'false')) return ['CI scope did not say which parts the change needs.']
+  const required = mode === 'full' ? fullJobs.filter(name => smoke === 'true' || !smokeJobs.includes(name)) : [mode]
   return [...fullJobs, 'docs', 'regressions'].flatMap(name => {
     const expected = required.includes(name) ? 'success' : 'skipped'
     return needs[name]?.result === expected ? [] : [`${name}: expected ${expected}, received ${needs[name]?.result ?? 'missing'}`]
