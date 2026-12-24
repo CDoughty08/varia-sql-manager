@@ -885,7 +885,7 @@ try {
   const ordersPath = ['server-a', 'Databases', 'AppData', 'Tables', 'dbo.Orders']
   const loads = async folder => (await calls('explorer.children')).filter(params => params.node.type === 'folder' && params.node.folder === folder).length
   // The empty area offers Connect… and Refresh, which needs a server.
-  await page.getByText('Connect to SQL Server to browse databases and objects.', { exact: true }).click({ button: 'right', force: true })
+  await page.getByText('Connect to SQL Server or BigQuery to browse databases and objects.', { exact: true }).click({ button: 'right', force: true })
   await expect(explorerMenu).toBeVisible()
   expect(await labels()).toEqual(['Connect…', 'Refresh'])
   await expect(explorerMenu.getByRole('menuitem', { name: 'Refresh', exact: true })).toHaveAttribute('aria-disabled', 'true')

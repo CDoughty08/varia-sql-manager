@@ -1630,7 +1630,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       compare.dispose()
       pivot.dispose()
       resultsSearch.dispose()
-      // Before the results: each tab's view and Table Properties' Preview Rows release their Top rows there (the card's are released with it below, or by the results).
+      // Before the results: each tab's view and Table Properties release their Preview Rows there (the card's are released with it below, or by the results).
       peekTabs.dispose()
       tableProperties.dispose()
       bigQueryProperties.dispose()

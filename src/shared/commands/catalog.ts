@@ -823,7 +823,7 @@ export const commandCatalog = {
     menus: [{ menu: 'explorer.context', group: '1_query', order: 4, mnemonic: 't', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
   },
   'explorer.bigQueryTimeTravelClone': {
-    title: 'Restore / Clone at Time…', category: 'Object Explorer', icon: 'copy', keywords: ['bigquery', 'timetravel', 'clone', 'restore', 'time', 'recover'], providers: ['bigquery'],
+    title: 'Restore / Clone at Time…', category: 'Object Explorer', icon: 'discard', keywords: ['bigquery', 'timetravel', 'clone', 'restore', 'time', 'recover'], providers: ['bigquery'],
     precondition: "backendReady && explorerSelectionKind == 'bqTable' && !documentBusy", unavailableHint: 'Select a BigQuery table in Object Explorer.',
     menus: [{ menu: 'explorer.context', group: '1_query', order: 5, mnemonic: 'l', when: "explorerNode == 'bqTable' && !explorerServerLost" }]
   },
@@ -836,7 +836,7 @@ export const commandCatalog = {
   },
   // BigQuery's Properties: a table-like object's, routine's or dataset's free metadata in a read-only document tab.
   'explorer.bigQueryProperties': {
-    title: 'BigQuery Properties', category: 'Object Explorer', icon: 'info', keywords: ['bigquery', 'properties', 'details', 'size', 'partitioning', 'clustering', 'routine', 'dataset'], methods: ['bigquery.properties'], providers: ['bigquery'],
+    title: 'BigQuery Properties', category: 'Object Explorer', icon: 'settings-gear', keywords: ['bigquery', 'properties', 'details', 'size', 'partitioning', 'clustering', 'routine', 'dataset'], methods: ['bigquery.properties'], providers: ['bigquery'],
     precondition: 'backendReady && explorerSelectionPeekable',
     unavailableHint: 'Select a BigQuery dataset, table, view, or routine in Object Explorer.',
     menus: [{ menu: 'explorer.context', group: '9_properties', order: 2, title: 'Properties', mnemonic: 'r', when: "(explorerNode == 'bqTable' || explorerNode == 'bqView' || explorerNode == 'bqMaterializedView' || explorerNode == 'bqExternalTable' || explorerNode == 'bqRoutine' || explorerNode == 'bqDataset') && !explorerServerLost" }]

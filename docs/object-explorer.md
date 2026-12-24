@@ -128,6 +128,10 @@ its own and offers every filter property of the folder but Schema. Children requ
 that grouping is on (`groupBySchema`); a schema row and its folders are named by their schema, so they need not.
 Search Objects' Reveal walks the grouped path while the option is on.
 
+Each arrangement keeps its place while the server stays connected: switching the option opens the folders that were open
+in that arrangement again and selects the row that was selected, unless the selection has moved to a row that both
+arrangements show. A database that is collapsed meanwhile does so when it is next expanded.
+
 | Folder | Id | Shows below |
 | --- | --- | --- |
 | Tables | `tables` | A schema row |
@@ -515,7 +519,7 @@ Esc (in the card, the tree, or a query editor that kept focus while a row was ho
 closes the card, and
 cancels a read still running. Both the floating Peek Card (`surface="peek"`) and a promoted Peek Tab (`surface="full"`)
 share the unified `ObjectInspectorFrame` shell with canonical tab order (`Overview`, `Definition`, `Storage & Layout` for
-tables or `Usage Telemetry` for indexes, the kind's lists, `Dependencies`, and `Top rows`), horizontal tab overflow
+tables or `Usage Telemetry` for indexes, the kind's lists, `Dependencies`, and `Preview Rows`), horizontal tab overflow
 controls, and focus-scoped `Ctrl+1`–`9` (`⌘1`–`9` on macOS, `9` = last tab) tab switching (numeric badges stay visible on
 Peek Card and appear on modifier hold in Peek Tab). **Overview** shows identity facts in `FactGrid` (with click-to-copy
 and clickable cross-object links such as parent table, referenced table and login default database pushing onto Peek's Back
@@ -599,8 +603,8 @@ reference SQL Server resolved to an object in this database shows without a serv
 them (the database in another case, or the local server's own name), so one made several ways lists once. A
 dependency in the same database of a kind Peek describes opens in the same card, beside the same row, and Back returns.
 View Dependencies (below) follows the same listings level by level.
-Dependencies and Top rows are read the first time they are chosen, and again (or by Retry) when chosen after failing; the
-arrow keys move between tabs without choosing them, and Enter or Space chooses. **Top rows** (tables and views) runs Select
+Dependencies and Preview Rows are read the first time they are chosen, and again (or by Retry) when chosen after failing; the
+arrow keys move between tabs without choosing them, and Enter or Space chooses. **Preview Rows** (tables and views) runs Select
 Top N Rows' own script with N = 10 (the columns from `tables.columns`, as Select Top 1000 Rows lists them) through
 `query.execute`, as a query tab runs it, and shows the rows in the results grid, where selection, Copy, Save Results As and
 Open Value work as in a query's results. The run has a session of its own, which closes as soon as the run ends (the backend
@@ -613,13 +617,13 @@ and, for a kind that has one, the Properties verb. Promoting a SQL Server table 
 Properties document on the matching tab. BigQuery tables, views, materialized views, external tables, routines and datasets
 also open in the floating Peek Card from free `bigquery.properties` metadata (zero billed queries on open; lazy free
 `tabledata.list` Preview Rows; on-demand native-table DDL with cost prompts), and **Open as Tab** opens or focuses the
-unified BigQuery Properties tab on the matching canonical tab (`docs/bigquery.md`). A tab owns its reads and its Top rows
+unified BigQuery Properties tab on the matching canonical tab (`docs/bigquery.md`). A tab owns its reads and its Preview Rows
 run as the card does; closing it releases them.
 
 | Kind | Definition | Tabs |
 | --- | --- | --- |
-| `table` | Script As | Overview, Definition, Storage & Layout, Columns, Indexes & Keys, Dependencies, Top rows |
-| `view` | sys.sql_modules | Overview, Definition, Columns, Dependencies, Top rows |
+| `table` | Script As | Overview, Definition, Storage & Layout, Columns, Indexes & Keys, Dependencies, Preview Rows |
+| `view` | sys.sql_modules | Overview, Definition, Columns, Dependencies, Preview Rows |
 | `procedure` | sys.sql_modules | Overview, Definition, Parameters, Dependencies |
 | `function` | sys.sql_modules | Overview, Definition, Parameters, Dependencies |
 | `index` | Script As | Overview, Definition, Usage Telemetry, Columns |
@@ -659,7 +663,7 @@ run as the card does; closing it releases them.
 | `databaseTrigger` | Options | Execute as, ANSI NULLs, Quoted identifier |
 | `serverTrigger` | General | Created, Last modified, System object, Disabled, CLR |
 | `serverTrigger` | Options | Execute as, ANSI NULLs, Quoted identifier |
-| `database` | General | Status, Owner, Date created, Size, Data files, Log files, Restrict access, Read only |
+| `database` | General | Status, Owner, Created, Size, Data files, Log files, Restrict access, Read only |
 | `database` | Options | Recovery model, Compatibility level, Collation, Containment type, Page verify, Auto close, Auto shrink, Auto create statistics, Auto update statistics, Auto update statistics asynchronously, Snapshot isolation, Read committed snapshot, Encryption enabled, Query Store (band 13+), Accelerated database recovery (band 15+), Ledger (band 16+) |
 | `login` | General | Login type, Created, Last modified, Default database, Default language |
 | `login` | Status | Disabled, Connect denied, Enforce password policy, Enforce password expiration |

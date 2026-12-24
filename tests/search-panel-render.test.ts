@@ -8,11 +8,12 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { hitKey, serverHitKey, type ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
-import SearchPanel, { captureLogicalAnchor, pageFromLogical, searchVirtualThreshold, sliceVirtualWindow } from '../src/renderer/src/search/SearchPanel'
+import SearchPanel, { captureLogicalAnchor, pageFromLogical, searchVirtualThreshold, sliceVirtualWindow, slowAnswerMs } from '../src/renderer/src/search/SearchPanel'
+import { stylesheetRules } from './fixtures/css-rules'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
-afterEach(() => { cleanups.splice(0).reverse().forEach(clean => clean()); vi.restoreAllMocks() })
+afterEach(() => { cleanups.splice(0).reverse().forEach(clean => clean()); vi.restoreAllMocks(); vi.useRealTimers() })
 
 const sampleHits: readonly ObjectSearchHit[] = Array.from({ length: 5 }, (_, index) => ({
   object: { kind: 'table', database: 'AppData', schema: 'dbo', name: `Orders_${index}` },
@@ -40,6 +41,29 @@ class FakeSearchStore extends SnapshotStore<ObjectSearchSnapshot> {
   stopColdSearch = vi.fn()
   jumpToHitKey = vi.fn()
   update(next: ObjectSearchSnapshot) { this.publish(next) }
+}
+
+/** A panel over two connected servers whose search document starts empty. */
+function searchPanel() {
+  const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+  cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+  const indexStatus = { state: 'ready' as const, objects: 50, modules: 5, databases: 1, indexed: 1, definitions: true, cut: 0, skipped: [] }
+  const asked = { text: 'Orders', scope: 'all' as const, types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true }
+  const objectSearch = new FakeSearchStore({
+    documents: { s1: { ...asked, id: 's1', connectionId: 'c1', text: '' } }, paneFocus: 0,
+    indexes: Object.fromEntries(['c1', 'c2'].map(connectionId => [connectionId, { connectionId, done: 1, total: 1, objects: 50, status: indexStatus }]))
+  })
+  const connections = new SnapshotStore(['c1', 'c2'].map((id, index) => ({
+    id, server: `srv-${index + 1}`, displayName: `srv-${index + 1}`, database: 'master', options: { server: `srv-${index + 1}`, database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false
+  })))
+  const workbench = {
+    objectSearch, explorer: {}, commands: { execute: vi.fn(), reportError: vi.fn() }, platform: 'win32', menuTargets: { register: vi.fn() },
+    theme: Object.assign(new SnapshotStore({ type: 'dark' }), { accent: (color: string | undefined) => color }),
+    connections: Object.assign(connections, { get: (id: string) => connections.getSnapshot().find(item => item.id === id), live: () => connections.getSnapshot(), isLive: () => true }),
+    searchDetails: Object.assign(new SnapshotStore({ hidden: true, size: 0.35 }), { show: vi.fn(), setHidden: vi.fn(), setSize: vi.fn() })
+  } as unknown as Workbench
+  const render = (layout: 'tab' | 'pane') => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout }) })) })
+  return { host, objectSearch, asked, indexStatus, render }
 }
 
 describe('SearchPanel render isolation and HitRow memoization', () => {
@@ -635,5 +659,42 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     expect(summary().querySelector('.object-search-scope-summary')!.textContent).toBe(' · 0 results · 1 database')
     await act(async () => { connect([{ ...first, displayName: 'ERP' }, { ...first, id: 'c2', server: 'srv-2', displayName: 'srv-2' }]) })
     expect([summary().textContent, summary().querySelector('.object-search-scope-server')!.getAttribute('title')]).toEqual(['ERP · 0 results · 1 database', 'ERP\nsrv-1'])
+  })
+
+  it('opens Object Explorer\'s band with the first answer, or after a second to say it is searching', async () => {
+    vi.useFakeTimers()
+    const { host, objectSearch, asked, indexStatus, render } = searchPanel()
+    await render('pane')
+    const open = () => [!!host.querySelector('.object-search-pane-filters'), !!host.querySelector('[data-search-hits]')], put = (patch: object) => act(async () => { objectSearch.setQuery('s1', patch as Record<string, unknown>) })
+    const answer = { asked, requestId: undefined, result: { hits: sampleHits, total: 5, partial: false, elapsedMs: 1, index: indexStatus } }
+    await put({ text: 'Orders' })
+    await put({ requestId: 'r1' })
+    expect(open()).toEqual([false, false])
+    await put(answer)
+    expect(open()).toEqual([true, true])
+    await put({ text: '', result: undefined })
+    expect(open()).toEqual([false, false])
+    await put({ text: 'Orders', requestId: 'r2' })
+    await act(async () => { vi.advanceTimersByTime(slowAnswerMs - 1) })
+    expect(open()[0]).toBe(false)
+    await act(async () => { vi.advanceTimersByTime(1) })
+    expect(open()[0]).toBe(true)
+    expect(host.querySelector('.object-search-pane-status [role="status"]')!.textContent).toBe('srv-1 · Searching…')
+    // The status line keeps its room while it is empty, so the button after it stays at the row's end.
+    expect(stylesheetRules().filter(({ selector, declarations }) => /object-search-summary:empty$/.test(selector) && declarations.some(({ property }) => property === 'display'))).toEqual([])
+  })
+
+  it('says once, on the box, that a regular expression searched on every server is not valid', async () => {
+    const { host, objectSearch, asked, indexStatus, render } = searchPanel()
+    const problem = 'The regular expression is not valid.', invalid = { hits: [], total: 0, partial: false, elapsedMs: 1, index: indexStatus, problem }
+    const servers = ['c1', 'c2'].map((connectionId, index) => ({ connectionId, label: `srv-${index + 1}`, result: invalid }))
+    await render('tab')
+    const input = () => host.querySelector('[data-object-search-focus]')!, put = (patch: object) => act(async () => { objectSearch.setQuery('s1', patch as Record<string, unknown>) })
+    await put({ text: '([', regex: true, allServers: true, asked: { ...asked, text: '([', regex: true }, servers, result: invalid })
+    expect(host.textContent!.split(problem)).toHaveLength(2)
+    expect([host.querySelectorAll('[data-group-head]').length, input().getAttribute('aria-invalid')]).toEqual([0, 'true'])
+    const right = { ...invalid, problem: undefined }
+    await put({ text: 'x', servers: servers.map(server => ({ ...server, result: right })), result: right })
+    expect(input().hasAttribute('aria-invalid')).toBe(false)
   })
 })

@@ -4,6 +4,7 @@ import type { PageId } from '../../../shared/actions/catalog.ts'
 import { databaseStatusText, type DatabaseOptionDef } from '../../../shared/actions/database.ts'
 import type { DatabaseGeneral, DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import type { StatusTone } from '../../../shared/theme/tones'
+import { formatPeekValue } from '../explorer/peek-format'
 import type { RatioSegment } from '../kit/RatioBar'
 import { segmentedMaximum } from '../kit/Segmented'
 
@@ -52,8 +53,8 @@ export function switchStates(def: DatabaseOptionDef): { readonly on: string; rea
 
 /** "16.00 MB": two decimals in the person's locale, as SSMS shows sizes; unknown as blank. */
 export const megabytes = (value: number | undefined) => value === undefined ? '' : `${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MB`
-/** A date in the person's locale; 'None' (no backup) as is; unknown as blank. */
-export const dateText = (value: string | undefined) => value === undefined ? '' : value === 'None' ? 'None' : Number.isNaN(Date.parse(value)) ? value : new Date(value).toLocaleString()
+/** A date as Peek and Search Objects show it, to the minute; 'None' (no backup) as is; unknown as blank. */
+export const dateText = (value: string | undefined) => value === undefined || Number.isNaN(Date.parse(value)) ? value ?? '' : formatPeekValue({ format: 'date' }, value)
 
 export interface DatabaseRatio {
   readonly totalMb: number

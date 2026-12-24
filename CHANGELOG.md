@@ -84,10 +84,10 @@
 
 #### Object Explorer
 
-- **Steadier Object Explorer:** Picking a second server for a multi-server query no longer moves the tree. The selection bar takes the place of the footer, and each check box the place of the server's icon.
+- **Steadier Object Explorer:** Picking a second server for a multi-server query no longer moves the tree. The selection bar takes the place of the footer, and each check box the place of the server's icon. **Reconnect All** appears before the other buttons at the top, which stay in place. Searching moves the tree once, when the results arrive, and the button beside the result count no longer jumps across, also in the Search Objects tab.
 - **Clearer server rows:** A long server name keeps its end, so the nodes of a cluster can be told apart, and its domain moves to the second line; Connect's list of connections does the same. A connection with a custom name shows its address first. The running jobs badge is shorter ("3 Agent jobs"), so the address and SQL Server Agent's name stay readable in a narrow pane.
 - **Selection you can trust:** Of the servers held at the edges of Object Explorer, only the selected one is filled. The server you have scrolled into no longer looks selected too.
-- **Search says where it looked:** With more than one server connected, Object Explorer's search names the server its results come from.
+- **Search says where it looked:** With more than one server connected, Object Explorer's search names the server its results come from. A regular expression that is not valid is reported once, with a red outline on the search box, instead of once per server.
 - **Search details in the right size:** The details beside Search Objects use the app's normal text size, and a column's name stays visible when its table's name is long.
 - **Script warnings you can read:** When a script may be missing parts, for example because of permissions, the whole warning shows in a notification that stays until you dismiss it.
 - **Object Explorer rows that respond everywhere:** Right-clicking a row's arrow opens that row's own menu, not the menu of the row selected before, and clicking the empty space before a row without an arrow selects the row.
@@ -95,6 +95,9 @@
 - **Search Objects from the keyboard:** The first Down arrow from the search box selects the first result and shows its details.
 - **Tidier narrow panes:** In a narrow Object Explorer, tags such as PROD, status badges and the footer show whole or not at all, instead of being cut.
 - **Details in the right place:** The list of more servers above or below opens next to the row you clicked, the Peek card no longer covers the status bar, and the outline around a focused tree is complete.
+- **Group by Schema keeps your place:** Turning **Group by Schema** on and off again brings back the folders you had open and the row you had selected.
+- **Filter Settings that stays put:** When a date is missing, **Filter Settings** no longer grows and moves its buttons. It says once what is missing, outlines that date in red and goes to it.
+- **One name for one thing:** Peek and Properties use the same date format, such as 2026-01-31 14:05, and the same names: **Created**, **Last modified**, **Preview Rows** and **Space allocation**. Properties has the same icon for BigQuery objects as for SQL Server, and **Restore / Clone at Time…** no longer shares its icon with **Copy Name**. With no connections, Object Explorer now mentions BigQuery as well as SQL Server.
 
 #### Object dialogs and designers
 

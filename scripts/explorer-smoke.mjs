@@ -18,7 +18,7 @@ const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TES
 if (process.env.VARIA_TEST_SQL_SERVER && liveUser && process.env.VARIA_TEST_SQL_PASSWORD === undefined) throw new Error('VARIA_TEST_SQL_PASSWORD is required when VARIA_TEST_SQL_USER is set.')
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'explorer-profile-'))
-// The backend's test hooks let the stub answer Peek's Top rows with synthetic rows the real results grid reads.
+// The backend's test hooks let the stub answer Peek's Preview Rows with synthetic rows the real results grid reads.
 // Off Windows a headless run has no keyring, so the saved index's key is protected by the reversible test cipher (the live slice
 // below checks what a real build saves); Windows uses DPAPI itself.
 const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_BACKEND_TEST_HOOKS: '1', ...process.platform === 'win32' ? {} : { VARIA_TEST_SAFE_STORAGE: 'test' } }
@@ -199,12 +199,12 @@ async function reload(...path) {
 try {
   await launch()
   await application.evaluate(installExplorerStub, explorerStubData())
-  await expect(page.getByText('Connect to SQL Server to browse databases and objects.')).toBeVisible()
+  await expect(page.getByText('Connect to SQL Server or BigQuery to browse databases and objects.')).toBeVisible()
   // The empty pane is the states kit's centred empty state, with Connect as its one filled action.
   const emptyExplorer = emptyState(explorerEmpty(page))
   // Varia's own server icon, as on the server nodes.
   await expect(emptyStateIcon(emptyExplorer)).toHaveAttribute('data-icon', 'server')
-  await expect(emptyStateDetail(emptyExplorer)).toHaveText('Connect to SQL Server to browse databases and objects.')
+  await expect(emptyStateDetail(emptyExplorer)).toHaveText('Connect to SQL Server or BigQuery to browse databases and objects.')
   await expect(primaryAction(emptyExplorer)).toHaveText(['Connect to server'])
   await expect(emptyExplorer).toHaveCSS('justify-content', 'center')
   // A toolbar toggle stays visibly selected after hover and focus leave, in both themes and Windows contrast themes.
@@ -583,9 +583,15 @@ try {
   await expect(filterDialog.getByLabel('Name operator', { exact: true })).toHaveValue('contains')
   await filterDialog.getByLabel('Creation Date operator', { exact: true }).selectOption('between')
   await filterDialog.getByLabel('Creation Date', { exact: true }).fill('2026-02-01')
+  const filterBox = await filterDialog.boundingBox()
   await filterDialog.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(filterDialog.getByText('Enter the second date.')).toBeVisible()
+  // Said once, at the missing date alone, which takes the focus; the dialog and its buttons stay where they were.
   await expect(filterDialog.getByLabel('Creation Date, second date', { exact: true })).toHaveAttribute('aria-invalid', 'true')
+  await expect(filterDialog.getByLabel('Creation Date, second date', { exact: true })).toBeFocused()
+  await expect(filterDialog.locator('[aria-invalid="true"]')).toHaveCount(1)
+  await expect(filterDialog.getByRole('alert')).toHaveCount(0)
+  expect(await filterDialog.boundingBox()).toEqual(filterBox)
   await page.screenshot({ path: resolve('artifacts', 'explorer-filter.png') })
   await filterDialog.getByLabel('Creation Date', { exact: true }).fill('')
   await filterDialog.getByLabel('Name value', { exact: true }).fill('Ord')
@@ -752,8 +758,8 @@ try {
   await expect.poll(clipboard).toMatch(new RegExp(`^Schema\tdbo${eol}Created\t2024-01-02 03:04${eol}`))
   await expect(peekCard).toBeVisible()
   // The tabs: Columns is a grid of the list that came with the facts (no request of its own), each row with its declaration;
-  // Dependencies both ways (a dependency in this database peeks in the same card, and Back returns), and Top rows runs only
-  // once chosen, in the results grid. Arrow keys only move focus: passing Top rows on the way to Dependencies reads nothing.
+  // Dependencies both ways (a dependency in this database peeks in the same card, and Back returns), and Preview Rows runs only
+  // once chosen, in the results grid. Arrow keys only move focus: passing Preview Rows on the way to Dependencies reads nothing.
   const peekTabs = peekCard.getByRole('tablist', { name: 'Object sections', exact: true })
   const childrenCalls = (await stubCalls('explorer.children')).length
   await peekTabs.getByRole('tab', { name: /^Columns\b/ }).click()
@@ -778,7 +784,7 @@ try {
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('ArrowRight')
-  await expect(peekTabs.getByRole('tab', { name: 'Top rows', exact: true })).toBeFocused()
+  await expect(peekTabs.getByRole('tab', { name: 'Preview Rows', exact: true })).toBeFocused()
   await expect(peekTabs.getByRole('tab', { name: /^Columns\b/ })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('ArrowLeft')
   await expect(peekTabs.getByRole('tab', { name: /^Dependencies\b/ })).toBeFocused()
@@ -794,7 +800,7 @@ try {
   await expect(followed.getByRole('tabpanel')).toContainText('CREATE VIEW dbo.vOrders')
   await followed.getByRole('button', { name: 'Back', exact: true }).click()
   await expect(peekTabs.getByRole('tab', { name: /^Dependencies\b/ })).toHaveAttribute('aria-selected', 'true')
-  await peekTabs.getByRole('tab', { name: 'Top rows', exact: true }).click()
+  await peekTabs.getByRole('tab', { name: 'Preview Rows', exact: true }).click()
   // A failed run offers Retry, which keeps focus in the card (on the tab), so Esc still closes it.
   await expect(peekCard.getByRole('alert')).toContainText('Query timeout expired.')
   await peekCard.getByRole('button', { name: 'Retry', exact: true }).click()
@@ -802,7 +808,7 @@ try {
   const cardRows = anyResultGrid(peekCard)
   await expect(gridCell(cardRows, 0, 1)).toHaveText('Customer 0000000000 GmbH')
   await expect(gridCell(cardRows, 9, 0)).toHaveText('9')
-  await expect(peekTabs.getByRole('tab', { name: 'Top rows', exact: true })).toBeFocused()
+  await expect(peekTabs.getByRole('tab', { name: 'Preview Rows', exact: true })).toBeFocused()
   const runs = await topRowRuns()
   expect(runs).toHaveLength(2)
   expect(runs[1]).toMatchObject({ database: 'AppData', maxResultSets: 1, sql: expect.stringMatching(/\nSELECT TOP \(10\) \[Id\][\s\S]*\[CustomerName\][\s\S]*FROM \[AppData\]\.\[dbo\]\.\[Orders\]/) })
@@ -925,7 +931,7 @@ try {
   await expect(tree()).toBeFocused()
   expect((await active())?.label).toBe('dbo.Orders')
   console.log('Object Explorer checks: View Dependencies opens Object Dependencies from the menu, reads a level as a node expands, marks a cycle and another database, switches its choice, and Enter selects the node in Object Explorer.')
-  console.log('Object Explorer checks: Peek opens on dbo.Orders by Space, the menu, Ctrl+hover and Ctrl pressed over a resting pointer (with the peek cursor while Ctrl is held), shows its properties and CREATE script, its Columns, Dependencies (followed and back) and Top rows tabs (Top rows in the results grid, its session closed), opens as a tab by its button, Ctrl+Enter and Ctrl+click (Refresh runs it again, closing releases it), and Esc returns to the tree.')
+  console.log('Object Explorer checks: Peek opens on dbo.Orders by Space, the menu, Ctrl+hover and Ctrl pressed over a resting pointer (with the peek cursor while Ctrl is held), shows its properties and CREATE script, its Columns, Dependencies (followed and back) and Preview Rows tabs (Preview Rows in the results grid, its session closed), opens as a tab by its button, Ctrl+Enter and Ctrl+click (Refresh runs it again, closing releases it), and Esc returns to the tree.')
 
   // 9. An offline database is listed, dimmed, with no chevron.
   await select('server-a', 'Databases', 'AppData')
@@ -1311,9 +1317,12 @@ try {
     await expect(objectSearchServer(page)).toHaveAttribute('aria-expanded', 'false')
     await expect(objectSearchServer(page)).toContainText('server-a')
     await objectSearchBox(page).focus()
+    // The details button is at the row's end before the first answer too.
+    const detailsButton = page.locator(part.objectSearchTab).getByRole('button', { name: 'Details pane', exact: true }), detailsAt = (await detailsButton.boundingBox()).x
     await page.keyboard.type('table')
     const tabHits = objectSearchHits(page)
     await expect(tabHits).toHaveCount(2)
+    expect((await detailsButton.boundingBox()).x).toBe(detailsAt)
     // The index ran short of memory: the tab's index line says how many definitions were left out, a
     // note under it says what to do, and Object Explorer's band (which hides a healthy index's line) shows the line and carries
     // the note in its details. A rebuild that fits takes both away.

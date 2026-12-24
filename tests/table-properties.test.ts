@@ -18,6 +18,9 @@ import {
   tableInspectorTabFromPeek, tableModifiedTabs, tablePages, tableProblemTabs, tableSpaceRatio,
   tableStatusPills, tableVitalsFacts, versioningFacts
 } from '../src/renderer/src/properties/table-fields'
+import { dateText } from '../src/renderer/src/properties/fields'
+import { formatPeekValue } from '../src/renderer/src/explorer/peek-format'
+import { peekFacts } from '../src/shared/explorer/peek'
 import { previewDelayMs } from '../src/renderer/src/properties/DatabasePropertiesService'
 import { tablePropertiesMessages } from '../src/renderer/src/properties/TablePropertiesService'
 import { descriptor, summaryOf } from './fixtures/results'
@@ -143,9 +146,18 @@ describe('Table Properties draft', () => {
     const added = patchPropertyRow(addPropertyRow(initialTableDraft(truncated), 'n'), 'n', { name: 'Owner', value: 'x' })
     expect(tableRequest(orders, truncated, added)).toEqual({ problem: tableNotes.truncated })
   })
+  it('writes the dates of a table under the labels and in the format Peek uses', () => {
+    const created = '2025-10-21T12:52:20', modified = '2025-11-02T08:05:59', model = tableModel({ general: { ...tableModel().general, created, modified } })
+    const shown = [['Created', '2025-10-21 12:52'], ['Last modified', '2025-11-02 08:05']]
+    expect(generalFacts(model).description.filter(fact => /creat|modif/i.test(fact.label)).map(fact => [fact.label, fact.value])).toEqual(shown)
+    expect([created, modified].map(value => formatPeekValue({ format: 'date' }, value))).toEqual(shown.map(([, value]) => value))
+    expect([dateText('None'), dateText(undefined), dateText('unknown')]).toEqual(['None', '', 'unknown'])
+    const peek = (kind: 'table' | 'database') => peekFacts(kind).filter(fact => /^(?:created|modified)$/.test(fact.id)).map(fact => fact.label)
+    expect([peek('table'), peek('database')]).toEqual([['Created', 'Last modified'], ['Created']])
+  })
   it('lists the facts SSMS shows, temporal and ledger ones when the table is either, and Security Predicates only when a policy names it', () => {
     const model = tableModel({ temporal: { type: 'SYSTEM_VERSIONED_TEMPORAL_TABLE', other: 'Sales.OrdersHistory', periodStart: 'ValidFrom', periodEnd: 'ValidTo', retention: '6 MONTHS' } })
-    expect(generalFacts(model).description.map(fact => fact.label)).toEqual(['Name', 'Schema', 'Created date', 'System object'])
+    expect(generalFacts(model).description.map(fact => fact.label)).toEqual(['Name', 'Schema', 'Created', 'System object'])
     expect(versioningFacts(model).temporal).toContainEqual({ label: 'History table', value: 'Sales.OrdersHistory' })
     expect(versioningFacts(model).ledger).toBeUndefined()
     expect(storageFacts(model).compression).toEqual([{ label: 'Data compression', value: 'Page' }])

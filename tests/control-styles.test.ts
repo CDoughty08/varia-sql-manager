@@ -32,6 +32,13 @@ describe('shared control styles', () => {
     expect(own.filter(({ selector, declarations }) => selector !== 'textarea.property-input' && declarations.some(({ property }) => property === 'height')).map(({ selector }) => selector)).toEqual([])
   })
 
+  it('keeps an invalid field red at rest, under the pointer and inside its focus ring', () => {
+    const red = 'var(--varia-errorForeground)', search = '.search-field:has(input.ui-field[aria-invalid="true"])', hover = '.search-field:hover:not(:focus-within, [data-disabled])'
+    expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])
+    expect(compare(specificity(search), specificity(hover))).toBeGreaterThan(0)
+    expect(value(':is(.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible))', 'box-shadow')).toContain(red)
+  })
+
   it('draws one focus ring in the accent, inside every control but those with no room for it or an accent fill', () => {
     const ring = '2px solid var(--varia-focusBorder)', controls = 'button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible'
     // The zero-weight rule replaces the browser's ring wherever no rule of ours applies, and hides none that is set.

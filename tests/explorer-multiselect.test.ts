@@ -456,6 +456,22 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     expect(document.activeElement).toBe(tree())
   })
 
+  it('adds Reconnect All before the other header buttons, and names both engines while there are no connections', async () => {
+    const harness = createExplorerHarness('win32'), { workbench } = harness, { host } = await mountExplorerPane(harness)
+    const header = () => [...host.querySelectorAll('[role="toolbar"][aria-label="Object Explorer toolbar"] button')].map(button => button.getAttribute('aria-label'))
+    expect(header()).toEqual(['Connect Object Explorer', 'Refresh', 'Collapse All'])
+    expect(host.querySelector('.explorer-empty')!.textContent).toContain('Connect to SQL Server or BigQuery to browse databases and objects.')
+    expect(host.querySelector('.explorer-footer')!.textContent).toBe('No connections')
+    await act(async () => {
+      workbench.connectionTargets.restore({ version: 1, targets: [{
+        id: crypto.randomUUID(), options: { server: 'sql-a', database: 'master', authentication: 'windows', trustServerCertificate: false }, details: { autoReconnect: 'off' }, inExplorer: true, resumeWanted: true,
+        expectedPrincipal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' }
+      }] })
+      workbench.explorer.settle()
+    })
+    expect(header()).toEqual(['Reconnect All', 'Connect Object Explorer', 'Refresh', 'Collapse All'])
+  })
+
   it('says a disconnected server\'s domain after its state, since its first line leaves the domain out', async () => {
     const harness = createExplorerHarness('win32'), { workbench } = harness
     const { targetId } = connectSql(workbench, 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local')

@@ -755,13 +755,13 @@ describe('Peek tabs', () => {
   const flush = () => new Promise(resolve => setImmediate(resolve))
   const facts = (extra: Partial<PeekResult> = {}): ApiResult<PeekResult> => ok({ facts: { schema: 'dbo', modified: '2024-01-02T03:04:05' }, elapsedMs: 1, ...extra })
 
-  it('gives tables and views a Top rows tab and every kind canonical inspector tabs, with no rows request of its own', () => {
+  it('gives tables and views a Preview Rows tab and every kind canonical inspector tabs, with no rows request of its own', () => {
     expect(peekTabsOf('table')).toEqual(['overview', 'definition', 'storage', 'columns', 'tableObjects', 'dependencies', 'rows'])
     expect(peekTabsOf('view')).toEqual(['overview', 'definition', 'columns', 'dependencies', 'rows'])
     expect(peekTabsOf('procedure')).toEqual(['overview', 'definition', 'parameters', 'dependencies'])
     expect([peekTabTitle('table', 'overview'), peekTabTitle('table', 'storage'), peekTabTitle('index', 'usage'), peekTabTitle('table', 'columns'), peekTabTitle('function', 'parameters'), peekTabTitle('view', 'rows')])
-      .toEqual(['Overview', 'Storage & Layout', 'Usage Telemetry', 'Columns', 'Parameters', 'Top rows'])
-    // Top rows runs through query.execute and the results port: explorer.peekRows is gone from main and the backend's catalogue.
+      .toEqual(['Overview', 'Storage & Layout', 'Usage Telemetry', 'Columns', 'Parameters', 'Preview Rows'])
+    // Preview Rows runs through query.execute and the results port: explorer.peekRows is gone from main and the backend's catalogue.
     expect(Object.keys(requestSchemas)).not.toContain('explorer.peekRows')
     expect(Object.keys(methodPolicies)).not.toContain('explorer.peekRows')
     expect(requestSchemas['explorer.peekDependencies']).toBe(peekDependenciesParamsSchema)
@@ -793,7 +793,7 @@ describe('Peek tabs', () => {
     service.selectTab('dependencies')
     expect(api.explorerPeekDependencies).toHaveBeenCalledTimes(2)
   })
-  it('reads Columns or Parameters with the facts, never with a request of their own, and Top rows once its tab is chosen', async () => {
+  it('reads Columns or Parameters with the facts, never with a request of their own, and Preview Rows once its tab is chosen', async () => {
     const { service, api, peeks, executes, results, open } = setup()
     service.peek(node('table'), 'hover')
     expect(api.execute).not.toHaveBeenCalled()
@@ -813,7 +813,7 @@ describe('Peek tabs', () => {
     await flush()
     expect(open().rows).toEqual({ status: 'ready', value: { key: 'id-3' } })
     expect(results.held()).toEqual(['id-3'])
-    // A procedure has no Top rows tab.
+    // A procedure has no Preview Rows tab.
     service.peek(node('procedure', 2), 'menu')
     service.selectTab('rows')
     expect(open().tab).toBe('overview')
@@ -906,7 +906,7 @@ describe('Peek kinds beyond modules', () => {
       type: ['overview', 'definition', 'dependencies'],
       tableType: ['overview', 'definition', 'columns', 'dependencies']
     })
-    // A synonym has no Top rows, a sequence no Parameters, a database or a login no Dependencies.
+    // A synonym has no Preview Rows, a sequence no Parameters, a database or a login no Dependencies.
     expect([peekHas('synonym', 'rows'), peekHas('sequence', 'parameters'), peekHas('database', 'dependencies'), peekHas('login', 'dependencies'), peekHas('key', 'dependencies'), peekHas('constraint', 'dependencies')]).toEqual([false, false, false, false, false, false])
     for (const kind of peekKinds) expect(peekTabsOf(kind).slice(0, 2), kind).toEqual(['overview', 'definition'])
     // Columns, Indexes & Keys, Key columns and Parameters are lists, read with the facts: the backend's catalogue names them for the kinds that show them.

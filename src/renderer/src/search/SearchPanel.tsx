@@ -31,6 +31,8 @@ const numbers = new Intl.NumberFormat('en-US')
 /** Lists with more than this many rendered items virtualize so 1,000–2,000 hits mount only the visible window + overscan. */
 export const searchVirtualThreshold = 60
 const virtualOverscan = 10
+/** How long Object Explorer's band stays closed for its first answer before it opens to say it is searching. */
+export const slowAnswerMs = 1000
 const defaultViewportHeight = 600
 const groupHeadHeight = 28
 const coldHeadHeight = 26
@@ -874,7 +876,8 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     }
     let firstHitStop: number | undefined
     if (spanning) {
-      const groups = serverGroups(state)
+      // The query itself is wrong (an invalid regular expression): every server says the same, and the status line says it once.
+      const groups = state.result?.problem ? [] : serverGroups(state)
       const collapsedSet = new Set(state.collapsed ?? [])
       const groupLayouts: GroupLayout[] = []
       const headIds: string[] = []
@@ -1096,6 +1099,14 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   useEffect(() => {
     if (layout === 'tab' && state) searchDetails.show(searchId, selectedServer ?? state.connectionId, selectedHit)
   }, [layout, searchId, state?.connectionId, selectedServer, selectedHit, detailsHidden])
+  // Object Explorer's band opens with the first answer, so the tree below moves once; a slow one opens it to say it is searching.
+  const unanswered = pane && !!state?.text.trim() && !state.result && !state.error
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    if (!unanswered) { setSlow(false); return }
+    const timer = setTimeout(() => setSlow(true), slowAnswerMs)
+    return () => clearTimeout(timer)
+  }, [unanswered])
   if (!state) return null
   // The engines searched (every connected server's with All servers): their type chips show.
   const providers = searchProviders(connectionList.filter(connection => isLiveConnection(connection) && (!!state.allServers || connection.id === state.connectionId)))
@@ -1208,7 +1219,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const asked = !!(result && state.asked?.text)
   // An All servers search on its way shows what has landed, its pending servers named, once one server has answered.
   const landing = spanning && !!state.servers?.some(answer => answer.pending) && state.servers.some(answer => !answer.pending)
-  const summary = landing && !state.error ? allServersSummary(state, indexes)
+  const summary = landing && !state.error ? result?.problem ?? allServersSummary(state, indexes)
     : state.requestId ? 'Searching…'
     : state.error ? state.error
     : result?.problem ? result.problem
@@ -1235,7 +1246,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const buildIndex = unbuilt.length ? <> <button type="button" className="object-search-build" onClick={() => { for (const id of unbuilt) objectSearch.build(id) }}>{unbuilt.length > 1 ? 'Build indexes' : 'Build index'}</button></> : null
   const paneSummary = result && asked && !state.requestId && !state.error && !result.problem && !result.partial
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
-  const showHits = !pane || !!state.text.trim()
+  const showHits = !pane || (!!state.text.trim() && (!unanswered || slow))
   // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be.
   const searched = pane && connectionList.filter(isLiveConnection).length > 1 ? workbench.connections.get(state.connectionId) : undefined
   const searchedName = searched && (searched.displayName ? { name: searched.displayName } : serverNameParts(searched.server)).name
@@ -1395,7 +1406,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     <div className="object-search-query">
       <div className="object-search-bar">
         <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
-          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} onChange={text => set({ text })} onKeyDown={onInputKey}>
+          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} aria-invalid={!!result?.problem || undefined} onChange={text => set({ text })} onKeyDown={onInputKey}>
           {pane ? <SearchPopover label={`Search options${optionsActive ? ': active' : ''}`} title="Search options" icon="settings-gear" compact active={optionsActive}>
             {(['caseSensitive', 'wholeWord', 'regex'] as const).map((key, index) => <label key={key} className="object-search-check">
               <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match Case', 'Match Whole Word', 'Use Regular Expression'][index]}</span>

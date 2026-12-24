@@ -156,6 +156,8 @@ input::placeholder, textarea::placeholder { color: var(--varia-input-placeholder
 .ui-field { --ui-field-border: var(--varia-input-border); height: var(--ui-control-height); min-width: 0; padding: 0 var(--varia-space-1); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--ui-field-border); }
 .ui-field:hover:not(:disabled, [aria-invalid="true"], :focus-visible) { --ui-field-border: var(--varia-descriptionForeground); }
 .ui-field[aria-invalid="true"] { --ui-field-border: var(--varia-errorForeground); }
+/* The focus ring covers the border: while an invalid field has it, the error color shows as a line inside the ring. */
+:is(.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible)) { box-shadow: inset 0 0 0 calc(var(--varia-space-0) + 1px) var(--varia-errorForeground); }
 textarea.ui-field { height: auto; min-height: var(--varia-control); padding-block: var(--varia-space-1); }
 /* The native arrow follows the inner border. Reserve the focus stroke without adding an outer gap. */
 select.ui-field { padding: 0; border-inline: var(--varia-space-0) solid transparent; }
@@ -175,10 +177,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .search-field { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; height: var(--varia-control); min-height: var(--varia-control); padding: 0 var(--varia-space-0) 0 var(--varia-space-2); background: var(--varia-input-background); color: var(--varia-descriptionForeground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); cursor: text; }
 .search-field:hover:not(:focus-within, [data-disabled]) { border-color: var(--varia-descriptionForeground); }
 .search-field:has(input:focus-visible) { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
+.search-field:has(input.ui-field[aria-invalid="true"]) { border-color: var(--varia-errorForeground); }
 .search-field[data-disabled] { opacity: .5; cursor: default; }
 .search-field > [data-icon] { flex: none; pointer-events: none; }
 .search-field > input.ui-field { flex: 1 1 auto; width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; }
-.search-field > input.ui-field:focus-visible { outline: none; }
+.search-field > input.ui-field:focus-visible { outline: none; box-shadow: none; }
 .search-field > input.ui-field:disabled { opacity: 1; }
 .search-field input::-webkit-search-cancel-button { display: none; }
 /* Every button inside, the clear button or a surface's options, keeps clear of the box's border. */
@@ -685,16 +688,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .go-to-line-dialog input { width: 100%; }
 .go-to-line-dialog .field-note { margin-top: 8px; }
 .filter-grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.filter-grid th { text-align: left; font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); padding: 7px 8px 3px 0; vertical-align: top; line-height: 20px; }
+.filter-grid th { text-align: left; font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); padding: 3px 8px 3px 0; vertical-align: top; line-height: var(--varia-control); }
 .filter-grid thead th { width: 112px; padding: 0 8px 6px 0; }
 .filter-grid thead th:nth-child(2) { width: 176px; }
 .filter-grid thead th:last-child { width: auto; }
 .filter-grid td { padding: 3px 8px 3px 0; vertical-align: top; min-width: 0; }
 .filter-grid td:last-child { padding-right: 0; }
-.filter-grid input, .filter-grid select { width: 100%; min-width: 0; height: 28px; }
+.filter-grid .ui-field { width: 100%; }
 .filter-dates { display: flex; gap: 6px; }
 .filter-dates input { flex: 1; }
-.filter-problem { margin-top: 4px; font-size: var(--varia-size-xs); color: var(--varia-inputValidation-errorForeground); overflow-wrap: anywhere; }
+/* Held open below the dates, whose values can be wrong or missing, so the message moves nothing. */
+.filter-problem { min-height: var(--varia-line-xs); margin-top: var(--varia-space-0); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-inputValidation-errorForeground); overflow-wrap: anywhere; }
 .filter-dialog .field-note { margin-top: 12px; }
 .filter-dialog .connect-error { margin: 12px 0 0; }
 /* Recover Unsaved Queries: a row a query, long names and paths cut with an ellipsis (whole in their tooltips). */
@@ -4749,7 +4753,6 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .object-search-cold-subhead { padding-left: calc(var(--varia-space-3) + var(--varia-space-1)); border-top-style: dashed; }
 .object-search-cold-title { font-weight: 600; color: var(--varia-objectExplorer-sublabelForeground); }
 .object-search-cold-count, .object-search-cold-progress { color: var(--varia-objectExplorer-countForeground); }
-.object-search-summary:empty { display: none; }
 .object-search-hits { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0 0 var(--varia-space-2); list-style: none; }
 .object-search-hit { display: flex; align-items: start; gap: var(--varia-space-1); padding: 0 var(--varia-space-3) 0 var(--varia-space-2); }
 /* All servers: a group per server, its header a disclosure button with the server's colour, name, environment tag and note. */

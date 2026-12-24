@@ -378,7 +378,7 @@ function TableVitals({ model }: { readonly model: TablePropertiesModel }) {
   const activeCapabilities = useMemo(() => tableCapabilities(model).filter(item => item.notable), [model])
   return <>
     {spaceRatio && <div className="vitals-block">
-      <h4 className="vitals-block-title">Space Breakdown</h4>
+      <h4 className="vitals-block-title">Space allocation</h4>
       <RatioBar flat title="Data vs. Index" totalLabel={spaceRatio.totalLabel} segments={spaceRatio.segments} />
     </div>}
     <div className="vitals-block">

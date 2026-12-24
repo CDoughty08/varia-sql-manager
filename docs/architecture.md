@@ -432,7 +432,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 - **Rows stay in the backend** (never on disk) under the result budget. Main forwards DATA pages undecoded as exact-size
   ArrayBuffers (`toExactArrayBuffer`); only the results worker decodes them (`decodePage`). Results-port messages from
-  the renderer are validated with `portRequestSchema`, ownership and the current generation. Peek's Top rows are no
+  the renderer are validated with `portRequestSchema`, ownership and the current generation. Peek's Preview Rows are no
   exception: Select Top Rows' script with N = 10 through `query.execute`, in Peek's own session and results entry
   (`PeekService`), released when its card or tab closes, moves on or refreshes, and on backend loss.
 - **A windowed BigQuery result keeps its rows in BigQuery** (docs/bigquery.md, Residence): its set holds no pages, only a

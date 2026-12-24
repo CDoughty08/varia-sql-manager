@@ -305,7 +305,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       expect(peek.getSnapshot().open?.tab).toBe('columns')
       expect(dialog.querySelector('.inspector-pane-fill')).not.toBeNull()
       expect(dialog.querySelector('[data-peek-list="columns"]')?.getAttribute('data-fill')).toBe('true')
-      // Arrowing across tabs never triggers lazy Dependencies or Top rows.
+      // Arrowing across tabs never triggers lazy Dependencies or Preview Rows.
       const colsTab = dialog.querySelector<HTMLButtonElement>('[data-inspector-tab="columns"]')!
       act(() => { colsTab.focus() })
       act(() => { colsTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
