@@ -208,6 +208,7 @@ export const part = {
   statusPill: '.status-pill',
   /** The states kit's live label (kit/LivePill.tsx): "Live · every 2 s", "Paused", "Stopped · backend unavailable". */
   livePill: '.live-pill',
+  liveDot: '.live-dot',
   statusPillLabel: '.status-pill-label',
   /** A pill's number (StatusPill `value`: a percentage, a count), which never gives way to the label beside it. */
   statusPillValue: '.status-pill-value',

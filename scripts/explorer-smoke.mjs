@@ -1814,8 +1814,8 @@ try {
   const liveFit = (state, words) => page.evaluate(({ part, state, words }) => {
     const footer = document.querySelector(part.explorerFooter), count = footer.querySelector(part.explorerServers), badge = footer.querySelector(part.staleBadge), text = badge.firstChild, before = text.nodeValue
     const notice = document.createElement('span'), label = document.createElement('span'), dot = document.createElement('span')
-    notice.className = `${part.explorerLive.slice(1)} live-pill`; notice.dataset.state = state
-    dot.className = 'live-dot'; label.textContent = words
+    notice.className = `${part.explorerLive.slice(1)} ${part.livePill.slice(1)}`; notice.dataset.state = state
+    dot.className = part.liveDot.slice(1); label.textContent = words
     notice.append(dot, label); count.replaceWith(notice); text.nodeValue = 'Updated 23 min ago'
     const box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom), range = document.createRange()
     const shows = element => {
