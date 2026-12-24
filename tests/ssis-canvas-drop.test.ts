@@ -1,9 +1,9 @@
 // Dropping cards on the SSIS canvases: the dropped card gives way, what was already arranged stays where it was drawn.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Rect } from '../src/renderer/src/plans/geometry'
 import { classifyExecutableKind, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisNodeGeometryDto } from '../src/shared/ssis-studio/graph'
 import {
-  addExecutableFromToolbox, addExtensionTaskFromToolbox, addLibraryScriptTaskToScope, buildControlFlowScene, mergeBlueprintIntoControlFlowScope, moveNodesLayoutOnly,
+  addExecutableFromToolbox, addExtensionTaskFromToolbox, addLibraryScriptTaskToScope, buildControlFlowScene, mergeBlueprintIntoControlFlowScope, moveNodesLayoutOnly, nudgeNodesLayoutOnly,
   reparentExecutables, settleDroppedNodes, toggleContainerCollapsedLayoutOnly, type GraphScopeState
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import {
@@ -45,11 +45,28 @@ describe('the nearest free spot', () => {
     expect(nearestFreeOffset([card(-10, -20)], [card(0, 0)], spacing, { x: -10, y: -20 })).toEqual({ x: 0, y: 110 })
   })
 
-  it('stays quick on a large canvas', () => {
-    const grid = Array.from({ length: 900 }, (_, index) => card((index % 30) * 254, Math.floor(index / 30) * 90))
-    const dropped = [card(3_810, 1_350), card(3_810, 1_440), card(3_810, 1_530)]
-    const { x, y } = nearestFreeOffset(dropped, grid, spacing)
-    for (const rect of dropped) expect(grid.some(other => meets({ ...rect, x: rect.x + x, y: rect.y + y }, other))).toBe(false)
+  it('looks at each card of a large canvas only a few times, also for a large drop', () => {
+    let reads = 0
+    const counted = (x: number, y: number): Rect => ({ ...card(x, y), get x() { reads++; return x } })
+    const grid = Array.from({ length: 900 }, (_, index) => counted((index % 30) * 254, Math.floor(index / 30) * 90))
+    for (const count of [3, 300]) {
+      const dropped = Array.from({ length: count }, (_, index) => counted(3_810 + Math.floor(index / 20) * 254, 1_350 + (index % 20) * 90))
+      reads = 0
+      const { x, y } = nearestFreeOffset(dropped, grid, spacing)
+      expect(reads, `${count} cards`).toBeLessThan(20 * (grid.length + count))
+      for (const rect of dropped) expect(grid.some(other => meets({ ...rect, x: rect.x + x, y: rect.y + y }, other))).toBe(false)
+    }
+  })
+
+  it('weighs only the spots nearby where one of them is free', () => {
+    const scattered = Array.from({ length: 900 }, (_, index) => card((index * 7_919) % 20_011, (index * 6_101) % 20_021))
+    const abs = vi.spyOn(Math, 'abs')
+    try {
+      const { x, y } = nearestFreeOffset([scattered[450]!], scattered, spacing)
+      expect(Math.hypot(x, y)).toBeLessThan(300)
+      // Putting the spots in order compares their distances.
+      expect(abs.mock.calls.length).toBeLessThan(scattered.length)
+    } finally { abs.mockRestore() }
   })
 })
 
@@ -301,6 +318,104 @@ describe('dropping on the Control Flow canvas', () => {
         expect(drawn(state).nodeById.get('Box')!.collapseButtonRect, `toggle ${round}`).toEqual(toggle)
         if (round % 2) expect(boxes(state), `toggle ${round}`).toEqual(boxes(start))
       }
+    }
+  })
+
+  it('expands a collapsed container where it was dragged to, with its tasks at the same place in it', () => {
+    const inside = [exec('One', undefined, 'Package\\Box'), exec('Two', undefined, 'Package\\Box')]
+    for (const above of [3, 5, 10]) {
+      const top = 60 + above * 66, tasks = Array.from({ length: above }, (_, index) => exec(`T${index}`))
+      const column = scope([...tasks, exec('Box', inside), exec('Other', [])], {
+        ...Object.fromEntries(tasks.map((task, index) => [task.refId, compactTask(60 + index * 66)])),
+        'Package\\Box': { x: 100, y: top, width: 300, height: 200 }, 'Package\\Box\\One': { ...compactTask(top + 46), x: 124 }, 'Package\\Box\\Two': { ...compactTask(top + 112), x: 124 },
+        'Package\\Other': { x: 1_000, y: 60, width: 900, height: 900 }
+      })
+      const toggle = (state: GraphScopeState): GraphScopeState => ({ ...state, layout: toggleContainerCollapsedLayoutOnly(state.executables, [], state.layout, 'Box') })
+      const shape = (state: GraphScopeState) => {
+        const { nodeById } = drawn(state), box = nodeById.get('Box')!
+        return [box.width, box.height, ...['One', 'Two'].map(id => [nodeById.get(id)!.x - box.x, nodeById.get(id)!.y - box.y])]
+      }
+      expect(drawn(column).nodeById.get('Box')!.y).toBeGreaterThan(top)
+      const collapsed = toggle(column), ids = new Set(['Box'])
+      const move = (dx: number, dy: number, by = moveNodesLayoutOnly) => ({ ...collapsed, layout: by(collapsed.executables, [], collapsed.layout, ids, dx, dy) })
+      const box = drawn(collapsed).nodeById.get('Box')!
+      for (const [name, moved] of [
+        ['to the side', settleDroppedNodes(collapsed, move(400, 0), ids)],
+        ['down', settleDroppedNodes(collapsed, move(0, 40), ids)],
+        ['by a key', move(0, 8, nudgeNodesLayoutOnly)],
+        ['into a container', settleDroppedNodes(collapsed, reparentExecutables(collapsed, ids, 'Other', 1_100 - box.x, 200 - box.y).state, ids)]
+      ] as const) {
+        const expanded = toggle(moved)
+        expect(drawn(expanded).nodeById.get('Box')!.collapseButtonRect, `${name}, below ${above}`).toEqual(drawn(moved).nodeById.get('Box')!.collapseButtonRect)
+        expect(shape(expanded), `${name}, below ${above}`).toEqual(shape(column))
+      }
+    }
+  })
+
+  it('moves a task by a key only as far as asked, also in a container that is drawn away from its saved position', () => {
+    const nested = scope([exec('Top'), exec('Box', [exec('One', undefined, 'Package\\Box'), exec('Two', undefined, 'Package\\Box')])], {
+      'Package\\Top': compactTask(60), 'Package\\Box': { x: 100, y: 126, width: 300, height: 200 }, 'Package\\Box\\One': { ...compactTask(180), x: 124 }, 'Package\\Box\\Two': { ...compactTask(246), x: 124 }
+    })
+    const { One: [x, y] } = places(nested) as { One: number[] }
+    expect(drawn(nested).nodeById.get('Box')!.y).toBeGreaterThan(126)
+    for (const ids of [['One'], ['Box'], ['Box', 'One']]) {
+      const nudged = { ...nested, layout: nudgeNodesLayoutOnly(nested.executables, [], nested.layout, new Set(ids), 0, 8) }
+      expect(places(nudged)['One'], ids.join()).toEqual([x, y! + 8])
+    }
+  })
+
+  /** Containers named C and tasks named T, `[name, x, y, tasks inside, collapsed]`, all with 42 px tasks at a 66 px pitch. */
+  const crowded = (items: readonly (readonly [name: string, x: number, y: number, inside?: number, collapsed?: boolean])[], outer = '') => {
+    const nodes: Record<string, SsisNodeGeometryDto> = {}, parent = outer ? `Package\\${outer}` : 'Package'
+    const list = items.map(([name, x, y, inside, collapsed]) => {
+      const ref = `${parent}\\${name}`
+      if (inside === undefined) { nodes[ref] = { ...compactTask(y), x }; return exec(name, undefined, parent) }
+      nodes[ref] = { x, y, width: 300, height: 70 + inside * 66, collapsed: !!collapsed }
+      return exec(name, Array.from({ length: inside }, (_, index) => {
+        nodes[`${ref}\\${name}${index}`] = { ...compactTask(y + 46 + index * 66), x: x + 24 }
+        return exec(`${name}${index}`, undefined, ref)
+      }), parent)
+    })
+    if (!outer) return scope(list, nodes)
+    return scope([exec('Above'), exec(outer, list), exec('Below')], { ...nodes, [parent]: { x: 10, y: -10, width: 400, height: 300 }, 'Package\\Above': compactTask(-66), 'Package\\Below': compactTask(500) })
+  }
+  const picture = (state: GraphScopeState) => drawn(state).nodes.map(({ id, x, y, width, height }) => ({ id, x, y, width, height }))
+  const toggled = (state: GraphScopeState, id: string): GraphScopeState => ({ ...state, layout: toggleContainerCollapsedLayoutOnly(state.executables, [], state.layout, id) })
+
+  it('expands a container among others in place, and gives the picture back when it collapses', () => {
+    // C5 is saved above C0 and drawn below its header, because C8 is in the way.
+    const start = crowded([['C0', 580, 436, 2, true], ['C5', 400, 370, 3, true], ['C8', 220, 172, 3]])
+    expect(places(start)).toMatchObject({ C0: [580, 436], C5: [400, 512] })
+    const expanded = toggled(start, 'C0')
+    expect(places(expanded)).toMatchObject({ C0: [580, 436], C5: [400, 686], C8: [220, 172] })
+    expect(picture(toggled(expanded, 'C0'))).toEqual(picture(start))
+    expect(picture(toggled(toggled(expanded, 'C0'), 'C0'))).toEqual(picture(expanded))
+  })
+
+  it('makes room beside a container that expands next to a higher expanded one', () => {
+    const start = crowded([['C7', 32, 260, 1, true], ['C4', 337, 110, 2]]), expanded = toggled(start, 'C7')
+    expect(places(expanded)).toMatchObject({ C7: [32, 260], C4: [358, 110] })
+    expect(places(toggled(expanded, 'C7'))).toMatchObject({ C7: [32, 260] })
+  })
+
+  it('never moves the container that collapses or expands, whatever the arrangement', () => {
+    let seed = 5
+    const random = (limit: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % limit }
+    for (let round = 0; round < 400; round++) {
+      const grid = round % 2 === 0
+      const items = Array.from({ length: 3 + random(8) }, (_, index) => {
+        const x = grid ? 40 + random(6) * 180 : random(1_000), y = grid ? 40 + random(8) * 66 : random(900)
+        return index === 0 || random(3) === 0 ? [`C${index}`, x, y, 1 + random(4), random(2) === 0] as const : [`T${index}`, x, y] as const
+      })
+      const start = crowded(items, round % 4 < 2 ? '' : 'Out'), before = drawn(start).nodeById.get('C0')!, pictures = [picture(start)]
+      let state = start
+      for (let click = 1; click <= 3; click++) {
+        state = toggled(state, 'C0')
+        expect(drawn(state).nodeById.get('C0')!.collapseButtonRect, `round ${round}, click ${click}`).toEqual(before.collapseButtonRect)
+        pictures.push(picture(state))
+      }
+      if (!before.collapsed) expect(pictures[2], `round ${round}`).toEqual(pictures[0])
+      expect(pictures[3], `round ${round}`).toEqual(pictures[1])
     }
   })
 })

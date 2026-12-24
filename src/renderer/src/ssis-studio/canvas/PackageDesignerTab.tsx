@@ -49,6 +49,7 @@ import {
   listEventHandlerTargets,
   mergeBlueprintIntoControlFlowScope,
   moveNodesLayoutOnly,
+  nudgeNodesLayoutOnly,
   settleDroppedNodes,
   rekeyDataFlowLayoutsForChanges,
   rekeySidecarLayoutsOnRename,
@@ -1365,9 +1366,10 @@ export default function PackageDesignerTab({
       )
       return
     }
+    const move = draggedIds?.size ? moveNodesLayoutOnly : nudgeNodesLayoutOnly
     commitScopeMutation('layout', (scope, scopeKey) => settle(scope, {
       ...scope,
-      layout: moveNodesLayoutOnly(scope.executables, scope.precedenceConstraints, scope.layout, ids, dx, dy, scopeKey)
+      layout: move(scope.executables, scope.precedenceConstraints, scope.layout, ids, dx, dy, scopeKey)
     }, scopeKey))
   }, [selectedNodes, commitScopeMutation])
 

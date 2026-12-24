@@ -912,6 +912,12 @@ try {
   await varsPane.evaluate(node => { node.style.width = '830px' })
   // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
   await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
+  // Narrower than its columns need, the grid scrolls instead of cutting a date or the text of a button.
+  await varsPane.evaluate(node => { node.style.width = '540px' })
+  await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBeGreaterThan(200)
+  for (const [name, text] of [['value', varsGrid.getByLabel('Value for BatchDate', { exact: true })], ['button', varsGrid.getByRole('button', { name: 'Edit expression for User::BatchDate' }).getByText('Add Expression', { exact: true })]]) {
+    expect(await text.evaluate(node => node.scrollWidth - node.clientWidth), `cut from the ${name} of BatchDate`).toBeLessThanOrEqual(0)
+  }
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
   // Open Expression Editor OS DialogWindow and verify live SSIS expression evaluation.

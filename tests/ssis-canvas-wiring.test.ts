@@ -234,6 +234,16 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(at('a')).toEqual({ x: start.x + 8, y: start.y })
     await act(async () => { canvas.nudgeSelection!(0, down) })
     expect(at('a')).toEqual({ x: start.x + 8, y: start.y + down })
+    if (designer === 'Data Flow') return
+    // A container right below a compact task is drawn below its saved place, and what is in it with it.
+    const box = { ...task('box', 'Box', 'Sequence'), creationName: 'STOCK:SEQUENCE', isContainer: true, executables: [{ ...task('in', 'In', 'ExecuteSql'), refId: 'Package\\Box\\In' }] }
+    const controlFlow = { nodes: { 'Package\\Child': { x: 60, y: 80, width: 150, height: 42 }, 'Package\\Box': { x: 60, y: 146, width: 300, height: 200 }, 'Package\\Box\\In': saved(84, 200) }, annotations: [] }
+    const nested = await mountDesigner(designer, { ...nightly, executables: [nightly.executables[0]!, box], layout: { ...nightly.layout, controlFlow } }, 3)
+    const inside = nested.at('in')
+    expect(inside.y).toBeGreaterThan(200)
+    select(nested.engine, 'in')
+    await act(async () => { getSsisCanvasController(nested.host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!.nudgeSelection!(8, 0) })
+    expect(nested.at('in')).toEqual({ x: inside.x + 8, y: inside.y })
   })
 
   it('zooms to fit clear of the minimap', async () => {

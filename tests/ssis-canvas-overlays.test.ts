@@ -369,6 +369,11 @@ describe('designer layout rules', () => {
     const share = (column: string) => Number(/width: ([\d.]+)%/.exec(rule(`.ssis-col-var-${column}`))![1])
     expect(share('scope')).toBeGreaterThanOrEqual(18.5)
     expect(share('expr')).toBeGreaterThanOrEqual(18)
+    // At the width where the table starts to scroll, Design Value still shows a date; the default pane needs no scrolling.
+    const narrowest = Number(/min-width: (\d+)px/.exec(rule('.ssis-studio-grid.ssis-vars-grid'))![1])
+    expect(narrowest).toBeLessThanOrEqual(830)
+    expect(narrowest * (1 - ['name', 'scope', 'expr', 'preview'].reduce((sum, column) => sum + share(column), 0) / 100) - 96 - 60).toBeGreaterThanOrEqual(98)
+    expect(narrowest * share('expr') / 100).toBeGreaterThanOrEqual(147)
     expect(rule('.ssis-grid-select')).toContain('text-overflow: ellipsis;')
     // The level itself says enough where the words before it would cut it.
     expect(css).toContain('@container ssis-params (max-width: 879px) { .ssis-protection-kind { display: none; } }')

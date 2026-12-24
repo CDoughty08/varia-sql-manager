@@ -728,8 +728,9 @@ export function buildControlFlowScene(
           const neededTop = minChildY - CONTAINER_PAD_TOP
           const neededRight = maxChildR + CONTAINER_PAD_X
           const neededBottom = maxChildB + CONTAINER_PAD_BOTTOM
-          const right = Math.max(boxX + width, neededRight)
-          const bottom = Math.max(boxY + height, neededBottom)
+          // Measured from the tasks' own corner, which can lie outside the saved box, the size would reach too far from there.
+          const right = Math.max(boxX + (geom?.width ?? width), neededRight)
+          const bottom = Math.max(boxY + (geom?.height ?? height), neededBottom)
           boxX = Math.min(boxX, neededLeft)
           boxY = Math.min(boxY, neededTop)
           width = Math.max(CONTAINER_MIN_WIDTH, right - boxX)
@@ -1242,7 +1243,8 @@ export function moveNodesLayoutOnly(
   }
 
   // Translate hidden descendants of collapsed containers so expanding later never stretches geometry back to old coordinates (P1-12).
-  const translateHidden = (list: readonly SsisExecutableDto[]) => {
+  // The container was saved where it was drawn, so they also take over how far the separation of siblings had moved it.
+  const translateHidden = (list: readonly SsisExecutableDto[], containerShift: Point) => {
     for (const exec of list) {
       if (effectiveIds.has(exec.id) && !movedVisibleIds.has(exec.id)) {
         const existing = findGeometry(exec, nextNodes)
@@ -1250,15 +1252,15 @@ export function moveNodesLayoutOnly(
           const key = layoutKeyOf(exec)
           nextNodes[key] = {
             ...existing,
-            x: Math.round(existing.x + dx),
-            y: Math.round(existing.y + dy)
+            x: Math.round(existing.x + dx + containerShift.x),
+            y: Math.round(existing.y + dy + containerShift.y)
           }
         }
       }
-      if (exec.executables.length > 0) translateHidden(exec.executables)
+      if (exec.executables.length > 0) translateHidden(exec.executables, movedVisibleIds.has(exec.id) ? scene.shifts.get(exec.id) ?? { x: 0, y: 0 } : containerShift)
     }
   }
-  translateHidden(executables)
+  translateHidden(executables, { x: 0, y: 0 })
 
   return { ...layout, nodes: nextNodes }
 }
@@ -1268,6 +1270,28 @@ function translateSaved(exec: SsisExecutableDto, dx: number, dy: number, nodes: 
   const saved = findGeometry(exec, nodes)
   if (saved) nodes[layoutKeyOf(exec)] = { ...saved, x: Math.round(saved.x + dx), y: Math.round(saved.y + dy) }
   for (const child of exec.executables) translateSaved(child, dx, dy, nodes)
+}
+
+/** A move from the keyboard: the nodes go exactly that far, also in a container that is drawn away from its saved position. */
+export function nudgeNodesLayoutOnly(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  layout: SsisCanvasLayoutDto,
+  selectedIds: ReadonlySet<string>,
+  dx: number,
+  dy: number,
+  rootScopeKey = 'Package'
+): SsisCanvasLayoutDto {
+  const moved = moveNodesLayoutOnly(executables, constraints, layout, selectedIds, dx, dy, rootScopeKey)
+  if (moved === layout) return layout
+  // The move saves where the nodes are drawn, which includes how far their container was moved. That is not saved.
+  const scene = buildControlFlowScene(executables, constraints, layout, rootScopeKey)
+  const nodes: Record<string, SsisNodeGeometryDto> = { ...moved.nodes }
+  for (const { id, parentId, executable } of scene.nodes) {
+    const shift = parentId && scene.shifts.get(parentId)
+    if (shift && selectedIds.has(id) && ![...selectedIds].some(other => isAncestorInScene(scene, other, parentId))) translateSaved(executable, -shift.x, -shift.y, nodes)
+  }
+  return { ...moved, nodes }
 }
 
 /** Saves nodes that have no position of their own yet, which an automatic layout places, where `was` drew them. */
@@ -1286,7 +1310,7 @@ function saveWhereDrawn(was: ControlFlowScene, automatic: readonly PlacedControl
  */
 function holdNodesInPlace(
   was: ControlFlowScene, after: GraphScopeState, held: readonly PlacedControlFlowNode[], rootScopeKey: string, drawn?: ControlFlowScene
-): { readonly state: GraphScopeState; readonly scene: ControlFlowScene } {
+): DrawnScope {
   const none: Point = { x: 0, y: 0 }
   const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
   const build = () => buildControlFlowScene(after.executables, after.precedenceConstraints, { ...after.layout, nodes: { ...nodes } }, rootScopeKey)
@@ -1334,6 +1358,54 @@ function holdNodesInPlace(
   return { state: changed ? { ...after, layout: { ...after.layout, nodes } } : after, scene: next }
 }
 
+/** The top left corner that nodes in a container are not moved out past. */
+function innerCorner(scene: ControlFlowScene, containerId: string | null): Point | undefined {
+  const container = containerId ? scene.nodeById.get(containerId) : undefined
+  return container && { x: container.x + CONTAINER_PAD_X, y: container.y + CONTAINER_PAD_TOP }
+}
+
+interface DrawnScope { readonly state: GraphScopeState; readonly scene: ControlFlowScene }
+
+/**
+ * Keeps the containers in `around` that became larger than `was` drew them in place: what they now cover makes room. The
+ * innermost go first, because that can make the next ones grow. `places` is where the nodes are to be drawn and `nodes` their
+ * saved positions, both changed here; `redraw` draws those.
+ */
+function makeRoomAround(
+  was: ControlFlowScene, around: readonly PlacedControlFlowNode[], others: readonly PlacedControlFlowNode[],
+  places: Map<string, Rect>, nodes: Record<string, SsisNodeGeometryDto>, drawn: DrawnScope, redraw: () => DrawnScope
+): DrawnScope {
+  let settled = drawn
+  for (const depth of [...new Set(around.map(node => node.depth))].sort((a, b) => b - a)) {
+    const { scene } = settled
+    const grown = new Map<string | null, Set<string>>()
+    for (const container of around) {
+      const now = scene.nodeById.get(container.id)
+      if (container.depth !== depth || !now) continue
+      const children = scene.nodes.filter(node => node.parentId === container.id).map(node => places.get(node.id) ?? node)
+      const x = Math.min(container.x, ...children.map(child => child.x - CONTAINER_PAD_X)), y = Math.min(container.y, ...children.map(child => child.y - CONTAINER_PAD_TOP))
+      if (x === container.x && y === container.y && now.width <= container.width && now.height <= container.height) continue
+      places.set(container.id, { x, y, width: now.width, height: now.height })
+      grown.set(container.parentId, (grown.get(container.parentId) ?? new Set<string>()).add(container.id))
+    }
+    let moved = false
+    for (const [parentId, containers] of grown) {
+      const siblings = scene.nodes.filter(node => node.parentId === parentId)
+      const moves = makeRoomFor(containers, new Map(siblings.map(node => [node.id, places.get(node.id) ?? node])), CARD_SPACING, innerCorner(was, parentId))
+      if (moves.size > 0 && !moved) saveWhereDrawn(was, others.filter(node => !findGeometry(node.executable, nodes)), nodes)
+      for (const [id, { x: dx, y: dy }] of moves) {
+        const { executable, x, y, width, height } = scene.nodeById.get(id)!
+        translateSaved(executable, dx, dy, nodes)
+        const place = places.get(id) ?? { x, y, width, height }
+        places.set(id, { x: place.x + dx, y: place.y + dy, width: place.width, height: place.height })
+        moved = true
+      }
+    }
+    if (moved) settled = redraw()
+  }
+  return settled
+}
+
 /**
  * Finishes a drop: the dropped nodes move to the nearest free spot of their container (or the package), and all others stay
  * where `before` drew them, also those the dropped nodes left behind. Only the nodes that a container meets when it grows
@@ -1357,10 +1429,6 @@ export function settleDroppedNodes(
   const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
   // Where every node is to be drawn, its container not counted.
   const places = new Map<string, Rect>()
-  const innerCorner = (parentId: string | null): Point | undefined => {
-    const container = parentId ? was.nodeById.get(parentId) : undefined
-    return container && { x: container.x + CONTAINER_PAD_X, y: container.y + CONTAINER_PAD_TOP }
-  }
   let changed = false
   for (const [parentId, dropped] of groups) {
     const ids = new Set(dropped.map(node => node.id))
@@ -1374,7 +1442,7 @@ export function settleDroppedNodes(
       const saved = findGeometry(node.executable, after.layout.nodes)
       return { x: saved?.x ?? node.x, y: saved?.y ?? node.y, width: node.width, height: node.height }
     })
-    const offset = nearestFreeOffset(cards, siblings, CARD_SPACING, innerCorner(parentId))
+    const offset = nearestFreeOffset(cards, siblings, CARD_SPACING, innerCorner(was, parentId))
     dropped.forEach((node, index) => places.set(node.id, { ...cards[index]!, x: cards[index]!.x + offset.x, y: cards[index]!.y + offset.y }))
     const dx = offset.x - shift.x, dy = offset.y - shift.y
     if (dx === 0 && dy === 0) continue
@@ -1393,40 +1461,10 @@ export function settleDroppedNodes(
   const held = () => changed
     ? holdNodesInPlace(was, { ...after, layout: { ...after.layout, nodes: { ...nodes } } }, others, rootScopeKey)
     : holdNodesInPlace(was, after, others, rootScopeKey, now)
-  let settled = held()
 
-  // Only the containers around a dropped node can have grown. The innermost make room first: that can make the next ones grow.
+  // Only the containers around a dropped node can have grown.
   const around = others.filter(node => node.isContainer && !node.collapsed && [...groups.keys()].some(parentId => isAncestorInScene(now, node.id, parentId)))
-  for (const depth of [...new Set(around.map(node => node.depth))].sort((a, b) => b - a)) {
-    const { scene } = settled
-    const grown = new Map<string | null, Set<string>>()
-    for (const container of around) {
-      const drawn = scene.nodeById.get(container.id)
-      if (container.depth !== depth || !drawn) continue
-      const children = scene.nodes.filter(node => node.parentId === container.id).map(node => places.get(node.id) ?? node)
-      const x = Math.min(container.x, ...children.map(child => child.x - CONTAINER_PAD_X)), y = Math.min(container.y, ...children.map(child => child.y - CONTAINER_PAD_TOP))
-      if (x === container.x && y === container.y && drawn.width <= container.width && drawn.height <= container.height) continue
-      places.set(container.id, { x, y, width: drawn.width, height: drawn.height })
-      grown.set(container.parentId, (grown.get(container.parentId) ?? new Set<string>()).add(container.id))
-    }
-    let moved = false
-    for (const [parentId, containers] of grown) {
-      const siblings = scene.nodes.filter(node => node.parentId === parentId)
-      const moves = makeRoomFor(containers, new Map(siblings.map(node => [node.id, places.get(node.id) ?? node])), CARD_SPACING, innerCorner(parentId))
-      if (moves.size > 0 && !moved) saveWhereDrawn(was, others.filter(node => !findGeometry(node.executable, nodes)), nodes)
-      for (const [id, { x: dx, y: dy }] of moves) {
-        const { executable, x, y, width, height } = scene.nodeById.get(id)!
-        translateSaved(executable, dx, dy, nodes)
-        const place = places.get(id) ?? { x, y, width, height }
-        places.set(id, { x: place.x + dx, y: place.y + dy, width: place.width, height: place.height })
-        moved = true
-      }
-    }
-    if (!moved) continue
-    changed = true
-    settled = held()
-  }
-  return settled.state
+  return makeRoomAround(was, around, others, places, nodes, held(), () => { changed = true; return held() }).state
 }
 
 export interface DragReparentTarget {
@@ -1862,7 +1900,28 @@ export function toggleContainerCollapsedLayoutOnly(
   const drawn = buildControlFlowScene(executables, constraints, toggled, rootScopeKey), now = drawn.nodeById.get(containerId)
   if (!placed || !now || (now.x === placed.x && now.y === placed.y)) return toggled
   const outside = scene.nodes.filter(node => node.id === containerId || !isAncestorInScene(scene, containerId, node.id))
-  return holdNodesInPlace(scene, { executables, precedenceConstraints: constraints, layout: toggled }, outside, rootScopeKey, drawn).state.layout
+  const inPlace = ({ scene: { nodeById } }: DrawnScope) => nodeById.get(containerId)?.x === placed.x && nodeById.get(containerId)?.y === placed.y
+  const held = holdNodesInPlace(scene, { executables, precedenceConstraints: constraints, layout: toggled }, outside, rootScopeKey, drawn)
+  if (inPlace(held)) return held.state.layout
+
+  // A node saved above the container but drawn beside or below it can still push the container away. Once all are saved where
+  // they are drawn, the container pushes such a node, which returns when the container collapses again.
+  const nodes: Record<string, SsisNodeGeometryDto> = { ...toggled.nodes }
+  saveWhereDrawn(scene, outside.filter(node => !findGeometry(node.executable, nodes)), nodes)
+  for (const { id, parentId, executable } of outside) {
+    const own = scene.shifts.get(id) ?? { x: 0, y: 0 }, container = (parentId && scene.shifts.get(parentId)) || { x: 0, y: 0 }
+    if (own.x !== container.x || own.y !== container.y) translateSaved(executable, own.x - container.x, own.y - container.y, nodes)
+  }
+  const redraw = (): DrawnScope => {
+    const state: GraphScopeState = { executables, precedenceConstraints: constraints, layout: { ...toggled, nodes: { ...nodes } } }
+    return { state, scene: buildControlFlowScene(executables, constraints, state.layout, rootScopeKey) }
+  }
+  const saved = redraw()
+  if (inPlace(saved)) return saved.state.layout
+
+  // What is still in the way starts higher, such as an expanded container beside it, and moves for good.
+  const around = outside.filter(node => isAncestorInScene(scene, node.id, containerId))
+  return makeRoomAround(scene, around, outside, new Map(outside.map(node => [node.id, node])), nodes, saved, redraw).state.layout
 }
 
 /** Explicit collapse/expand layout-only setter (M-15). */
