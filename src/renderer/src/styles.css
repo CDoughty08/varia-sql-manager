@@ -500,7 +500,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-twistie { flex: none; width: 16px; height: 16px; display: grid; place-items: center; margin-left: 4px; color: var(--varia-objectExplorer-chevronForeground); }
 .oe-icon { position: relative; flex: none; width: 16px; height: 16px; display: grid; place-items: center; color: var(--varia-objectExplorer-objectIconForeground); }
 .oe-icon.folder { color: var(--varia-objectExplorer-folderIconForeground); }
-.oe-icon .oe-badge { position: absolute; right: -3px; bottom: -3px; font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
+:is(.oe-icon, .oe-filtered) > .oe-badge { position: absolute; right: -3px; bottom: -3px; font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
 .oe-badge[data-badge="disabled"], .oe-badge[data-badge="error"] { color: var(--varia-errorForeground); }
 .oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-descriptionForeground); }
 .oe-badge[data-badge="noAccess"] { color: var(--varia-warningForeground); }
@@ -544,7 +544,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.has-chips { --oe-label-spared: calc(34px + var(--oe-first-digits, 0) * 0.65em); --oe-label-most: calc(100cqw - var(--oe-indent) - 55px - var(--oe-label-spared)); --oe-label-share: min(35cqw, 10em); flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: clip; }
 .explorer-row.static-chips { --oe-label-share: 65cqw; --oe-label-spared: 0px; }
 .explorer-row.has-chips.oe-pinned-item { --oe-label-spared: calc(58px + var(--oe-first-digits, 0) * 0.65em); }
-.explorer-row:is(.has-chips, .counted) > .oe-twistie { margin-block: calc((var(--varia-row) - 16px) / 2); }
+.explorer-row:is(.has-chips, .counted, .filtered) > .oe-twistie { margin-block: calc((var(--varia-row) - 16px) / 2); }
 /* The label's lead over the sublabel is the base rules' 1000 to 1, and the sublabel's over the end 100 to 1. */
 .explorer-row.has-chips > .oe-label { flex: 100000 1 auto; width: calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most)))); min-width: 0; }
 .explorer-row.has-chips > .explorer-rename { flex: 100000 1 clamp(0px, var(--oe-label-most), 9em); }
@@ -563,9 +563,20 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.has-chips > .oe-end :is(.status-pill, .oe-actions) { pointer-events: auto; }
 /* The sublabel takes only the space the label leaves (basis 0), so a label that fits never ellipsizes for its sublabel. */
 .oe-sublabel { min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-sm); color: var(--varia-objectExplorer-sublabelForeground); }
-/* "(filtered)" takes what the label's share leaves, and the share leaves it 3em, so a folder never looks unfiltered. */
-.explorer-row:has(> .oe-filtered) > .oe-label { --oe-label-share: min(35cqw, 10em, max(0px, var(--oe-label-room) - 3em - var(--varia-space-1))); }
-.explorer-row > .oe-filtered { flex: 100 1 auto; width: calc-size(max-content, min(size, max(3em, 100cqw - var(--oe-indent) - 49px - min(35cqw, 10em) - var(--varia-space-1)))); max-width: max-content; min-width: 0; overflow: clip; text-overflow: ellipsis; }
+/*
+ * A listing folder's name comes first, then "(filtered)", then the item count, the last two whole or not at all: the name asks
+ * for its whole text, up to the row's room, and what does not fit beside it wraps below the row, which clips it. So widening
+ * the pane never shortens the name, and the tooltip still says what is missing.
+ */
+.explorer-row:is(.counted, .filtered) { flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: clip; }
+.explorer-row:is(.counted, .filtered) > .oe-label { flex: 1000 1 auto; width: calc-size(max-content, min(size, var(--oe-label-room))); min-width: 0; }
+/*
+ * A wrapped "(filtered)" starts at the row's left edge, one row down, and its badge, one row up from there, lands on the folder
+ * icon's top right corner (47 px after the indent; a status badge has the bottom one). Beside the name, the badge is above the
+ * row and clipped. So a folder never looks unfiltered.
+ */
+.oe-filtered { position: relative; flex: none; height: var(--varia-row); line-height: var(--varia-row); }
+.oe-filtered > .oe-badge { inset: calc((var(--varia-row) - 16px) / 2 - 2px - var(--varia-row)) auto auto calc(var(--oe-indent) + 47px - var(--varia-glyph-badge)); }
 .oe-filtered, .explorer-row.progress .oe-text { color: var(--varia-objectExplorer-countForeground); }
 .explorer-row[aria-selected="true"] .oe-label, .explorer-row[aria-selected="true"] .oe-filtered, .explorer-row[aria-selected="true"] .oe-text, .explorer-row[aria-selected="true"] .oe-actions button, .explorer-row[aria-selected="true"] .oe-count { color: inherit; }
 .oe-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
@@ -583,11 +594,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-end > .environment-tag:not([data-custom]) { flex: none; max-width: none; }
 .oe-server-top:has(> .oe-end > .environment-tag:not([data-custom])) > .oe-end { flex-shrink: 0; }
 .oe-server-top:has(> .oe-end > .environment-tag:not([data-custom])) > .oe-label { min-width: 0; }
-/*
- * An item count shows whole or not at all: where it does not fit beside the label's share, the end wraps below the row, which
- * clips it, and the label takes its room (the tooltip still says the count).
- */
-.explorer-row.counted { flex-wrap: wrap; align-content: flex-start; overflow: clip; }
 .oe-count { flex: none; color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .oe-dot { flex: none; box-sizing: border-box; width: 8px; height: 8px; margin: 0 var(--varia-space-1); border: 2px solid var(--varia-objectExplorer-connectedIndicator); border-radius: 50%; background: var(--varia-objectExplorer-connectedIndicator); }
 .oe-dot[data-state="error"] { border-color: var(--varia-objectExplorer-connectionErrorIndicator); background: transparent; }
@@ -1211,7 +1217,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) {
   .explorer-row[aria-selected="true"], .explorer-tree:focus .explorer-row[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .explorer-row[aria-selected="true"] .oe-sublabel, .explorer-row[aria-selected="true"] .oe-icon, .explorer-row[aria-selected="true"] .oe-twistie { color: HighlightText; }
-  .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
+  .explorer-row[aria-selected="true"] :is(.oe-icon, .oe-filtered) .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-filtered .oe-badge { color: HighlightText; background: Highlight; }
   /* The connection dot keeps its shape: filled while connected, a ring otherwise. */
   .oe-dot { forced-color-adjust: none; border-color: CanvasText; background: CanvasText; }
   .oe-dot[data-state="error"], .oe-dot[data-state="lost"] { border-color: CanvasText; background: Canvas; }

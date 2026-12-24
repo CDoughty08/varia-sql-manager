@@ -184,6 +184,13 @@ describe('Object Explorer row visuals', () => {
     expect(render(tables({ level: 4 }))).not.toContain('counted')
     expect(render(tables({ level: 4 }))).toContain('--oe-indent:48px')
   })
+  it('mark a filtered folder in its name, its tooltip and with the badge that stands in for the word', () => {
+    const markup = render(tables({ filtered: true }))
+    expect(markup).toContain('class="explorer-row folder filtered"')
+    expect(markup).toMatch(/<span class="oe-filtered">\(filtered\)<span class="oe-badge [^"]*codicon-filter-filled" data-badge="filtered" aria-hidden="true"><\/span><\/span>/)
+    expect(rowTooltip(tables({ filtered: true, total: 3 }))).toBe('Tables (filtered)\n3 items')
+    expect(render(tables())).not.toContain('filtered')
+  })
   it('show a server\'s version and login in brief, keeping SSMS\'s text for its name and tooltip, and end with its connection', () => {
     expect(shownSublabel(server())).toBe('17.0 · sa')
     expect(shownSublabel(server({ lost: true }))).toBe('(Disconnected)')
@@ -400,12 +407,12 @@ describe('Object Explorer row styles', () => {
   })
   it('show an item count whole or not at all, and cut a deep row\'s name inside the pane', () => {
     // The end wraps below the row, which clips it; explorer-smoke measures it in the narrowest pane.
-    const row = '.explorer-row.counted'
+    const row = '.explorer-row:is(.counted, .filtered)'
     expect([declared(row, 'flex-wrap'), declared(row, 'align-content'), declared(row, 'overflow'), declared('.oe-count', 'flex')]).toEqual([['wrap'], ['flex-start'], ['clip'], ['none']])
     expect([declared('.oe-label', 'width'), declared('.oe-label', '--oe-label-room')]).toEqual([['var(--oe-label-share)'], ['max(0px, 100cqw - var(--oe-indent, 0px) - 49px)']])
-    // "(filtered)" ellipsizes, and the name always leaves it room.
-    expect([declared('.explorer-row > .oe-filtered', 'text-overflow'), declared('.explorer-row > .oe-filtered', 'min-width')]).toEqual([['ellipsis'], ['0']])
-    expect(declared('.explorer-row:has(> .oe-filtered) > .oe-label', '--oe-label-share')).toEqual(['min(35cqw, 10em, max(0px, var(--oe-label-room) - 3em - var(--varia-space-1)))'])
+    // The name asks for all its text, so the count and "(filtered)" never come back at its cost.
+    expect(declared(`${row} > .oe-label`, 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-room)))'])
+    expect(declared('.oe-filtered', 'flex')).toEqual(['none'])
   })
   it('leave out a pinned row\'s chip glyph beside its word at every width, as its return in a wider pane could take the word away', () => {
     const pinned = stylesheetRules().filter(rule => rule.selector.startsWith('.oe-pinned-item .oe-chips'))

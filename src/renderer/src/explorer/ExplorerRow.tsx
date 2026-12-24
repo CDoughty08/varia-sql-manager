@@ -176,7 +176,7 @@ function tooltipFacts(node: TreeNode, note?: string): string[] {
 /** The row's tooltip: name, kind and creation date, facts, status, `note` (such as a live state), any error, and another
  *  service's note on the node. */
 export function rowTooltip(node: TreeNode, note?: string): string {
-  const name = [node.label, serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel, !node.lost && node.note?.label].filter(Boolean).join(' ')
+  const name = [node.label, node.filtered && '(filtered)', serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel, !node.lost && node.note?.label].filter(Boolean).join(' ')
   return clip([displayText(name), ...tooltipFacts(node, note)].join('\n'))
 }
 /**
@@ -631,7 +631,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: 
   const rowStyle = { ...style, '--oe-indent': `${(level - 1) * explorerLimits.indent}px`, ...chips?.length ? { '--oe-first-digits': chips[0].value?.length ?? 0 } : {} } as CSSProperties
   const rowIcon = isPinnedFolder ? 'pinned' : folder && node.expanded ? 'folder-opened' : node.icon
   return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId}
-    className={`explorer-row${folder ? ' folder' : ''}${systemFolder ? ' system-folder' : ''}${isPinnedFolder ? ' oe-pinned-folder' : ''}${isConnectionFolder ? ' oe-connection-folder' : ''}${node.pinnedItem ? ' oe-pinned-item' : ''}${column ? ' column' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed ? ' dimmed' : ''}${chips?.length ? ' has-chips' : ''}${staticChips?.length ? ' static-chips' : ''}${counted ? ' counted' : ''}`}
+    className={`explorer-row${folder ? ' folder' : ''}${systemFolder ? ' system-folder' : ''}${isPinnedFolder ? ' oe-pinned-folder' : ''}${isConnectionFolder ? ' oe-connection-folder' : ''}${node.pinnedItem ? ' oe-pinned-item' : ''}${column ? ' column' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed ? ' dimmed' : ''}${chips?.length ? ' has-chips' : ''}${staticChips?.length ? ' static-chips' : ''}${counted ? ' counted' : ''}${node.filtered ? ' filtered' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
     aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={rowDescription(node, note)} title={clip(tooltip)} style={rowStyle} draggable={(draggable && !renaming) || undefined}
     data-peekable={peekable || undefined} data-drop={drop} data-focused={focused ? '' : undefined}
@@ -647,7 +647,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: 
       ? <RenameBox rowId={rowId} name={node.ref.object.name ?? ''} schema={schemaPrefix(node.label, node.ref.object.name)} title={kindSpecs[node.kind].title} actions={actions} />
       : <Label text={node.label} />}
     {primaryKey && !renaming && <span className="oe-pk-badge" aria-hidden="true">PK</span>}
-    {node.filtered && <span className="oe-filtered">(filtered)</span>}
+    {node.filtered && <span className="oe-filtered">(filtered)<span className={`oe-badge ${codiconClass('filter-filled')}`} data-badge="filtered" aria-hidden="true" /></span>}
     {shown && !live && <span className="oe-sublabel">{displayText(shown)}</span>}
     {agent && status?.sublabel && <span className="oe-sublabel">{displayText(status.sublabel)}</span>}
     {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}

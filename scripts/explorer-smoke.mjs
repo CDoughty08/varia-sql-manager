@@ -613,9 +613,50 @@ try {
   // The filtered first page replaces the old rows, dbo.Orders's included.
   await expect.poll(async () => (await childLabels('server-a', 'Databases', 'AppData', 'Tables')).filter(label => label.startsWith('dbo.'))).toEqual(['dbo.Orders'])
   await expect(await explorerRow(page, 'server-a', 'Databases', 'AppData', 'Tables', 'dbo.Orders')).toBeVisible()
+  // At every row width and depth, widening never shortens a folder's name or takes back "(filtered)" or the count, each of
+  // which shows whole beside the whole name, or not at all; a filtered folder without the word has its icon's filter badge.
+  const sweepFolder = folderRow => folderRow.evaluate((row, part) => {
+    const problems = [], copy = row.cloneNode(true), query = selector => copy.querySelector(selector)
+    copy.removeAttribute('id')
+    copy.style.right = 'auto'
+    row.parentElement.append(copy)
+    const label = query(part.explorerLabel), count = query(part.explorerCount), word = query(part.explorerFiltered), badge = word?.querySelector(part.explorerBadge)
+    const seen = { word: false, noWord: false, count: false, noCount: false }
+    for (const [level, name, digits] of [[4, 'Tables', '1'], [5, 'Stored Procedures', '1,234'], [6, 'Scalar-valued Functions', '48'], [7, 'Scalar-valued Functions', '312'], [8, 'Scalar-valued Functions', '2']]) {
+      const indent = `${(level - 1) * 16}px`
+      copy.style.setProperty('--oe-indent', indent)
+      copy.firstElementChild.style.width = indent
+      label.textContent = name
+      count.textContent = digits
+      let before = { name: 0, word: false, count: false }
+      for (let width = 190; width <= 460; width++) {
+        copy.style.width = `${width}px`
+        const own = copy.getBoundingClientRect(), icon = query(part.explorerIcon).getBoundingClientRect()
+        const inside = element => { const box = element.getBoundingClientRect(); return box.top >= own.top - 0.5 && box.bottom <= own.bottom + 0.5 && box.right <= own.right + 0.5 }
+        const outside = element => { const box = element.getBoundingClientRect(); return box.top >= own.bottom - 0.5 || box.bottom <= own.top + 0.5 }
+        const now = { name: label.getBoundingClientRect().width, word: !!word && inside(word), count: inside(count) }
+        const whole = label.scrollWidth <= label.clientWidth, report = problem => problems.push(`level ${level}, ${width} px: ${problem}`)
+        if (now.name < before.name - 0.5) report('the name shrank')
+        if (now.name < 20 || !inside(label)) report(`the name has ${now.name} px`)
+        if (before.word && !now.word || before.count && !now.count) report('a part went away again')
+        if ((now.word || now.count) && !whole) report('a part shows beside a cut name')
+        if (!now.count && !outside(count) || word && !now.word && !outside(word)) report('a part is cut')
+        if (word && now.count && !now.word) report('the count shows without (filtered)')
+        if (badge && (now.word ? !outside(badge) : !inside(badge) || Math.abs(badge.getBoundingClientRect().right - icon.right - 3) > 0.5)) report('the filter badge is wrong')
+        if (word) seen[now.word ? 'word' : 'noWord'] = true
+        seen[now.count ? 'count' : 'noCount'] = true
+        before = now
+      }
+    }
+    copy.remove()
+    return { problems, seen }
+  }, part)
+  expect(await sweepFolder(tablesRow)).toEqual({ problems: [], seen: { word: true, noWord: true, count: true, noCount: true } })
   await tablesRow.click({ button: 'right' })
   await menu('Object Explorer').getByRole('menuitem', { name: 'Remove Filter', exact: true }).click()
   await expect(tablesRow).toHaveAttribute('aria-label', 'Tables')
+  await expect(itemCount(tablesRow)).toBeVisible()
+  expect(await sweepFolder(tablesRow)).toEqual({ problems: [], seen: { word: false, noWord: false, count: true, noCount: true } })
   await expect.poll(async () => (await stubCalls()).at(-1)).toMatchObject({ node: { type: 'folder', folder: 'tables' } })
   expect((await stubCalls()).at(-1)).not.toHaveProperty('filter')
   await expect(await explorerRow(page, 'server-a', 'Databases', 'AppData', 'Tables', 'dbo.table2')).toBeVisible()
