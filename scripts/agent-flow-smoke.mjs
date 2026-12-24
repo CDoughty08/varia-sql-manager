@@ -258,6 +258,10 @@ try {
   await expect(editorTextbox(job)).toBeFocused()
   await page.keyboard.type('two ')
   await expect(editorSurface(job)).toContainText(/--\s+one\s+two/)
+  // Nothing unsaved is left for the close to ask about.
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect.poll(async () => (await saves()).length).toBe(3)
+  await expect(documentVerb(job, 'Nightly', 'Save')).toBeDisabled()
   console.log('Steps Flow passed: List and Flow show one draft; checks, the step menu, the docked editor and a port drag edit it, and Save sends it.')
 } catch (error) {
   failures.push(`${step}: ${error.message}`)
