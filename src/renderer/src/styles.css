@@ -2929,6 +2929,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Beside a separator, a button's own padding reaches into the gap, so its text stands as far from the line as plain text does. */
 .editor-status-mode { margin-right: calc(-1 * var(--varia-space-1)); }
 .editor-status-size-warning, .editor-status-sql { margin: 0 calc(-1 * var(--varia-space-1)); }
+/* The last one ends inside the segment, or it would be cut there; the segment's own margin gives that room back. */
+.editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql) { margin-right: 0; }
+.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql)) { margin-right: var(--varia-space-1); }
 .editor-status-file { gap: 0; }
 .editor-status-file > * + *::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }

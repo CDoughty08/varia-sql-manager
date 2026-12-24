@@ -507,6 +507,9 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(value('.editor-status-action', 'padding')).toBe(`0 ${step}`)
     expect(value('.editor-status-mode', 'margin-right')).toBe(`calc(-1 * ${step})`)
     for (const button of ['.editor-status-size-warning', '.editor-status-sql']) expect(value(button, 'margin'), button).toBe(`0 calc(-1 * ${step})`)
+    // The last one stays inside its segment, whose margin is as much shorter.
+    const last = '.editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql)'
+    expect([last, `.status-bar:not(.query-popout-footer) > .editor-status:has(> ${last})`].map(selector => rules.find(rule => rule.selector === selector)?.declarations)).toEqual([[{ property: 'margin-right', value: '0' }], [{ property: 'margin-right', value: step }]])
     // Before memory and the Agent items: the neighbor's own space and the item's margin; after: the same two again.
     expect([value('.memory-status', 'margin-left'), value('.memory-status::before', 'margin-right')]).toEqual([wide, wide])
     for (const button of ['.memory-indicator', '.discard-status-button', '.update-status > button', '.agent-job-status button', '.agent-stopped-status button']) {
