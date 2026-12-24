@@ -28,6 +28,11 @@ export interface Verb {
   readonly label?: string
   readonly icon?: IconId
   readonly emphasis?: 'primary' | 'outline' | 'danger'
+  /** For the header of a part of a document (Operations' preview), which the command does not see until the part has focus:
+   *  whether the verb can run there, whether it is on, and what runs it. The command's own by default. */
+  readonly disabled?: boolean
+  readonly pressed?: boolean
+  readonly run?: () => void
 }
 /**
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
@@ -333,7 +338,7 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
     const descriptor = commandDescriptor(verb.command), label = verb.label ?? commandTitle(verb.command, settings, menuTitle(verb.command, platform))
     return {
       key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command)), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis,
-      disabled: !enabled[index], ...(descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: () => execute(verb.command, verb.args)
+      disabled: verb.disabled ?? !enabled[index], ...(descriptor.toggled === undefined ? {} : { pressed: verb.pressed ?? !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
     }
   })
 }

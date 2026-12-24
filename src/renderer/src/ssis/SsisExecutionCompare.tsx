@@ -1,5 +1,5 @@
 // In-place side-by-side comparison of two SSISDB executions (QOL-22):
-// Header Delta Strip, Parameters & Overrides Diff (LocalGrid, strictly redacting sensitive = 1 values),
+// Summary (both runs and what changed), Parameters & Overrides Diff (LocalGrid, strictly redacting sensitive = 1 values),
 // Task Duration Delta Table & Bars (capped like Timeline, memoized rows), and Data Flow Row-Count Deltas
 // (LocalGrid), with Open in SSIS Studio deep links.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -15,6 +15,7 @@ import {
   SENSITIVE_SOURCE_UNCHANGED_LABEL,
   sortTaskCompareRows,
   type DataFlowCompareRow,
+  type ExecutionSideSummary,
   type ParameterCompareRow,
   type TaskCompareRow,
   type TaskCompareSort
@@ -27,6 +28,7 @@ import Icon from '../Icon'
 import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
 import type { GridViewState } from '../results/ResultsService'
+import { formatCount, plural } from '../results/status'
 import { ssisTime } from './properties-view'
 import type { SsisStudioDeepLinkTarget } from '../ssis-studio/services/ssisdb-bridge'
 
@@ -40,11 +42,8 @@ export interface SsisExecutionCompareProps {
   readonly rightModel: SsisExecutionModel
   readonly connectionId?: string
   readonly serverLabel?: string
-  readonly refreshing?: boolean
-  readonly refreshDisabled?: boolean
   readonly grids?: { readonly parameters: GridViewState; readonly dataFlows: GridViewState }
   readonly onSwap?: () => void
-  readonly onRefresh?: () => void
   readonly onOpenExecution?: (executionId: number) => void
   readonly onOpenInStudio?: (target: SsisStudioDeepLinkTarget) => void
   readonly onCopySummary?: (markdown: string) => Promise<boolean> | boolean
@@ -63,13 +62,40 @@ const taskOutcomeLabel = (outcome: TaskCompareRow['leftStatus'], sideTruncated =
   }
 }
 
-const taskOutcomeTone = (outcome: TaskCompareRow['leftStatus']): 'error' | 'warning' | 'success' | 'muted' => {
+const taskOutcomeTone = (outcome: TaskCompareRow['leftStatus']): StatusTone => {
   switch (outcome) {
-    case 'failed': return 'error'
-    case 'running': return 'warning'
+    case 'failed': return 'critical'
+    case 'running': return 'running'
     case 'succeeded': return 'success'
-    default: return 'muted'
+    default: return 'neutral'
   }
+}
+
+/** "1 error", "66 warnings", "0 tasks". */
+const counted = (count: number, one: string): string => `${formatCount(count)} ${plural(count, one)}`
+const packagePathOf = (side: ExecutionSideSummary): string => `${displayText(side.folder)} \\ ${displayText(side.project)} \\ ${displayText(side.package)}`
+
+/** One of the two runs: which it is, how it ended, when, how long, where and with how many errors. */
+function SideCard({ side, role, packagePath, onOpen }: {
+  readonly side: ExecutionSideSummary; readonly role: 'left' | 'right'
+  /** Names the run's package, which the page's header does for both when they share it. */
+  readonly packagePath: boolean; readonly onOpen?: (executionId: number) => void
+}) {
+  return <div className="ssis-cmp-side-card" data-side={role}>
+    <div className="ssis-cmp-side-head">
+      <span className="ssis-cmp-side-role">{role === 'left' ? 'Baseline' : 'Target'}</span>
+      {onOpen ? <button type="button" className="link-button ssis-cmp-exec-link" onClick={() => onOpen(side.id)}>Execution #{side.id}</button>
+        : <strong className="ssis-cmp-exec-id">Execution #{side.id}</strong>}
+      <StatusPill tone={sideTone(side.running, side.statusTone)} label={side.statusLabel} />
+    </div>
+    <div className="ssis-cmp-side-meta">
+      {packagePath && <span className="ssis-cmp-side-package">Package <strong>{packagePathOf(side)}</strong></span>}
+      <span>Started <strong>{ssisTime(side.started) || '—'}</strong></span>
+      <span>Duration <strong>{formatCompareDuration(side.durationMs)}</strong></span>
+      {side.environment && <span>Environment <strong>{displayText(side.environment)}</strong></span>}
+      <span>{counted(side.errors, 'error')} · {counted(side.warnings, 'warning')}</span>
+    </div>
+  </div>
 }
 
 const parameterStatusLabel = (status: ParameterCompareRow['status']): string => {
@@ -191,19 +217,19 @@ const TaskDeltaRow = memo(function TaskDeltaRow({
           <span className="ssis-cmp-bar is-left" style={{ width: `${leftPct.toFixed(1)}%` }} />
         </div>
         <div className="ssis-cmp-bar-track">
-          <span className={`ssis-cmp-bar is-right is-${row.classification}`} style={{ width: `${rightPct.toFixed(1)}%` }} />
+          <span className={`ssis-cmp-bar is-right is-${row.durationDirection}`} style={{ width: `${rightPct.toFixed(1)}%` }} />
         </div>
       </div>
     </td>
     <td className="ssis-cmp-num">{formatCompareDuration(row.leftDurationMs)}</td>
     <td className="ssis-cmp-num">{formatCompareDuration(row.rightDurationMs)}</td>
-    <td className="ssis-cmp-num ssis-cmp-delta" data-class={row.classification}>{row.deltaText}</td>
+    <td className="ssis-cmp-num ssis-cmp-delta" data-direction={row.durationDirection}>{row.deltaText}</td>
     <td className="ssis-cmp-status-cell">
       {row.statusChanged ? <span className="ssis-cmp-status-change">
-        <span className="ssis-cmp-status-tag" data-tone={taskOutcomeTone(row.leftStatus)}>{taskOutcomeLabel(row.leftStatus, leftTasksTruncated)}</span>
+        <StatusPill size="small" tone={taskOutcomeTone(row.leftStatus)} label={taskOutcomeLabel(row.leftStatus, leftTasksTruncated)} />
         <Icon name="arrow-right" />
-        <span className="ssis-cmp-status-tag" data-tone={taskOutcomeTone(row.rightStatus)}>{taskOutcomeLabel(row.rightStatus, rightTasksTruncated)}</span>
-      </span> : <span className="ssis-cmp-status-tag" data-tone={taskOutcomeTone(row.rightStatus)}>{taskOutcomeLabel(row.rightStatus, rightTasksTruncated)}</span>}
+        <StatusPill size="small" tone={taskOutcomeTone(row.rightStatus)} label={taskOutcomeLabel(row.rightStatus, rightTasksTruncated)} />
+      </span> : <StatusPill size="small" tone={taskOutcomeTone(row.rightStatus)} label={taskOutcomeLabel(row.rightStatus, rightTasksTruncated)} />}
     </td>
     {onOpenTaskInStudio && <td className="ssis-cmp-action-cell">
       <button
@@ -224,11 +250,8 @@ function SsisExecutionCompareInner({
   rightModel,
   connectionId,
   serverLabel,
-  refreshing = false,
-  refreshDisabled = false,
   grids,
   onSwap,
-  onRefresh,
   onOpenExecution,
   onOpenInStudio,
   onCopySummary
@@ -386,9 +409,6 @@ function SsisExecutionCompareInner({
     ? comparison.dataFlows[activeDataFlowRow]
     : comparison.dataFlows[0]
 
-  const pathSummary = `${displayText(header.right.folder)} \\ ${displayText(header.right.project)} \\ ${displayText(header.right.package)}`
-  const serverDisplay = serverLabel ?? header.right.server ?? header.left.server
-
   const truncationNote = comparison.leftTasksTruncated && comparison.rightTasksTruncated
     ? `Showing the first ${leftModel.tasks.length.toLocaleString('en-US')} baseline tasks and ${rightModel.tasks.length.toLocaleString('en-US')} target tasks; unmatched tasks may fall past the catalog cap.`
     : comparison.leftTasksTruncated
@@ -398,18 +418,11 @@ function SsisExecutionCompareInner({
         : undefined
 
   return <div className="ssis-compare-doc" data-ssis-compare={`${header.left.id}:${header.right.id}`}>
-    {/* Header Delta Strip */}
-    <section className="ssis-cmp-header-strip" aria-label="Execution comparison summary">
-      <div className="ssis-cmp-header-top">
-        <div className="ssis-cmp-identity">
-          <h2 className="ssis-cmp-title">
-            <Icon name="git-compare" />
-            <span>Execution #{header.left.id} vs #{header.right.id}</span>
-          </h2>
-          <span className="ssis-cmp-path" title={pathSummary}>
-            {serverDisplay && <><strong>{displayText(serverDisplay)}</strong> · </>}
-            {pathSummary}
-          </span>
+    {/* The page's header names both runs and refreshes them, so the summary says only how they differ. */}
+    <section className="ssis-cmp-section" aria-label="Execution comparison summary">
+      <div className="ssis-cmp-section-head">
+        <div className="ssis-cmp-section-title-group">
+          <h3 className="ssis-cmp-section-title">Summary</h3>
           {!header.samePackage && (
             <span className="ssis-cmp-badge is-warning" title="Baseline and Target executions belong to different packages">
               Different packages
@@ -419,9 +432,6 @@ function SsisExecutionCompareInner({
         <div className="ssis-cmp-toolbar" role="toolbar" aria-label="Comparison actions">
           {onSwap && <button type="button" className="ssis-tool" onClick={onSwap} title="Swap Baseline and Target sides">
             <Icon name="arrow-swap" />Swap Sides
-          </button>}
-          {onRefresh && <button type="button" className="ssis-tool" disabled={refreshing || refreshDisabled} onClick={onRefresh} title="Refresh both executions">
-            <Icon name={refreshing ? 'loading' : 'refresh'} spin={refreshing} />Refresh
           </button>}
           <button type="button" className="ssis-tool" onClick={() => void handleCopy()} title="Copy Markdown comparison summary (sensitive values excluded)">
             <Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied Summary' : 'Copy Comparison Summary'}
@@ -438,29 +448,17 @@ function SsisExecutionCompareInner({
       </div>
 
       <div className="ssis-cmp-sides">
-        <div className="ssis-cmp-side-card" data-side="left">
-          <div className="ssis-cmp-side-head">
-            <span className="ssis-cmp-side-role">Baseline</span>
-            {onOpenExecution ? (
-              <button type="button" className="link-button ssis-cmp-exec-link" onClick={() => onOpenExecution(header.left.id)}>
-                Execution #{header.left.id}
-              </button>
-            ) : <strong className="ssis-cmp-exec-id">Execution #{header.left.id}</strong>}
-            <StatusPill tone={sideTone(header.left.running, header.left.statusTone)} label={header.left.statusLabel} />
-          </div>
-          <div className="ssis-cmp-side-meta">
-            <span>Started {ssisTime(header.left.started) || '—'}</span>
-            <span>Duration <strong>{formatCompareDuration(header.left.durationMs)}</strong></span>
-            {header.left.environment && <span>Env <strong>{displayText(header.left.environment)}</strong></span>}
-            <span>{header.left.errors} errors · {header.left.warnings} warnings</span>
-          </div>
-        </div>
+        <SideCard side={header.left} role="left" packagePath={!header.samePackage} onOpen={onOpenExecution} />
 
-        <div className="ssis-cmp-delta-hero" data-direction={header.durationDirection} aria-label="Total duration delta">
+        {/* What changed first: a time beside a run that did not finish says little on its own. */}
+        <div className="ssis-cmp-delta-hero" data-direction={header.durationDirection} role="group" aria-label="What changed">
+          {header.statusChanged && <>
+            <span className="ssis-cmp-delta-hero-caption">Status changed</span>
+            <strong className="ssis-cmp-delta-hero-status">{header.left.statusLabel}<Icon name="arrow-right" /><span className="visually-hidden"> to </span>{header.right.statusLabel}</strong>
+          </>}
           <span className="ssis-cmp-delta-hero-caption">Duration delta</span>
           <strong className="ssis-cmp-delta-hero-value">{header.durationDeltaText}</strong>
           <div className="ssis-cmp-delta-hero-pills">
-            {header.statusChanged && <span className="ssis-cmp-mini-pill is-warning">Status changed</span>}
             {header.environmentChanged && <span className="ssis-cmp-mini-pill is-info">Environment changed</span>}
             {(header.left.totalRows > 0 || header.right.totalRows > 0) && (
               <span className="ssis-cmp-mini-pill">
@@ -470,23 +468,7 @@ function SsisExecutionCompareInner({
           </div>
         </div>
 
-        <div className="ssis-cmp-side-card" data-side="right">
-          <div className="ssis-cmp-side-head">
-            <span className="ssis-cmp-side-role">Target</span>
-            {onOpenExecution ? (
-              <button type="button" className="link-button ssis-cmp-exec-link" onClick={() => onOpenExecution(header.right.id)}>
-                Execution #{header.right.id}
-              </button>
-            ) : <strong className="ssis-cmp-exec-id">Execution #{header.right.id}</strong>}
-            <StatusPill tone={sideTone(header.right.running, header.right.statusTone)} label={header.right.statusLabel} />
-          </div>
-          <div className="ssis-cmp-side-meta">
-            <span>Started {ssisTime(header.right.started) || '—'}</span>
-            <span>Duration <strong>{formatCompareDuration(header.right.durationMs)}</strong></span>
-            {header.right.environment && <span>Env <strong>{displayText(header.right.environment)}</strong></span>}
-            <span>{header.right.errors} errors · {header.right.warnings} warnings</span>
-          </div>
-        </div>
+        <SideCard side={header.right} role="right" packagePath={!header.samePackage} onOpen={onOpenExecution} />
       </div>
     </section>
 
@@ -536,7 +518,7 @@ function SsisExecutionCompareInner({
         <div className="ssis-cmp-section-title-group">
           <h3 className="ssis-cmp-section-title">Task Duration Deltas</h3>
           <span className="ssis-cmp-section-count">
-            {comparison.tasks.length} tasks
+            {counted(comparison.tasks.length, 'task')}
             {comparison.failedTaskCount > 0 && ` · ${comparison.failedTaskCount} failed`}
             {` · ${comparison.slowerTaskCount} slower · ${comparison.fasterTaskCount} faster`}
           </span>
@@ -544,7 +526,7 @@ function SsisExecutionCompareInner({
         <div className="ssis-cmp-section-controls">
           <label className="checkbox-label ssis-cmp-toggle">
             <input type="checkbox" checked={tasksChangedOnly} onChange={e => setTasksChangedOnly(e.target.checked)} />
-            <span>Changes only</span>
+            <span>Changed only</span>
           </label>
           <span id={`ssis-cmp-task-sort-label-${header.left.id}-${header.right.id}`} className="visually-hidden">Task sort order</span>
           <Segmented
@@ -617,7 +599,7 @@ function SsisExecutionCompareInner({
         <div className="ssis-cmp-section-title-group">
           <h3 className="ssis-cmp-section-title">Data Flow Row-Count Deltas</h3>
           <span className="ssis-cmp-section-count">
-            {comparison.dataFlows.length} paths · {comparison.changedDataFlowCount} changed
+            {counted(comparison.dataFlows.length, 'path')} · {comparison.changedDataFlowCount} changed
           </span>
         </div>
         {openDataFlowInStudio && selectedDataFlow && (

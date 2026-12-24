@@ -16,6 +16,9 @@ export const messageCell = (text: string): string => text.split(/(\r\n|\r|\n|\t)
 export function messagesTable(messages: readonly SsisExecutionMessage[]): LocalTableData {
   return { columns: messageColumns.map(column => ({ name: column.title })), rows: messages.map(message => messageColumns.map(column => messageCell(column.value(message)))) }
 }
+/** The messages' first Source width: a long task name leaves the message in view, and the pane beside the grid names the task
+ *  whole. By name for the page's grid, by the catalogue's id for the live one. */
+export const messagesMost = { source: 200, Source: 200 }
 
 const count = (value: number | undefined) => value === undefined ? null : String(value)
 /** A package's runs as the package page's grid shows them, newest first. */

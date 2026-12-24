@@ -17,8 +17,10 @@ references, below), which adds and removes a project's environment references; a
 
 In **All Executions**, select a row to inspect its run alongside the list. The preview's side of the document is
 there from the start, so nothing moves when a run appears in it or you close it, and a double-click opens the run at any speed. The preview keeps the execution ID
-when the list changes. In a narrow group, use **Choose another execution** to return to the list. Press Enter
-or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
+when the list changes. Its header is the full page's, with the same buttons for this run (**Stop Operation** and **Pause**
+only while it runs) and **Close preview** at the top right. In a narrow group the preview takes the list's place, and
+**Choose another execution** returns to the list; the filters fold behind a **Filters** button, which counts those that
+are on, so the rows keep most of the height. Press Enter or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
 grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
 continue working. When a run already has its own tab, **Focus run** returns there.
 
@@ -184,7 +186,8 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 The package page and the run page chart a package's runs the same way: one bar per run, oldest on the left, its height the
 run's duration on a round scale (the value axis on the left, start days or, when every run started the same day, times
 under it). Succeeded runs are in the accent colour, failed and unexpectedly ended runs in the error colour, canceled and
-never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar.
+never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar, and a failed one as a
+taller one, so it is not missed.
 A dashed line is the median of the succeeded (and completed) runs (between two middle runs, their mean; on a run page the
 header's usual duration), and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without reading
 numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out).
@@ -192,10 +195,10 @@ The legend names each colour and mark. On a run page this run is outlined and la
 against a median of minutes is easy to find (when the bars reach the right end, the median's label moves to the left, clear of it), and measured against the
 others (it is left out of the median).
 
-Hovering or focusing a bar shows its card: ID, status, start, duration against the median, errors, warnings (every operation
+Hovering anywhere in a run's column, or focusing its bar, shows its card: ID, status, start, duration against the median, errors, warnings (every operation
 message, as the package's runs count them, so a run that failed before its package logged can show an error the run's own
 message counts do not) and caller. It
-sits over the bar, or under the chart when the page has no room above. A click or Enter opens that run in the document
+sits over the bar, or under the chart when the page has no room above. A click in the column or Enter opens that run in the document
 (Back returns). The bars are one tab stop: Left and Right move between them, Home and End go to the oldest and newest.
 
 The package page adds tiles over the chart, for the runs it shows (the header's facts count every run read): success rate
@@ -273,9 +276,11 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
   or `Shift+Click` two bars → **Compare Executions**, or **Compare With…**), from a Run Page (**Compare with Previous
   Succeeded** or **Compare With…**), from the Operations grid context menu (**Compare With…**), or from the Command
   Palette (**Integration Services: Compare Executions…**). The comparison view displays:
-  - **Header Delta Strip:** Baseline vs. Target execution IDs, status pills, start times, total duration delta
-    (e.g., `+14.2s / +38%`), environment/server/package summary, **Swap Sides**, **Refresh**, **Copy Comparison Summary**
-    (Markdown), and **Open in SSIS Studio**.
+  - **Summary:** Baseline and Target execution IDs, status pills, start times, durations and environments (and packages,
+    when they differ), with what changed between them: the status first, then the total duration delta (e.g.,
+    `+00:00:14 / +38%`; durations under ten seconds show tenths). **Swap Sides**, **Copy Comparison Summary** (Markdown)
+    and **Open in SSIS Studio** are here; the page's header has **Refresh**, which reads both runs again. The delta is
+    coloured as slower or faster only between two runs that finished: a failed run's short time is no improvement.
   - **Parameters & Overrides Diff:** Compares parameter values and sources (`Default`, `Configured`, `Set for this run`,
     matching `catalog.execution_parameter_values`) in a filterable, copyable `LocalGrid`. For `sensitive = 1` parameters,
     Varia never reads or renders plaintext values — sensitive rows show strictly `Sensitive · source changed` or
@@ -283,7 +288,8 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
   - **Task Duration Delta Table & Bars:** Matches tasks across runs by `catalog.executables.executable_guid` (`DTSID`),
     normalized `package_path`, or unambiguous task name, sorts by largest absolute delta, regressions first, or execution
     order, renders Calm Pro side-by-side duration bars highlighting regressions vs. improvements (requiring both ≥ 5% and
-    ≥ 100 ms to avoid millisecond jitter), respects `tasksTruncated` without fabricating added/removed rows, caps the
+    ≥ 100 ms to avoid millisecond jitter, and that the task succeeded on both sides, in runs that finished or that another
+    task failed), respects `tasksTruncated` without fabricating added/removed rows, caps the
     rendered list at 25 rows with a **Show all** toggle, and surfaces status-change badges.
   - **Data Flow Row-Count Deltas:** Compares `catalog.execution_data_statistics` per Data Flow path (`source → destination`)
     in a filterable, copyable `LocalGrid` showing baseline rows, target rows, signed delta, percentage change, and buffer

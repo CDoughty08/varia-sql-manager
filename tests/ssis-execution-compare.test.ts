@@ -10,7 +10,9 @@ import {
   compareExecutionTasks,
   compareSsisExecutions,
   findPreviousSucceededRun,
+  formatCompareDuration,
   formatComparisonSummaryMarkdown,
+  formatSignedDurationDelta,
   SENSITIVE_SOURCE_CHANGED_LABEL,
   SENSITIVE_SOURCE_UNCHANGED_LABEL,
   sortTaskCompareRows
@@ -28,7 +30,7 @@ import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
 import { PackageRunHistory, RunHistoryChart } from '../src/renderer/src/ssis/RunHistory'
 import { runHistory } from '../src/renderer/src/ssis/run-page'
 import { SsisPlacesService } from '../src/renderer/src/ssis/SsisPlacesService'
-import { connectionInfo, connectionOptions, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -109,12 +111,41 @@ describe('SSISDB execution compare engine', () => {
     expect(result.header.environmentChanged).toBe(true)
     expect(result.header.durationDeltaMs).toBe(14_200)
     expect(result.header.durationDeltaPercent).toBeCloseTo(38.0, 1)
-    expect(result.header.durationDeltaText).toBe('+14.2s / +38%')
-    expect(result.header.durationDirection).toBe('regression')
+    expect(result.header.durationDeltaText).toBe('+00:00:14 / +38%')
+    expect(result.header.durationDirection).toBe('unknown')
     expect(result.header.errorDelta).toBe(2)
     expect(result.header.warningDelta).toBe(2)
     expect(result.header.rowDelta).toBe(42_000)
     expect(result.header.rowDeltaPercent).toBeCloseTo(42.0, 1)
+  })
+
+  it('calls a run faster or slower only against another that finished, and a task only where both did its work', () => {
+    const task = (name: string, seconds: number, failed = false, runs = 1): SsisExecutionTask => ({ path: `\\Package\\${name}`, name, durationMs: seconds * 1000, runs, failed })
+    const run = (id: number, status: number, seconds: number, tasks: readonly SsisExecutionTask[]) => makeExecution({
+      id, status, started: '2026-12-10T02:00:00.000+00:00', ended: `2026-12-10T02:0${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}.000+00:00`, tasks
+    })
+    const whole = run(1, 7, 188, [task('Stage', 60), task('Loop', 60, false, 6), task('Load', 68)])
+    const directions = (right: SsisExecutionModel, left = whole) => {
+      const result = compareSsisExecutions(left, right)
+      return [result.header.durationDirection, ...['Stage', 'Loop', 'Load'].map(name => result.tasks.find(row => row.name === name)?.durationDirection ?? 'unknown')]
+    }
+    // A run that failed early is no improvement, and neither is the task that failed or a loop it cut short.
+    const failed = run(2, 4, 35, [task('Stage', 20), task('Loop', 10, false, 1), task('Load', 5, true)])
+    expect(directions(failed)).toEqual(['unknown', 'improvement', 'unknown', 'unknown'])
+    expect(directions(whole, failed)).toEqual(['unknown', 'regression', 'unknown', 'unknown'])
+    const { header, fasterTaskCount, slowerTaskCount, tasks } = compareSsisExecutions(whole, failed)
+    expect(header).toMatchObject({ statusChanged: true, durationDeltaText: '−00:02:33 / −81%' })
+    expect(tasks.find(row => row.name === 'Load')).toMatchObject({ classification: 'regression', durationDirection: 'unknown' })
+    expect([fasterTaskCount, slowerTaskCount]).toEqual([1, 0])
+    // A canceled run may have cut any of its tasks short; two that finished are judged, as before.
+    expect(directions(run(3, 3, 35, [task('Stage', 20), task('Loop', 10, false, 6)]))).toEqual(['unknown', 'unknown', 'unknown', 'unknown'])
+    expect(directions(run(4, 9, 35, [task('Stage', 20), task('Loop', 10, false, 1), task('Load', 68)]))).toEqual(['improvement', 'improvement', 'improvement', 'same'])
+  })
+
+  it('writes durations as the other execution pages do, with tenths only under ten seconds', () => {
+    expect([undefined, 0, 40, 420, 3000, 3300, 9960, 14_200, 188_000, 3_840_000].map(formatCompareDuration))
+      .toEqual(['—', '00:00:00', '00:00:00', '00:00:00.4', '00:00:03', '00:00:03.3', '00:00:10', '00:00:14', '00:03:08', '01:04:00'])
+    expect([[-153_000, -81.4], [1300, 65], [40, 0.1]].map(([ms, percent]) => formatSignedDurationDelta(ms, percent))).toEqual(['−00:02:33 / −81%', '+00:00:01.3 / +65%', '00:00:00'])
   })
 
   it('STRICT SECURITY INVARIANT: never reads, exposes, or leaks sensitive = 1 parameter values anywhere', () => {
@@ -753,7 +784,7 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     document.body.innerHTML = ''
   })
 
-  it('renders Header Delta Strip, LocalGrid params/dataFlows, bounded task delta bars, Verbose empty hint, and Open in SSIS Studio', async () => {
+  it('renders the summary, LocalGrid params/dataFlows, bounded task delta bars, Verbose empty hint, and Open in SSIS Studio', async () => {
     const secretValue = 'NEVER_DISPLAY_THIS_SECRET_42'
     const left = makeExecution({
       id: 48210,
@@ -793,7 +824,6 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     const fixture = workbenchFixture()
     disposers.push(fixture.dispose)
     const onSwap = vi.fn()
-    const onRefresh = vi.fn()
     const onOpenInStudio = vi.fn()
     const onCopySummary = vi.fn((_markdown: string) => true)
 
@@ -811,7 +841,6 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
           connectionId: '11111111-1111-1111-1111-111111111111',
           serverLabel: 'SQLPROD01',
           onSwap,
-          onRefresh,
           onOpenInStudio,
           onCopySummary
         })
@@ -819,8 +848,19 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     })
 
     const text = container.textContent ?? ''
-    expect(text).toContain('Execution #48210 vs #48213')
-    expect(text).toContain('+15.0s / +50%')
+    // The page's header names both runs and refreshes them, so the summary starts with what changed.
+    expect(text).not.toContain('#48210 vs #48213')
+    const toolbar = container.querySelector('[role="toolbar"][aria-label="Comparison actions"]')!
+    expect([...toolbar.querySelectorAll('button')].map(item => item.textContent)).toEqual(['Swap Sides', 'Copy Comparison Summary', 'Open in SSIS Studio'])
+    const changed = container.querySelector('[role="group"][aria-label="What changed"]')!
+    expect(changed.textContent).toMatch(/^Status changedSucceeded to FailedDuration delta\+00:00:15 \/ \+50%/)
+    expect(changed.getAttribute('data-direction')).toBe('unknown')
+    expect([...container.querySelectorAll('label')].map(item => item.textContent)).toEqual(['Changed only', 'Changed only'])
+    // A task's outcome is the pill it is everywhere else, and one of anything is not plural.
+    expect(container.querySelector('.ssis-cmp-status-change')!.querySelectorAll('.status-pill')).toHaveLength(2)
+    expect(text).toContain('0 errors · 1 warning')
+    expect(text).not.toContain('1 warnings')
+    expect(text).not.toMatch(/1 (?:tasks|paths|errors)\b/)
     expect(text).not.toContain(secretValue)
     expect(text).toContain('DFT Load')
 
@@ -840,10 +880,6 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     const swapBtn = buttons.find(b => b.textContent?.includes('Swap Sides'))!
     act(() => swapBtn.click())
     expect(onSwap).toHaveBeenCalledTimes(1)
-
-    const refreshBtn = buttons.find(b => b.textContent?.includes('Refresh'))!
-    act(() => refreshBtn.click())
-    expect(onRefresh).toHaveBeenCalledTimes(1)
 
     const studioBtn = buttons.find(b => b.textContent?.includes('Open in SSIS Studio'))!
     act(() => studioBtn.click())
@@ -1135,6 +1171,7 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
 
   it('wires SsisOperationsService.openCompare/swapCompare with Back/Forward, ComparePage Refresh, and RunPage Compare & Studio buttons', async () => {
     const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
     disposers.push(fixture.dispose)
     const conn = connectionInfo('ssis-conn-1')
     fixture.connections.add(conn, connectionOptions)
@@ -1200,30 +1237,32 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     act(() => prevBtn.click())
     await vi.waitFor(() => {
       expect(fixture.operations.place(docId)).toMatchObject({ kind: 'compare', leftExecutionId: 102, rightExecutionId: 103 })
-      expect(container.textContent).toContain('Execution #102 vs #103')
+      expect(container.textContent).toContain('Compare #102 vs #103')
+      expect(container.querySelector('[aria-label="What changed"]')).not.toBeNull()
     })
     // Reused finished execution #103, only fetched #102 with summaryOnly: true.
     expect(fixture.api.executionSsis).toHaveBeenCalledTimes(1)
     expect(fixture.api.executionSsis).toHaveBeenCalledWith(expect.objectContaining({ executionId: 102, summaryOnly: true }))
 
-    // 2. ComparePage header strip renders Refresh button and clicking it invokes operations.refreshPlace(docId).
+    // 2. ComparePage has one Refresh, its header's, which invokes operations.refreshPlace(docId).
     const refreshSpy = vi.spyOn(fixture.operations, 'refreshPlace')
-    const stripRefreshBtn = container.querySelector('.ssis-cmp-toolbar button[title="Refresh both executions"]') as HTMLButtonElement | null
-    expect(stripRefreshBtn).not.toBeNull()
-    act(() => stripRefreshBtn!.click())
+    const refreshBtns = [...container.querySelectorAll('button')].filter(b => b.textContent === 'Refresh')
+    expect(refreshBtns).toHaveLength(1)
+    await vi.waitFor(() => expect(refreshBtns[0]!.disabled).toBe(false))
+    await act(async () => refreshBtns[0]!.click())
     expect(refreshSpy).toHaveBeenCalledWith(docId)
 
     // 3. Swap Sides updates trail place & view offline, and Back -> Forward preserves the swapped place!
     const swapBtn = container.querySelector('.ssis-cmp-toolbar button[title="Swap Baseline and Target sides"]') as HTMLButtonElement
     act(() => swapBtn.click())
     expect(fixture.operations.place(docId)).toMatchObject({ kind: 'compare', leftExecutionId: 103, rightExecutionId: 102 })
-    expect(container.textContent).toContain('Execution #103 vs #102')
+    expect(container.textContent).toContain('Compare #103 vs #102')
 
     act(() => fixture.operations.step(docId, -1))
     expect(fixture.operations.place(docId)).toMatchObject({ kind: 'execution', executionId: 103 })
     act(() => fixture.operations.step(docId, 1))
     expect(fixture.operations.place(docId)).toMatchObject({ kind: 'compare', leftExecutionId: 103, rightExecutionId: 102 })
-    expect(container.textContent).toContain('Execution #103 vs #102')
+    expect(container.textContent).toContain('Compare #103 vs #102')
 
     // 4. Direct SsisOperationsService.openCompare pushes a new compare place cleanly.
     await act(async () => {

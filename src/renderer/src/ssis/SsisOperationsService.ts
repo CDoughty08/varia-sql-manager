@@ -214,9 +214,11 @@ export function withText(filters: SsisOperationsFilters, field: TextFilter, valu
   const text = value.slice(0, filterBounds[field])
   return text.length > 0 ? { ...rest, [field]: text } : rest
 }
-/** Whether the filters narrow anything beyond the window and limit, so Clear filters has something to do. */
-export const filtered = (filters: SsisOperationsFilters): boolean =>
-  !!(filters.kinds?.length || filters.statuses?.length || filters.folder || filters.project || filters.package || filters.caller)
+/** How many of the filters narrow anything beyond the window and limit. */
+export const filterCount = (filters: SsisOperationsFilters): number =>
+  [filters.kinds?.length, filters.statuses?.length, filters.folder, filters.project, filters.package, filters.caller].filter(Boolean).length
+/** Whether any does, so Clear filters has something to do. */
+export const filtered = (filters: SsisOperationsFilters): boolean => filterCount(filters) > 0
 
 const openOperationStatuses = new Set<number>(openStatuses)
 

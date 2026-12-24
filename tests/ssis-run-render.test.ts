@@ -1,15 +1,24 @@
 // @vitest-environment happy-dom
 import { act, createElement, Profiler } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { registerGridTarget } from '../src/renderer/src/grid/anchor'
+import type { GridViewOptions } from '../src/renderer/src/grid/GridView'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
+import { messagesMost } from '../src/renderer/src/ssis/run-page'
+import { liveProbes } from '../src/shared/live/catalog'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+/** The options of every grid drawn, in order. */
+const grids = vi.hoisted((): GridViewOptions[] => [])
+vi.mock('../src/renderer/src/grid/GridView', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/renderer/src/grid/GridView')>()
+  return { ...actual, GridView: class extends actual.GridView { constructor(options: GridViewOptions) { super(options); grids.push(options) } } }
+})
 const cleanups: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanups.splice(0)) dispose() })
 
@@ -229,7 +238,7 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   expect(host.querySelector('.ssis-monitor-detail')!.textContent).toContain('No execution selected')
   await act(async () => operations.preview(id, 103))
   await settle()
-  const refresh = () => button(host.querySelector('.ssis-monitor-detail')!, 'Refresh run')
+  const refresh = () => button(host.querySelector('.ssis-monitor-detail')!, 'Refresh')
   const press = (target: Element, detail: number) => {
     target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail }))
     target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail }))
@@ -254,6 +263,110 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   // Other lists have no preview to keep a place for.
   await act(async () => operations.open('source', 'operations'))
   expect(monitor().dataset.preview).toBe('false')
+})
+
+it('heads a preview as the run\'s own page: its name once, the page\'s verbs on this run, and Close at the heading\'s end', async () => {
+  const { operations, documents, api, commands, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, executionId === 105 ? 2 : 7)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  const detail = () => host.querySelector<HTMLElement>('.ssis-monitor-detail')!
+  const verbs = () => [...detail().querySelectorAll<HTMLButtonElement>('.document-actions .document-verb')].map(verb => `${verb.textContent}${verb.disabled ? ' (off)' : ''}`)
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  expect(detail().textContent!.match(/Execution 103/g)).toHaveLength(1)
+  expect(detail().textContent).not.toContain('Preview')
+  expect(detail().querySelector('.document-heading')!.lastElementChild!.getAttribute('aria-label')).toBe('Close preview')
+  expect(verbs()).toEqual(['Open', 'Open in tab', 'Open beside', 'Refresh'])
+  // Nothing is selected in the list, so the list's own verb could not run; the preview's acts on its run.
+  const executed: string[] = []
+  const execute = commands.execute.bind(commands)
+  commands.execute = ((command, ...rest) => { executed.push(command); return execute(command, ...rest) }) as typeof commands.execute
+  const reads = api.executionSsis.mock.calls.length
+  await act(async () => button(detail(), 'Refresh').click())
+  await settle()
+  expect(executed).toEqual(['ssis.refreshOperations'])
+  expect(api.executionSsis.mock.calls.slice(reads).map(([request]) => (request as { executionId: number }).executionId)).toEqual([103])
+  // A run still on its way offers what its page does, Stop Operation as the danger it is there.
+  await act(async () => operations.preview(id, 105))
+  await settle()
+  expect(verbs().map(verb => verb.replace(' (off)', ''))).toEqual(['Open', 'Open in tab', 'Open beside', 'Stop Operation', 'Pause', 'Refresh'])
+  const stop = button(detail(), 'Stop Operation')
+  expect(stop.disabled).toBe(false)
+  expect(stop.classList.contains('danger')).toBe(true)
+  await act(async () => stop.click())
+  expect(operations.get(id)!.confirm).toMatchObject({ id: 105 })
+  await act(async () => operations.answerStop(id, false))
+  // One open in its own tab keeps the same heading, and leads there.
+  await act(async () => operations.preview(id, 103))
+  await act(async () => { await operations.openSelectedTab(id) })
+  await act(async () => documents.activate(id))
+  await settle()
+  expect(detail().querySelector('.document-title')!.textContent).toBe('Execution 103')
+  expect(detail().textContent).toContain('This execution is open in its own tab.')
+  expect(verbs()).toEqual(['Focus run'])
+  await act(async () => button(detail(), 'Close preview').click())
+  expect(operations.get(id)!.preview).toBeUndefined()
+})
+
+it('gives a narrow tab\'s rows the room: filters fold behind a button, and the way back to the list shows only with a preview', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  let width = 1000
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')!
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get(this: HTMLElement) { return this.classList.contains('ssis-monitor') ? width : 0 } })
+  const resized = new Set<() => void>(), observer = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class { constructor(private readonly run: () => void) { resized.add(run) } observe() {} unobserve() {} disconnect() { resized.delete(this.run) } } as unknown as typeof ResizeObserver
+  cleanups.push(() => { Object.defineProperty(HTMLElement.prototype, 'clientWidth', own); globalThis.ResizeObserver = observer })
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'operations')
+  await mount([id])
+  const picker = () => host.querySelector<HTMLButtonElement>('.ssis-preview-picker'), popover = () => document.querySelector('.ssis-filters-popover')
+  expect(host.querySelector<HTMLElement>('.ssis-monitor')!.dataset.compact).toBe('true')
+  expect(picker()).toBeNull()
+  expect(host.querySelector('.ssis-filters')).toBeNull()
+  // The button says how many filters are on, and what is typed in the popover applies when it closes.
+  await act(async () => button(host, 'Filters').click())
+  await act(async () => button(popover()!, 'Failed').click())
+  const folder = popover()!.querySelector<HTMLInputElement>('.ssis-filter-field input')!
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(folder, 'Finance'); folder.dispatchEvent(new Event('input', { bubbles: true })) })
+  await act(async () => button(host, 'Filters, 1 on').click())
+  expect(popover()).toBeNull()
+  expect(operations.get(id)!.filters).toMatchObject({ folder: 'Finance' })
+  expect(button(host, 'Filters, 2 on')).toBeDefined()
+  await act(async () => operations.clearFilters(id))
+  // Opening a preview hides the list, so the focus in it goes to the button that leads back; it is not lost when that goes.
+  host.querySelector<HTMLElement>('.ssis-tile')!.focus()
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  expect(picker()!.textContent).toBe('Choose another execution')
+  expect(document.activeElement).toBe(picker())
+  const focused: string[] = []
+  const focus = operations.focus.bind(operations)
+  operations.focus = target => { focused.push(target); focus(target) }
+  width = 1400
+  await act(async () => { for (const resize of [...resized]) resize() })
+  expect(picker()).toBeNull()
+  expect(focused).toEqual([id])
+  expect(host.querySelector('.ssis-filters')).not.toBeNull()
+})
+
+it('leaves the messages room beside a long source name, in the page\'s grid as in a live run\'s', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.openExecution('source', 103)
+  await mount([id])
+  await settle()
+  const messages = grids.filter(({ label }) => label === 'Messages').at(-1)!
+  expect(messages.startMost!.map((most, index) => most === undefined ? undefined : [messages.descriptor.columns[index]!.name, most]).filter(Boolean)).toEqual([['Source', 200]])
+  // The live grid names its columns by the catalogue's ids.
+  const live = liveProbes['ssis.execution.live'].tables!.find(table => table.id === 'messages')
+  expect(live!.columns.filter(column => Object.hasOwn(messagesMost, column.id)).map(column => column.name)).toEqual(['Source'])
 })
 
 it('lists an execution\'s details as the properties pages list theirs', async () => {

@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RunHistoryChart, shouldPlaceRunCardBelow } from '../src/renderer/src/ssis/RunHistory'
-import type { RunHistory } from '../src/renderer/src/ssis/run-page'
+import { runHistory, type RunHistory } from '../src/renderer/src/ssis/run-page'
+import { stylesheetRules } from './fixtures/css-rules'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -13,6 +15,19 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
   document.body.innerHTML = ''
   vi.restoreAllMocks()
+})
+
+it('gives every run its whole column to point at, and a failure a bar no short run is', () => {
+  const height = 112
+  const ran = (id: number, status: number, seconds: number) => ({ id, status, started: '2026-12-10T01:00:00Z', ended: new Date(Date.parse('2026-12-10T01:00:00Z') + seconds * 1000).toISOString() })
+  const history = runHistory([ran(1, 7, 7200), ran(2, 7, 1), ran(3, 4, 1), ran(4, 6, 1)], 1)
+  // As text: the test's DOM drops a max() height.
+  const chart = renderToStaticMarkup(createElement(RunHistoryChart, { history, height, label: 'Runs', onOpen: vi.fn() }))
+  const least = (id: number) => new RegExp(`<button[^>]*data-run="${id}"[^>]*max\\((\\d+)px`).exec(chart)?.[1]
+  expect([least(2), least(3), least(4)]).toEqual(['3', '8', '8'])
+  expect(chart).toContain(`--ssis-history-height:${height}px`)
+  const area = stylesheetRules().find(rule => rule.selector === '.ssis-history-bar::before')!.declarations
+  expect(area).toContainEqual({ property: 'height', value: 'calc(var(--ssis-history-height) - 19px)' })
 })
 
 describe('RunHistory card placement regression coverage', () => {

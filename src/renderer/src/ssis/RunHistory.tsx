@@ -2,7 +2,7 @@
 // first, coloured by how it ended, over the median and the middle half of the succeeded runs. Each bar is a button (one tab
 // stop, the arrow keys move between them) that opens its run; hovering or focusing one shows its card. Plain DOM like the
 // strip it replaced, not ChartView: a few hundred focusable bars, each a command, with no time axis to sample.
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { durationText, statusLabel } from '../../../shared/ssis/execution.ts'
 import type { SsisPackageRun } from '../../../shared/ssis/schema.ts'
@@ -127,10 +127,11 @@ const Bar = memo(function Bar({ bar, stop, selected, canCompare, compareMode, co
   const pressed = canCompare && !bar.current && (compareMode || compareSlot !== undefined)
     ? compareSlot !== undefined
     : undefined
+  // A failure is noticed however soon it came, so its bar is never the sliver another short run may be.
   return <button type="button" className="ssis-history-bar" data-outcome={bar.outcome} data-run={bar.id} tabIndex={stop ? 0 : -1}
     aria-label={`${bar.label}${slotSuffix}`} aria-pressed={pressed} aria-current={bar.current ? 'true' : undefined} aria-disabled={bar.current || !onActivate ? 'true' : undefined} aria-describedby={describedBy} data-selected={selected ? '' : undefined}
     data-compare-selected={compareSlot}
-    data-warnings={bar.warnings ? '' : undefined} style={{ height: `max(3px, ${(bar.height * 100).toFixed(2)}%)` }}
+    data-warnings={bar.warnings ? '' : undefined} style={{ height: `max(${bar.outcome === 'failed' ? 8 : 3}px, ${(bar.height * 100).toFixed(2)}%)` }}
     onMouseEnter={event => onShow(bar.id, event.currentTarget)} onFocus={event => { onShow(bar.id, event.currentTarget); onFocusRun(bar.id) }} onClick={event => { if (!bar.current) onActivate?.(bar.id, event) }}>
     {/* Named in words as well as outlined: a fast failure against a median of minutes is a sliver. Over the bar, or beside its
         top when it reaches the top of the plot. */}
@@ -219,7 +220,7 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
   const dense = bars.length > denseBars ? '' : undefined
   const labels = new Map(axis.map(item => [item.index, item.text]))
   if (bars.length === 0) return null
-  return <div className="ssis-history-chart" style={{ height: `${height}px` }}>
+  return <div className="ssis-history-chart" style={{ height: `${height}px`, '--ssis-history-height': `${height}px` } as CSSProperties}>
     <div className="ssis-history-y" aria-hidden="true">{[top, top / 2, 0].map(value => <span key={value} style={{ bottom: at(value) }}>{axisDuration(value)}</span>)}</div>
     <div ref={plot} className="ssis-history-plot" role="group" aria-label={label} data-dense={dense}
       onKeyDown={keyDown} onMouseLeave={() => setShown(undefined)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setShown(undefined) }}>

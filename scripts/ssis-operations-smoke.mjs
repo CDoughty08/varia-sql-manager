@@ -384,14 +384,14 @@ try {
 
   step = 'compare'
   // Compare with Previous Succeeded opens in place using the already-loaded run + one lean summaryOnly read,
-  // shows the Header Delta Strip (with Refresh and Swap Sides), swaps offline in memory, and Back returns to Execution 103.
+  // shows the summary (its header has Refresh, the summary Swap Sides), swaps offline in memory, and Back returns to Execution 103.
   const compareReadsBefore = (await calls('ssis.execution')).length
   await execution.getByRole('button', { name: 'Compare with Previous Succeeded', exact: true }).click()
   const compareFrame = documentFrame(page, 'Compare #102 vs #103')
   await expect(compareFrame).toBeVisible()
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Compare #102 vs #103'])
-  await expect(compareFrame).toContainText('Execution #102 vs #103')
-  await expect(compareFrame.getByRole('toolbar', { name: 'Comparison actions', exact: true }).getByRole('button', { name: 'Refresh', exact: true })).toBeVisible()
+  await expect(compareFrame.getByRole('group', { name: 'What changed', exact: true })).toContainText(/^Status changed/)
+  await expect(compareFrame.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(1)
   // Only execution 102 should be fetched (with summaryOnly: true), reusing the already-loaded finished execution 103.
   await expect.poll(async () => (await calls('ssis.execution')).slice(compareReadsBefore)).toEqual([
     expect.objectContaining({ executionId: 102, summaryOnly: true })
@@ -399,11 +399,10 @@ try {
   await compareFrame.getByRole('button', { name: 'Swap Sides', exact: true }).click()
   const swappedFrame = documentFrame(page, 'Compare #103 vs #102')
   await expect(swappedFrame).toBeVisible()
-  await expect(swappedFrame).toContainText('Execution #103 vs #102')
   expect((await calls('ssis.execution')).length).toBe(compareReadsBefore + 1)
   await history().getByRole('button', { name: 'Back', exact: true }).click()
   await expect(documentFrame(page, 'Execution 103')).toBeVisible()
-  console.log('Compare passed: Compare with Previous Succeeded reuses loaded run with one lean read, renders strip + Refresh, swaps in place, and Back returns.')
+  console.log('Compare passed: Compare with Previous Succeeded reuses loaded run with one lean read, renders the summary, swaps in place, and Back returns.')
 
   step = 'history'
   // Back returns to the list as it was, Forward to the run without reading it again; the mouse's back button steps too.
@@ -445,6 +444,13 @@ try {
   const resting = await packageBars.nth(1).evaluate(bar => getComputedStyle(bar).backgroundColor)
   await packageBars.nth(1).hover()
   await expect.poll(() => packageBars.nth(1).evaluate(bar => getComputedStyle(bar).backgroundColor)).toBe(resting)
+  // A run is pointed at, and opened, from anywhere in its column: here well over the shortest bar.
+  const columns = await packageBars.evaluateAll(bars => bars.map(bar => { const { x, y, width, bottom } = bar.getBoundingClientRect(); return { x: x + width / 2, y, bottom } }))
+  const lowest = columns.reduce((low, bar) => bar.y > low.y ? bar : low), highest = Math.min(...columns.map(bar => bar.y))
+  expect(lowest.y - highest).toBeGreaterThan(8)
+  await page.mouse.move(lowest.x, highest + 2)
+  await expect(packageHistory.getByRole('tooltip')).toBeVisible()
+  expect(await packageBars.nth(columns.indexOf(lowest)).evaluate((bar, [x, y]) => document.elementFromPoint(x, y) === bar, [lowest.x, highest + 2])).toBe(true)
   await page.mouse.move(0, 0)
   // In a short document the page scrolls as one and the grid keeps a usable height instead of being cut off.
   await size(1600, 560)
@@ -547,11 +553,16 @@ try {
   await expect(preview).toContainText('Failed at Load facts')
   await expect(preview.getByRole('button', { name: 'Open in SSIS Studio', exact: true }).first()).toBeEnabled()
   await expect(preview.getByRole('button', { name: 'Open in tab', exact: true })).toBeEnabled()
-  await expect(preview.getByRole('button', { name: 'Stop Operation', exact: true })).toBeDisabled()
+  // The preview's verbs are the run page's: a finished run has nothing to stop. Close stays at the pane's top right.
+  await expect(preview.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+  await expect(preview.getByRole('button', { name: 'Stop Operation', exact: true })).toHaveCount(0)
+  const paneBox = await preview.boundingBox(), closeBox = await preview.getByRole('button', { name: 'Close preview', exact: true }).boundingBox()
+  expect(paneBox.x + paneBox.width - closeBox.x - closeBox.width).toBeLessThan(32)
+  expect(closeBox.y - paneBox.y).toBeLessThan(32)
   await expect(frame()).toBeVisible()
   await page.screenshot({ path: 'artifacts/ssis-execution-preview.png' })
   await preview.getByRole('button', { name: 'Compare with Previous Succeeded', exact: true }).click()
-  await expect(compareFrame).toContainText('Execution #102 vs #103')
+  await expect(compareFrame).toBeVisible()
   await history().getByRole('button', { name: 'Back', exact: true }).click()
   await expect(frame()).toBeVisible()
   await selectOperation('103')
@@ -582,6 +593,17 @@ try {
   }).toBe(true)
   await preview.getByRole('button', { name: 'Close preview' }).click()
   await expect(frame()).toBeVisible()
+  // In a narrow, short window the rows have most of the page: the filters fold, and nothing leads back to a preview not open.
+  await size(1024, 700)
+  await expect(page.getByRole('button', { name: /^(?:Choose another execution|Select an execution)/ })).toHaveCount(0)
+  await expect.poll(async () => (await grid().boundingBox())?.height ?? 0).toBeGreaterThan(300)
+  const rowsBox = await grid().boundingBox()
+  await page.getByRole('button', { name: 'Filters, 1 on', exact: true }).click()
+  const folded = page.getByRole('dialog', { name: 'Filters', exact: true })
+  await expect(folded.getByRole('combobox', { name: 'Window', exact: true })).toBeVisible()
+  expect(await grid().boundingBox()).toEqual(rowsBox)
+  await page.keyboard.press('Escape')
+  await expect(folded).toHaveCount(0)
   await size(1440, 900)
 
   step = 'stop on a run page'
