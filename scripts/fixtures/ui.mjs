@@ -849,9 +849,16 @@ export const ssisTreeFit = (tree, width) => tree.evaluate((el, limit) => {
   if (limit) for (const property of ['flex', 'height', 'width']) pane.style.removeProperty(property)
   return fit
 }, width)
-/** What keeps a toolbar's visible buttons from being clicked at their centre, by name, and the pixels it scrolls sideways. */
+/** What keeps a toolbar's visible buttons from being clicked at their centre, by name, and the pixels it scrolls sideways or takes of its end padding. */
 export const toolbarReach = toolbar => toolbar.evaluate(bar => ({
-  overflow: bar.scrollWidth - bar.clientWidth,
+  overflow: Math.max(bar.scrollWidth - bar.clientWidth, (() => {
+    const style = getComputedStyle(bar)
+    const ends = parent => [...parent.children].flatMap(child => {
+      const { display, position } = getComputedStyle(child)
+      return display === 'contents' ? ends(child) : display === 'none' || position === 'absolute' || position === 'fixed' ? [] : child.getBoundingClientRect().right
+    })
+    return Math.ceil(Math.max(...ends(bar)) - bar.getBoundingClientRect().right + parseFloat(style.borderRightWidth) + parseFloat(style.paddingRight) - 0.5)
+  })()),
   covered: [...bar.querySelectorAll('button')].filter(button => button.checkVisibility()).filter(button => {
     const box = button.getBoundingClientRect()
     return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))

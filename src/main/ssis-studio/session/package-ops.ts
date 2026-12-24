@@ -274,6 +274,7 @@ export class SsisPackageOps {
       ...(projectPath ? { projectPath } : {}),
       ...(projectKey ? { projectKey } : {}),
       ...(input.scopeId ? { scopeId: input.scopeId } : {}),
+      ...(input.parentScopeIds ? { parentScopeIds: input.parentScopeIds } : {}),
       ...(input.overrides ? { overrides: input.overrides } : {}),
       ...(input.allowAssignment ? { allowAssignment: true } : {})
     }, input.requestId)

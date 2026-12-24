@@ -7544,7 +7544,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-eh-field > select { flex: 1 1 auto; max-width: 280px; height: 24px; min-width: 0; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .ssis-eh-delete { margin-left: auto; }
 /* In half a window the lists say what they are for by their choices. Delete Handler folds before they get too short to read. */
-@container ssis-eh-view (max-width: 599px) {
+@container ssis-eh-view (max-width: 639px) {
   .ssis-eh-field { min-width: 100px; }
   .ssis-eh-bar:has(> .ssis-eh-delete:not([data-overflowed])) > .ssis-eh-field { min-width: 130px; }
   .ssis-eh-field > span, .ssis-eh-empty-event { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

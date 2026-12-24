@@ -2342,7 +2342,7 @@ internal sealed record SsisStudioSavePackageVariablesArgs(
     string? ProjectKey,
     List<SsisStudioVariableWriteDto> Variables,
     string? BaseSha256 = null);
-internal sealed record SsisStudioScopeDto(string Id, string Name, string Kind, string Path, string? ParentScopeId = null);
+internal sealed record SsisStudioScopeDto(string Id, string Name, string Kind, string Path, string? ParentScopeId = null, string? DtsId = null);
 internal sealed record SsisStudioVariableDto(
     string Id,
     string DtsId,
@@ -2395,7 +2395,8 @@ internal sealed record SsisStudioEvaluateExpressionArgs(
     string? ProjectKey = null,
     string? ScopeId = null,
     Dictionary<string, SsisStudioExpressionOverrideDto>? Overrides = null,
-    bool AllowAssignment = false);
+    bool AllowAssignment = false,
+    List<string>? ParentScopeIds = null);
 internal sealed record SsisStudioExprTokenDto(string Kind, int Start, int Length);
 internal sealed record SsisStudioExprDiagnosticDto(string Code, string Severity, string Message, int Start, int Length);
 internal sealed record SsisStudioExprRefDto(

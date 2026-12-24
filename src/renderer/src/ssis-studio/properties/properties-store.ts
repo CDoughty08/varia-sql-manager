@@ -9,6 +9,7 @@ import type {
   SsisSaveConnectionManagerInput
 } from '../../../../shared/ssis-studio/connections'
 import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import type { SsisScopeItem } from '../../../../shared/ssis-studio/expression-scope'
 import type {
   SsisPackagePropertiesSnapshot,
   SsisProjectPropertiesDto,
@@ -69,6 +70,8 @@ export interface SsisLivePropertySource {
   editRich?(target: SsisPropertyTarget): void
   /** The RefId of the package item whose variables an expression on `target` can use; absent for the package itself. */
   readonly expressionScopeId?: (target: SsisPropertyTarget) => string | undefined
+  /** The package items around a RefId as they are now, saved or not. */
+  readonly scopeItems?: (refId: string | undefined) => readonly SsisScopeItem[]
 }
 
 export type SsisPropertySelectOrigin = 'selection' | 'explicit'

@@ -11,6 +11,7 @@ internal static class ExpressionHandlerLimits
 {
     public const int MaxExpressionChars = 4_000;
     public const int MaxVariablesPerPackage = 1_024;
+    public const int MaxParentScopes = 128;
     public const int MaxDescriptionChars = 4_096;
     public const int MaxOverrides = 128;
     public const int MaxOverrideKeyChars = 260;
@@ -196,7 +197,8 @@ internal static class SsisStudioExpressionHelpers
             Kind: "package",
             Path: package.ObjectName,
             ParentScopeId: null,
-            Variables: package.Variables));
+            Variables: package.Variables,
+            DtsId: package.DtsId));
 
         foreach (var exec in package.Executables)
         {
@@ -221,7 +223,7 @@ internal static class SsisStudioExpressionHelpers
         var kind = ClassifyExecutableKind(exec);
         var path = $"{parentPath} / {exec.ObjectName}";
 
-        scopes.Add(new ScopeEntry(id, exec.RefId, exec.ObjectName, kind, path, parentId, exec.Variables));
+        scopes.Add(new ScopeEntry(id, exec.RefId, exec.ObjectName, kind, path, parentId, exec.Variables, exec.DtsId));
 
         foreach (var child in exec.Executables)
         {
@@ -241,7 +243,7 @@ internal static class SsisStudioExpressionHelpers
                 ? handler.DtsId
                 : $"{parentId}.EventHandlers[{handler.EventName}]";
         var path = $"{parentPath} / {handler.EventName}";
-        scopes.Add(new ScopeEntry(id, handler.RefId, handler.EventName, "eventHandler", path, parentId, handler.Variables));
+        scopes.Add(new ScopeEntry(id, handler.RefId, handler.EventName, "eventHandler", path, parentId, handler.Variables, handler.DtsId));
 
         foreach (var child in handler.Executables)
         {
@@ -266,7 +268,8 @@ internal static class SsisStudioExpressionHelpers
         ProjectParamsDocument? projectParams,
         string? scopeId,
         IReadOnlyList<ScopeEntry>? scopes,
-        Dictionary<string, SsisStudioExpressionOverrideDto>? overrides)
+        Dictionary<string, SsisStudioExpressionOverrideDto>? overrides,
+        IReadOnlyList<string>? parentScopeIds = null)
     {
         var ctx = new SsisExpressionEvaluationContext();
 
@@ -328,7 +331,7 @@ internal static class SsisStudioExpressionHelpers
         // 4. Scoped User:: variables along the ancestor chain (root -> current scope so inner scopes shadow outer ones)
         if (scopes is not null && scopes.Count > 0)
         {
-            var chain = ResolveScopeChain(scopes, scopeId);
+            var chain = ResolveScopeChain(scopes, scopeId, parentScopeIds);
             var exprVars = new List<(string Namespace, string Name, string Expression, SsisDataType Type)>();
 
             foreach (var scope in chain)
@@ -390,7 +393,7 @@ internal static class SsisStudioExpressionHelpers
         return ctx;
     }
 
-    private static List<ScopeEntry> ResolveScopeChain(IReadOnlyList<ScopeEntry> scopes, string? scopeId)
+    private static List<ScopeEntry> ResolveScopeChain(IReadOnlyList<ScopeEntry> scopes, string? scopeId, IReadOnlyList<string>? parentScopeIds)
     {
         if (scopes.Count == 0) return [];
 
@@ -401,10 +404,14 @@ internal static class SsisStudioExpressionHelpers
         }
 
         var byId = scopes.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
-        if (!byId.TryGetValue(scopeId, out var current))
-        {
-            throw new RequestException("INVALID_PARAMS", $"Scope '{scopeId}' does not exist in package.");
-        }
+        ScopeEntry Find(string id) => byId.TryGetValue(id, out var found)
+            ? found
+            : throw new RequestException("INVALID_PARAMS", $"Scope '{id}' does not exist in package.");
+        var current = Find(scopeId);
+
+        // An item moved in the open package stands in other scopes than the saved one says; always within the package.
+        if (parentScopeIds is not null)
+            return parentScopeIds.Reverse().Select(Find).Append(current).Prepend(scopes[0]).Distinct().ToList();
 
         var chain = new List<ScopeEntry>();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -514,7 +521,7 @@ internal static class SsisStudioExpressionHelpers
         ProjectParamsDocument? projectParams)
     {
         var scopes = CollectScopes(package);
-        var scopeDtos = scopes.Select(s => new SsisStudioScopeDto(s.Id, s.Name, s.Kind, s.Path, s.ParentScopeId)).ToList();
+        var scopeDtos = scopes.Select(s => new SsisStudioScopeDto(s.Id, s.Name, s.Kind, s.Path, s.ParentScopeId, string.IsNullOrWhiteSpace(s.DtsId) ? null : s.DtsId)).ToList();
 
         var varDtos = new List<SsisStudioVariableDto>();
         foreach (var scope in scopes)
@@ -630,7 +637,8 @@ internal static class SsisStudioExpressionHelpers
         string Kind,
         string Path,
         string? ParentScopeId,
-        List<DtsxVariable> Variables);
+        List<DtsxVariable> Variables,
+        string? DtsId);
 }
 
 internal sealed class GetProjectParamsHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
@@ -1252,6 +1260,13 @@ internal sealed class EvaluateExpressionHandler(SsisStudioWorkspaceState state) 
             SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
         if (!string.IsNullOrWhiteSpace(args.ScopeId))
             SsisStudioLimits.RequireBounded(args.ScopeId, nameof(args.ScopeId), SsisStudioLimits.MaxPathChars);
+        if (args.ParentScopeIds is not null)
+        {
+            if (args.ParentScopeIds.Count > ExpressionHandlerLimits.MaxParentScopes)
+                throw new RequestException("INVALID_PARAMS", $"Parent scopes exceed limit ({ExpressionHandlerLimits.MaxParentScopes}).");
+            foreach (var id in args.ParentScopeIds)
+                SsisStudioLimits.RequireBounded(id, "parentScopeIds", SsisStudioLimits.MaxPathChars);
+        }
 
         if (args.Overrides is not null)
         {
@@ -1296,7 +1311,7 @@ internal sealed class EvaluateExpressionHandler(SsisStudioWorkspaceState state) 
             }
         }
 
-        var ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides);
+        var ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides, args.ParentScopeIds);
         var eval = SsisExpressionEngine.Evaluate(args.Expression, ctx, SsisExpressionLimits.Default, args.AllowAssignment);
 
         var tokenDtos = eval.Tokens
@@ -1309,7 +1324,7 @@ internal sealed class EvaluateExpressionHandler(SsisStudioWorkspaceState state) 
             .ToList();
 
         // An assignment changes the variable in the context it was evaluated in; the references show the values before it.
-        if (args.AllowAssignment) ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides);
+        if (args.AllowAssignment) ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides, args.ParentScopeIds);
         var refDtos = new List<SsisStudioExprRefDto>();
         var seenRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in eval.References)

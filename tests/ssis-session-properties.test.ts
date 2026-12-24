@@ -60,10 +60,10 @@ describe('SsisPackageOps Properties Multi-Solution Isolation & Vault Hygiene', (
   it('tells the backend when an expression may assign a variable', async () => {
     const requestBackend = vi.fn(async () => ({}))
     const ops = new SsisPackageOps({ requestBackend, getActiveSolutionSessionId: () => 'session' } as unknown as ConstructorParameters<typeof SsisPackageOps>[0])
-    await ops.evaluateExpression({ expression: '@[User::X] = 1', allowAssignment: true })
+    await ops.evaluateExpression({ expression: '@[User::X] = 1', allowAssignment: true, scopeId: 'Package\\Seq', parentScopeIds: ['Package'] })
     await ops.evaluateExpression({ expression: '@[User::X]' })
     expect(requestBackend.mock.calls.map(call => (call as unknown[])[1])).toEqual([
-      { solutionSessionId: 'session', expression: '@[User::X] = 1', allowAssignment: true }, { solutionSessionId: 'session', expression: '@[User::X]' }
+      { solutionSessionId: 'session', expression: '@[User::X] = 1', scopeId: 'Package\\Seq', parentScopeIds: ['Package'], allowAssignment: true }, { solutionSessionId: 'session', expression: '@[User::X]' }
     ])
   })
 

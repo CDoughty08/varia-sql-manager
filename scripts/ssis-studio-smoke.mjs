@@ -1057,7 +1057,7 @@ try {
   const toggleToolbox = designerBar.getByRole('button', { name: 'Toggle SSIS Toolbox', exact: true })
   await toggleToolbox.click()
   await expect(toggleToolbox).toHaveAttribute('aria-pressed', 'false')
-  const handlerWidths = [600, 599, 415, 400, 399, 243, 208]
+  const handlerWidths = [640, 639, 605, 490, 415, 400, 399, 243, 208]
   await handlerBar.getByRole('combobox', { name: 'Event handler type', exact: true }).selectOption('OnVariableValueChanged')
   // So does the card in place of a canvas, with everything on it.
   const handlerCard = handlerPane.getByRole('heading', { name: /^No OnVariableValueChanged handler on / }).locator('..')

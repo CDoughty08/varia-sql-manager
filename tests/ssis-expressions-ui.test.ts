@@ -15,7 +15,11 @@ import {
   type SsisProjectParamsSnapshot,
   type SsisVariableSaveItem
 } from '../src/shared/ssis-studio/expressions'
-import { expressionVariableRefs, nearestScopeId, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
+import { expressionVariableRefs, nearestScopeId, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
+import type { SsisEventHandlerDto, SsisExecutableDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
+import { reparentExecutables, type PackageDesignerModel } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { createPackageLivePropertySource } from '../src/renderer/src/ssis-studio/properties/package-live-source'
+import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import ExpressionEditorModal from '../src/renderer/src/ssis-studio/ExpressionEditorModal'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
@@ -635,10 +639,16 @@ describe('what the Expression Editor lists', () => {
     await settle()
     expect(list()).toBe('@[User::Score]7')
     expect(evaluate.mock.lastCall![0]).toMatchObject({ scopeId: 'Package\\Seq', packageId: 'pkg-1' })
+    expect(evaluate.mock.lastCall![0]).not.toHaveProperty('parentScopeIds')
     // The backend has the values of the package itself.
     expect(evaluate.mock.lastCall![0].overrides).toBeUndefined()
     filter('nothing like it')
     expect(list()).toBe('No matching variables.')
+    const moved = open({ scopeId: 'Package\\Other\\Seq' }, async () => ({ variables: [], scopeId: 'Package\\Seq', parentScopeIds: ['Package\\Other', 'Package'] }))
+    await settle()
+    await settle()
+    expect(moved.list()).toBe('No variables or parameters here.')
+    expect(evaluate.mock.lastCall![0]).toMatchObject({ scopeId: 'Package\\Seq', parentScopeIds: ['Package\\Other', 'Package'] })
   })
 
   it('says why its list is empty', async () => {
@@ -666,10 +676,47 @@ describe('what the Expression Editor lists', () => {
   it('finds the closest scope the saved package has', () => {
     const at = (refId: string | undefined) => nearestScopeId(varsSnapshot.scopes, refId)
     expect(['package\\seq', 'Package\\Seq\\New Task', 'Package\\Seq\\DF\\Derived Column', 'Package\\New', 'Package'].map(at)).toEqual(['Package\\Seq', 'Package\\Seq', 'Package\\Seq\\DF', 'Package', 'Package'])
-    expect([undefined, '', '{4444}', 'Package.EventHandlers[OnError]\\Mail'].map(at)).toEqual([undefined, undefined, undefined, undefined])
-    const names = (scopeId?: string) => expressionVariableRefs(varsSnapshot, scopeId).map(item => `${item.scope}::${item.name}`)
+    expect([undefined, '', '{4444}'].map(at)).toEqual([undefined, undefined, undefined])
+    // A handler stands in the item it is for, at any depth.
+    expect(['Package.EventHandlers[OnError]\\Mail', 'Package\\Seq.EventHandlers[OnError]', 'Package\\Seq.EventHandlers[OnError]\\Mail', 'Package\\Seq\\DF.EventHandlers[OnError]\\New\\Mail'].map(at)).toEqual(['Package', 'Package\\Seq', 'Package\\Seq', 'Package\\Seq\\DF'])
+    const names = (scopeId?: string) => expressionVariableRefs(varsSnapshot, { scopeId }).map(item => `${item.scope}::${item.name}`)
     expect(names()).toEqual(['$Project::TargetBatchDate', 'User::StagingRowCount', 'System::PackageName'])
     expect(names('Package\\Seq\\DF')).toEqual(['$Project::TargetBatchDate', 'User::StagingRowCount', 'User::ArchivePath', 'System::PackageName'])
+  })
+
+  // The open package the snapshot was saved from, with the DTSIDs both have.
+  const item = (refId: string, dtsId: string, executables: readonly SsisExecutableDto[] = [], eventHandlers: readonly SsisEventHandlerDto[] = []): SsisExecutableDto => ({
+    id: dtsId, refId, dtsId, objectName: refId.split('\\').at(-1)!, creationName: 'STOCK:SEQUENCE', kind: 'Sequence', isContainer: true, disabled: false, delayValidation: false,
+    hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables, precedenceConstraints: [], eventHandlers
+  })
+  const handler = (refId: string, executables: readonly SsisExecutableDto[]): SsisEventHandlerDto => ({ id: '{EH}', refId, dtsId: '{EH}', eventName: 'OnError', disabled: false, executables, precedenceConstraints: [] })
+  const savedIds: Record<string, string> = { Package: '{P}', 'Package\\Seq': '{S}', 'Package\\OtherSeq': '{O}', 'Package\\Seq\\DF': '{D}' }
+  const saved = { ...varsSnapshot, scopes: varsSnapshot.scopes.map(scope => ({ ...scope, dtsId: savedIds[scope.id]! })) }
+  const model = (executables: readonly SsisExecutableDto[]): PackageDesignerModel => ({ executables, precedenceConstraints: [], eventHandlers: [], layout: { version: 1, controlFlow: { nodes: {}, annotations: [] }, dataFlows: {}, eventHandlers: {} } as unknown as PackageDesignerModel['layout'] })
+
+  it('keeps the variables of a container that was renamed or moved and not saved', () => {
+    const at = (executables: readonly SsisExecutableDto[], refId: string) => {
+      const position = scopePosition(saved.scopes, refId, scopeItemsAround(model(executables), refId))
+      return [position.scopeId, position.parentScopeIds, expressionVariableRefs(saved, position).filter(ref => ref.scope === 'User').map(ref => ref.name)]
+    }
+    const flow = (parent: string) => item(`${parent}\\DF`, '{D}'), other = item('Package\\OtherSeq', '{O}')
+    const own = ['StagingRowCount', 'ArchivePath']
+    // As saved, and renamed: the data flow, a component in it, a new task and a task in a new handler.
+    expect(at([item('Package\\Seq', '{S}', [flow('Package\\Seq')]), other], 'Package\\Seq\\DF')).toEqual(['Package\\Seq\\DF', undefined, own])
+    const renamed = [item('Package\\Renamed', '{S}', [flow('Package\\Renamed'), item('Package\\Renamed\\New', '{N}')], [handler('Package\\Renamed.EventHandlers[OnError]', [item('Package\\Renamed.EventHandlers[OnError]\\Mail', '{M}')])]), other]
+    for (const refId of ['Package\\Renamed\\DF', 'package\\renamed\\df\\Derived Column']) expect(at(renamed, refId)).toEqual(['Package\\Seq\\DF', undefined, own])
+    for (const refId of ['Package\\Renamed', 'Package\\Renamed\\New', 'Package\\Renamed.EventHandlers[OnError]\\Mail']) expect(at(renamed, refId)).toEqual(['Package\\Seq', undefined, own])
+    // Another container that took the name has none of its variables, and neither has one whose name only starts alike.
+    expect(at([item('Package\\Renamed', '{S}'), item('Package\\Seq', '{X}', [item('Package\\Seq\\Task', '{T}')])], 'Package\\Seq\\Task')).toEqual(['Package', undefined, ['StagingRowCount']])
+    expect(at([item('Package\\Seq', '{S}'), item('Package\\Seq.2', '{X}')], 'Package\\Seq.2')).toEqual(['Package', undefined, ['StagingRowCount']])
+    // Moved, it has its own variables and those of its new surroundings.
+    const start = { executables: [item('Package\\Seq', '{S}', [flow('Package\\Seq')]), other], precedenceConstraints: [], layout: { nodes: {}, annotations: [] } }
+    const moved = reparentExecutables(start, new Set(['{S}']), '{O}', 0, 0).state.executables
+    expect(at(moved, 'Package\\OtherSeq\\Seq\\DF')).toEqual(['Package\\Seq\\DF', ['Package\\Seq', 'Package\\OtherSeq', 'Package'], ['StagingRowCount', 'ArchivePath', 'SiblingSecretVar']])
+    const left = reparentExecutables(start, new Set(['{D}']), null, 0, 0).state.executables
+    expect(at(left, 'Package\\DF')).toEqual(['Package\\Seq\\DF', ['Package'], ['StagingRowCount']])
+    expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', parentScopeIds: ['Package'] }).success).toBe(true)
+    expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', parentScopeIds: Array(129).fill('Package') }).success).toBe(false)
   })
 
   it('reads a package, or the parameters of a project, without counting as an editor of it', async () => {
@@ -693,13 +740,27 @@ describe('what the Expression Editor lists', () => {
   it('gets its scope from the studio', async () => {
     const { default: SsisStudioModals } = await import('../src/renderer/src/ssis-studio/SsisStudioModals')
     const { WorkbenchProvider } = await import('../src/renderer/src/core/WorkbenchContext')
-    const studio = studioWith({})
+    vi.useFakeTimers()
+    evaluate.mockClear()
+    const studio = studioWith({ ssisStudio: { getPackageVariables: async () => ({ ok: true, value: saved }), onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } })
     vi.spyOn(studio, 'evaluateExpression').mockImplementation(evaluate)
-    const asked = vi.spyOn(studio, 'getExpressionScope').mockResolvedValue({ variables: [{ scope: 'User', name: 'Score', dataType: 'DT_I4' }] })
-    mount(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio } as never, children: createElement(SsisStudioModals, { liveConnections: [] as never }) }))
-    const request = { projectId: 'proj-1', packageId: 'pkg-1', scopeId: 'Package\\Task', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '' }
-    await act(async () => { void openExpressionEditor(request) })
-    expect(asked).toHaveBeenCalledWith(request)
-    expect(document.querySelector('[role="listbox"][aria-label="Variables and parameters"]')?.textContent).toContain('@[User::Score]')
+    // The package is open in its designer, where the container is renamed and not saved.
+    let open = model([item('Package\\Seq', '{S}', [item('Package\\Seq\\DF', '{D}')])])
+    const properties = new SsisPropertiesStore(), source = createPackageLivePropertySource({
+      packageId: 'pkg-1', getModel: () => open, getGraphMeta: () => ({ packageName: 'Nightly', refId: 'Package' }) as SsisPackageGraphDto, getAuthoritativeDataFlows: () => ({}), getProjectProtectionLevel: () => undefined,
+      getRevision: () => 1, subscribe: () => () => {}, commitModel: next => { open = next }, isDirty: () => true, save: async () => true
+    })
+    cleanups.push(() => properties.dispose())
+    properties.registerLiveSource(source)
+    const target = { kind: 'executable' as const, packageId: 'pkg-1', executableId: '{S}' } as Parameters<typeof source.apply>[0]
+    expect(source.apply(target, source.describe(target)!.find(row => row.value === 'Seq')!.id, 'Renamed')).toBe(true)
+    mount(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio, ssisDocuments: { properties } } as never, children: createElement(SsisStudioModals, { liveConnections: [] as never }) }))
+    const request = { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '@[User::ArchivePath]' }
+    for (const [scopeId, listed] of [['Package\\Renamed\\DF', true], ['Package', false]] as const) {
+      await act(async () => { void openExpressionEditor({ ...request, scopeId }) })
+      await settle()
+      expect(document.querySelector('[role="listbox"][aria-label="Variables and parameters"]')!.textContent!.includes('@[User::ArchivePath]')).toBe(listed)
+      expect(evaluate.mock.lastCall![0].scopeId).toBe(listed ? 'Package\\Seq\\DF' : 'Package')
+    }
   })
 })

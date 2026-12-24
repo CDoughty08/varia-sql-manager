@@ -8,7 +8,7 @@ import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import type { SsisExecutableDto } from '../src/shared/ssis-studio/graph'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
-import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
+import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
 import { registerSqlModel, unregisterSqlModel } from '../src/renderer/src/explorer/peek-editor'
 import { SqlLanguageService } from '../src/renderer/src/languages/SqlLanguageService'
 import { SnapshotStore } from '../src/renderer/src/core/store'
@@ -118,6 +118,36 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable, onApply: vi.fn() }, packageId: 'pkg-1', connections, onClose: vi.fn() }))
     const list = host.querySelector<HTMLSelectElement>('select[aria-label="Connection"]')!
     expect([...list.options].map(option => option.text)).toEqual(['(None)', 'Child.dtsx'])
+  })
+
+  it.each([
+    ['Execute SQL', { executable: {} }, ['Connection', 'TimeOut', 'SqlStatementSource', 'Description']],
+    ['Script Task', { executable: { creationName: 'Microsoft.ScriptTask', kind: 'ScriptTask' } }, ['Description']],
+    ['For Loop', { executable: { creationName: 'STOCK:FORLOOP', kind: 'ForLoop', isContainer: true } }, ['InitExpression', 'EvalExpression', 'AssignExpression']],
+    ['Foreach Loop', { executable: { creationName: 'STOCK:FOREACHLOOP', kind: 'ForEachLoop', isContainer: true } }, ['Directory', 'FileSpec', 'Description']],
+    ['Derived Column', { component: { properties: [], outputDetails: [{ id: 'o1', refId: 'o1', name: 'Out', isErrorOut: false, outputColumns: [{ name: 'Tag', dataType: 'i4', lineageId: 'l1' }], externalMetadataColumns: [] }] } }, ['Tag']],
+    ['Conditional Split', { component: { creationName: 'Microsoft.ConditionalSplit', componentClassId: 'Microsoft.ConditionalSplit', kind: 'ConditionalSplit', outputDetails: [{ id: 'o1', refId: 'o1', name: 'Big', isErrorOut: false, properties: [{ name: 'FriendlyExpression', value: '1 == 1' }, { name: 'EvaluationOrder', value: '0' }], outputColumns: [], externalMetadataColumns: [] }] } }, ['Big']],
+    ['Precedence Constraint', { constraint: 'Package\\Seq.PrecedenceConstraints[Constraint]' }, ['Expression']]
+  ] as [string, { executable?: Partial<SsisExecutableDto>; component?: object; constraint?: string }, string[]][])('says where the expressions of %s stand', async (_name, item, properties) => {
+    const requests: SsisExpressionEditorRequest[] = []
+    cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted: false, expression: '' } }))
+    const onApply = vi.fn()
+    const target = (item.executable
+      ? { kind: 'executable', executable: makeExec({ refId: 'Package\\Seq\\Task', propertyExpressions: [{ name: 'Description', expression: '"x"' }], ...item.executable }), onApply }
+      : item.component
+        ? { kind: 'component', component: makeComponent({ refId: 'Package\\Seq\\DFT\\Comp', ...item.component }), upstreamColumns: [], onApply }
+        : { kind: 'constraint', constraint: { id: 'c1', refId: item.constraint!, dtsId: '{C1}', objectName: 'Constraint', fromRefId: 'Package\\Seq\\A', toRefId: 'Package\\Seq\\B', value: 'Success', evalOp: 'ExpressionAndConstraint', expression: '1 == 1', logicalAnd: true }, onApply }) as unknown as Parameters<typeof SsisEditorModal>[0]['target']
+    const { host } = mount(createElement(SsisEditorModal, { target, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const openAll = async () => { for (const fx of host.querySelectorAll<HTMLButtonElement>('.ssis-ed-fx-btn')) await act(async () => { fx.click(); await Promise.resolve() }) }
+    const tabs = [...host.querySelectorAll<HTMLElement>('[role="tab"]')]
+    if (!tabs.length) await openAll()
+    for (const tab of tabs) {
+      act(() => { tab.click() })
+      await openAll()
+    }
+    expect([...new Set(requests.map(request => request.propertyName))].sort()).toEqual([...properties].sort())
+    const scopeId = item.executable ? 'Package\\Seq\\Task' : item.component ? 'Package\\Seq\\DFT\\Comp' : 'Package\\Seq'
+    expect(requests.map(request => request.scopeId)).toEqual(requests.map(() => scopeId))
   })
 
   it.each([

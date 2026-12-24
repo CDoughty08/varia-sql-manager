@@ -3,7 +3,7 @@
 // ControlFlowHistory as single undoable logical steps.
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
-import { constraintScopeId } from '../../../../shared/ssis-studio/expression-scope'
+import { constraintScopeId, scopeItemsAround } from '../../../../shared/ssis-studio/expression-scope'
 import {
   toolboxItemForKind,
   type SsisCanvasLayoutDto,
@@ -644,6 +644,11 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
       if (target.kind === 'eventHandler') return findEventHandlerInModel(model, target.eventHandlerId, meta.packageName)?.handler.refId
       if (target.kind === 'constraint') return constraintScopeId(findConstraintAnywhere(model, target.constraintId)?.constraint.refId ?? '')
       return undefined
+    },
+
+    scopeItems(refId: string | undefined) {
+      const model = deps.getModel()
+      return model ? scopeItemsAround(model, refId) : []
     }
   }
 }

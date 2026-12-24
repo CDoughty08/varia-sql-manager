@@ -14,8 +14,23 @@ const overflowedAttribute = 'data-overflowed'
 // button is not shown yet.
 const triggerWidth = (bar: HTMLElement) => Number.parseFloat(bar.ownerDocument.defaultView?.getComputedStyle(bar).getPropertyValue('--varia-control') ?? '') || 26
 
+/** Where the last thing in the toolbar's row ends. A display: contents wrapper counts by its children; what is hidden or out of the row does not count. */
+function contentEnd(parent: HTMLElement, view: Window): number {
+  return Math.max(-Infinity, ...[...parent.children].map(child => {
+    const style = view.getComputedStyle(child)
+    if (style.display === 'contents') return contentEnd(child as HTMLElement, view)
+    if (style.display === 'none' || style.position === 'absolute' || style.position === 'fixed') return -Infinity
+    return child.getBoundingClientRect().right + (Number.parseFloat(style.marginRight) || 0)
+  }))
+}
+
 function overflows(bar: HTMLElement): boolean {
-  return bar.scrollWidth > bar.clientWidth + 0.5
+  if (bar.scrollWidth > bar.clientWidth + 0.5) return true
+  // scrollWidth is silent about content that has only used up the toolbar's end padding.
+  const view = bar.ownerDocument.defaultView
+  if (!view) return false
+  const style = view.getComputedStyle(bar), px = (value: string) => Number.parseFloat(value) || 0
+  return contentEnd(bar, view) > bar.getBoundingClientRect().right - px(style.borderRightWidth) - px(style.paddingRight) + 0.5
 }
 
 /**

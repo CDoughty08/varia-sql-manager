@@ -176,7 +176,7 @@ export default function VariablesDock({
       targetLabel: `${row.namespace}::${row.name}`,
       propertyName: row.ssisType,
       initialExpression: row.expression,
-      variables: snapshot ? expressionVariableRefs(snapshot, row.scopeId, rows) : []
+      variables: snapshot ? expressionVariableRefs(snapshot, { scopeId: row.scopeId }, rows) : []
     })
     if (!result.accepted) return
     const trimmed = result.expression.trim()

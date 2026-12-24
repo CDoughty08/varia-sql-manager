@@ -39,6 +39,23 @@ describe('SSIS toolbar overflow', () => {
     expect(bar.querySelectorAll('span')).toHaveLength(0)
   })
 
+  it('keeps the end padding, which scrollWidth says nothing about', () => {
+    const bar = toolbar(400, '<button data-overflow-item>A</button><button data-overflow-item>B</button><span data-overflow-trigger style="display: contents"><button style="width: 30px">More</button></span><span style="position: absolute">For screen readers</span>', 100)
+    const place = (element: Element, right: () => number) => { element.getBoundingClientRect = () => ({ right: right() }) as DOMRect }
+    const [first, last, more] = bar.querySelectorAll('button')
+    bar.style.paddingRight = '12px'
+    place(bar, () => Number(bar.dataset.width))
+    place(first!, () => 280)
+    place(last!, () => last!.hasAttribute('data-overflowed') ? 0 : 390)
+    place(more!, () => last!.hasAttribute('data-overflowed') ? 320 : more!.style.display === 'none' ? 0 : 430)
+    place(bar.lastElementChild!, () => 1000)
+    expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['B'])
+    bar.dataset.width = '402'
+    expect(fitToolbar(bar)).toEqual([])
+    last!.style.marginRight = '4px'
+    expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['B'])
+  })
+
   it('counts the More actions button it always has', () => {
     const bar = toolbar(200, '<button data-overflow-item>A</button><button data-overflow-item>B</button><span data-overflow-trigger style="width: 30px"><button>More</button></span>')
     expect(fitToolbar(bar, true).map(item => item.textContent)).toEqual(['B'])
