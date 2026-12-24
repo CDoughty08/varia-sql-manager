@@ -15,8 +15,8 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
 - Ctrl+scroll down over a shelf adds rows, up removes them; **Increase Tab Stack Height** and **Decrease Tab Stack
   Height** (tab menu, palette) do the same. A one-row shelf scrolls horizontally; taller shelves list hidden tabs under
   **… N more**. Each shelf and group keeps its requested height with the saved layout.
-- A query tab's second line shows its environment and SID badge: `SID n` once execution has a session, a dash with no
-  known live session, and for a restored query, which starts disconnected, its connection's name with an unplugged icon
+- A query tab's second line shows its environment and SID badge: `SID n` once execution has a session, no
+  badge before that, and for a restored query, which starts disconnected, its connection's name with an unplugged icon
   ([disconnected queries](editor-groups.md)).
 - View › Reload Window keeps the same tabs a close would (all eligible text tabs with restore on, only pinned ones with
   it off), using the text as the page unloads, edits made during a pending reload included. Queries reopen disconnected

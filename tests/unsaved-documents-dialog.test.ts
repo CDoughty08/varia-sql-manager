@@ -3,6 +3,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider, useServiceSnapshot } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { UnsavedReviewService } from '../src/renderer/src/services/unsaved-review'
@@ -25,7 +26,7 @@ function harness() {
   }
   act(() => { root.render(createElement(WorkbenchProvider, { workbench: { unsavedReview } as unknown as Workbench, children: createElement(Host) })) })
   cleanups.push(() => { act(() => { root.unmount() }); unsavedReview.dispose(); container.remove() })
-  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
+  const dialog = (page = document) => page.querySelector<HTMLElement>('[role="dialog"]')
   const press = (label: string) => act(async () => { [...dialog()!.querySelectorAll('button')].find(button => button.textContent === label)!.click() })
   const check = (label: string) => act(async () => { dialog()!.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!.click() })
   let answer: ReturnType<UnsavedReviewService['ask']> | undefined
@@ -65,6 +66,28 @@ describe('the Save Changes dialog', () => {
     await f.ask()
     await f.check('Select all documents')
     expect([...f.dialog()!.querySelectorAll('button')].find(button => button.textContent === 'Save Selected')!.disabled).toBe(true)
+  })
+  it('opens in the window the command came from, and cancels when that window closes', async () => {
+    const f = harness(), page = document.implementation.createHTMLDocument('Query window')
+    const popout = Object.assign(new EventTarget(), { document: page, closed: false, focus: () => {} }) as unknown as Window
+    Object.defineProperty(page, 'defaultView', { value: popout })
+    page.hasFocus = () => true
+    const added = windows.add(popout)
+    cleanups.push(() => added.dispose())
+    popout.dispatchEvent(new Event('pointerdown'))
+    await f.ask()
+    expect(f.dialog()).toBeNull()
+    expect(f.dialog(page)!.parentElement!.parentElement).toBe(page.body)
+    expect(page.activeElement?.textContent).toBe('Save Selected')
+    // The main window's own page going away is not the popout's.
+    let answered = false
+    const settled = f.answer().then(answer => { answered = true; return answer })
+    await act(async () => { window.dispatchEvent(new Event('pagehide')) })
+    expect(answered).toBe(false)
+    await act(async () => { popout.dispatchEvent(new Event('pagehide')) })
+    expect(answered).toBe(true)
+    expect(await settled).toBeUndefined()
+    expect(f.dialog(page)).toBeNull()
   })
   it('cancels a question the workbench drops or replaces', async () => {
     const f = harness()

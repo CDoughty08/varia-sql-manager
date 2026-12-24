@@ -1781,6 +1781,8 @@ try {
       const fit = await footerFit(name)
       expect(fit.servers).not.toBe('fragment')
       expect(fit.clipped).toEqual([])
+      // The tree lists disconnected servers too, so the count always says what it counts.
+      await expect(explorerServerCount(page)).toHaveText(/^2 connected( servers)?$/, { useInnerText: true })
     }
   }
   await pane.evaluate(element => { element.style.width = '' })

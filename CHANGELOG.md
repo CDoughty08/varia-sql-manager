@@ -59,7 +59,7 @@
   each category beside the snippet, without a line above every row.
 
 - **New queries are ready to type in:** New Query puts the keyboard in the new query even when a tab, not the editor, had it, or when the Query Editor panel was closed. Before, what you typed next went nowhere.
-- **Panels keep their size:** Closing and reopening a side panel, docking it elsewhere from its menu or with the docking guides, or moving it to its own window and back keeps its width or height and leaves the other panels as they were. Before, all of them were made equally wide.
+- **Panels keep their size:** Closing and reopening a side panel, docking it elsewhere from its menu or with the docking guides, or moving it to its own window and back keeps its width or height and leaves the other panels as they were. While you drag a panel, the highlight shows the size it will have. Before, all of them were made equally wide.
 - **Close All But This keeps pinned tabs:** Pinned queries stay open, as they do with Close to the Right and in SSIS Studio.
 - **Hidden tabs are counted:** When a tab strip has more tabs than it can show, a count beside the New Query button says how many are out of view and lists them. The list, like the one behind **… more**, shows each tab's icon, environment, running, read-only and unsaved marks, and the arrow keys move through it.
 - **Drop a tab anywhere on a strip:** A tab dropped on the empty part of a tab strip or on the buttons beside it, its own or another group's, now lands last, where the line shows. Escape cancels a drag completely: before, a faded tab and highlight stayed until you let go, and the tab could still move. The docking guides show through the tab you drag.
@@ -72,7 +72,7 @@
 - **Middle-click closes a tab:** In SQL Workbench, SSIS Studio and query windows, a middle-click on a tab closes it, asking first when it has unsaved changes. To avoid closing one by accident, choose a modifier key for it under **Options › Environment › Shortcuts**, in the Mouse view.
 - **Query windows show the connection as the main window does:** A green dot and the server's name replace the plug and the word Connected at the left of the status bar, and the name stays readable in the smallest window.
 - **Quicker layout dialog:** Save Window Layout starts in the name and Load Window Layout in the list of saved layouts, and Enter saves or loads. The dialog no longer changes size, the button you pressed keeps the keyboard, and it says how to move panels. The command palette finds both, and Reset Window Layout, by the names in the Window menu, and Split Editor Down has an icon as Split Editor Right does.
-- **Tidier edges around tabs and panels:** Renaming a tab shows one complete frame, the message in an empty editor sits in the middle, and the foot of a narrow Object Explorer shortens to whole words. The query editor panel's menu says **Close Query Editor Panel**, so it is not mistaken for closing one query.
+- **Tidier edges around tabs and panels:** Renaming a tab shows one complete frame, the message in an empty editor sits in the middle, and the foot of a narrow Object Explorer shortens to whole words, such as **1 connected**. The query editor panel's menu says **Close Query Editor Panel**, so it is not mistaken for closing one query.
 
 <!-- ui-fixes:shell -->
 

@@ -372,6 +372,7 @@ export class DockingGuides implements PositionResolver {
     if (!this.activeCell) return
     this.activeCell.classList.remove('active')
     this.activeCell = null
+    this.root.removeAttribute('data-dock-landing')
   }
   private hideCompass(): void {
     this.clearActiveCell()
@@ -426,9 +427,11 @@ export class DockingGuides implements PositionResolver {
     const hit = this.cells.find(({ cell }) => contains(cell, this.point.x, this.point.y))
     const nextActive = hit?.element ?? null
     if (nextActive !== this.activeCell) {
-      this.activeCell?.classList.remove('active')
+      this.clearActiveCell()
       nextActive?.classList.add('active')
       this.activeCell = nextActive
+      // Dockview's own highlight is half of the target, more than a panel that keeps its size takes: only the preview shows.
+      if (this.sizes && nextActive) this.root.setAttribute('data-dock-landing', '')
     }
     if (hit) {
       place(this.preview, landingRect(hit.cell.edge ? rootRect : rect, hit.cell.position, this.sizes?.landing([...this.sourceIds], hit.cell.position)))

@@ -272,6 +272,8 @@ export const part = {
   dockingGuideCell: '.docking-guide-cell',
   activeDockingGuideCell: '.docking-guide-cell.active',
   dockingPreview: '.docking-preview:not([hidden])',
+  /** Dockview's own highlight of where a drop lands. */
+  dropHighlight: '.dv-drop-target-selection',
   /** The faded tab Dockview draws under the pointer during a drag. */
   tabGhost: '.dv-tab-ghost-drag',
   editorGroupsRoot: `${sqlScope} .editor-groups-root`,
@@ -312,6 +314,8 @@ export const part = {
   explorerRow: '.explorer-row',
   explorerServerRow: '.explorer-row.server',
   activeDocumentTab: '.query-tab.active',
+  /** The document tabs at the left end of their strip, one a row. */
+  firstColumnTab: '.dv-tab[data-first-column]',
   dialogPages: '.object-dialog-pages',
   titleBarMenus: '.title-bar-menus'
 }

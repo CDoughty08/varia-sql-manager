@@ -280,6 +280,9 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'docking-guides.png') })
   // The compass shows and gives the panel the width it keeps, not half of the editor.
   await expect.poll(async () => (await page.locator(part.dockingPreview).filter({ visible: true }).boundingBox()).width).toBeCloseTo(resizedWidth, 0)
+  // Dockview's own highlight, there but half of the editor wide, does not show with it.
+  await expect(page.locator(part.dropHighlight)).toHaveCount(1)
+  await expect(page.locator(part.dropHighlight)).toBeHidden()
   await page.mouse.up()
   await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
   await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)

@@ -378,8 +378,18 @@ try {
   await expect(editorTextbox(page)).toBeFocused()
   await activeDocument(page).focus()
   await page.keyboard.press('Space')
-  // The keyboard focus ring is a 2 px inset outline, on the tab's own content so its fill cannot cover it: the strip would clip the default ring, and forced colors drop box shadows.
-  expect(await activeDocument(page).evaluate((tab, content) => { const style = getComputedStyle(tab.querySelector(content)); return [style.outlineStyle, style.outlineWidth, style.outlineOffset, getComputedStyle(tab).boxShadow] }, part.activeDocumentTab)).toEqual(['solid', '2px', '-2px', 'none'])
+  // The keyboard focus ring is a 2 px inset outline drawn over the tab, whose fill would cover one behind it: the strip would clip the default ring, and forced
+  // colors drop box shadows. On the first tab of the strip it is clear of the divider beside Object Explorer, which paints over the tab's edge.
+  const tabRing = tab => tab.evaluate(tab => {
+    tab.focus()
+    const style = getComputedStyle(tab, '::after'), box = tab.getBoundingClientRect(), left = box.left + parseFloat(style.left) + 1, top = box.top + parseFloat(style.top) + 1
+    const middle = [box.left + box.width / 2, box.top + box.height / 2]
+    const covered = [[left, middle[1]], [box.right - 1, middle[1]], [middle[0], top], [middle[0], box.bottom - 1]].filter(([x, y]) => !tab.contains(document.elementFromPoint(x, y)))
+    return { ring: [style.outlineStyle, style.outlineWidth, style.outlineOffset, getComputedStyle(tab).boxShadow], covered }
+  })
+  const wholeRing = { ring: ['solid', '2px', '-2px', 'none'], covered: [] }
+  expect(await tabRing(documentTabs(page).locator(part.firstColumnTab).first())).toEqual(wholeRing)
+  expect(await tabRing(activeDocument(page))).toEqual(wholeRing)
   await menu('file.save')
   await expect(unsavedMark(activeDocument(page))).toHaveCount(1)
   const originalName = await activeDocument(page).getAttribute('aria-label')

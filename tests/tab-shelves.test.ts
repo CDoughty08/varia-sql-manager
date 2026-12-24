@@ -181,6 +181,19 @@ describe('editor group tab shelves', () => {
     expect(view.shelf(false).rows).toBe(1)
   })
 
+  it('marks the tabs whose edges a divider covers and gives the header the line under the pinned shelf', () => {
+    const view = fixture(2, 6), marked = (mark: string) => view.tabs.filter(tab => view.nodes.get(tab.id)!.hasAttribute(mark)).map(tab => tab.id)
+    const line = () => view.header.style.getPropertyValue('--tab-shelf-line')
+    expect([marked('data-first-column'), marked('data-first-row'), line()]).toEqual([['p1', 'q1'], ['p1', 'p2'], '35px'])
+    view.layout.setRows(false, 3)
+    expect([marked('data-first-column'), marked('data-first-row')]).toEqual([['p1', 'q1', 'q3', 'q5'], ['p1', 'p2']])
+    // A header taller than its group scrolls, and the line with it.
+    view.resize(570, 72)
+    view.activate('q6')
+    expect([marked('data-first-row'), line()]).toEqual([['q3', 'q4'], '-37px'])
+    expect(fixture(0, 2).header.style.getPropertyValue('--tab-shelf-line')).toBe('-1px')
+  })
+
   it('scrolls every one-row tab horizontally without affecting the other shelf or native tab order', () => {
     const view = fixture(6, 32), original = [...view.list.children]
     expect(view.shelves().map(shelf => shelf.hidden.length)).toEqual([0, 0])

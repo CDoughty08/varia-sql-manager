@@ -244,6 +244,26 @@ describe('docking guide drag cleanup', () => {
     expect(settled).toHaveBeenCalledTimes(2)
   })
 
+  it('hides Dockview\'s half-size highlight while a cell of the compass shows where a panel that keeps its size lands', () => {
+    const f = fixture({ landing: () => 278, hold: () => () => {} }), hidden = () => f.root.hasAttribute('data-dock-landing')
+    const move = (x: number, y: number) => { f.root.dispatchEvent(f.pointer('pointermove', 1, x, y)); vi.advanceTimersByTime(50) }
+    f.start(436, 300)
+    expect([hidden(), f.preview.style.width]).toEqual([true, '278px'])
+    move(200, 200)
+    expect(hidden()).toBe(false)
+    move(364, 300)
+    expect(hidden()).toBe(true)
+    f.root.dispatchEvent(f.pointer('pointerup', 0, 364, 300))
+    vi.runAllTimers()
+    expect(hidden()).toBe(false)
+  })
+
+  it('leaves Dockview\'s highlight to document tabs, which share their target in halves as it shows', () => {
+    const f = fixture()
+    f.start(436, 300)
+    expect([f.root.hasAttribute('data-dock-landing'), f.preview.style.width]).toEqual([false, '400px'])
+  })
+
   it.each(['pointermove', 'pointerup', 'pointercancel'])('ignores %s from a different pointer while a tab is held', type => {
     const f = fixture()
     f.start()

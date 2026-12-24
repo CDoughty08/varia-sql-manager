@@ -448,6 +448,13 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     const record = controller.popoutCoordinator.records[0], page = record.root
     const handles = () => [...page.querySelectorAll<HTMLElement>('[data-query-popout-drag-handle]')]
     expect(page.querySelector('.popout-header')).toBeNull()
+    // Its tabs have the style chosen in Options, as the main window's do.
+    await act(async () => { await f.workbench.settings.update({ 'textEditor.editorTab.activeTabEmphasis': 'leftBar', 'textEditor.editorTab.inactiveTabOpacity': 70 }) })
+    const look = (scope: ParentNode, selector: string) => { const { dataset, style } = scope.querySelector<HTMLElement>(selector)!; return [dataset.tabStyle, dataset.unfocusedMode, dataset.focusMode, style.getPropertyValue('--tab-inactive-opacity')] }
+    for (const selector of ['.editor-groups-root', '.editor-groups']) {
+      expect(look(page, selector)).toEqual(look(host, selector))
+      expect(look(page, selector)).toEqual(['leftBar', expect.any(String), expect.any(String), '0.70'])
+    }
     expect(handles()).toHaveLength(1)
     const back = handles()[0]
     expect(back.closest('.dv-tabs-and-actions-container')).not.toBeNull()

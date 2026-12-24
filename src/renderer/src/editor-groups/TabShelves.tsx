@@ -303,18 +303,21 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     for (const item of planned) {
       item.node.dataset.tabShelf = item.key
       item.node.toggleAttribute('data-tab-overflow', item.overflow)
+      item.node.toggleAttribute('data-first-column', !item.overflow && item.left === 0)
       item.node.style.left = `${item.left}px`
       item.node.style.width = `${cellWidth}px`
       item.node.style.height = `${rowHeight}px`
     }
     for (const [id, node] of nodes) {
       const position = id === undefined ? undefined : positions.get(id)
+      node.toggleAttribute('data-first-row', position === this.scrollTop)
       node.style.top = `${position === undefined ? overflowTop : position - this.scrollTop}px`
     }
     const heightChanged = this.header.style.height !== `${this.viewportHeight}px`
     this.list.style.height = `${this.viewportHeight}px`
     this.header.style.height = `${this.viewportHeight}px`
     this.list.style.setProperty('--tab-stack-scroll-top', `${this.scrollTop}px`)
+    this.header.style.setProperty('--tab-shelf-line', `${shelves.length > 1 ? shelves[1].top - this.scrollTop - 1 : -1}px`)
     this.resetScroll()
     this.shelves = shelves.map(shelf => ({ ...shelf, scrollTop: this.scrollTop }))
     const listed = (items: readonly TTab[]) => items.map(tab => [tab.id, tab.name, tab.overflowKey ?? tab.overflowTooltip ?? tab.tooltip ?? '', tab.icon, tab.readOnly, tab.busy, tab.dirty])

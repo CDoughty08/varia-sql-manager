@@ -42,7 +42,7 @@ describe('shared control styles', () => {
     expect(value('.explorer-footer', 'container-type')).toBe('inline-size')
     const narrow = rules.filter(({ selector, at }) => selector.startsWith('.explorer-') && at.some(rule => rule.startsWith('@container (')))
     expect(narrow.map(({ selector, at, declarations }) => [at.at(-1), selector, ...declarations.map(({ property, value: set }) => `${property}: ${set}`)])).toEqual([
-      ['@container (width < 270px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-state', 'display: none'],
+      ['@container (width < 270px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-noun', 'display: none'],
       ['@container (width < 216px)', '.explorer-freshness-scope, .explorer-freshness-separator', 'display: none'],
       ['@container (width < 216px)', '.explorer-freshness .stale-badge', 'max-width: 100%']
     ])
@@ -55,10 +55,18 @@ describe('shared control styles', () => {
     expect(value('.empty-state', 'flex')).toMatch(/^1\b/)
   })
 
-  it('draws a document tab\'s ring on the tab itself, where the active tab\'s fill cannot cover it', () => {
-    const tab = '.editor-groups .dv-tab:focus-visible'
-    expect([value(`${tab} .query-tab`, 'outline'), value(`${tab} .query-tab`, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-2px'])
-    expect(value(`${tab}, .editor-groups .dv-tab[data-menu-target]`, 'outline')).toBe('none')
+  it('draws a document tab\'s ring over the tab, whose fill cannot cover it, and clear of the dividers beside its strip', () => {
+    const tab = '.editor-groups .dv-tab', ring = `${tab}:is(:focus-visible, [data-menu-target])::after`
+    expect([value(`${tab}:focus-visible::after`, 'outline'), value(`${tab}:focus-visible::after`, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder) !important', '-2px'])
+    expect([value(ring, 'position'), value(ring, 'z-index'), value(ring, 'inset')]).toEqual(['absolute', '5', 'var(--tab-ring-top) 0 0 var(--tab-ring-left)'])
+    // Dockview's dividers are 4 px wide, half of it over what comes after them.
+    expect([value(`${tab}[data-first-row]`, '--tab-ring-top'), value(`${tab}[data-first-column]`, '--tab-ring-left')]).toEqual(['2px', '2px'])
+    expect(value(`${tab}:focus-visible, ${tab}[data-menu-target]`, 'outline')).toBe('none')
+  })
+
+  it('shows one highlight where a docked panel lands, and the whole ring of a check box at the edge of its cell', () => {
+    expect(value('[data-dock-landing] :is(.dv-drop-target-selection, .dv-drop-target-anchor)', 'visibility')).toBe('hidden !important')
+    expect(value('.recovery-grid td:first-child', 'overflow')).toBe('visible')
   })
 
   it('keeps the name in a narrow document tab: unpinned Pin gives up its place and the text keeps its distance from the edge', () => {

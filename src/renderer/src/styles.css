@@ -330,6 +330,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .docking-guide-cell svg { width: 100%; height: 100%; }
 /* The dragged tab hangs below the pointer, over the compass's lower cells: they show through it. Dockview sets its opacity inline. */
 .docking-guides:not([hidden]):has(> .docking-compass:not([hidden])) ~ .dv-tab-ghost-drag { opacity: .4 !important; }
+/* A docked panel keeps its size, so only the preview shows where it lands. Dockview sets its highlight's visibility inline. */
+[data-dock-landing] :is(.dv-drop-target-selection, .dv-drop-target-anchor) { visibility: hidden !important; }
 .docking-preview { position: fixed; background: var(--varia-dock-previewBackground); border: 2px solid var(--varia-dock-previewBorder); box-shadow: inset 0 0 0 1px var(--varia-dock-previewInnerBorder); }
 .explorer { width: 100%; height: 100%; min-height: 0; background: var(--varia-sideBar-background); display: flex; flex-direction: column; container: explorer / inline-size; }
 /* A panel alone in its dock group has no dock tab, so its own header names it and holds its ⋯ menu. Height matches Document Tabs so Row 1 aligns flush across the splitter. */
@@ -388,9 +390,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-freshness .stale-badge { flex: none; max-width: calc(100% - var(--varia-space-3)); min-width: 0; }
 /* The age is the badge's own text, which only a block can end in an ellipsis. */
 .explorer-freshness .stale-badge:not([data-stale]), .explorer-freshness .stale-badge > span:not(.codicon) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* A narrow pane drops whole words, first the count's "connected", then the listing's name (each still in a tooltip), so the age and
-   the count stay readable. The first width is the least that fits a common name beside them. */
-@container (width < 270px) { .explorer-freshness ~ .explorer-servers .explorer-servers-state { display: none; } }
+/* A narrow pane drops whole words, first the count's "servers", then the listing's name (each still in a tooltip), so the age and
+   the count stay readable. "connected" stays: the tree also lists servers that are not. The first width is the least that fits a
+   common name beside them. */
+@container (width < 270px) { .explorer-freshness ~ .explorer-servers .explorer-servers-noun { display: none; } }
 @container (width < 216px) {
   .explorer-freshness-scope, .explorer-freshness-separator { display: none; }
   .explorer-freshness .stale-badge { max-width: 100%; }
@@ -676,6 +679,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .recovery-grid th { text-align: left; font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); padding: 0 8px 6px 0; }
 .recovery-grid td { padding: 5px 8px 5px 0; border-top: 1px solid var(--varia-dialog-separatorBackground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .recovery-grid th:first-child { width: 28px; }
+/* The check boxes stand at the cell's edge, which would cut the left of their focus ring. */
+.recovery-grid td:first-child { overflow: visible; }
 .recovery-grid th:nth-child(2) { width: 22%; }
 .recovery-grid th:nth-child(4) { width: 22%; }
 .recovery-grid th:last-child { width: 96px; }
@@ -1138,8 +1143,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups-dock { --dv-tabs-and-actions-container-height: var(--varia-documentTab); --dv-tab-font-size: var(--varia-size-sm); }
 .editor-groups .dv-tabs-and-actions-container { background: var(--varia-documentTabs-background); }
 .editor-groups .dv-tab { padding: 0; background: none; }
-/* The bottom shelf's line goes on under the count and the group's buttons, to the group's edge. */
-.editor-groups .query-shelves-header { align-items: flex-start; box-shadow: inset 0 -1px 0 var(--varia-documentTabs-border); }
+/* Each shelf's line goes on under the count and the group's buttons, to the group's edge: the pinned shelf's at the height TabShelves gives. */
+.editor-groups .query-shelves-header { align-items: flex-start; box-shadow: inset 0 -1px 0 var(--varia-documentTabs-border); background: linear-gradient(var(--varia-documentTabs-border), var(--varia-documentTabs-border)) 0 var(--tab-shelf-line, -1px) / 100% 1px no-repeat var(--varia-documentTabs-background); }
 .editor-groups .dv-tabs-container.query-shelves.dv-tabs-container--wrap { position: relative; flex: 1 1 0; min-width: 0; overflow: hidden; scrollbar-width: none; container-type: inline-size; }
 .editor-groups .query-shelves-header > .dv-void-container { flex: none; width: 0; }
 .editor-groups .query-shelves > .dv-tab { position: absolute; min-width: 0; box-sizing: border-box; }
@@ -1148,7 +1153,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-shelf-more { position: absolute; height: var(--varia-documentTab); box-sizing: border-box; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; color: var(--varia-documentTabs-inactiveForeground); background: var(--varia-documentTabs-background); border: 0 solid var(--varia-documentTabs-border); border-width: 0 1px 1px 0; border-radius: 0; pointer-events: auto; }
 .query-shelf-more:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
 .query-shelf-overflow { position: fixed; inset: auto; position-area: bottom span-left; position-try-fallbacks: flip-block, flip-inline; margin: 0; min-width: 220px; max-width: min(480px, 90vw); max-height: 50vh; overflow: auto; padding: 3px; pointer-events: auto; color: var(--varia-menu-foreground); background: var(--varia-menu-background); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
-.query-shelf-overflow > button { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding: 0 8px; white-space: nowrap; text-align: start; }
+.query-shelf-overflow > button { display: flex; align-items: center; gap: 6px; width: 100%; height: var(--varia-control); padding: 0 8px; white-space: nowrap; text-align: start; }
 .query-shelf-overflow > button > .tab-name { flex: 1; }
 .query-shelf-overflow > button > .environment-tag { flex: none; margin-left: 0; }
 /* The unsaved dot's place is always there, so the marks before it line up. */
@@ -1179,12 +1184,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-tab .tab-close { margin-right: 0; }
   .query-tab[data-dirty] .dirty-dot { right: 7px; }
 }
-/* A document tab's keyboard ring (and the mark of the tab a menu is for) is inset, so the strip cannot clip it, and drawn on
-   the tab itself: the active tab's fill would cover a ring on Dockview's element around it. */
+/* A document tab's keyboard ring (and the mark of the tab a menu is for) is inset, so the strip cannot clip it, and drawn over
+   the tab, whose fill would cover a ring behind it. The 4 px dividers between groups and panels paint over the outer 2 px of the
+   first tab in a row and of the top row, so the ring starts after them there. */
 .editor-groups .dv-tab:focus-visible, .editor-groups .dv-tab[data-menu-target] { outline: none; box-shadow: none; }
-.editor-groups .dv-tab:focus-visible::after { display: none; }
-.editor-groups .dv-tab[data-menu-target] .query-tab { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-.editor-groups .dv-tab:focus-visible .query-tab { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+.editor-groups .dv-tab { --tab-ring-top: 0px; --tab-ring-left: 0px; }
+.editor-groups .dv-tab[data-first-row] { --tab-ring-top: 2px; }
+.editor-groups .dv-tab[data-first-column] { --tab-ring-left: 2px; }
+.editor-groups .dv-tab:is(:focus-visible, [data-menu-target])::after { content: ''; position: absolute; inset: var(--tab-ring-top) 0 0 var(--tab-ring-left); z-index: 5; width: auto; height: auto; pointer-events: none; }
+.editor-groups .dv-tab[data-menu-target]::after { outline: 1px solid var(--varia-focusBorder) !important; outline-offset: -1px; }
+.editor-groups .dv-tab:focus-visible::after { outline: 2px solid var(--varia-focusBorder) !important; outline-offset: -2px; }
 .editor-groups[data-tab-style] .dv-tabs-container .dv-tab:focus-visible .query-tab { opacity: 1; }
 .editor-group-actions { display: flex; align-items: center; height: 100%; padding: 0 var(--varia-space-1); }
 .editor-groups .editor-container, .editor-host, .document-view { width: 100%; height: 100%; min-width: 0; min-height: 0; }
@@ -1222,6 +1231,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups[data-tab-style="accentWash"] .dv-tabs-container .query-tab.active::before { background: var(--tab-focus-color); opacity: var(--tab-wash-opacity); }
 .editor-groups[data-tab-style="accentWash"] .dv-tabs-container .query-tab.active::after { box-shadow: inset 1px 0 0 var(--tab-focus-color), inset -1px 0 0 var(--tab-focus-color); opacity: var(--tab-frame-opacity); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab { padding: 2px; }
+.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab:is(:focus-visible, [data-menu-target])::after { inset: 2px; border-radius: var(--varia-radius-sm); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab { border-right: 0; border-radius: var(--varia-radius-sm); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab::before,
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab::after { border-radius: var(--varia-radius-sm); }
