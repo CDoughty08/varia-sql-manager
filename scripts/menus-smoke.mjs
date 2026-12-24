@@ -293,7 +293,7 @@ try {
   await closeWithoutSaving(page)
   await expect(tabs()).toHaveCount(0)
   // With no query open the empty editor's first action has the keyboard, and gets it back from the menubar.
-  const emptyNewQuery = page.getByRole('button', { name: 'New query', exact: true })
+  const emptyNewQuery = page.getByRole('button', { name: 'New query', exact: true }).filter({ hasText: 'New query' })
   await expect(emptyNewQuery).toBeFocused()
   await page.keyboard.press('F10')
   await expect(menubarItem('File')).toBeFocused()
