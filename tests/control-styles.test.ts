@@ -37,7 +37,7 @@ describe('shared control styles', () => {
     expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')
   })
   it('shows what the person stopped in the warning color, and information in the color of information', () => {
-    for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.attach-database-status[data-status="Stopped"] > [data-icon]', '.restore-run-stopped, .restore-run-unknown'])
+    for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.restore-run-stopped, .restore-run-unknown'])
       expect(value(selector, 'color'), selector).toBe('var(--varia-warningForeground)')
     for (const selector of ['.object-dialog-message.stopped', '.table-designer-bar.warning']) expect(value(selector, 'background'), selector).toBe('var(--varia-banner-warningBackground)')
     expect(value('.object-dialog-message.info', 'background')).toBe('var(--varia-statusPill-infoBackground)')
@@ -49,6 +49,24 @@ describe('shared control styles', () => {
   })
   it('frames New Login\'s Search, Add and Remove like the same buttons on its other pages', () => {
     expect(value('.securables-actions button, .new-login-inline button', 'border-color')).toBe('var(--varia-button-border)')
+  })
+  it('draws every read-only field alike, apart from the fields that take typing', () => {
+    const readOnly = ':is(.new-login-page, .server-file-picker, .create-catalog-dialog) input[readonly], .property-input[readonly], .property-value.restore-to'
+    expect([value(readOnly, 'background'), value(readOnly, 'border-color')]).toEqual(['transparent', 'var(--varia-dialog-separatorBackground)'])
+    expect(value('select, input, textarea.property-input', 'background')).not.toBe('transparent')
+    expect(value('.property-value.restore-to', 'border-style')).toBe('solid')
+    expect(rules.some(({ selector, at }) => selector === readOnly && at.some(rule => rule.includes('forced-colors')))).toBe(true)
+  })
+  it('draws an object dialog\'s destructive button as the ones of the dialogs over it', () => {
+    expect(value(':is(.sub-dialog, .object-dialog) button.danger, :is(.sub-dialog, .object-dialog) button.danger:hover:not(:disabled)', 'color')).toBe('var(--varia-errorForeground)')
+  })
+  it('gives Delete Object\'s row the height of its Status chip before there is one', () => {
+    expect(value('.object-dialog-delete-object td', 'height')).toBe('calc(var(--varia-space-5) + 2px)')
+  })
+  it('keeps New Login\'s fields in place: the unseen lists of notes take their room, and Passwords match lies inside its field', () => {
+    expect([value('.new-login-notes', 'display'), value('.new-login-notes > .new-login-hints', 'grid-area')]).toEqual(['grid', '1 / 1'])
+    expect([value('.new-login-notes > .reserved', 'visibility'), value('.new-login-notes > .reserved', 'display')]).toEqual(['hidden', undefined])
+    expect([value('.new-login-confirm', 'position'), value('.new-login-match', 'position')]).toEqual(['relative', 'absolute'])
   })
   it('keeps the place of the line that asks for a file to restore once one is checked', () => {
     expect(value('.restore-files-hint[data-answered]', 'visibility')).toBe('hidden')

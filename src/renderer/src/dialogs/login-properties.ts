@@ -101,6 +101,10 @@ export function loginPropertiesHints(model: LoginPropertiesModel, draft: LoginPr
   if (model.login.own && !model.login.canAlter) hints.push(loginPropertiesMessages.ownPassword)
   return [...hints, newLoginMessages.passwordScript]
 }
+/** Every list of notes the login's General page can show as its fields are filled in: the lock's two first lines, each with every other note. */
+export function everyLoginPropertiesHint(model: LoginPropertiesModel, draft: LoginPropertiesDraft): readonly (readonly string[])[] {
+  return [true, false].map(locked => loginPropertiesHints(model, { ...draft, locked, specifyOld: false, checkPolicy: true, checkExpiration: true }))
+}
 
 const sorted = (values: Iterable<string>) => [...values].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
 const without = (values: readonly string[], drop: ReadonlySet<string>) => sorted(values.filter(value => !drop.has(value) && value !== publicRole))

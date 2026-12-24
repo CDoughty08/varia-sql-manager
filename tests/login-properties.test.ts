@@ -522,7 +522,6 @@ describe('Login Properties pages', () => {
     const css = readFileSync(join(import.meta.dirname, '../src/renderer/src/styles.css'), 'utf8')
     expect(css).toContain('.user-mapping-text[data-unread] { color: var(--varia-descriptionForeground)')
     expect(css).toMatch(/@media \(forced-colors: active\) \{[^@]*\.user-mapping-text\[data-unread\] \{ color: GrayText; \}/)
-    expect(css).toMatch(/\.new-login-page input\[readonly\] \{ background: transparent; border-color: var\(--varia-/)
   })
 })
 

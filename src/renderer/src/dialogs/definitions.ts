@@ -263,6 +263,7 @@ const revealLogin = (effects: DialogEffects, request: BuiltRequest) => {
   for (const mapping of mappings ?? []) effects.reload({ kind: 'database', name: mapping.database }, 'users')
 }
 export const newLoginDefinition: ObjectDialogDefinition<NewLoginModel, NewLoginDraft> = {
+  initialFocus: () => 'new-login-name',
   dialog: 'newLogin',
   targetOf: newLoginTarget,
   modelOf: result => result.newLogin,

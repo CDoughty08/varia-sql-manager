@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { DialogPageSpec } from '../src/shared/actions/catalog'
+import { dialogSpecs, type DialogPageSpec } from '../src/shared/actions/catalog'
 import { framePages, narrowFrameQuery, PageList, pageForKey, shownSteps, StepsPanel } from '../src/renderer/src/dialogs/ObjectDialog'
 import StepList, { clampPercent, stepIcons, stepWords } from '../src/renderer/src/kit/StepList'
 
@@ -145,6 +145,13 @@ describe('Take Database Offline and Bring Database Online page', () => {
     expect(buttons('failed')).toEqual(['ok OK', 'cancel Cancel'])
     expect(buttons('disconnected')).toEqual(['ok OK (disabled)', 'cancel Close'])
     expect(buttons('succeeded')).toEqual(['close Close'])
+    // Delete Object's OK is drawn as danger; the Close it leaves is not. Every other dialog's OK stays the primary button.
+    const first = (phase: 'ready' | 'succeeded', destructive?: boolean) => {
+      const element = DialogButtons({ phase, busy: false, blocked: undefined, destructive, closeRef: null, stopRef: null, onClose: () => {}, onStop: () => {} }) as unknown as { props: { className?: string; children: { props: { className?: string } }[] } }
+      return element.props.className ?? element.props.children[0].props.className
+    }
+    expect([first('ready', true), first('succeeded', true), first('ready')]).toEqual(['danger', 'primary', 'primary'])
+    expect(Object.entries(dialogSpecs).filter(([, spec]) => spec.destructive).map(([id]) => id)).toEqual(['deleteObject'])
     // A read-only dialog (SQL Server Agent Properties below sysadmin) has only Close.
     expect(buttons('ready', false, true)).toEqual(['close Close'])
     expect(buttons('loading', true, true)).toEqual(['close Close'])

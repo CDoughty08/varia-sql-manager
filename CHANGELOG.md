@@ -138,6 +138,7 @@
 
 #### Object dialogs and designers
 
+- **New Login is ready to type in and stays still:** it opens with the caret in Login name, and choosing an authentication or matching the passwords no longer moves the fields below. **Passwords match** shows inside the field.
 - **New Login takes you to the problem:** when OK finds something to correct, the page it is on opens and the field is focused and marked.
 - **A lost connection no longer costs you a form:** New Login and Attach Databases offer Reconnect and then go on with what you entered, except passwords. Other object dialogs say how to continue.
 - **Dialog messages no longer move the form:** errors and notices show under the page instead of pushing its fields down.
@@ -150,7 +151,9 @@
 - **Attach Databases shows its file paths:** Current File Path no longer looks empty when a path is longer than its box.
 - **Whole status words and readable errors:** Attach, Detach and Delete show "In progress" in full and give the message column more room.
 - **Restore keeps your place:** pressing Restore, and Cancel when it asks, leaves the page where you had scrolled it.
-- **A clearer empty folder in the server file picker:** it says when no file of the chosen type is there and points to All Files.
+- **A clearer server file picker:** an empty folder says when no file of the chosen type is there and points to All Files. A folder you go to by typing its path moves up so you see what is in it, and the footer says when it is still listing.
+- **Delete looks like what it does:** OK in Delete Object is red, as in Varia's other destructive dialogs. Enter still presses it, as in SSMS.
+- **One look for object dialogs and property pages:** a run's Status is the same colored label in Delete, Attach, Detach and Take Offline. In Database Properties, New Database and Restore, facts and fields share one column and one label style, under headings that stand out. Values you cannot edit, such as Selected path and Restore to, look the same everywhere and unlike the fields beside them. **Specify old password** has one layout in New Login and Login Properties.
 - **Readable choices in New Database:** File Type and Filegroup show their whole value for the files you add.
 
 <!-- ui-fixes:diffs -->

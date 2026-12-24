@@ -12,7 +12,8 @@ import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import DocumentFrame, { type FrameSection, type Verb } from '../kit/DocumentFrame'
 import InlineError from '../kit/InlineError'
-import PropertyField, { FactList, FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
+import FactGrid from '../kit/FactGrid'
+import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StepList from '../kit/StepList'
@@ -137,7 +138,7 @@ function GeneralSection({ state, editable, problems, service }: SectionProps) {
         </span>
       </PropertyField>
     </div>
-    <FactList facts={[{ label: 'Use full-text indexing', value: 'Always on (since SQL Server 2008)' }]} />
+    <FactGrid facts={[{ label: 'Use full-text indexing', value: 'Always on (since SQL Server 2008)' }]} />
     <h3 className="properties-group-title" id={`${state.id}-new-files`}>Database files</h3>
     <div className="properties-table new-database-files">
       <table onCopy={copyRow} className="object-dialog-grid" aria-labelledby={`${state.id}-new-files`}>

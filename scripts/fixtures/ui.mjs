@@ -256,7 +256,7 @@ export const part = {
   documentBanner: '.document-banner',
   // Property sheets in documents (src/renderer/src/kit/PropertyField.tsx & FactGrid.tsx)
   propertyField: '.property-field',
-  propertyFact: '.property-fact, .fact-grid-row',
+  propertyFact: '.fact-grid-row',
   inspectorTabLabel: '.inspector-tab-label',
   fieldHint: '.field-hint',
   /** The frame's scrolling content under the header and fact line. */

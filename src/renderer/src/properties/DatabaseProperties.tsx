@@ -74,7 +74,7 @@ export function SelectOwner({ logins, current, onOk, onCancel }: { logins: reado
 
 /**
  * Files: the name and full-text indexing as facts, the Owner (typed, suggested, or chosen in Select Database Owner), and
- * the files. The facts and the field are separate groups, so their two label styles read as two kinds of row.
+ * the files. The facts and the field are separate groups in the same two columns.
  */
 export function FilesSection({ state, model, draft, editable, errors, service }: SectionProps) {
   const [choosing, setChoosing] = useState(false)

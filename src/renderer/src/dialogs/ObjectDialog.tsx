@@ -251,11 +251,15 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
   useEffect(() => setVisited(seen => seen.has(open.page) ? seen : new Set([...seen, open.page])), [open.page])
   // The dialog takes focus as it opens, so Enter is OK and Escape is Cancel, as in SSMS.
   useEffect(() => { form.current?.focus() }, [])
-  // Once the object is read, a definition may send focus to one field: Login Properties opened by Unlock's hand-off, to the password.
+  // Once the object is read, a definition may send focus to one field: New Login to Login name, and Login Properties opened by
+  // Unlock's hand-off to the password.
   const focused = useRef(false)
   useEffect(() => {
     if (focused.current || open.phase !== 'ready' || !open.model || !open.draft) return
     focused.current = true
+    // Not from a control the user moved to while the dialog was still reading.
+    const active = document.activeElement
+    if (active && active !== document.body && active !== form.current) return
     const id = definitionOf(open.dialog).initialFocus?.(open.model, open.draft)
     if (id) document.getElementById(id)?.focus()
   }, [open.phase, open.model, open.draft, open.dialog])
@@ -354,7 +358,7 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
     </div>
     <DialogFooter
       status={<span className="object-dialog-blocked" id="object-dialog-blocked">{waiting ?? (!busy && blocked)}</span>}
-      trailing={<DialogButtons phase={open.phase} busy={busy} blocked={blocked} closeRef={closeButton} reconnect={resumable ? { run: reconnect, running: reconnecting, waiting: !!waiting, ref: reconnectButton } : undefined} stopRef={stopButton} onClose={close} onStop={() => dialogs.stop()} okLabel={okLabel} readOnly={!!readOnly} />}
+      trailing={<DialogButtons phase={open.phase} busy={busy} blocked={blocked} closeRef={closeButton} reconnect={resumable ? { run: reconnect, running: reconnecting, waiting: !!waiting, ref: reconnectButton } : undefined} stopRef={stopButton} onClose={close} onStop={() => dialogs.stop()} okLabel={okLabel} destructive={spec.destructive} readOnly={!!readOnly} />}
     />
   </form></div>
 }
@@ -365,6 +369,8 @@ interface DialogButtonsProps {
   readonly blocked: string | undefined
   /** OK's label when the definition names one (Unlock's "Continue in Login Properties…"). */
   readonly okLabel?: string
+  /** OK is drawn as danger (Delete Object). */
+  readonly destructive?: boolean
   /** The login may only look: Close is the one button. */
   readonly readOnly?: boolean
   /** A lost server the dialog waits for: Reconnect, then Close. */
@@ -379,14 +385,14 @@ interface DialogButtonsProps {
  * different elements (their keys): focus the run moved to Stop then drops as Stop goes, and the run's end puts it back on the
  * password the server's policy refused, or on the dialog, instead of staying on a reused button that now says Cancel.
  */
-export function DialogButtons({ phase, busy, blocked, okLabel = 'OK', readOnly, reconnect, closeRef, stopRef, onClose, onStop }: DialogButtonsProps) {
+export function DialogButtons({ phase, busy, blocked, okLabel = 'OK', destructive, readOnly, reconnect, closeRef, stopRef, onClose, onStop }: DialogButtonsProps) {
   if (phase === 'succeeded' || (readOnly && phase !== 'executing')) return <button key="close" ref={closeRef} className="primary" type="button" onClick={onClose}>Close</button>
   if (reconnect) return <>
     <button key="reconnect" ref={reconnect.ref} className="primary" type="button" aria-disabled={reconnect.running || reconnect.waiting || undefined} aria-describedby={reconnect.waiting ? 'object-dialog-blocked' : undefined} onClick={reconnect.run}>{reconnect.running ? 'Reconnecting…' : 'Reconnect'}</button>
     <button key="cancel" type="button" onClick={onClose}>Close</button>
   </>
   return <>
-    <button key="ok" className="primary" type="submit" aria-describedby={blocked && !busy ? 'object-dialog-blocked' : undefined}
+    <button key="ok" className={destructive ? 'danger' : 'primary'} type="submit" aria-describedby={blocked && !busy ? 'object-dialog-blocked' : undefined}
       disabled={busy || !!blocked || phase === 'loadFailed' || phase === 'disconnected'}>{okLabel}</button>
     {phase === 'executing'
       ? <button key="stop" ref={stopRef} type="button" onClick={onStop}>Stop</button>

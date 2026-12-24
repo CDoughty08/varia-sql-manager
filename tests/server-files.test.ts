@@ -7,7 +7,7 @@ import {
 import type { ActionDescribeRequest, ActionDescribeResult } from '../src/shared/actions/schema'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
 import {
-  formatFree, formatModified, formatSize, pickerMessages, pickerRows, pickerStatus, pickerTreeLabel, rootLabel, selectedFolder, ServerFilePickerService, slowListingMs, type PickerRow
+  formatFree, formatModified, formatSize, pickerMessages, pickerRows, pickerScrollTop, pickerStatus, pickerTreeLabel, rootLabel, selectedFolder, ServerFilePickerService, slowListingMs, type PickerRow
 } from '../src/renderer/src/server-files/ServerFilePickerService'
 import { serverFilesTestHook } from '../src/renderer/src/server-files/test-hook'
 import { ConnectionService } from '../src/renderer/src/services/connections'
@@ -218,6 +218,31 @@ describe('ServerFilePickerService', () => {
     await plain.settle()
     expect(notes(pickerRows(plain.service.current!))).toEqual(['This folder is empty, or the server\'s account cannot list it.'])
     expect([pickerMessages.filtered('database'), pickerMessages.filtered('log')]).toEqual(['No *.mdf files here. Choose All Files to see everything.', 'No *.ldf files here. Choose All Files to see everything.'])
+  })
+  it('leads the view with the folder a typed path reached, and says in the footer that it still lists', async () => {
+    vi.useFakeTimers()
+    const { service, settle, hold } = setup()
+    void service.pick({ connectionId: 'server-a', purpose: 'backup' })
+    await settle()
+    const counted = pickerStatus(service.current!)
+    const held = hold('D:\\Backups\\Nightly\\')
+    service.setFileName('D:\\Backups\\Nightly\\')
+    void service.ok()
+    await settle()
+    expect(service.current).toMatchObject({ selected: 'D:\\Backups\\Nightly\\', reveal: { path: 'D:\\Backups\\Nightly\\' } })
+    // A quick listing changes nothing in the footer; a slow one replaces the count of the folder before it.
+    expect(pickerStatus(service.current!)).toBe(counted)
+    vi.advanceTimersByTime(slowListingMs)
+    expect(pickerStatus(service.current!)).toBe('Listing… · type a path or a UNC name to go there')
+    held.release()
+    await settle()
+    expect(pickerStatus(service.current!)).toMatch(/^1 item · listed in /)
+    // A row the user picks scrolls as little as shows it.
+    service.select('D:\\Backups\\')
+    expect(service.current!.reveal).toBeUndefined()
+    const view = { top: 0, height: 220, rowHeight: 22, count: 40 }
+    expect([pickerScrollTop(5, view, false), pickerScrollTop(12, view, false), pickerScrollTop(2, { ...view, top: 100 }, false)]).toEqual([0, 66, 44])
+    expect([pickerScrollTop(12, view, true), pickerScrollTop(0, view, true), pickerScrollTop(39, view, true), pickerScrollTop(3, { ...view, count: 4 }, true)]).toEqual([242, 0, 660, 0])
   })
   it('marks a listing slow after 300 ms, cancels what runs on Cancel, and leaves only Cancel when the server disconnects', async () => {
     vi.useFakeTimers()

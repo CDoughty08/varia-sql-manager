@@ -164,8 +164,8 @@ describe('New Login\'s kinds per server', () => {
     expect((built(of, { auth: 'windows', name: 'D\\u' }) as { login: NewLoginGeneral }).login).toEqual({ auth: 'windows', name: 'D\\u', defaultDatabase: 'master' })
   })
   it('notes how to name an Entra principal and what SQL Server needs first, and that a certificate or key login cannot connect', () => {
-    expect(newLoginKindNotes(model(), { auth: 'entra' })).toEqual([newLoginMessages.entraName, newLoginMessages.entraBox])
-    expect(newLoginKindNotes(managed(), { auth: 'entra' })).toEqual([newLoginMessages.entraName])
+    expect(newLoginKindNotes(model(), { auth: 'entra' })).toEqual([newLoginMessages.entraName, newLoginMessages.entraBox, newLoginMessages.credentialsEntra])
+    expect(newLoginKindNotes(managed(), { auth: 'entra' })).toEqual([newLoginMessages.entraName, newLoginMessages.credentialsEntra])
     expect(newLoginKindNotes(model(), { auth: 'certificate' })).toEqual([newLoginMessages.signingOnly])
     expect(newLoginKindNotes(model({}, { asymmetricKeys: [] }), { auth: 'asymmetricKey' })).toEqual([newLoginMessages.noAsymmetricKeys, newLoginMessages.signingOnly])
     expect(newLoginKindNotes(model(), { auth: 'sql' })).toEqual([])
@@ -226,6 +226,20 @@ describe('New Login\'s General page', () => {
     expect(html).not.toContain('Enforce password policy')
     expect(html).toContain(newLoginMessages.policyManagedInstance)
     expect(html).toContain('<button type="button" disabled="">Search…</button>')
+  })
+  it('keeps room for the longest notes of any kind, so choosing one moves no field', () => {
+    const of = model(), page = (changes: Parameters<typeof draft>[1]) => render(NewLoginGeneralPage, newLoginOpen(of, draft(of, changes)))
+    const reserved = (html: string) => html.match(/<ul class="new-login-hints reserved" aria-hidden="true">.*?<\/ul>/g)
+    const kinds = (['windows', 'sql', 'entra', 'certificate', 'asymmetricKey'] as const).map(auth => page({ auth }))
+    expect(reserved(kinds[0])).toHaveLength(4)
+    for (const html of [...kinds, page({ auth: 'sql', checkPolicy: false })]) expect(reserved(html)).toEqual(reserved(kinds[0]))
+    // The box is always there, dimmed with the password fields of a Windows login, and what only takes room is not in the text.
+    for (const html of kinds) expect(html.match(/<div class="new-login-notes"/g)).toHaveLength(1)
+    expect(kinds.map(html => html.includes('data-idle="true"'))).toEqual([true, false, false, false, false])
+    expect(kinds[1]).not.toContain(`<span>${newLoginMessages.entraBox}</span>`)
+    // Everything that comes and goes with the kind is in the box.
+    const fields = (html: string) => html.replace(/<div class="new-login-notes".*?<\/ul><\/div>/, '').match(/<(?:input|select|p|table)\b/g)
+    for (const html of kinds) expect(fields(html)).toEqual(fields(kinds[0]))
   })
   it('enables the chosen kind\'s list, greys the defaults for a certificate login, and lists Mapped Credentials with their providers', () => {
     const of = model(), value = draft(of, { auth: 'certificate', credentials: ['Vault'], mapCredential: true })

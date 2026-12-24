@@ -3448,7 +3448,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .new-login-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
 .new-login-auth { display: flex; flex-direction: column; gap: 6px; padding-left: 188px; }
 .new-login-sql { display: flex; flex-direction: column; gap: 6px; padding-left: 20px; }
-.new-login-sql > .checkbox-label, .new-login-sql > .field-note, .new-login-hints { margin-left: 168px; }
+.new-login-sql > .checkbox-label, .new-login-sql > .field-note, .new-login-notes { margin-left: 168px; }
 .new-login-sql .property-row { grid-template-columns: 156px minmax(0, 1fr); }
 /* The field a message below the page is about, which also has the focus. */
 .new-login-page :is(input, select)[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
@@ -3457,10 +3457,21 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 :is(.new-login-page, .create-catalog-dialog) .property-row:has(:is(input, select):disabled) > label:not(.checkbox-label) { color: var(--varia-disabledForeground); }
 @media (forced-colors: active) { :is(.new-login-page, .create-catalog-dialog) .property-row:has(:is(input, select):disabled) > label:not(.checkbox-label) { color: GrayText; } }
 /* Login Properties' Login name cannot change: it reads as text in a frame, not as a field to type in. */
-.new-login-page input[readonly] { background: transparent; border-color: var(--varia-dialog-separatorBackground); color: var(--varia-dialog-labelForeground); cursor: default; }
-@media (forced-colors: active) { .new-login-page input[readonly] { border-color: GrayText; } }
+:is(.new-login-page, .server-file-picker, .create-catalog-dialog) input[readonly], .property-input[readonly], .property-value.restore-to { background: transparent; border-color: var(--varia-dialog-separatorBackground); color: var(--varia-dialog-labelForeground); cursor: default; }
+@media (forced-colors: active) { :is(.new-login-page, .server-file-picker, .create-catalog-dialog) input[readonly], .property-input[readonly], .property-value.restore-to { border-color: GrayText; } }
 .password-field { width: 100%; min-width: 0; height: 28px; }
-.new-login-match { display: flex; align-items: center; gap: 4px; color: var(--varia-successForeground); }
+.new-login-confirm { position: relative; min-width: 0; }
+.new-login-confirm > input { width: 100%; }
+/* The typed password stops before the words at the field's end. */
+.new-login-confirm:has(> .new-login-match) > input { padding-inline-end: calc(15ch + var(--varia-space-5)); }
+.new-login-match { position: absolute; inset-block: 0; inset-inline-end: var(--varia-space-2); display: flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-successForeground); font-size: var(--varia-size-xs); pointer-events: none; }
+/* Every list of notes the page can show lies in one cell; only the current one is seen. */
+.new-login-notes { display: grid; }
+.new-login-notes > .new-login-hints { grid-area: 1 / 1; margin: 2px 0 0; }
+.new-login-notes > .reserved { visibility: hidden; }
+.new-login-notes > .reserved span[data-text]::before { content: attr(data-text); }
+.new-login-notes[data-idle] > .new-login-hints { color: var(--varia-disabledForeground); }
+@media (forced-colors: active) { .new-login-notes[data-idle] > .new-login-hints { color: GrayText; } }
 .new-login-hints { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; margin-bottom: 0; padding: 6px 8px; list-style: none; border: 1px solid var(--varia-dialog-separatorBackground); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .new-login-hints > li { display: flex; align-items: flex-start; gap: 6px; }
 .new-login-roles { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 6px 8px; border: 1px solid var(--varia-dialog-separatorBackground); border-radius: var(--varia-radius-sm); min-width: 0; }
@@ -3482,7 +3493,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .check-names-answer .field-note { display: flex; align-items: center; gap: 4px; }
 .object-dialog.narrow .new-login-kind, .object-dialog.narrow .new-login-credentials { margin-left: 0; }
 @media (forced-colors: active) { .new-login-credentials-grid tr[data-selected] > td { forced-color-adjust: none; background: Highlight; color: HighlightText; } }
-.object-dialog.narrow .new-login-auth, .object-dialog.narrow .new-login-sql > .checkbox-label, .object-dialog.narrow .new-login-sql > .field-note, .object-dialog.narrow .new-login-hints { padding-left: 0; margin-left: 0; }
+.object-dialog.narrow .new-login-auth, .object-dialog.narrow .new-login-sql > .checkbox-label, .object-dialog.narrow .new-login-sql > .field-note, .object-dialog.narrow .new-login-notes { padding-left: 0; margin-left: 0; }
 .object-dialog.narrow .new-login-sql { padding-left: 0; }
 /* Without the indent, the password rows take the page's label column, so every input starts at the same x. */
 .object-dialog.narrow .new-login-sql .property-row { grid-template-columns: 176px minmax(0, 1fr); }
@@ -3556,6 +3567,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Status fits "In progress" with its icon at any width, and Message takes what the names leave: a server's error is a sentence or two. */
 .attach-database-grid .attach-col-status, .object-dialog-delete-object .object-dialog-col-status { width: calc(11ch + var(--varia-space-6) * 1.5); }
 .object-dialog-delete-object .object-dialog-col-name { width: 24%; }
+/* As tall as a row with its Status chip, so the run's start moves nothing below. */
+.object-dialog-delete-object td { height: calc(var(--varia-space-5) + 2px); }
 .object-dialog-delete-object :is(.object-dialog-col-type, .object-dialog-col-owner) { width: 14%; }
 /* Inside the grids, so it outranks the modal's select height and Owner lines up with Attach As. */
 .attach-database-grid .attach-database-cell { box-sizing: border-box; width: 100%; min-width: 0; height: var(--varia-row); font-size: var(--varia-size-xs); }
@@ -3569,15 +3582,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .attach-path-folder, .attach-path-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attach-path-folder { flex: 0 1000 auto; }
 .attach-path-name { flex: 0 0 auto; max-width: 100%; }
-.attach-database-status > [data-icon] { margin-right: var(--varia-space-1); vertical-align: text-bottom; }
-.attach-database-status[data-status="In progress"] > [data-icon] { color: var(--varia-focusBorder); }
-.attach-database-status[data-status="Success"] > [data-icon] { color: var(--varia-successForeground); }
-.attach-database-status[data-status="Error"] > [data-icon] { color: var(--varia-errorForeground); }
-.attach-database-status[data-status="Stopped"] > [data-icon] { color: var(--varia-warningForeground); }
-.attach-database-grid:focus-within tr[data-selected] > .attach-database-status > [data-icon] { color: inherit; }
 @media (forced-colors: active) {
   .attach-database-grid tr[data-selected] > td { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .attach-database-grid tr[data-selected] .attach-database-cell, .attach-database-grid tr[data-selected] .property-browse { forced-color-adjust: auto; }
+  .attach-database-grid tr[data-selected] .status-pill { color: inherit; border-color: currentColor; background: transparent; }
   .attach-database-cell[aria-invalid="true"] { outline: 2px dashed CanvasText; outline-offset: -2px; }
 }
 .attach-database-empty { color: var(--varia-descriptionForeground); }
@@ -4449,9 +4457,13 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .property-field-changed { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; white-space: nowrap; }
 .property-field-control { display: flex; align-items: center; min-width: 0; }
 .property-field-note, .property-field-error { grid-column: 2 / -1; margin: var(--varia-space-0) 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
+/* In a document's sections a field shares the fact grid's columns and label, so facts and fields under one another read as one list. */
+:where(.document-sections) .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 360px); column-gap: 0; }
+:where(.document-sections) .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* A sections column too narrow for a label beside its control stacks each label over its control. */
 @container document-sections (max-width: 540px) {
-  .property-field, .property-facts { grid-template-columns: minmax(0, 1fr); }
+  .property-field-label { padding-right: 0; }
+  .property-field { grid-template-columns: minmax(0, 1fr); }
   .property-field-note, .property-field-error { grid-column: 1; }
   .document-sections .fact-grid:not(.compact) { grid-template-columns: minmax(0, 1fr); }
   .document-sections .fact-grid:not(.compact) .fact-grid-row { row-gap: var(--varia-space-0); padding-block: var(--varia-space-2); }
@@ -4488,14 +4500,11 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .property-value { min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; unicode-bidi: isolate; user-select: text; }
 /* Beside the inputs of its table's other rows. */
 .properties-table .property-value { font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.document-sections .property-value { font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .property-value:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
 .properties-owner { display: flex; gap: var(--varia-space-1); width: min(100%, 360px); min-width: 0; }
 .properties-owner > .property-input { flex: 1; width: auto; }
 .property-browse { flex: none; padding: 0 var(--varia-space-2); border-color: var(--varia-button-border); }
-.property-facts { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 1fr); gap: var(--varia-space-1) var(--varia-space-3); margin: 0 0 var(--varia-space-2); font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
-.property-fact { display: contents; }
-.property-fact > dt { color: var(--varia-descriptionForeground); }
-.property-fact > dd { min-width: 0; margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; unicode-bidi: isolate; user-select: text; }
 /* The heading of a group inside a page, document or editor: small, gray and in sentence case. Each keeps only its own box below. */
 .table-inspector-heading, .bq-props-subhead, .peek-section-title, .deadlock-block-head h4, .deadlock-recent-list-head,
 .ssis-section-header h2, .ssis-explorer-section, .ssis-cm-section-hdr, .ssis-lineage-sec-head, .ssis-ed-options-label,
@@ -4506,6 +4515,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .vitals-block-title, .ssis-minimap-label,
 .pivot-section h3, .memory-group h4, .memory-index > h4, .compare-unpaired h3, .compare-match-modes legend { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; }
 .properties-group-title { margin: var(--varia-space-3) 0 var(--varia-space-1); }
+/* Over a list whose labels are gray themselves, the heading takes the text's color to stand out from them. */
+.document-sections .properties-group-title { color: var(--varia-foreground); }
 .properties-table { max-width: 100%; overflow: auto; }
 /* The document has room the modal had not: its grids size columns to their text and wrap a long path, never cutting it.
    Names keep their words whole (break-word: the auto layout gives a column its longest word, and only a word wider than
@@ -4566,7 +4577,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .restore-plan-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); margin-top: var(--varia-space-2); }
 .restore-plan-row > .field-note { flex: 1; min-width: 0; margin: 0; }
 /* Restore to: a read-only value drawn as a field, one line at the control's height, ending in an ellipsis (its title holds it all). */
-.property-value.restore-to { flex: 1; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px dashed var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: calc(var(--varia-control) - 2px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+.property-value.restore-to { flex: 1; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); border-width: 1px; border-style: solid; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: calc(var(--varia-control) - 2px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
 /* Path fields take the column's width, as the selects beside them do. */
 .property-field-control > .property-input-action { flex: 1; }
 .property-field-control > .property-input-action > .property-input { width: auto; height: var(--varia-control); }
@@ -4793,7 +4804,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .activity-kill-warning, .activity-kill-refusal { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; }
 .activity-kill-warning > .codicon { color: var(--varia-banner-warningForeground); }
 .activity-kill-refusal { color: var(--varia-errorForeground); }
-.sub-dialog button.danger, .sub-dialog button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
+:is(.sub-dialog, .object-dialog) button.danger, :is(.sub-dialog, .object-dialog) button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
 .activity-report { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2) var(--varia-space-1) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); font-size: var(--varia-size-sm); }
 .activity-report > p { flex: 1; min-width: 0; margin: 0; }
 .activity-report[data-tone="success"] > .codicon { color: var(--varia-successForeground); }

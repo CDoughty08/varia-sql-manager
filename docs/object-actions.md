@@ -176,6 +176,7 @@ OK runs the action; Cancel reads Stop while it runs, and Stop cancels the statem
 
 A dialog's messages (an error, a refusal, a notice) and a run's steps show under the page, so none of them moves its fields. When OK or
 Script finds something to correct, the dialog opens the page it is on and, in New Login and Login Properties, focuses and marks the field.
+New Login opens with the caret in Login name, and its notes keep the room of the longest, so no choice moves a field.
 A notice goes with the next edit. A run you stop is shown with a stop icon in the warning color, never as an error, here and in the documents.
 
 When the server disconnects, the page stays readable and locked. New Login and Attach Databases then offer **Reconnect**: once the
@@ -185,8 +186,8 @@ backend has restarted. The other dialogs are about an object that may have chang
 reconnect and open them again. An action that was running when the server went says that its outcome is unknown, also after a reconnect.
 
 Delete Object for a database also offers "Delete backup and restore history information for databases" (checked,
-greyed for a snapshot) and "Close existing connections" (unchecked), as SSMS does. OK in the dialog is the only
-confirmation. OK names the database the dialog read (its database_id and create_date): a database renamed, dropped
+greyed for a snapshot) and "Close existing connections" (unchecked), as SSMS does. OK in the dialog, drawn in the danger
+color and run by Enter as in SSMS, is the only confirmation. OK names the database the dialog read (its database_id and create_date): a database renamed, dropped
 or replaced since, so that another now has the name, is refused before anything runs ("… is not the one Delete Object
 read"; close the dialog and open it again), rather than dropped on warnings and sessions the dialog never showed for it.
 Each statement it runs on the database by name (Close existing connections, the DROP, and the access it restores after a
@@ -361,7 +362,8 @@ statements, and the type filter runs in SQL before `TOP`, so a folder full of ot
 missing folder, a file, or a path that is not a full path on that server is `PATH_NOT_FOUND`. Azure SQL Database and
 Managed Instance are refused before connecting (`NOT_SUPPORTED`). A folder where Files of type leaves nothing to list says so and
 names All Files ("No *.mdf files here. Choose All Files to see everything."); with All Files it says the folder is empty, or that the
-server's account cannot list it. Main's deadline for a listing is 15 s. Listings take
+server's account cannot list it. A folder reached by a typed path scrolls to the top of the tree, its contents under it, and the footer
+says "Listing…" while it takes a moment. Main's deadline for a listing is 15 s. Listings take
 a gate of their own, one per server, so one stuck on an unreachable share never delays a dialog's describe.
 
 The picker's titles, Files of type entries and field names (Select the file, Select the folder, Selected path, Files of

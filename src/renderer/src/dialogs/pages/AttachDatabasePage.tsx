@@ -2,20 +2,14 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useDomRowCopy } from '../../grid/row-copy'
 import type { AttachServerFacts } from '../../../../shared/actions/schema.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
-import type { IconId } from '../../../../shared/icons.ts'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
-import { stepIcons } from '../../kit/StepList'
 import {
   addAttachDatabase, attachFileType, attachMessages, attachRowStates, browseAttachFile, checkAttachFile, ownerDefault, removeAttachDatabase, removeAttachFile, selectAttachFile, selectAttachRow,
-  setAttachFilePath, setAttachName, setAttachOwner, type AttachDraft, type AttachHost, type AttachRowState
+  setAttachFilePath, setAttachName, setAttachOwner, type AttachDraft, type AttachHost
 } from '../attach-database'
 import type { PageProps } from '../ObjectDialog'
-
-/** A row's Status as StepList draws a step's state; Rolled Back has an icon of its own. */
-const statusIcons: Readonly<Record<Exclude<AttachRowState['status'], ''>, IconId>> = {
-  'In progress': stepIcons.running, Success: stepIcons.done, Error: stepIcons.failed, Stopped: stepIcons.cancelled, 'Rolled Back': 'discard'
-}
+import RunStatus from './RunStatus'
 
 /** A path whose file name stays visible: the folder gives way first, with an ellipsis, so files in one folder stay apart. */
 function PathText({ path }: { readonly path: string }) {
@@ -81,9 +75,7 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
                 {row.owner !== undefined && !owners.includes(row.owner) && <option value={row.owner}>{displayText(row.owner)}</option>}
                 {owners.map(login => <option key={login} value={login}>{displayText(login)}</option>)}
               </select></td>
-              <td className="attach-database-status" data-status={state?.status || undefined}>
-                {state?.status && <><Icon name={statusIcons[state.status]} className={state.status === 'In progress' ? 'step-list-spinner' : undefined} />{state.status}</>}
-              </td>
+              <td><RunStatus status={state?.status} /></td>
               {/* The whole message wraps here: a Rolled Back row's explanation is shown nowhere else. */}
               <td className="object-dialog-cell-message">{state?.message}</td>
             </tr>

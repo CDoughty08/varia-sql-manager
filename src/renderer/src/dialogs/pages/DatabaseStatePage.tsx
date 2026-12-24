@@ -3,16 +3,14 @@ import { actionLimits } from '../../../../shared/actions/catalog.ts'
 import { promptTabFacts } from '../../../../shared/actions/prompts.ts'
 import type { DatabaseStateModel } from '../../../../shared/actions/schema.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
-import type { IconId } from '../../../../shared/icons.ts'
-import type { StatusTone } from '../../../../shared/theme/tones'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import StatusPill from '../../kit/StatusPill'
-import { stepIcons } from '../../kit/StepList'
 import Summary from '../../kit/Summary'
 import type { TakeOfflineDraft } from '../definitions'
 import type { PageProps } from '../ObjectDialog'
 import type { OpenObjectDialog } from '../ObjectDialogService'
+import { runStatusChips, type RunStatusChip } from './RunStatus'
 
 /** The row's Message after Stop on Take Offline, whose describe from before OK no longer says who is connected. */
 export const stoppedMessage = 'Stopped. Check Again to see who is connected now.'
@@ -21,13 +19,13 @@ export const count = (value: number, one: string, many: string) => `${value.toLo
 const ownTabReads = 16
 
 /** The row's Status chip: SSMS's Ready and Not ready before OK, then the run's outcome. */
-export function databaseStateStatus(open: Pick<OpenObjectDialog, 'phase' | 'model'>, blocked: boolean): { readonly tone: StatusTone; readonly icon?: IconId; readonly label: string } {
+export function databaseStateStatus(open: Pick<OpenObjectDialog, 'phase' | 'model'>, blocked: boolean): RunStatusChip {
   switch (open.phase) {
-    case 'loading': return open.model ? { tone: 'running', label: 'Checking' } : { tone: 'running', label: 'Loading' }
-    case 'executing': return { tone: 'running', label: 'In progress' }
-    case 'succeeded': return { tone: 'success', label: 'Success' }
-    case 'failed': case 'loadFailed': case 'disconnected': return { tone: 'critical', label: 'Error' }
-    case 'stopped': return { tone: 'warning', icon: stepIcons.cancelled, label: 'Stopped' }
+    case 'loading': return open.model ? { tone: 'running', label: 'Checking' } : runStatusChips.Loading
+    case 'executing': return runStatusChips['In progress']
+    case 'succeeded': return runStatusChips.Success
+    case 'failed': case 'loadFailed': case 'disconnected': return runStatusChips.Error
+    case 'stopped': return runStatusChips.Stopped
     default: return blocked ? { tone: 'warning', label: 'Not ready' } : { tone: 'neutral', label: 'Ready' }
   }
 }

@@ -768,7 +768,9 @@ try {
   await fileName().press('Enter')
   await expect(pickerTree()).toHaveAttribute('aria-busy', 'true')
   await expect(item('Slow')).toHaveAttribute('aria-busy', 'true')
-  await expect(item('Old.bak')).toBeVisible()
+  await expect(picker().getByRole('status')).toHaveText(/^Listing… · /)
+  // What the folder holds is in view, not only its own row.
+  await expect(item('Old.bak')).toBeInViewport({ ratio: 1 })
   await expect(pickerTree()).not.toHaveAttribute('aria-busy', 'true')
   await picker().getByLabel('Files of type', { exact: true }).selectOption({ label: 'All Files(*.*)' })
   await expect(item('readme.txt')).toBeVisible()
@@ -1346,8 +1348,17 @@ try {
   // Their labels grey with them, as the option checkboxes' do.
   const labelColor = locator => locator.evaluate(input => getComputedStyle(input.labels[0]).color)
   expect(await labelColor(passwordField(loginDialog(), 'Password')), 'a disabled password row\'s label is dimmed').not.toBe(await labelColor(loginDialog().getByRole('textbox', { name: 'Login name', exact: true })))
-  // OK without a name, from another page: General opens at Login name, and the message moves nothing in the form.
+  // The dialog opens ready for the name. Below it, every field stays where it is whichever kind is chosen.
   const loginName = () => loginDialog().getByRole('textbox', { name: 'Login name', exact: true })
+  await expect(loginName()).toBeFocused()
+  const fieldsBelow = () => Promise.all([loginDialog().getByRole('checkbox', { name: 'Enforce password policy', exact: true }), ...['Certificate name', 'Default database'].map(name => loginDialog().getByRole('combobox', { name, exact: true }))]
+    .map(async field => (await field.boundingBox()).y))
+  const belowBefore = await fieldsBelow()
+  for (const name of ['Microsoft Entra authentication', 'Mapped to asymmetric key', 'Windows authentication']) {
+    await loginDialog().getByRole('radio', { name, exact: true }).check()
+    expect(await fieldsBelow(), `${name} moves no field`).toEqual(belowBefore)
+  }
+  // OK without a name, from another page: General opens at Login name, and the message moves nothing in the form.
   const nameBox = await loginName().boundingBox()
   await loginDialog().getByRole('button', { name: 'Status', exact: true }).click()
   await loginDialog().getByRole('button', { name: 'OK', exact: true }).click()
@@ -1361,6 +1372,7 @@ try {
   await passwordField(loginDialog(), 'Password').fill(typed)
   await passwordField(loginDialog(), 'Confirm password').fill(typed)
   await expect(loginDialog().getByText('Passwords match.', { exact: true })).toBeVisible()
+  expect(await fieldsBelow(), 'choosing a kind and matching passwords move no field').toEqual(belowBefore)
   // The narrow frame (1024 × 768 at 150 %): General, taller than the dialog, scrolls inside it above OK, and the password
   // fields line up with Login name.
   await resizeWindow(application, page, 1024, 768)

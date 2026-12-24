@@ -185,14 +185,26 @@ export function newLoginHints(draft: NewLoginDraft, server: Pick<NewLoginModel['
   if (!enabled.policy) return [newLoginMessages.policyManagedInstance, newLoginMessages.passwordScript]
   return enabled.checkPolicy && draft.checkPolicy ? [newLoginMessages.policyServer, newLoginMessages.passwordScript] : [newLoginMessages.passwordScript]
 }
-/** The notes under the other kinds (D2e): how to name a Microsoft Entra principal, and on SQL Server what it needs first; that a
- *  certificate or key login cannot connect; an empty list. */
+/** The notes of the other kinds (D2e): how to name a Microsoft Entra principal, on SQL Server what it needs first, and that it takes
+ *  no credential; that a certificate or key login cannot connect; an empty list. */
 export function newLoginKindNotes(model: NewLoginModel, draft: Pick<NewLoginDraft, 'auth'>): readonly string[] {
   switch (draft.auth) {
-    case 'entra': return model.server.engine === 'box' ? [newLoginMessages.entraName, newLoginMessages.entraBox] : [newLoginMessages.entraName]
+    case 'entra': return [newLoginMessages.entraName, ...model.server.engine === 'box' ? [newLoginMessages.entraBox] : [], newLoginMessages.credentialsEntra]
     case 'certificate': return model.certificates.length ? [newLoginMessages.signingOnly] : [newLoginMessages.noCertificates, newLoginMessages.signingOnly]
     case 'asymmetricKey': return model.asymmetricKeys.length ? [newLoginMessages.signingOnly] : [newLoginMessages.noAsymmetricKeys, newLoginMessages.signingOnly]
     default: return []
+  }
+}
+
+/**
+ * The one list of notes New Login shows, for its kind: a SQL Server login's password notes, also (`idle`) beside the greyed password
+ * fields of a Windows login, or another kind's. `every` is each list the kinds it offers can show, whose tallest sets the room.
+ */
+export function newLoginNotes(model: NewLoginModel, draft: NewLoginDraft): { readonly password: boolean; readonly idle: boolean; readonly notes: readonly string[]; readonly every: readonly (readonly string[])[] } {
+  const kind = newLoginKindNotes(model, draft), passwords = (checkPolicy: boolean) => newLoginHints({ ...draft, auth: 'sql', checkPolicy }, model.server)
+  return {
+    password: !kind.length, idle: draft.auth !== 'sql' && !kind.length, notes: kind.length ? kind : passwords(draft.checkPolicy),
+    every: [passwords(true), ...offeredAuths(model.server).map(auth => newLoginKindNotes(model, { auth })).filter(notes => notes.length)]
   }
 }
 

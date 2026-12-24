@@ -905,6 +905,8 @@ export interface DialogSpec {
   readonly pages: readonly DialogPageSpec[]
   /** A modal dialog lists its run's steps under its page from the start of the run, when there are several. */
   readonly steps?: true
+  /** What OK runs destroys the object: the button is drawn as danger. Its label and Enter stay SSMS's. */
+  readonly destructive?: true
 }
 const page = (id: PageId, title: string, options: { readonly icon?: IconId; readonly keepMounted?: true } = {}): DialogPageSpec =>
   ({ id, title, icon: options.icon ?? 'settings-gear', ...options.keepMounted ? { keepMounted: true } : {} })
@@ -914,7 +916,7 @@ const page = (id: PageId, title: string, options: { readonly icon?: IconId; read
  *  Shipping, Query Store) are listed once they exist. */
 const dialogSpecData = {
   // Its steps: a login's Delete drops each mapped user, then the login (D4c); a database's closes connections, drops it and its history.
-  deleteObject: { title: 'Delete Object', surface: 'modal', titleFormat: 'plain', size: 'compact', action: 'delete', pages: [page('general', 'General')], steps: true },
+  deleteObject: { title: 'Delete Object', surface: 'modal', titleFormat: 'plain', size: 'compact', action: 'delete', pages: [page('general', 'General')], steps: true, destructive: true },
   databaseProperties: {
     title: 'Database Properties', surface: 'document', titleFormat: 'withName', size: 'large', action: 'properties',
     pages: [page('general', 'General'), page('files', 'Files'), page('filegroups', 'Filegroups'), page('options', 'Options')]

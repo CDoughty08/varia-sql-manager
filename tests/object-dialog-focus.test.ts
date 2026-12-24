@@ -125,6 +125,25 @@ const loginDialog: OpenObjectDialog = {
 }
 
 describe('ObjectDialog problems and lost servers', () => {
+  it('opens New Login ready for its name, unless the user moved on while it was reading', async () => {
+    const { host, dialogs } = await mountDialog()
+    const loading = { ...loginDialog, phase: 'loading' as const, model: undefined, draft: undefined }
+    await act(async () => { dialogs.openDialog(loading) })
+    expect(document.activeElement).toBe(host.querySelector('form'))
+    await act(async () => { dialogs.openDialog(loginDialog) })
+    expect(document.activeElement?.id).toBe('new-login-name')
+    await act(async () => { dialogs.openDialog({ ...loading, id: 8 }) })
+    const cancel = [...host.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!
+    cancel.focus()
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 8 }) })
+    expect(document.activeElement).toBe(cancel)
+  })
+  it('draws Delete Object\'s OK as danger, and its Status as the chip of the other dialogs', async () => {
+    const { host, dialogs } = await mountDialog()
+    await act(async () => { dialogs.openDialog({ ...sampleDialog, phase: 'failed', error: { code: 'IN_USE', message: 'In use.', retryable: true } }) })
+    expect(host.querySelector('button[type="submit"]')?.className).toBe('danger')
+    expect(host.querySelector('.object-dialog-delete-object .status-pill')?.getAttribute('data-tone')).toBe('critical')
+  })
   it('puts focus on the field a problem names, marked, from another page', async () => {
     const { host, dialogs } = await mountDialog()
     await act(async () => { dialogs.openDialog({ ...loginDialog, page: 'status' }) })
