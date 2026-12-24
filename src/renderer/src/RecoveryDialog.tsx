@@ -60,7 +60,7 @@ export default function RecoveryDialog() {
       <p className="field-note" id="recovery-text">Varia SQL Manager closed before these queries were saved. AutoRecover kept the copies below.</p>
       <table className="recovery-grid">
         <thead><tr>
-          <th scope="col"><input type="checkbox" aria-label="Select all queries" checked={all} disabled={busy} onChange={event => { setConfirming(false); setUnselected(event.target.checked ? new Set() : new Set(entries.map(entry => entry.id))) }} /></th>
+          <th scope="col"><input type="checkbox" aria-label="Select all queries" ref={box => { if (box) box.indeterminate = chosen.length > 0 && chosen.length < entries.length }} checked={all} disabled={busy} onChange={event => { setConfirming(false); setUnselected(event.target.checked ? new Set() : new Set(entries.map(entry => entry.id))) }} /></th>
           <th scope="col">Name</th><th scope="col">Original file</th><th scope="col">Server and database</th><th scope="col">Saved</th>
         </tr></thead>
         <tbody>{entries.map(entry => {

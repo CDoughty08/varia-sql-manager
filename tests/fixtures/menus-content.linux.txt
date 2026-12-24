@@ -99,9 +99,9 @@ View
   SQL &Workbench [x]  ++++
   SSIS St&udio [ ]  ++++
   ---
-  &Save Layout…  ++++
-  &Load Layout…  ++++
-  &Reset Layout  ++++
+  &Save Window Layout…  ++++
+  &Load Window Layout…  ++++
+  &Reset Window Layout  ++++
   ---
   Activity &Monitor  +++-
   I&ntegration Services Operations  -+++

@@ -3,9 +3,10 @@ import { lineEndingLabel } from '../../../shared/files/encoding'
 import { parseCrossEngineSql } from '../../../shared/multi-query'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
-import type { QueryDocument } from '../documents'
+import { documentInfo, type QueryDocument } from '../documents'
 import { DocumentService } from './documents'
 import type { QueryService } from './queries'
+import type { UnsavedDocument } from './unsaved-review'
 import { requireKeptPins, type KeptSession, type KeptSessionCache } from './session'
 import { quitStoppingNotes, sessionCloseNoteText, type SessionCloseNote } from '../../../shared/sessions'
 
@@ -34,6 +35,8 @@ export interface FileServiceOptions {
   /** Hot exit (Restore open queries on startup): the tabs a close keeps instead of asking, or undefined while it is off. */
   /** What hot exit keeps. `final` is false for the close's first look, before its prompts can still cancel it. */
   readonly hotExit?: (final?: boolean, cache?: KeptSessionCache) => KeptSession | undefined
+  /** Asks once about several unsaved documents a command closes: the ids to save (the rest close without saving), or undefined for Cancel. */
+  readonly reviewUnsaved?: (documents: readonly UnsavedDocument[]) => Promise<ReadonlySet<string> | undefined>
   /** Dirty SSIS Studio documents that must be confirmed or saved before the window closes. */
   readonly ssisDirty?: SsisDirtyCloseGuard
   /** SSIS Studio files (.sln, .slnx, .dtproj, .dtsx, .ispac) received via drag-and-drop, CLI, or OS open-file. */
@@ -45,6 +48,8 @@ export interface FileServiceOptions {
 export interface FileSnapshot { readonly error: string; readonly kind: 'error' | 'warning' }
 /** A complete dirty-file review. It closes nothing and is only valid while every reviewed document stays unchanged. */
 export interface PreparedQueryClose { readonly documents: readonly { readonly document: QueryDocument; readonly revision: number }[] }
+/** What the question about several unsaved documents settled for one of them, at the revision it had then. */
+interface ReviewedClose { readonly decision: 'save' | 'discard'; readonly revision: number }
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 /** What a document keeps of an opened file: everything but its text and line endings, which the model holds. */
 export const registeredFile = ({ id, name, path, encoding, codePage, readOnly }: OpenSqlFile | SqlFile): SqlFile => ({ id, name, path, encoding, ...codePage ? { codePage } : {}, readOnly })
@@ -317,12 +322,12 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     return revisions
   }
   /** Return the revision actually approved, or undefined for Cancel. A save can advance the provider's revision. */
-  private async confirmClose(id: string, initial = this.documents.editRevision(id)): Promise<number | undefined> {
+  private async confirmClose(id: string, initial = this.documents.editRevision(id), reviewed?: ReviewedClose): Promise<number | undefined> {
     this.requireClosable(id)
     const document = this.documents.get(id)
     if (!document || !this.documents.hasUnsavedEdits(id)) return initial
-    const revision = this.documents.editRevision(id), noun = document.kind === 'tableDesigner' ? 'table' : document.kind === 'databaseProperties' ? 'database properties' : document.kind === 'tableProperties' ? 'table properties' : document.kind === 'agentJob' ? 'job' : document.kind === 'agentAlert' ? 'alert' : document.kind === 'agentOperator' ? 'operator' : document.kind === 'agentOperators' ? 'notifications' : document.kind === 'agentSchedules' ? 'schedule' : document.kind === 'agentProxy' ? 'proxy' : document.kind === 'credential' ? 'credential' : 'query'
-    const decision = unwrap(await this.api.confirmClose(document.name))
+    const revision = reviewed?.revision ?? this.documents.editRevision(id), noun = document.kind === 'tableDesigner' ? 'table' : document.kind === 'databaseProperties' ? 'database properties' : document.kind === 'tableProperties' ? 'table properties' : document.kind === 'agentJob' ? 'job' : document.kind === 'agentAlert' ? 'alert' : document.kind === 'agentOperator' ? 'operator' : document.kind === 'agentOperators' ? 'notifications' : document.kind === 'agentSchedules' ? 'schedule' : document.kind === 'agentProxy' ? 'proxy' : document.kind === 'credential' ? 'credential' : 'query'
+    const decision = reviewed?.decision ?? unwrap(await this.api.confirmClose(document.name))
     if (this.disposed || decision === 'cancel') return undefined
     if (!this.documents.get(id)) return revision
     if (decision === 'save') {
@@ -332,6 +337,23 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     }
     if (this.documents.editRevision(id) !== revision) throw new Error(`The ${noun} changed while confirming close. Review the latest changes before closing it.`)
     return revision
+  }
+  /**
+   * One question about every unsaved document among `ids`: what was chosen for each, or undefined for Cancel. A single one
+   * is asked about by its own prompt, as Close asks, but before any other document closes.
+   */
+  private async reviewUnsaved(ids: readonly string[]): Promise<ReadonlyMap<string, ReviewedClose> | undefined> {
+    const unsaved = this.documents.getSnapshot().documents.filter(document => ids.includes(document.id) && this.documents.hasUnsavedEdits(document.id))
+    const revisions = new Map(unsaved.map(({ id }) => [id, this.documents.editRevision(id)])), [only] = unsaved
+    if (only && unsaved.length === 1) {
+      const decision = unwrap(await this.api.confirmClose(only.name))
+      return decision === 'cancel' ? undefined : new Map([[only.id, { decision, revision: revisions.get(only.id)! }]])
+    }
+    if (!only || !this.options.reviewUnsaved) return new Map()
+    const save = await this.options.reviewUnsaved(unsaved.map(document => ({
+      id: document.id, name: document.name, place: document.file?.path ?? (document.kind ? documentInfo(document).label : 'Not saved to a file')
+    })))
+    return save && new Map([...revisions].map(([id, revision]) => [id, { decision: save.has(id) ? 'save' : 'discard', revision }]))
   }
   /** The disconnect coordinator holds the document task. All save choices finish before any session or tab ends. */
   async prepareQueryClose(ids: readonly string[]): Promise<PreparedQueryClose | undefined> {
@@ -381,8 +403,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     })
   }
   /**
-   * Closes the queries in tab order as one task, asking about each unsaved one; Cancel stops the rest, as in Visual
-   * Studio. Open transactions are asked about once, first, and each is committed or rolled back as its query closes.
+   * Closes the queries in tab order as one task, after asking once about the unsaved ones; Cancel closes none, as in SSMS.
+   * Cancelling the file dialog of a query to save stops there. Open transactions are asked about once, first, and each is committed or rolled back as its query closes.
    * Running queries stay open and are reported once the others are closed, and so does one that was running when the
    * prompt opened and has finished since with a transaction nobody was asked about.
    */
@@ -395,12 +417,14 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       const asked = new Set(ids.filter(id => !this.queries.isRunning(id) && !holding.has(id)))
       const plan = await this.queries.confirmSessions('closeAll', [...asked])
       if (!plan || this.disposed) return
+      const reviewed = await this.reviewUnsaved([...asked])
+      if (!reviewed || this.disposed) return
       let running = 0, unasked = 0
       for (const { id } of this.documents.getSnapshot().documents.filter(document => wanted.has(document.id))) {
         if (!this.documents.get(id)) continue
         if (this.queries.isRunning(id) || holding.has(id) && await this.queries.holdsJob?.(id)) { running++; continue }
         if (!asked.has(id) && await this.queries.mayHaveTransaction(id)) { unasked++; continue }
-        const approved = await this.confirmClose(id, revisions.get(id))
+        const approved = await this.confirmClose(id, revisions.get(id), reviewed.get(id))
         if (approved === undefined || this.disposed) return
         // The query may have closed while its prompt was open.
         const document = this.documents.get(id)

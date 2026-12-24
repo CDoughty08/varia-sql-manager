@@ -25,6 +25,7 @@ import { FileService } from '../../src/renderer/src/services/files'
 import { keptSession } from '../../src/renderer/src/services/session'
 import { RecentFilesService } from '../../src/renderer/src/services/recent-files'
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
+import { UnsavedReviewService } from '../../src/renderer/src/services/unsaved-review'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
 import { SqlFormattingService } from '../../src/renderer/src/services/sql-formatting'
 import type { StatementPreviewService } from '../../src/renderer/src/editor/statement-preview'
@@ -82,7 +83,7 @@ import { menusContribution } from '../../src/renderer/src/contributions/menus'
 import { filesContribution } from '../../src/renderer/src/contributions/files'
 import { paletteContribution } from '../../src/renderer/src/contributions/palette'
 import { queryContribution } from '../../src/renderer/src/contributions/query'
-import { shellContribution, windowCloseContribution, type LayoutCloseHost, type ShellHost } from '../../src/renderer/src/contributions/shell'
+import { shellContribution, windowCloseContribution, type LayoutCloseHost, type ShellHost, type SsisShellHost } from '../../src/renderer/src/contributions/shell'
 import { themeContribution, type ThemeController } from '../../src/renderer/src/contributions/theme'
 import { backendContribution } from '../../src/renderer/src/contributions/backend'
 import { helpContribution } from '../../src/renderer/src/contributions/help'
@@ -332,7 +333,7 @@ export function updatesApi(initial: UpdateState = { status: 'idle', currentVersi
  * The renderer's services and every command contribution, wired as createWorkbench does but with fake IPC and a fake
  * shell host, so command enablement can be tested in Node.
  */
-export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService; holds?: (tabId: string) => boolean } = {}) {
+export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService; holds?: (tabId: string) => boolean } = {}) {
   // Settings apply to documents as createWorkbench applies them; `settings` exists before the first document does.
   const doc = documentFixture({ ...settingsDocumentOptions(() => settings.getSnapshot().values), target: id => targets.targetForConnection(id), server: id => connections.get(id)?.server,
     provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
@@ -532,7 +533,9 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const sampleDialog = new SampleDialogService(results)
   const resultsSearch = new ResultsSearchService({ results, timers: options.timers ?? browserTimers })
   const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values)
+  const unsavedReview = new UnsavedReviewService()
   const files = new FileService(documents, queries, api, {
+    reviewUnsaved: unsavedReview.ask,
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     hotExit: (final = true) => api.hotExit ? keptSession(documents, id => connections.get(id)?.server, {
       pinnedOnly: !settings.get('environment.documents.hotExit'), connectionTargets, assertConnectionsReady: () => connections.assertCheckpointReady(final)
@@ -795,6 +798,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     shellOptions,
     bookmarks,
     editorDialogs,
+    unsavedReview,
     inputMode,
     tabRename,
     editorGroups,
@@ -905,7 +909,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     loadSampleContribution(workbench),
     plansContribution(workbench, api),
     windowCloseContribution(workbench, () => host),
-    shellContribution(workbench, host),
+    shellContribution(workbench, host, () => options.ssisHost),
     paletteContribution(workbench, history),
     themeContribution(workbench, api, options.timers),
     backendContribution(workbench),
@@ -1013,6 +1017,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     inspector.dispose()
     bookmarks.dispose()
     editorDialogs.dispose()
+    unsavedReview.dispose()
     shellOptions.dispose()
     settings.dispose()
     ssisWatched.dispose()
@@ -1060,6 +1065,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     shellOptions,
     bookmarks,
     editorDialogs,
+    unsavedReview,
     monaco,
     panes,
     output,

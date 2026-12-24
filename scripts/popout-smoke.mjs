@@ -8,7 +8,7 @@ import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import {
   activeDocument, backendReady, banner, closeDocumentButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorAreaRoot, editorGroups, editorGroupSash, editorStatus, editorText, editorViewLines, focusQueryWindow,
   expectEditorShown, explorerSearchBox, explorerTree, gridCell, movePane, moveQueryToWindow, outputPane, newQueryInGroupButton, openMenus, outputView, pane, paneTab, part, planCanvas, planViewer,
-  popoutTab, popoutTabs, queryPopoutDragHandle, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton, editorTextbox } from './fixtures/ui.mjs'
+  popoutTab, popoutTabs, queryPopoutDockButton, queryPopoutDragHandle, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton, editorTextbox } from './fixtures/ui.mjs'
 import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -199,6 +199,7 @@ try {
     main.setBounds({ x: area.x, y: area.y, width: Math.min(900, area.width - 400), height: Math.min(700, area.height - 40) })
   })
   await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(900)
+  const explorerWidth = async () => (await pane(page, 'explorer').boundingBox())?.width, dockedWidth = await explorerWidth()
   const explorer = await popsOut(async () => {
     const tab = await paneTab(page, 'explorer').boundingBox(), width = await page.evaluate(() => window.innerWidth)
     await page.mouse.move(tab.x + 20, tab.y + tab.height / 2); await page.mouse.down()
@@ -237,6 +238,7 @@ try {
   await expect.poll(windowCount).toBe(1)
   await expect(page.locator(part.dockingGuides)).toBeHidden()
   expect((await pane(page, 'explorer').boundingBox()).x).toBeGreaterThan(editor.x)
+  await expect.poll(explorerWidth, { message: 'a panel dropped back on the main window keeps the width it had there' }).toBeCloseTo(dockedWidth, 0)
   console.log('Popout checks: a tab dragged past the edge pops out, and a popout tab dropped on the main window docks there.')
 
   // 5. Closing a query window while a menu or palette is open dismisses it.
@@ -264,6 +266,7 @@ try {
   await movePane(auxiliary, 'explorer', 'main')
   await expect(pane(page, 'explorer')).toBeVisible()
   await expect.poll(windowCount).toBe(1)
+  await expect.poll(explorerWidth).toBeCloseTo(dockedWidth, 0)
   console.log('Popout checks: closing a popout docks its panel back and takes its palette and context menu along, and Move Back docks the panel too.')
 
   // 5b. OS query popout window: Move into New Window from the query tab menu, security boundary, Monaco 0.58.0 editing
@@ -288,6 +291,10 @@ try {
   await expect(editorStatus(queryPopout)).toBeVisible()
   await expect(page.getByText('All open queries are in separate windows')).toBeVisible()
   expect(await windowCount()).toBe(2)
+  // One row: the tabs start at the top of the window, and the button that moves it back closes the strip.
+  await expect(queryPopoutDockButton(queryPopout)).toBeVisible()
+  expect((await documentTab(queryPopout, 'SQLQuery1.sql').boundingBox()).y).toBeLessThan(4)
+  expect(await queryPopoutDockButton(queryPopout).evaluate(button => innerWidth - button.getBoundingClientRect().right)).toBeLessThan(16)
   // Security boundary: query popout has no preload and no window.varia IPC bridge.
   expect(await queryPopout.evaluate(() => typeof window.varia)).toBe('undefined')
   // Monaco global stylesheets cloned via onDidRegisterWindow with zero duplicates from preparePopoutDocument.
@@ -407,7 +414,7 @@ try {
   console.log('Popout checks: OS query popout (menu out, secure no-preload, Monaco chord, F5 without focus steal, Go To Line, Dockview split/resize/sash, and dock back) works.')
 
   // 5c. Cross-window drag & drop: tear-off onto empty desktop, non-EditorArea cancel (over Main Object Explorer),
-  // live 9-cell compass across OS windows into a Main split, empty Main EditorArea drop preview, and HTML5 header handle dock-back.
+  // live 9-cell compass across OS windows into a Main split, empty Main EditorArea drop preview, and the Move window back button dragged onto Main.
   const openQueryPopout = async action => {
     const opened = application.waitForEvent('window', { timeout: 30000 })
     opened.catch(() => {})
@@ -519,6 +526,18 @@ try {
   await closeDocumentButton(tornOff, 'SQLQuery4.sql').click()
   await expect(documentTab(tornOff, 'SQLQuery4.sql')).toHaveCount(0)
 
+  // The X in the main window closes a tab there, and leaves the popout, where the active query is, behind the main window.
+  await newQueryInGroupButton(editorGroups(page).first()).click()
+  await expect(documentTab(page, 'SQLQuery5.sql')).toBeVisible()
+  await editorTextbox(tornOff).focus()
+  await tornOff.evaluate(() => { const focus = window.focus.bind(window); globalThis.popoutRaised = 0; window.focus = () => { globalThis.popoutRaised++; focus() } })
+  await editorViewLines(tornOff).click()
+  await page.evaluate(() => { document.activeElement.blur() })
+  await closeDocumentButton(page, 'SQLQuery5.sql').click()
+  await expect(documentTab(page, 'SQLQuery5.sql')).toHaveCount(0)
+  await expect(editorTextbox(page)).toBeFocused()
+  expect(await tornOff.evaluate(() => globalThis.popoutRaised)).toBe(0)
+
   // Case 1: dragging from tornOff over Main's EditorArea lights up Main's 9-cell compass LIVE, and dropping on right cell splits Main.
   const mainGroupBox = await editorGroups(page).first().boundingBox()
   const [edInPop, edYInPop] = await mapTargetToSourceClient(tornRect.name, 'main', ...center(mainGroupBox))
@@ -569,7 +588,7 @@ try {
   await expect(documentTab(page, 'SQLQuery1.sql')).toBeVisible()
   await expect(page.locator(part.dockingGuides)).toBeHidden()
 
-  // HTML5 header drag handle (Wayland fallback) docks an OS query popout back into Main Window.
+  // The Move window back button, dragged as HTML5 (Wayland fallback), docks an OS query popout back into Main Window.
   const waylandPop = await openQueryPopout(async () => {
     await documentTab(page, 'SQLQuery1.sql').click({ button: 'right' })
     await expect(openMenus(page)).toBeVisible()
@@ -596,7 +615,7 @@ try {
   await expect(documentTab(page, 'SQLQuery1.sql')).toBeVisible()
   await expect(page.locator(part.dockingGuides)).toBeHidden()
   await expect.poll(() => editorText(page).then(text => text.replaceAll(nbsp, ' ').trim())).toBe('-- varia-fake: sets=W1*5')
-  console.log('Popout checks: cross-window query drag & drop (tear-off, non-EditorArea cancel, live split compass, empty Main preview, and Wayland header handle) works.')
+  console.log('Popout checks: cross-window query drag & drop (tear-off, non-EditorArea cancel, live split compass, empty Main preview, and the Wayland window drag) works.')
 
   // 6. A popout survives a restart: the layout keeps its window, and the next launch opens it again.
   await popsOut(() => movePane(page, 'explorer', 'window'))

@@ -30,7 +30,7 @@ describe('generated command documentation', () => {
     // Varia's own editor chords are marked like Monaco's: the editor dispatches them.
     expect(docs).toContain('| Toggle Bookmark | `edit.toggleBookmark` | Ctrl+K Ctrl+K * | Ctrl+K Ctrl+K * | ⌘K ⌘K * | `activeDocumentIsText` | Edit › Bookmarks › Toggle Bookmark |')
     expect(docs).toContain('| Find Next | `edit.findNext` | F3 * | F3 * | ⌘G *, F3 * | `activeDocumentIsText` | Edit › Find and Replace › Find Next |')
-    expect(docs).toContain('| Save Layout… | `layout.save` | — | — | — | Always | View › Save Layout…; Window › Save Window Layout… |')
+    expect(docs).toContain('| Save Window Layout… | `layout.save` | — | — | — | Always | View › Save Window Layout…; Window › Save Window Layout… |')
     expect(docs).toContain('| Create Custom Theme… | `preferences.createTheme` | — | — | — | Always | View › Theme › Create Custom Theme… |')
   })
   it('lists every menu\'s items in order, title-bar menus first, with each context menu\'s use', () => {
