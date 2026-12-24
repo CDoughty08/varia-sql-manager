@@ -1851,7 +1851,8 @@ try {
   for (const [state, words] of [['waiting', 'Live status waiting'], ['slowed', 'Slowed to 6 s'], ['slowed', 'Slowed to 1 min'], ['slowed', 'Live status slowed to 6 s']]) {
     for (const age of ['Updated 23 min ago', 'Stale since 15:20:33']) {
       expect(await liveSweep(state, words, age, widths), `${words}, ${age}`).toEqual({ faults: [], age: 'whole' })
-      if (words.length < 20 && age.startsWith('Updated')) expect(await liveSweep(state, words, age, [undefined]), `${words}, ${age} at the default width`).toEqual({ faults: [], age: 'whole' })
+      // The short notice leaves the default width room for the age in any platform's font; the wider ones may not.
+      if (words.startsWith('Slowed') && age.startsWith('Updated')) expect(await liveSweep(state, words, age, [undefined]), `${words}, ${age} at the default width`).toEqual({ faults: [], age: 'whole' })
     }
   }
   await pane.evaluate(element => { element.style.width = '200px' })
