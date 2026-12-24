@@ -576,6 +576,73 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(ssisCancel).toHaveBeenCalledTimes(1)
   })
 
+  describe('closing with a tab\'s X', () => {
+    async function mounted(docs = [makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx')]) {
+      const f = createAdapterFixture('ssis', docs)
+      f.adapter.renderPanel = id => createElement('textarea', { 'data-text': id })
+      cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+      const queued: FrameRequestCallback[] = []
+      const origRaf = window.requestAnimationFrame
+      window.requestAnimationFrame = callback => { queued.push(callback); return queued.length }
+      cleanups.push(() => { window.requestAnimationFrame = origRaf })
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: f.workbench,
+          children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller: new EditorAreaController(f.workbench, f.adapter) })
+        }))
+      })
+      /** What the mouse does: the press moves the keyboard to the button unless it is prevented. */
+      const press = async (id: string) => {
+        const close = host.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"] .tab-close`)!
+        if (close.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))) close.focus()
+        await act(async () => { close.click() })
+        await act(async () => { for (let frame = queued.shift(); frame; frame = queued.shift()) frame(performance.now()) })
+      }
+      const text = (id: string) => host.querySelector<HTMLTextAreaElement>(`[data-text="${id}"]`)!
+      return { ...f, press, text }
+    }
+
+    it('leaves the keyboard where it is when another tab closes', async () => {
+      const { press, text, focused } = await mounted()
+      const box = text('a')
+      box.focus()
+      await press('b')
+      expect(document.activeElement).toBe(box)
+      expect(focused).toEqual([])
+    })
+
+    it('hands the keyboard from the closed document to the one shown next', async () => {
+      const { press, text, focused } = await mounted()
+      text('a').focus()
+      await press('a')
+      expect(focused).toEqual(['b'])
+    })
+
+    it('leaves the keyboard outside the editor area when the shown document closes', async () => {
+      const { press, focused } = await mounted()
+      const outside = document.createElement('input')
+      document.body.append(outside)
+      cleanups.push(() => outside.remove())
+      outside.focus()
+      await press('a')
+      expect(document.activeElement).toBe(outside)
+      expect(focused).toEqual([])
+    })
+
+    it('moves the keyboard from a tab to the shown document', async () => {
+      const { press, focused, store } = await mounted([makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx'), makeDoc('c', 'C.dtsx')])
+      const tab = (id: string) => host.querySelector(`[data-tab-id="${id}"]`)!.closest<HTMLElement>('.dv-tab')!
+      tab('a').focus()
+      expect(document.activeElement).toBe(tab('a'))
+      await press('b')
+      expect(focused).toContain('a')
+      tab('a').focus()
+      await press('a')
+      expect(store.getSnapshot().activeId).toBe('c')
+      expect(focused.at(-1)).toBe('c')
+    })
+  })
+
   it('stamps explicit workspace on DockingGuides layer and preserves focus when an aria-modal dialog is open', async () => {
     const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Pkg1.dtsx'), makeDoc('pkg-2', 'Pkg2.dtsx')])
     cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })

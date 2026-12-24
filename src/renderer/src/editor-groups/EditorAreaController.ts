@@ -3,14 +3,14 @@ import { editorGroupLimits, parseWindowGroupId, restoreEditorLayout, windowGroup
 import { focusWindowOf, isElement } from '../core/focus'
 import { nextFrame } from '../core/frame'
 import { focusWhenDrawn } from '../core/modal'
-import { windows } from '../core/windows'
+import { observeResize, windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 import { DockingGuides } from '../docking-guides'
 import type { EditorGroupHost, EditorGroupInfo, EditorMove } from '../services/editor-groups'
 import type { EditorStatusService } from '../services/editor-status'
 import { captureMultiWindowLayout, hydratePendingPopoutPane, pendingPopoutGroups, placeDocumentsInPane } from './editor-layout-serialization'
 import { EditorPopoutCoordinator, type PaneRuntime, type PopoutWorkbench } from './EditorPopoutCoordinator'
-import { groupsOf } from './layout-bounds'
+import { groupColumns, groupMinimumWidth, groupsOf } from './layout-bounds'
 import { addOptions, bindPopoutHeaderDrag, chooseFocusedTabs, followFocus, nameGroupRegions, paneKey, panelOptions } from './pane-dom'
 import type { EditorPopoutRecord, EditorPopoutWindowActions, TabDocumentAdapter, TabDocumentItem } from './tab-document-host'
 
@@ -172,7 +172,8 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       ...onStripDoubleClick ? [{ dispose: () => root.removeEventListener('dblclick', onStripDoubleClick) }] : [],
       { dispose: () => { if (windowId) view?.removeEventListener('focus', onWindowFocus) } },
       ...adapterMount ? [adapterMount] : [],
-      api.onDidMaximizedGroupChange(refreshVisibility),
+      observeResize(root, () => this.fitGroups(pane)),
+      api.onDidMaximizedGroupChange(() => { this.fitGroups(pane); refreshVisibility() }),
       api.onDidActivePanelChange(event => {
         if (!this.reconciling && event.panel && this.adapter.store.getSnapshot().activeId !== event.panel.id) {
           this.publish(event.panel.id)
@@ -181,7 +182,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
         this.adapter.onPaneStateChanged?.()
         if (!this.reconciling) this.publish()
       }),
-      api.onDidLayoutChange(() => { if (this.reconciling) return; this.keepPinsFirst(pane); this.publish() }),
+      api.onDidLayoutChange(() => { if (this.reconciling) return; this.fitGroups(pane); this.keepPinsFirst(pane); this.publish() }),
       api.onDidRemoveGroup(group => {
         this.adapter.onGroupRemoved?.(windowId, group.id)
         if (!this.restoringLayout) editorGroups.forgetTabRows(windowGroupId(windowId, group.id))
@@ -263,6 +264,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     const open = new Set(list.map(document => document.id))
     const focused = this.focusedDocument()
     const tabFocusLeaves = !!focused && !open.has(focused)
+    const closingFocus = [...this.panes.values()].some(pane => pane.api.panels.some(panel => !open.has(panel.id) && panel.group.activePanel === panel && this.losesFocus(panel)))
     let mainOnlyOpenedFromPopout = false
 
     for (const [docId, winId] of [...this.popoutCoordinator.owners]) {
@@ -326,6 +328,9 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       if (tabFocusLeaves && ownerPane) {
         focusWindowOf(ownerPane.root)
         ownerPane.root.querySelector(`[data-tab-id="${CSS.escape(activeId)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()
+      } else if (closingFocus && ownerPane) {
+        focusWindowOf(ownerPane.root)
+        this.focusLater(ownerPane.root.ownerDocument)
       } else if (emptyPopouts.length > 0 && ownerPane) {
         focusWindowOf(ownerPane.root)
         this.focusLater(ownerPane.root.ownerDocument)
@@ -334,6 +339,24 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     if (mainOnlyOpenedFromPopout) focusWindowOf(mainPane.root)
     this.adapter.onPaneStateChanged?.()
     this.publish()
+  }
+
+  /** Whether closing `panel` leaves the keyboard nowhere: it is in the panel's document (not in the tab strip), or already nowhere in that window. */
+  private losesFocus(panel: IDockviewPanel): boolean {
+    const page = panel.group.element.ownerDocument, active = windows.activeElement()
+    return active === page.body || !!active && panel.group.element.contains(active) && !active.closest('.dv-tabs-and-actions-container')
+  }
+
+  /**
+   * Keeps each group wide enough for a tab's name beside the strip's buttons, as far as the pane has the room for as many
+   * groups as it shows side by side. Dockview follows the pane's width a frame late: a narrower pane lowers the minimum
+   * before that layout, which then keeps the groups' proportions, and a wider one raises it after.
+   */
+  private fitGroups(pane: PaneRuntime): void {
+    const { api } = pane, width = Math.min(api.width, pane.root.clientWidth)
+    if (this.disposed || width <= 0 || api.hasMaximizedGroup()) return
+    const minimumWidth = groupMinimumWidth(width, api.groups.length > 1 ? groupColumns(api.toJSON()) : 1)
+    for (const group of api.groups) if (group.minimumWidth !== minimumWidth) group.api.setConstraints({ minimumWidth })
   }
 
   private addToPane(pane: PaneRuntime, id: string, title: string, inactive: boolean, preferredGroupId?: string): IDockviewPanel {

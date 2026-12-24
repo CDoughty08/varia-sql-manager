@@ -1170,6 +1170,30 @@ try {
   await expect.poll(editorText).toBe('a')
   console.log('Editor checks: a key 6 s after Ctrl+K types, so the chord timeout eats nothing.')
 
+  // A tab's X never takes the keyboard: closing another tab leaves it in the text, closing the shown one moves it to the next text.
+  const typedIn = await activeDocumentName(page)
+  await setText('42')
+  await page.keyboard.press('Control+N')
+  await expect.poll(() => activeDocumentName(page)).not.toBe(typedIn)
+  const other = await activeDocumentName(page)
+  await selectOpenDocument(page, typedIn)
+  await textbox().focus()
+  await page.keyboard.press('Control+End')
+  await closeDocumentButton(page, other).click()
+  await expect(documentTab(page, other)).toHaveCount(0)
+  await page.keyboard.type('43')
+  await expect.poll(editorText).toBe('4243')
+  await page.keyboard.press('Control+N')
+  await expect.poll(() => activeDocumentName(page)).not.toBe(typedIn)
+  await expect(textbox()).toBeFocused()
+  await closeDocumentButton(page, await activeDocumentName(page)).click()
+  await expect.poll(() => activeDocumentName(page)).toBe(typedIn)
+  await expect(textbox()).toBeFocused()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type('44')
+  await expect.poll(editorText).toBe('424344')
+  console.log('Editor checks: a tab\'s X leaves the keyboard in the query, and typing goes on in the next query when the shown one closes.')
+
   // A real Production query with a five-digit SID keeps its entire badge and actions in a 114 px split tab.
   const dockedQueries = await documentTabs(page).getByRole('tab').count()
   await page.keyboard.press('Control+N')
@@ -1206,7 +1230,7 @@ try {
     const inside = (inner, bounds) => inner.left >= bounds.left - 0.5 && inner.right <= bounds.right + 0.5 && inner.top >= bounds.top - 0.5 && inner.bottom <= bounds.bottom + 0.5
     const dot = box(tab.querySelector('[role="img"][aria-label="Unsaved changes"]')), close = box(tab.querySelector('button[aria-label^="Close "]'))
     return {
-      badge: inside(sid, select), text: inside(glyphs, select), actions: [...tab.querySelectorAll('button')].every(button => inside(box(button), outer)),
+      badge: inside(sid, select), text: inside(glyphs, select), actions: [...tab.querySelectorAll('button')].filter(button => button.checkVisibility()).every(button => inside(box(button), outer)),
       dirtyCentered: Math.abs(dot.left + dot.width / 2 - close.left - close.width / 2) < 0.5 && Math.abs(dot.top + dot.height / 2 - close.top - close.height / 2) < 0.5
     }
   }, part)
@@ -1251,10 +1275,23 @@ try {
   await page.keyboard.press('Escape')
   await expect.poll(narrowTabFit, { message: '114 px with the platform font' }).toEqual(narrowFit)
   await narrowSplitGroup.screenshot({ path: resolve('artifacts', 'query-tabs-narrow-split.png') })
+  // Dragged as narrow as it goes, a group still shows the query's name: Pin gives up its place and the edge keeps a gap.
+  const narrowSash = await editorGroupSash(page).first().boundingBox()
+  await page.mouse.move(narrowSash.x + narrowSash.width / 2, narrowSash.y + narrowSash.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(narrowSash.x + 600, narrowSash.y + narrowSash.height / 2, { steps: 10 })
+  await page.mouse.up()
+  await expect.poll(async () => Math.round((await narrowSplitGroup.boundingBox()).width), { message: 'the least width of an editor group' }).toBe(200)
+  await expect(pinDocumentButton(page, narrowName)).toBeHidden()
+  const narrowTitle = await narrowTab.evaluate((tab, part) => {
+    const outer = tab.getBoundingClientRect(), name = tab.querySelector(part.tabName).getBoundingClientRect(), close = tab.querySelector('button[aria-label^="Close "]').getBoundingClientRect()
+    return { gap: name.left - outer.left >= 5, room: name.width >= 48, clear: name.right <= close.left + 0.5 }
+  }, part)
+  expect(narrowTitle).toEqual({ gap: true, room: true, clear: true })
   await page.keyboard.press('Control+Alt+ArrowLeft')
   await expect(editorGroups(page)).toHaveCount(1)
   await expect(environmentPill(narrowTab, 'tab')).toBeVisible()
-  console.log('Editor checks: a plan tab without metadata aligns its icon with its title, and a 114 px split Production tab preserves the full five-digit SID, action targets and centred unsaved dot with platform and wider fonts, including rename and chip restoration after joining.')
+  console.log('Editor checks: a plan tab without metadata aligns its icon with its title, and a group dragged to its least width still shows the name of its query, and a 114 px split Production tab preserves the full five-digit SID, action targets and centred unsaved dot with platform and wider fonts, including rename and chip restoration after joining.')
 
   // Case-insensitive selectionHighlight, Ctrl+D / Ctrl+K Ctrl+D / Ctrl+F2 multi-cursor replace, and line operations (Alt+Up/Down, Shift+Alt+Down, Ctrl+Shift+K, F1 Sort Lines).
   await setText('SELECT CustomerId\nFROM dbo.Orders\nWHERE customerid = 1\nORDER BY CUSTOMERID')

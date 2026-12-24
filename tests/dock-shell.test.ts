@@ -136,6 +136,67 @@ describe('DockShell shared outer dock', () => {
     expect(second.handleRef.current?.location('editor')).toBe('grid')
   })
 
+  describe('the layout dialog', () => {
+    const saved = ['First', 'Second'].map(name => ({ id: crypto.randomUUID(), name, layout: defaultSsisLayout(1280, 800) }))
+    const field = () => document.body.querySelector<HTMLInputElement>('#layout-name')!
+    const list = () => document.body.querySelector<HTMLSelectElement>('#saved-layout')!
+    const primary = () => [...document.body.querySelectorAll('.layout-dialog .ui-button.primary')].map(button => button.textContent)
+    const notice = () => document.body.querySelector('.layout-dialog [role="status"]')?.textContent
+    const type = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), value)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const choose = (id: string) => act(() => { list().value = id; list().dispatchEvent(new Event('change', { bubbles: true })) })
+    async function open(mode: 'save' | 'load', layouts = saved) {
+      const mounted = mountSsisDockShell({ saved: layouts })
+      await flushMicrotasks()
+      act(() => { mounted.handleRef.current?.manage(mode) })
+      return mounted
+    }
+
+    it('saves: starts in the name, saves with Enter and keeps the keyboard there', async () => {
+      const { saveLayouts } = await open('save')
+      expect(document.activeElement).toBe(field())
+      expect(field().value).toBe('')
+      expect(primary()).toEqual(['Save layout'])
+      type('First')
+      expect(document.body.querySelector('#layout-replaces')?.textContent).toContain('replaces')
+      type('Third')
+      expect(document.body.querySelector('#layout-replaces')?.textContent).toBe('')
+      saveLayouts.mockClear()
+      await act(async () => { field().form!.requestSubmit() })
+      await flushMicrotasks()
+      expect(saveLayouts).toHaveBeenCalled()
+      expect(notice()).toBe('Layout saved.')
+      expect(document.activeElement).toBe(field())
+      // Choosing a layout to replace fills its name in.
+      choose(saved[1].id)
+      expect(field().value).toBe('Second')
+    })
+
+    it('loads: starts in the list with no name filled in, and loads with Enter', async () => {
+      await open('load')
+      expect(document.activeElement).toBe(list())
+      expect(list().value).toBe(saved[0].id)
+      expect(primary()).toEqual(['Load layout'])
+      choose(saved[1].id)
+      expect(field().value).toBe('')
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      await act(async () => { list().dispatchEvent(enter) })
+      await flushMicrotasks()
+      expect(enter.defaultPrevented).toBe(true)
+      expect(notice()).toBe('Layout loaded.')
+      expect(document.activeElement).toBe(list())
+    })
+
+    it('starts at Import when there is nothing to load, and says how panels move', async () => {
+      await open('load', [])
+      expect(document.activeElement?.textContent).toBe('Import layout…')
+      expect(document.body.querySelector('.layout-dialog')?.textContent).toContain('Panel Tabs')
+      expect(document.body.querySelector('.layout-dialog')?.textContent).not.toContain('headers')
+    })
+  })
+
   it('uncovers the outer editor when a sibling was maximized before reveal', async () => {
     const { handleRef } = mountSsisDockShell()
     await flushMicrotasks()

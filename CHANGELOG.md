@@ -63,7 +63,11 @@
 - **Close All But This keeps pinned tabs:** Pinned queries stay open, as they do with Close to the Right and in SSIS Studio.
 - **Hidden tabs are counted:** When a tab strip has more tabs than it can show, a count beside the New Query button says how many are out of view and lists them. Choose one to go to it.
 - **Drop a tab anywhere on a strip:** A tab dropped on the empty part of a tab strip, its own or another group's, now lands last, where the line shows.
-- **Clearer, steadier tabs:** The tab with the keyboard has a visible outline in every tab style, and a query's name no longer jumps up when the query first runs.
+- **Clearer, steadier tabs:** The tab with the keyboard has a visible outline in every tab style, and a query's name no longer jumps up when the query first runs. The names of inactive tabs are easier to read: Inactive tab opacity now starts at 90 %, and a value you chose stays.
+- **PROD stays whole when disconnected:** A disconnected query's tab shows its environment, the server's name and an unplugged icon. Before, the word Disconnected cut the other two short.
+- **Narrow splits keep the tab's name:** Editor groups no longer shrink until their tabs show no name, and a very narrow tab hides its pin button to make room.
+- **Close a tab and keep typing:** Closing a tab with its X leaves the keyboard in your query, or moves it to the next one when you close the query you are in.
+- **Quicker layout dialog:** Save Window Layout starts in the name and Load Window Layout in the list of saved layouts, and Enter saves or loads. The dialog no longer changes size, and it says how to move panels.
 
 <!-- ui-fixes:shell -->
 

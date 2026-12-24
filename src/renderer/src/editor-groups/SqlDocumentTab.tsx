@@ -18,6 +18,7 @@ import { queryConnectionPresentation } from '../query-connection'
 import type { LiveConnection } from '../services/connections'
 import { liveQuerySession } from '../services/queries'
 import TabRenameBox from '../TabRenameBox'
+import TabCloseButton from './TabCloseButton'
 import { PaneWindowContext } from './WorkbenchEditorArea'
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
@@ -103,7 +104,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const menuTarget = useMenuTarget<HTMLDivElement>(() => workbench.documents.get(id) ? { kind: 'documentTab', tabId: id, workspace: 'sql', ...windowId ? { popout: true } : {} } : null)
   const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; menuTarget(node) }, [menuTarget])
   const spid = tab && isQueryDocument(tab) && !isMulti && !presentation.disconnected ? liveQuerySession(query, connection)?.spid : undefined
-  const session = spid === undefined ? 'No live SQL session' : `SQL session ID ${spid}`
+  const session = `SQL session ID ${spid}`
   const multiNames = multiResolved.map(item => item.name).join(', ')
   const description = isMulti && multiSummary
     ? [multiSummary.label, isCross && 'Cross-Engine read-only', tab?.pinned && 'Pinned', tab?.file?.readOnly && 'Read-only', runState].filter(Boolean).join('. ') || undefined
@@ -128,7 +129,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   }, [containerApi, description, tooltip])
   const name = tab?.name
   const rememberedServer = tab && !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.server : undefined
-  const sidText = tab && isQueryDocument(tab) ? (rememberedServer ? 'Disconnected' : String(spid ?? '')) : undefined
+  const sidText = tab && isQueryDocument(tab) ? String(spid ?? '') : undefined
   useLayoutEffect(() => {
     const host = element.current, boxes = [...host?.querySelectorAll<HTMLElement>('.tab-sid') ?? []]
     if (!host || !boxes.length) return
@@ -147,7 +148,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     void owner.fonts?.ready.then(() => { if (current) snap() })
     const shown = observeResize(host, snap)
     return () => { current = false; shown.dispose() }
-  }, [name, sidText, rememberedServer, renaming])
+  }, [name, sidText, renaming])
   useEffect(() => {
     const node = element.current
     if (!node) return
@@ -161,8 +162,8 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const dialect = isQuery ? (isCross ? 'cross' : documentProvider(tab) === 'bigquery' ? 'bigquery' : 'tsql') : undefined
   const tabIcon = isMulti ? (isCross ? 'query-cross-engine' : tab.provider === 'bigquery' ? 'query-bigquery' : 'query-tsql') : kind.icon
   const tabIconLabel = isMulti ? (isCross ? 'Cross-Engine SELECT' : tab.provider === 'bigquery' ? 'Multi-Project BigQuery' : 'Multi-Server SQL') : kind.label
-  const sid = !isMulti && isQuery && (spid !== undefined || !!rememberedServer) && <span className="tab-sid" title={session} aria-hidden="true">{rememberedServer ? 'Disconnected' : `SID ${spid}`}</span>
-  const metadata = isMulti ? true : !!(sid || environmentTag(environment))
+  const sid = !isMulti && isQuery && spid !== undefined && <span className="tab-sid" title={session} aria-hidden="true">{`SID ${spid}`}</span>
+  const metadata = isMulti ? true : !!(sid || rememberedServer || environmentTag(environment))
   return <div
     className={selected ? 'query-tab active' : 'query-tab'}
     ref={ref}
@@ -194,7 +195,10 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
             {multiSummary.prodCount > 0 && <EnvironmentTag environment="Production" place="tab" about={`${multiSummary.prodCount} Production`} />}
             <span className="tab-multi-summary" aria-hidden="true">{isCross ? `${multiSummary.sqlCount} SQL + ${multiSummary.bqCount} BQ` : multiSummary.shortLabel}</span>
           </> : <>
-            <EnvironmentTag environment={environment} place="tab" />{rememberedServer && <span className="tab-remembered-server" aria-hidden="true">{rememberedServer}</span>}{sid}
+            <EnvironmentTag environment={environment} place="tab" />{rememberedServer && <>
+              <span className="tab-remembered-server" aria-hidden="true">{rememberedServer}</span>
+              <span className="tab-disconnected" title={presentation.label} aria-hidden="true"><Icon name="debug-disconnect" /></span>
+            </>}{sid}
           </>}
         </div>}
       </div>
@@ -208,7 +212,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       }}>
       <Icon name={tab.pinned ? 'pinned' : 'pin'} />
     </button>}
-    <button type="button" className="tab-close" tabIndex={-1} aria-label={`Close ${tab.name}`} title={running ? `Close ${tab.name} (its query is executing)` : `Close ${tab.name}`} disabled={busy}
-      onClick={() => void workbench.commands.execute('file.close', { tabId: id }, 'toolbar')}><Icon name="close" /></button>
+    <TabCloseButton name={tab.name} title={running ? `Close ${tab.name} (its query is executing)` : undefined} disabled={busy}
+      focusShown={() => workbench.documents.focusActive()} close={() => void workbench.commands.execute('file.close', { tabId: id }, 'toolbar')} />
   </div>
 }

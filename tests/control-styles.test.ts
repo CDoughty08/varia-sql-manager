@@ -38,6 +38,22 @@ describe('shared control styles', () => {
     expect(value(`${tab}, .editor-groups .dv-tab[data-menu-target]`, 'outline')).toBe('none')
   })
 
+  it('keeps the name in a narrow document tab: unpinned Pin gives up its place and the text keeps its distance from the edge', () => {
+    const narrow = (selector: string) => rules.filter(rule => rule.at.some(at => at.includes('width < 140px')) && rule.selector === selector).flatMap(rule => rule.declarations)
+    expect(narrow('.query-tab:not([data-pinned]) .tab-pin')).toEqual([expect.objectContaining({ property: 'display', value: 'none' })])
+    expect(narrow('.query-tab .tab-select')).toEqual([expect.objectContaining({ property: 'padding-inline', value: '6px var(--varia-space-0)' })])
+  })
+
+  it('never cuts a preset environment on a document tab without a session, while a custom one keeps its widest size', () => {
+    expect(value('.query-tab .environment-tag[data-place="tab"]:not([data-custom], :has(~ .tab-sid))', 'flex-shrink')).toBe('0')
+    expect(value('.environment-tag[data-place="tab"]', 'max-width')).toBe('10em')
+  })
+
+  it('keeps the layout dialog\'s size while its notes come and go', () => {
+    expect(value('.layout-line', 'min-height')).toBeDefined()
+    expect(value('.layout-outcome', 'height')).toBeDefined()
+  })
+
   it('keeps a query tab\'s name on its first line before there is a second, and centers the names of tabs that never get one', () => {
     const centered = base.filter(({ selector }) => selector.includes('.tab-title:only-child')).map(({ selector }) => selector)
     expect(centered).toHaveLength(2)

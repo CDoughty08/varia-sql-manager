@@ -34,6 +34,9 @@ export interface TabStyleSpec {
   readonly usesElevatedSurface: boolean
 }
 
+/** The least fading, in %, that keeps an inactive tab's name, session and environment tag at 4.5:1 in both built-in themes. */
+export const defaultInactiveTabOpacity = 90
+
 export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = {
   abCombined: {
     id: 'abCombined',
@@ -45,7 +48,7 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
     barH: '2.5',
     washPct: 13,
     framePct: 36,
-    inactiveOp: 74,
+    inactiveOp: defaultInactiveTabOpacity,
     stripePct: 32,
     controls: ['color', 'barH', 'wash', 'frame', 'inactiveOp', 'stripePct'],
     usesElevatedSurface: false
@@ -58,7 +61,7 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
     barH: '2.5',
     washPct: 0,
     framePct: 0,
-    inactiveOp: 78,
+    inactiveOp: defaultInactiveTabOpacity,
     stripePct: 36,
     controls: ['color', 'barH', 'wash', 'inactiveOp', 'stripePct'],
     usesElevatedSurface: true
@@ -71,7 +74,7 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
     barH: '2.5',
     washPct: 14,
     framePct: 42,
-    inactiveOp: 72,
+    inactiveOp: defaultInactiveTabOpacity,
     stripePct: 28,
     controls: ['color', 'wash', 'frame', 'inactiveOp', 'stripePct'],
     usesElevatedSurface: false
@@ -84,7 +87,7 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
     barH: '2.5',
     washPct: 6,
     framePct: 80,
-    inactiveOp: 72,
+    inactiveOp: defaultInactiveTabOpacity,
     stripePct: 0,
     controls: ['color', 'frame', 'wash', 'inactiveOp'],
     usesElevatedSurface: true
@@ -97,7 +100,7 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
     barH: '3',
     washPct: 4,
     framePct: 0,
-    inactiveOp: 68,
+    inactiveOp: defaultInactiveTabOpacity,
     stripePct: 28,
     controls: ['color', 'barH', 'wash', 'inactiveOp', 'stripePct'],
     usesElevatedSurface: true
@@ -110,7 +113,7 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
     barH: '3',
     washPct: 0,
     framePct: 0,
-    inactiveOp: 74,
+    inactiveOp: defaultInactiveTabOpacity,
     stripePct: 52,
     controls: ['color', 'barH', 'wash', 'inactiveOp', 'stripePct'],
     usesElevatedSurface: true
@@ -212,7 +215,7 @@ export function tabEmphasisPresentation(input: TabEmphasisInput): {
     : '2.5'
   const washPct = clampInt(input.activeWashOpacity, 0, 30, 13)
   const framePct = clampInt(input.activeFrameOpacity, 0, 80, 36)
-  const inactiveOp = clampInt(input.inactiveTabOpacity, 45, 100, 74)
+  const inactiveOp = clampInt(input.inactiveTabOpacity, 45, 100, defaultInactiveTabOpacity)
   const stripePct = clampInt(input.inactiveConnectionStripeOpacity, 0, 100, 32)
   const unfocusedMode: UnfocusedSplitEmphasis = unfocusedSplitEmphasisValues.includes(input.unfocusedSplitEmphasis as UnfocusedSplitEmphasis)
     ? input.unfocusedSplitEmphasis as UnfocusedSplitEmphasis

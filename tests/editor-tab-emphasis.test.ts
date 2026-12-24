@@ -8,13 +8,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultSettings, settingDef, settingDefs, settingKeys } from '../src/shared/settings/catalog'
 import { valueSchema } from '../src/shared/settings/schema'
 import { connectionAccent, connectionPresets } from '../src/shared/theme/connection-colors'
-import { contrast, hexColor } from '../src/shared/theme/color'
+import { alpha, composite, contrast, hexColor } from '../src/shared/theme/color'
 import { parseThemeSource } from '../src/shared/theme/format'
 import { resolveBuiltin, resolveTheme } from '../src/shared/theme/resolve'
 import {
   activeTabEmphasisValues,
   activeTabTitleContrast,
   calmTabAccentSwatches,
+  defaultInactiveTabOpacity,
   defaultTabCustomColor,
   tabEmphasisInputFromSettings,
   tabEmphasisPresentation,
@@ -184,6 +185,30 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       }
     })
 
+    it('keeps the name, session and environment of an inactive tab >= 4.5:1 in the built-in themes, at the default and in every style', () => {
+      const opacities = new Set([defaultSettings['textEditor.editorTab.inactiveTabOpacity'], ...Object.values(tabStyleSpecs).map(spec => spec.inactiveOp)])
+      const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
+      expect(Number(/--tab-inactive-opacity: ([\d.]+);/.exec(styles)?.[1])).toBe(defaultInactiveTabOpacity / 100)
+      for (const theme of [resolveBuiltin('dark'), resolveBuiltin('light')]) {
+        const color = (token: string) => hexColor((theme.colors as Record<string, string>)[token])
+        const strip = color('documentTabs.background')
+        for (const opacity of opacities) {
+          // The whole tab fades over the strip: its text, and the fill below that text.
+          const ratio = (text: string, ...fills: string[]) => {
+            const fill = fills.reduce((below, token) => composite(color(token), below), strip)
+            const faded = (layer: typeof fill) => composite(alpha(layer, opacity), strip)
+            return contrast(faded(composite(color(text), fill)), faded(fill))
+          }
+          const pairs: [string, ...string[]][] = [
+            ['documentTabs.inactiveForeground'],
+            ['list.inactiveSelectionForeground', 'list.inactiveSelectionBackground'],
+            ...['critical', 'info', 'neutral'].map((tone): [string, string] => [`statusPill.${tone}Foreground`, `statusPill.${tone}Background`])
+          ]
+          for (const [text, ...fills] of pairs) expect(ratio(text, ...fills), `${theme.id} ${text} at ${opacity}%`).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    })
+
     it('verifies contrast helper math matches pure sRGB 30% blend', () => {
       const dark = resolveBuiltin('dark')
       const base = hexColor(dark.colors['documentTabs.elevatedBackground'])
@@ -237,7 +262,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(defaultSettings['textEditor.editorTab.indicatorThicknessPx']).toBe('2.5')
       expect(defaultSettings['textEditor.editorTab.activeWashOpacity']).toBe(13)
       expect(defaultSettings['textEditor.editorTab.activeFrameOpacity']).toBe(36)
-      expect(defaultSettings['textEditor.editorTab.inactiveTabOpacity']).toBe(74)
+      expect(defaultSettings['textEditor.editorTab.inactiveTabOpacity']).toBe(90)
       expect(defaultSettings['textEditor.editorTab.inactiveConnectionStripeOpacity']).toBe(32)
       expect(defaultSettings['textEditor.editorTab.unfocusedSplitEmphasis']).toBe('muted')
       expect(defaultSettings['textEditor.editorTab.showDialectIcons']).toBe(true)

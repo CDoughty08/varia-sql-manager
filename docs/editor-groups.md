@@ -104,8 +104,7 @@ Last Query, or results while focus is in the results pane):
   so.
 - **Shelves.** Pinned text tabs sit on a dedicated shelf above the unpinned ones, distinguished by layout and accent pin
   buttons, not labels. Document tabs use the refined 2-line height (`40 px` Compact / `44 px` Comfortable) with a
-  `196 px` default cell width target, omit the session chip when a query has no live SPID or remembered disconnected
-  server (a query's name stays on the first line all the same), and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
+  `196 px` default cell width target, omit the session chip when a query has no live SPID (a query's name stays on the first line all the same), and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
   over a shelf adds rows, up removes them; **Increase/Decrease Tab Stack Height** in a tab's menu change its shelf, in
   the palette the active document's. A brief hint reports the row count, when all tabs fit, or the one-row minimum. A
   one-row shelf scrolls horizontally; a taller one uses its last slot for **… N more**, listing tabs outside the shown
@@ -113,6 +112,10 @@ Last Query, or results while focus is in the results pane):
   opens a list of them; its slot is there with or without a count, so tabs never move for it. Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
+- **Disconnected queries** show their server's name and an unplugged icon in place of the session chip; the tab's tooltip and
+  description say Disconnected. A preset environment such as PROD is never cut short there: a long server name gives way.
+- **Least width.** A group is at least 200 px wide, so its tab still shows a name, or an equal share of a pane too narrow for
+  that (`EditorAreaController.fitGroups`). A tab under 140 px hides Pin (its menu still pins) and the environment.
 - **Dialect icons & active tab emphasis.** Query document tabs display distinct `16×16` engine glyphs (`query-tsql`,
   `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
   the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,
@@ -125,6 +128,8 @@ Last Query, or results while focus is in the results pane):
 - **Closing** a group's shown document shows the next one in that group (the one before at the strip's end):
   `DocumentService` asks `EditorGroupService.successor`, so the active document changes once. An emptied group goes and
   the next document in order shows. A tab closed while focused hands focus to the tab shown next.
+  A tab's X (`TabCloseButton`) never takes the keyboard: closing another tab leaves it where it was, and closing the shown
+  document while typing in it passes it to the next one.
 - **New query.** Each group's **+**, or a double-click on empty strip space, opens a new query there with the shown
   document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works, and
   takes the keyboard from a focused tab or Object Explorer.
@@ -179,6 +184,9 @@ Last Query, or results while focus is in the results pane):
 - Custom documents are not kept by hot exit, so their places in the groups are not either.
 
 ## Workspace layouts
+
+**Save Window Layout** (Window menu) opens the dialog in Layout name, and **Load Window Layout** in Saved layouts; Enter there saves
+or loads. Saving under a name already in use replaces that layout, and the dialog says so.
 
 **Reset Window Layout** returns Object Explorer to the left of Query editor. Loading a named layout restores
 those panels and any Explorer window. Both actions leave query groups, OS query windows and output preferences

@@ -1149,10 +1149,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* Narrow split groups reserve the second line for the complete SID; the environment remains in the tab's description. */
 @container (width < 140px) {
-  .query-tab .tab-select { padding-inline: 0; }
+  .query-tab .tab-select { padding-inline: 6px var(--varia-space-0); }
+  /* The name needs Pin's room; the tab's menu still pins it. A pinned tab keeps its mark. */
+  .query-tab:not([data-pinned]) .tab-pin { display: none; }
   .query-tab .environment-tag[data-place="tab"] { display: none; }
   .query-tab .tab-swatch-stack { display: none; }
-  /* Keep both action targets intact; their outer gutter gives wider platform fonts room for the whole SID. */
+  /* Keep Close's target intact; its outer gutter gives wider platform fonts room for the whole SID. */
   .query-tab .tab-close { margin-right: 0; }
   .query-tab[data-dirty] .dirty-dot { right: 7px; }
 }
@@ -1177,7 +1179,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The selected tab of a group that is not the active one keeps its fill but not its top border. */
 .editor-groups .dv-groupview:not(.dv-active-group) .query-tab.active:not([data-tab-accent]) { border-top-color: transparent; }
 /* Active tab emphasis treatments (QOL-05b), parameterized from Tools › Options › Text Editor › Editor Tab and Status Bar. */
-.editor-groups { --tab-focus-color: var(--varia-tab-activeBorderTop); --tab-bar-h: 2.5px; --tab-wash-opacity: 0.13; --tab-frame-opacity: 0.36; --tab-inactive-opacity: 0.74; --tab-stripe-opacity: 0.32; }
+.editor-groups { --tab-focus-color: var(--varia-tab-activeBorderTop); --tab-bar-h: 2.5px; --tab-wash-opacity: 0.13; --tab-frame-opacity: 0.36; --tab-inactive-opacity: 0.9; --tab-stripe-opacity: 0.32; }
 .editor-groups[data-focus-mode="connectionColor"] .query-tab { --tab-focus-color: var(--tab-accent, var(--varia-tab-activeBorderTop)); }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab { border-top: 0; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab::before,
@@ -1267,8 +1269,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .tab-renaming { padding-right: 6px; }
 .tab-rename { flex: 1; min-width: 0; width: 180px; height: var(--varia-line-sm); padding: 0 4px; border-color: var(--varia-focusBorder); }
 .tab-select .tab-readonly { font-size: var(--varia-glyph-sm); }
-/* A query's live SQL session (or Disconnected), below its name beside the environment; omitted when idle without one. */
+/* A query's live SQL session, below its name beside the environment; omitted when idle without one. */
 .tab-sid { flex: none; color: var(--varia-documentTabs-inactiveForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A query whose server is gone: the unplugged mark after the server's name. The tab's tooltip and description say Disconnected. */
+.tab-disconnected { display: flex; flex: none; }
+.tab-disconnected .codicon { font-size: var(--varia-glyph-sm); }
 /* Fixed 20 px action slots prevent Pin and Close from shifting horizontally on hover. */
 .tab-pin, .tab-close { display: flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; color: var(--varia-documentTabs-closeForeground); }
 .tab-close { margin-right: 6px; }
@@ -1280,6 +1285,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-tab:not([data-pinned]) .tab-pin:focus-visible { opacity: 1; transition: none; }
 /* Pinned tabs come first in their group, filled as the pinned shelf was. */
 .query-tab[data-pinned]:not(.active) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
+.query-tab[data-pinned]:not(.active) :is(.tab-sid, .tab-multi-summary) { color: inherit; }
 .query-tab[data-pinned] .tab-pin { opacity: 1; color: var(--varia-tab-activeBorderTop); }
 .tab-icon { color: var(--varia-documentTabs-iconForeground); }
 .query-tab[data-dialect="tsql"] .tab-icon, .tab-studio-legend-item[data-dialect="tsql"] .tab-icon { color: var(--varia-documentTabs-tsqlIconForeground); }
@@ -2809,7 +2815,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .layout-row, .layout-file-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); }
 .layout-row .ui-field { flex: 1 1 160px; }
 .layout-file-actions { margin-top: var(--varia-space-4); }
-.layout-notice { color: var(--varia-successForeground); font-size: var(--varia-size-sm); }
+/* Both notes keep their place while empty, so the dialog never grows or moves under the pointer. */
+.layout-line { min-height: calc(var(--varia-size-xs) * 1.6); }
+.layout-line + label { margin-top: var(--varia-space-2); }
+.layout-outcome { display: flex; align-items: safe center; height: calc(var(--varia-line-xs) * 2); overflow-y: auto; overflow-wrap: anywhere; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.layout-error { color: var(--varia-errorForeground); }
+.layout-notice { color: var(--varia-successForeground); }
 
 /* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart; a connection color replaces it. */
 .status-bar { position: relative; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; height: var(--varia-status); overflow: hidden; background: var(--varia-statusBar-background); color: var(--varia-statusBar-foreground); border-top: 1px solid var(--varia-statusBar-border); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; padding: 0 13px; }
@@ -3686,6 +3697,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .environment-tag[data-place="tab"] { max-width: 10em; }
 /* Metadata has its own row: a long environment yields only to the live session badge, never to the filename. */
 .query-tab .environment-tag[data-place="tab"] { flex: 0 1 auto; margin-left: 0; }
+/* With no session beside it, a preset's word stays whole and the disconnected server's name gives way. */
+.query-tab .environment-tag[data-place="tab"]:not([data-custom], :has(~ .tab-sid)) { flex-shrink: 0; }
 @container (width >= 220px) {
   .query-tab .environment-tag[data-place="tab"][data-custom] { min-width: 3em; }
 }

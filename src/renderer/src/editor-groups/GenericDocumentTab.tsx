@@ -9,6 +9,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import type { TabRenameService } from '../services/tab-rename'
 import TabRenameBox from '../TabRenameBox'
 import type { TabDocumentAdapter } from './tab-document-host'
+import TabCloseButton from './TabCloseButton'
 
 const accentVariable = (accent: string | undefined): Record<string, string> => accent ? { '--tab-accent': accent } : {}
 
@@ -116,16 +117,8 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
       }}>
       <Icon name={item.pinned ? 'pinned' : 'pin'} />
     </button>}
-    <button
-      type="button"
-      className="tab-close"
-      tabIndex={-1}
-      aria-label={`Close ${item.name}`}
-      title={item.closeTitle ?? `Close ${item.name}`}
-      disabled={storeBusy}
-      onClick={() => adapter.close(id, 'toolbar')}>
-      <Icon name="close" />
-    </button>
+    <TabCloseButton name={item.name} title={item.closeTitle} disabled={storeBusy}
+      focusShown={() => adapter.focusDocument(adapter.store.getSnapshot().activeId)} close={() => adapter.close(id, 'toolbar')} />
   </div>
 }
 
