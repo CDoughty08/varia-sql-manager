@@ -674,7 +674,7 @@ export const waitToggles = {
   hideBenign: { title: 'Hide benign waits', tables: ['waitCategories', 'waitTypes'], default: true }
 } as const satisfies { readonly [toggle: string]: { readonly title: string; readonly tables: readonly ActivityTable[]; readonly default: boolean } }
 
-/** Data File I/O's chips (one at a time). Over threshold uses the latency thresholds the files filter carries (the
+/** Data File I/O's views (one at a time). Over threshold uses the latency thresholds the files filter carries (the
  *  activityMonitor.fileLatency* settings), which also tone its rows. */
 export const fileViews = ['all', 'rows', 'log', 'overThreshold'] as const
 export type FileView = typeof fileViews[number]

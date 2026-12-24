@@ -1181,7 +1181,7 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     })
 
     // Each run tab reserves its label's bold width, so choosing one moves none.
-    expect([...container.querySelectorAll('[role="tablist"][aria-label="Run view"] .ssis-view-label')].map(item => [item.textContent, item.getAttribute('data-label')]))
+    expect([...container.querySelectorAll('[role="tablist"][aria-label="Run view"] .tab-label')].map(item => [item.textContent, item.getAttribute('data-label')]))
       .toEqual(['Messages', 'Data Flows', 'Details'].map(label => [label, label]))
 
     const runStudioBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Open in SSIS Studio'))!

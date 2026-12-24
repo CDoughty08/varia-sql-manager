@@ -5,6 +5,7 @@ import { focusWindowOf, waitingQueryOf } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import { observeResize, windows } from '../core/windows'
 import { trapFocus } from '../trap-focus'
 import type { UnpairedColumn } from './compare-pairing'
@@ -455,7 +456,7 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
       dismiss()
     }
     // Never let Enter in the quick search box trigger native HTML form submission; move focus to the checked target if visible, else the first visible target.
-    else if (event.key === 'Enter' && (event.target as Element).matches('.compare-search')) {
+    else if (event.key === 'Enter' && (event.target as Element).matches('.compare-search input')) {
       event.preventDefault()
       const targetRadio = card.current?.querySelector<HTMLInputElement>('.compare-targets input[type="radio"]:checked')
         ?? card.current?.querySelector<HTMLInputElement>('.compare-targets input[type="radio"]')
@@ -474,7 +475,7 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
     }
     // Enter on a checked target or on Exact text compares, as it would in a form with one button. The focus moves to Compare first,
     // where a failure is said and from where Escape returns it.
-    else if (event.key === 'Enter' && (event.target as Element).matches('input:not(.compare-search):not(.compare-baseline-rename)')) { event.preventDefault(); button.current?.focus(); void start() }
+    else if (event.key === 'Enter' && (event.target as Element).matches('input:not(.compare-search input, .compare-baseline-rename)')) { event.preventDefault(); button.current?.focus(); void start() }
   }
 
   const list = totalTargets > 1 || baselineTargets.length > 0 || otherTabTargets.length > 0 || remoteOtherTabs.length > 0 || (totalTargets === 1 && !sides)
@@ -513,11 +514,8 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
       </div>
       <div className="compare-body">
         {totalTargets === 0 && remoteOtherTabs.length === 0 && <p className="compare-note">No other result of this run shares a column with {name}.</p>}
-        {list && showSearch && <label className="compare-search-row">
-          <Icon name="search" />
-          <input type="search" className="compare-search" value={filter} placeholder="Filter results…" aria-label="Filter results to compare"
-            spellCheck={false} autoComplete="off" onChange={event => setFilter(event.target.value)} />
-        </label>}
+        {list && showSearch && <SearchField className="compare-search" value={filter} placeholder="Filter results…" label="Filter results to compare"
+          spellCheck={false} autoComplete="off" onChange={setFilter} />}
         {list && <fieldset className="compare-targets">
           <legend className="visually-hidden">Compare {name} with</legend>
           {shownCount === 0 ? <p className="compare-note">No matching results.</p> : <>

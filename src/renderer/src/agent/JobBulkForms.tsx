@@ -14,6 +14,7 @@ import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import InlineError from '../kit/InlineError'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
+import SearchField from '../kit/SearchField'
 import { pickRows } from './JobSchedules'
 import type { BulkForm, CategoryForm, JobActivityService } from './JobActivityService'
 
@@ -89,9 +90,9 @@ function ScheduleFields({ id, service, form }: { readonly id: string; readonly s
   return <PropertyField id={searchId} label="Shared schedule" note={note}>
     <div className="agent-schedules agent-bulk-schedules">
       <div className="agent-schedule-list">
-        <input id={searchId} className="property-input" type="search" placeholder="Search shared schedules" aria-label="Search shared schedules" maxLength={agentLimits.nameChars} autoFocus
+        <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} autoFocus
           {...fieldAria(searchId, { note })}
-          value={form.search} onChange={event => service.setFormSearch(id, event.target.value)} />
+          value={form.search} onChange={text => service.setFormSearch(id, text)} />
         {matches.length ? <ul aria-label="Shared schedules">
           {matches.slice(0, pickRows).map(item => <li key={item.id}>
             <button type="button" className="agent-schedule-item" aria-current={form.picked === item.id || undefined} onClick={() => service.pickFormSchedule(id, item.id)}>

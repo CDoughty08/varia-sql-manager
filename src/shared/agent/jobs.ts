@@ -59,7 +59,8 @@ export interface AgentJobTile {
   readonly label: string
   /** Its index in agent.jobs.list's series. */
   readonly series: number
-  readonly tone: 'accent' | 'error' | 'warning' | 'muted'
+  /** Its count's color above zero. Disabled has none: a fainter count would look less than the zeros beside it. */
+  readonly tone?: 'accent' | 'error' | 'warning'
   /** What pressing it applies: its view chip, or (Between retries, which has no chip) a Status value filter. */
   readonly applies: { readonly view: Exclude<AgentJobView, 'all'> } | { readonly status: string }
   /** It counts what Agent is doing now, which no one can read while Agent cannot be used. */
@@ -70,7 +71,7 @@ export const agentJobTiles: readonly AgentJobTile[] = [
   { id: 'running', label: 'Running', series: 0, tone: 'accent', applies: { view: 'running' }, live: true },
   { id: 'failed', label: 'Last run failed', series: 1, tone: 'error', applies: { view: 'failed' }, live: false },
   { id: 'betweenRetries', label: 'Between retries', series: 2, tone: 'warning', applies: { status: statusLabel(3) }, live: true },
-  { id: 'disabled', label: 'Disabled', series: 3, tone: 'muted', applies: { view: 'disabled' }, live: false }
+  { id: 'disabled', label: 'Disabled', series: 3, applies: { view: 'disabled' }, live: false }
 ]
 
 // --- Agent's state ------------------------------------------------------------------------------------------------

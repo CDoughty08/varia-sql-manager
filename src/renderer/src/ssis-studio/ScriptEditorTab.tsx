@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { ApiResult, SsisStudioApi } from '../../../shared/contracts'
 import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
@@ -32,6 +32,8 @@ import { observeResize } from '../core/windows'
 import ModalPortal from '../kit/ModalPortal'
 import ResizableDock from '../kit/ResizableDock'
 import { SplitSash } from '../kit/ResizableSplit'
+import Segmented from '../kit/Segmented'
+import TabLabel from '../kit/TabLabel'
 import type { SplitSizeBounds } from '../kit/resizable-split'
 import { useFlexPanes } from './layout/useFlexPanes'
 import { typeScale } from '../../../shared/theme/metrics'
@@ -642,6 +644,7 @@ export default function ScriptEditorTab({
     }
   }, [activeStore, onSessionChange, workbench.ssisDocuments, workbench.ssisStudio])
 
+  const choiceId = useId()
   const handleSetTier = useCallback(async (
     nextTier: SsisScriptTier,
     nextDelivery?: SsisProxyDeliveryMode,
@@ -1568,28 +1571,11 @@ export default function ScriptEditorTab({
         <span className="ssis-script-title-icon" aria-hidden="true"><Icon name="ssis-script" /></span>
         <strong className="ssis-script-title">{session.scriptName}</strong>
         <span className="ssis-pill neutral">{session.kind === 'scriptComponent' ? 'Script Component' : 'Script Task'}</span>
-        <div className="ssis-tier-switch" role="group" aria-label="Script execution tier">
-          <button
-            type="button"
-            className={`ssis-tier-btn${session.tier === 'tierA' ? ' is-active' : ''}`}
-            aria-pressed={session.tier === 'tierA'}
-            disabled={switchingTier || building}
-            title="Tier A: Native .NET Framework 4.7.2 assembly bundled with embedded AssemblyResolve"
-            onClick={() => { void handleSetTier('tierA') }}
-          >
-            Tier A · net472
-          </button>
-          <button
-            type="button"
-            className={`ssis-tier-btn${session.tier === 'tierB' ? ' is-active' : ''}`}
-            aria-pressed={session.tier === 'tierB'}
-            disabled={switchingTier || building}
-            title={`Tier B: Out-of-process ${defaultTierBDisplayName} Script Proxy over CurrentUser-DACL Named Pipe (10k-row batching)`}
-            onClick={() => { void handleSetTier('tierB', deliveryMode) }}
-          >
-            Tier B · {defaultTierBDisplayName} Proxy
-          </button>
-        </div>
+        <Segmented id={`${choiceId}-tier`} label="Script execution tier" scroll manual value={session.tier} busy={switchingTier || building}
+          onChange={next => { void handleSetTier(next as SsisScriptTier, next === 'tierB' ? deliveryMode : undefined) }} segments={[
+            { value: 'tierA', label: 'Tier A · net472', title: 'Tier A: Native .NET Framework 4.7.2 assembly bundled with embedded AssemblyResolve' },
+            { value: 'tierB', label: `Tier B · ${defaultTierBDisplayName} Proxy`, title: `Tier B: Out-of-process ${defaultTierBDisplayName} Script Proxy over CurrentUser-DACL Named Pipe (10k-row batching)` }
+          ]} />
         {session.tier === 'tierB' && <button
           type="button"
           className="ssis-delivery-pill"
@@ -1602,28 +1588,11 @@ export default function ScriptEditorTab({
           <Icon name={deliveryMode === 'proxyPath' ? 'workspace-trusted' : 'lock'} />
           <span>{deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache (SHA-256)'}</span>
         </button>}
-        {session.tier === 'tierB' && <div className="ssis-tier-switch ssis-runtime-switch" role="group" aria-label="Tier B runtime deployment">
-          <button
-            type="button"
-            className={`ssis-tier-btn${runtimeDeployment === 'frameworkDependent' ? ' is-active' : ''}`}
-            aria-pressed={runtimeDeployment === 'frameworkDependent'}
-            disabled={switchingTier || building}
-            title={`Framework-Dependent: lightweight worker .dll using ${tierBDisplayName} runtime installed on the SQL Server host`}
-            onClick={() => { void handleSetTier('tierB', deliveryMode, 'frameworkDependent') }}
-          >
-            Framework-Dependent
-          </button>
-          <button
-            type="button"
-            className={`ssis-tier-btn${runtimeDeployment === 'selfContained' ? ' is-active' : ''}`}
-            aria-pressed={runtimeDeployment === 'selfContained'}
-            disabled={switchingTier || building}
-            title="Self-Contained (win-x64): publishes a single-file worker .exe — zero .NET runtime required on the SQL Server host"
-            onClick={() => { void handleSetTier('tierB', deliveryMode, 'selfContained') }}
-          >
-            Self-Contained (win-x64)
-          </button>
-        </div>}
+        {session.tier === 'tierB' && <Segmented id={`${choiceId}-runtime`} label="Tier B runtime deployment" scroll manual value={runtimeDeployment} busy={switchingTier || building}
+          onChange={next => { void handleSetTier('tierB', deliveryMode, next as SsisRuntimeDeploymentMode) }} segments={[
+            { value: 'frameworkDependent', label: 'Framework-Dependent', title: `Framework-Dependent: lightweight worker .dll using ${tierBDisplayName} runtime installed on the SQL Server host` },
+            { value: 'selfContained', label: 'Self-Contained (win-x64)', title: 'Self-Contained (win-x64): publishes a single-file worker .exe — zero .NET runtime required on the SQL Server host' }
+          ]} />}
         <span className="ssis-pill neutral">{formatTargetSql(session.targetServerVersion)}</span>
         {effectiveIsLinked && <span className="ssis-pill info ssis-linked-pill" title={`Linked shared script (${session.sourcePath})`}>
           <Icon name="link" />
@@ -2161,21 +2130,21 @@ export default function ScriptEditorTab({
               type="button"
               role="tab"
               aria-selected={bottomTab === 'problems'}
-              className={`ssis-script-bottom-tab${bottomTab === 'problems' ? ' is-active' : ''}`}
+              className="page-tab"
               onClick={() => setBottomTab('problems')}
             >
               <Icon name={errorCount > 0 ? 'error' : 'warning'} />
-              <span>Problems ({diagnostics.length}{diagnosticsTruncated ? '+' : ''})</span>
+              <TabLabel text={`Problems (${diagnostics.length}${diagnosticsTruncated ? '+' : ''})`} />
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={bottomTab === 'build'}
-              className={`ssis-script-bottom-tab${bottomTab === 'build' ? ' is-active' : ''}`}
+              className="page-tab"
               onClick={() => setBottomTab('build')}
             >
               <Icon name="output" />
-              <span>Build Output{buildOutcome ? (buildOutcome.ok ? ' · Succeeded' : ' · Failed') : ''}</span>
+              <TabLabel text={`Build Output${buildOutcome ? (buildOutcome.ok ? ' · Succeeded' : ' · Failed') : ''}`} />
             </button>
             <span className="ssis-script-bottom-status">{statusMessage}</span>
           </div>

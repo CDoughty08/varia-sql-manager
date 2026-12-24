@@ -24,6 +24,7 @@ import type { InspectorSurface } from '../kit/object-inspector'
 import RatioBar from '../kit/RatioBar'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
+import SearchField from '../kit/SearchField'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import type { ExplorerMenuNode } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
@@ -399,10 +400,7 @@ function ColumnsPane({ view, value, preset }: { readonly view: BigQueryPropertie
 
   return <>
     <div className="bq-props-fill-toolbar">
-      <div className="bq-props-search">
-        <Icon name="search" />
-        <input type="search" aria-label="Filter columns" placeholder="Filter columns or types…" value={filter} onChange={event => setFilter(event.target.value)} />
-      </div>
+      <SearchField className="bq-props-search" label="Filter columns" placeholder="Filter columns or types…" value={filter} onChange={setFilter} />
       <span className="bq-props-toolbar-meta">{countText}</span>
       <span className="bq-props-toolbar-spacer" />
       {structPaths.length > 0 && !filtering && <>
@@ -443,10 +441,7 @@ function ParametersPane({ view, value, preset }: { readonly view: BigQueryProper
 
   return <>
     <div className="bq-props-fill-toolbar">
-      <div className="bq-props-search">
-        <Icon name="search" />
-        <input type="search" aria-label="Filter parameters" placeholder="Filter parameters or types…" value={filter} onChange={event => setFilter(event.target.value)} />
-      </div>
+      <SearchField className="bq-props-search" label="Filter parameters" placeholder="Filter parameters or types…" value={filter} onChange={setFilter} />
       <span className="bq-props-toolbar-meta">{countText}</span>
     </div>
 

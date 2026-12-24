@@ -216,7 +216,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/\.object-dialog-grid\.ssis-exec-table \{ border-collapse: separate; border-spacing: 0; \}/)
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{[^}]*scroll-padding-top:/)
     expect(css).toMatch(/\.ssis-exec-name \{ display: flex;[^}]*align-items: center;/)
-    expect(css).toMatch(/\.ssis-view-label::after \{ content: attr\(data-label\);[^}]*visibility: hidden; font-weight: 600; \}/)
+    expect(css).toMatch(/\.tab-label::after \{ content: attr\(data-label\) \/ '';[^}]*visibility: hidden; font-weight: 600; \}/)
     expect(css).toMatch(/\.ssis-exec-body:focus \{ outline: none; \}/)
     // What the header and the counts say while values are typed never decides where a line breaks (ssis-operations-smoke measures it).
     const page = read('src', 'renderer', 'src', 'ssis', 'SsisExecutePackage.tsx')

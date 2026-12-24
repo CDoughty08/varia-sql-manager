@@ -138,7 +138,7 @@ export function paneHost(id: string, workspace: WorkspaceId): HTMLDivElement {
 export function EmptyWorkspace() {
   const shell = useContext(PaneShellContext)!, restored = useContext(RestoredContext)
   if (!restored) return null
-  return <EmptyState className="dock-empty" icon="layout" title="All panels are closed." detail="Open a panel from the Window menu."
+  return <EmptyState className="dock-empty" icon="layout" title="All panels are closed" detail="Open a panel from the Window menu."
     actions={[{ label: shell.emptyActionLabel, run: () => shell.reveal(shell.emptyActionPane) }]} />
 }
 

@@ -1,13 +1,14 @@
 // Resource Waits and Data File I/O (docs/activity-monitor.md, Panes): the resources probe's three tables, each in a live
 // grid (LiveGridPane, no React per row) with the pane's own states, a toolbar and a status line. Both panes read the same
 // sample, so showing both runs the probe's SQL once. Resource Waits shows its categories or its types (both come in every
-// sample, so the choice sends nothing); Hide benign waits and Data File I/O's view chip and latency thresholds are the
+// sample, so the choice sends nothing); Hide benign waits and Data File I/O's view and latency thresholds are the
 // backend's filter (live.update args).
 import { fileViewNotes, fileViews, fileViewTitles, probeSpecs, tableSpecs, waitToggles, type ActivityTable, type FileView } from '../../../../shared/activity/catalog'
 import { liveProbes, type LiveTone } from '../../../../shared/live/catalog'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useWorkbench } from '../../core/WorkbenchContext'
-import { Chip, ChipGroup } from '../../kit/Chip'
+import { Chip } from '../../kit/Chip'
+import Segmented from '../../kit/Segmented'
 import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
@@ -135,17 +136,20 @@ function useTable(handle: LiveHandle, snapshot: LiveSnapshot, table: ResourceTab
   }
 }
 
+const waitGroups = [
+  { value: 'waitCategories', label: 'By category', title: 'One row per wait category' },
+  { value: 'waitTypes', label: 'By type', title: 'One row per wait type' }
+] as const satisfies readonly { readonly value: WaitsFilter['table']; readonly label: string; readonly title: string }[]
+
 export function WaitsPane({ state, handle, snapshot }: { readonly state: MonitorState; readonly handle: LiveHandle; readonly snapshot: LiveSnapshot }) {
   const { activity } = useWorkbench()
   const filter = state.waits
   const { facts, problem, hasRows } = useTable(handle, snapshot, filter.table, String(filter.hideBenign), 'waitCategories')
+  const groupId = useId()
   const set = (change: Partial<WaitsFilter>) => activity.setWaitsFilter(state.id, change)
   return <div className="activity-pane-content" data-activity-grid="waits">
     <div className="activity-pane-tools one-row" role="toolbar" aria-label="Resource Waits filters">
-      <ChipGroup label="Group" dense>
-        <Chip label="By category" title="One row per wait category" pressed={filter.table === 'waitCategories'} onToggle={() => set({ table: 'waitCategories' })} />
-        <Chip label="By type" title="One row per wait type" pressed={filter.table === 'waitTypes'} onToggle={() => set({ table: 'waitTypes' })} />
-      </ChipGroup>
+      <Segmented id={groupId} label="Group" value={filter.table} onChange={table => set({ table: table as WaitsFilter['table'] })} segments={waitGroups} />
       <span className="activity-tools-separator" aria-hidden="true" />
       <Chip label={waitToggles.hideBenign.title} title="Leave out waits for work (benign wait types and the Idle category)" pressed={filter.hideBenign} onToggle={() => set({ hideBenign: !filter.hideBenign })} />
     </div>
@@ -160,13 +164,12 @@ export function WaitsPane({ state, handle, snapshot }: { readonly state: Monitor
 export function FileIoPane({ state, handle, snapshot }: { readonly state: MonitorState; readonly handle: LiveHandle; readonly snapshot: LiveSnapshot }) {
   const { activity } = useWorkbench()
   const filter = state.files
+  const viewId = useId()
   const { facts, problem, hasRows } = useTable(handle, snapshot, 'files', `${filter.view}|${filter.warningMs}|${filter.errorMs}`)
   return <div className="activity-pane-content" data-activity-grid="fileIo">
     <div className="activity-pane-tools one-row" role="toolbar" aria-label="Data File I/O filters">
-      <ChipGroup label="View" dense scroll>
-        {fileViews.map(view => <Chip key={view} label={fileViewTitles[view]} title={fileViewNotes[view]} pressed={filter.view === view}
-          onToggle={() => activity.setFilesFilter(state.id, { view: filter.view === view ? 'all' : view })} />)}
-      </ChipGroup>
+      <Segmented id={viewId} label="View" scroll value={filter.view} onChange={view => activity.setFilesFilter(state.id, { view: view as FileView })}
+        segments={fileViews.map(view => ({ value: view, label: fileViewTitles[view], title: fileViewNotes[view] }))} />
     </div>
     <PaneState problem={problem} hasRows={hasRows} waiting={facts.waiting} empty={resourceEmptyNote('fileIo', facts, problem, filter.view)}>
       <LiveGridPane live={handle} probe={probe} table={resourceTableIndex('files')} label="Data File I/O" toneLabel={fileToneLabel} state={activity.gridState(state.id, 'fileIo')} />

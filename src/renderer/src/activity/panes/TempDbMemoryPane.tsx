@@ -4,14 +4,14 @@
 // and `tempdb.sys.dm_db_task_space_usage`), and top 30 memory clerks (`sys.dm_os_memory_clerks`).
 // Buffer Pool breakdown (`sys.dm_os_buffer_descriptors`) is intentionally NEVER a live tick: it runs strictly as a
 // manual one-shot snapshot (`activity.bufferPoolSnapshot`, OPTION (MAXDOP 1)) after explicit user confirmation.
-import { useMemo } from 'react'
+import { useId, useMemo } from 'react'
 import { activityLimits, probeSpecs, tableSpecs, type ActivityTable } from '../../../../shared/activity/catalog'
 import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
 import { LocalGrid } from '../../grid/LocalGrid'
 import Icon from '../../Icon'
-import { Chip, ChipGroup } from '../../kit/Chip'
 import EmptyState from '../../kit/EmptyState'
 import InlineError from '../../kit/InlineError'
+import Segmented from '../../kit/Segmented'
 import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
@@ -112,6 +112,13 @@ export function memoryEmptyNote(table: MemoryLiveTable, facts: TableFacts, probl
   return facts.rows === 0 && facts.live && !problem ? liveViews[table].empty : undefined
 }
 
+const sections = [
+  { value: 'tempdbSpace', label: 'TempDB Files', title: 'Live TempDB data file space breakdown (tempdb.sys.dm_db_file_space_usage)' },
+  { value: 'tempdbSessions', label: 'TempDB Sessions', title: 'Live top TempDB-consuming sessions (tempdb.sys.dm_db_session_space_usage and task space usage)' },
+  { value: 'memoryClerks', label: 'Memory Clerks', title: 'Live top 30 memory clerks (sys.dm_os_memory_clerks)' },
+  { value: 'bufferPool', label: 'Buffer Pool', title: 'Manual one-shot buffer pool snapshot (sys.dm_os_buffer_descriptors, MAXDOP 1 — never polled)' }
+] as const satisfies readonly { readonly value: TempDbMemoryView; readonly label: string; readonly title: string }[]
+
 export default function TempDbMemoryPane({ state, handle, snapshot }: {
   readonly state: MonitorState
   readonly handle: LiveHandle
@@ -121,15 +128,11 @@ export default function TempDbMemoryPane({ state, handle, snapshot }: {
   const view = state.tempdbMemory
   const setView = (next: TempDbMemoryView) => activity.setTempDbMemoryView(state.id, next)
   const bufferPool = state.bufferPool
+  const sectionId = useId()
 
   return <div className="activity-pane-content" data-activity-grid="tempdbMemory">
     <div className="activity-pane-tools one-row" role="toolbar" aria-label="TempDB and Memory views">
-      <ChipGroup label="Section" dense scroll>
-        <Chip label="TempDB Files" title="Live TempDB data file space breakdown (tempdb.sys.dm_db_file_space_usage)" pressed={view === 'tempdbSpace'} onToggle={() => setView('tempdbSpace')} />
-        <Chip label="TempDB Sessions" title="Live top TempDB-consuming sessions (tempdb.sys.dm_db_session_space_usage and task space usage)" pressed={view === 'tempdbSessions'} onToggle={() => setView('tempdbSessions')} />
-        <Chip label="Memory Clerks" title="Live top 30 memory clerks (sys.dm_os_memory_clerks)" pressed={view === 'memoryClerks'} onToggle={() => setView('memoryClerks')} />
-        <Chip label="Buffer Pool" title="Manual one-shot buffer pool snapshot (sys.dm_os_buffer_descriptors, MAXDOP 1 — never polled)" pressed={view === 'bufferPool'} onToggle={() => setView('bufferPool')} />
-      </ChipGroup>
+      <Segmented id={sectionId} label="Section" scroll value={view} onChange={next => setView(next as TempDbMemoryView)} segments={sections} />
       <span className="activity-tools-separator" aria-hidden="true" />
       {bufferPool.status === 'loading'
         ? <button type="button" className="activity-tool" onClick={() => activity.cancelBufferPoolSnapshot(state.id)} title="Cancel the running buffer pool snapshot">

@@ -195,8 +195,8 @@ describe('metric tokens', () => {
     for (const name of Object.keys(densityUse) as (keyof DensityMetrics)[]) {
       const token = `var(--varia-${name})`
       expect([...new Set(all.filter(({ property, value }) => property === 'height' && value === token).map(({ selector }) => selector))].sort(), name).toEqual([...densityUse[name]].sort())
-      // In every at-rule too: a media query must not resize what the token sizes.
-      for (const selector of densityUse[name]) expect(all.filter(entry => entry.selector === selector && /^(?:min-|max-)?height$/.test(entry.property)).map(({ value }) => value), selector).toEqual([token])
+      // In every at-rule too: a media query must not resize what the token sizes. A least height of the same token may hold it.
+      for (const selector of densityUse[name]) expect([...new Set(all.filter(entry => entry.selector === selector && /^(?:min-|max-)?height$/.test(entry.property)).map(({ value }) => value))], selector).toEqual([token])
     }
     expect(all.find(entry => entry.selector === '.icon-button' && entry.property === 'width')?.value).toBe('var(--varia-control)')
     // The tree places its rows by explorerLimits.rowHeight, so the two must agree, and servers by serverRowHeight.

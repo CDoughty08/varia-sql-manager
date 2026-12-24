@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   allProfilesWithBuiltIns,
   buildDetectedFromSourceProfile,
@@ -42,6 +42,8 @@ import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import StateChipPopover from '../kit/StateChipPopover'
 import Switch from '../kit/Switch'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import {
   applyTextOp,
   computeMinimalTextEdits,
@@ -520,6 +522,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const [folderResolution, setFolderResolution] = useState<FolderFormatResolution | null>(null)
   const [selectedProfileId, setSelectedProfileId] = useState<string>('varia-calm')
   const [tier, setTier] = useState<StudioTier>('essentials')
+  const tierId = useId()
   const [dialectFilter, setDialectFilter] = useState<DialectFilter>('all')
   const [classFilter, setClassFilter] = useState<ClassFilter>('all')
   const [modifiedOnly, setModifiedOnly] = useState(false)
@@ -1420,10 +1423,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
       {/* ── Filter & Style Class Toolbar ── */}
       <div className="sql-fmt-toolbar" role="toolbar" aria-label="Formatting rules filter toolbar">
-        <div className="chip-group dense" role="group" aria-label="Rule tier">
-          <button type="button" className="chip" aria-pressed={tier === 'essentials'} onClick={() => setTier('essentials')}>Essentials (12)</button>
-          <button type="button" className="chip" aria-pressed={tier === 'all'} onClick={() => setTier('all')}>Show All ({FORMAT_RULES.length})</button>
-        </div>
+        <Segmented id={tierId} label="Rule tier" value={tier} onChange={value => setTier(value as typeof tier)}
+          segments={[{ value: 'essentials', label: 'Essentials (12)' }, { value: 'all', label: `Show All (${FORMAT_RULES.length})` }]} />
 
         <div className="sql-fmt-class-toggles" role="group" aria-label="Per-class master toggles">
           {styleClasses.map(cls => {
@@ -1486,14 +1487,12 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             Mod ({overrideDiff.overriddenOptionKeys.length})
           </button>
 
-          <input
-            type="search"
-            className="ui-field sql-fmt-search"
-            data-control-size="dense"
-            aria-label="Search formatting rules"
+          <SearchField
+            className="sql-fmt-search"
+            label="Search formatting rules"
             placeholder="Filter rules…"
             value={ruleSearch}
-            onChange={event => setRuleSearch(event.target.value)}
+            onChange={setRuleSearch}
             onKeyDown={event => {
               if (event.key === 'Enter') {
                 event.preventDefault()

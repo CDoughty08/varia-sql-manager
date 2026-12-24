@@ -18,6 +18,7 @@ import {
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
+import TabLabel from '../../kit/TabLabel'
 
 export interface LoopEditorProps {
   readonly executable: SsisExecutableDto
@@ -313,18 +314,18 @@ export function ForEachLoopEditor({
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="Foreach Loop Container sections">
-      <button type="button" role="tab" aria-selected={tab === 'collection'} className={`ssis-ed-tab${tab === 'collection' ? ' is-active' : ''}`} onClick={() => setTab('collection')}>
+      <button type="button" role="tab" aria-selected={tab === 'collection'} className="page-tab" onClick={() => setTab('collection')}>
         <Icon name="ssis-container" />
-        <span>Collection</span>
+        <TabLabel text="Collection" />
       </button>
-      <button type="button" role="tab" aria-selected={tab === 'mappings'} className={`ssis-ed-tab${tab === 'mappings' ? ' is-active' : ''}`} onClick={() => setTab('mappings')}>
+      <button type="button" role="tab" aria-selected={tab === 'mappings'} className="page-tab" onClick={() => setTab('mappings')}>
         <Icon name="symbol-variable" />
-        <span>Variable Mappings</span>
+        <TabLabel text="Variable Mappings" />
         {config.variableMappings.length > 0 && <span className="ssis-ed-badge">{config.variableMappings.length}</span>}
       </button>
-      <button type="button" role="tab" aria-selected={tab === 'expressions'} className={`ssis-ed-tab${tab === 'expressions' ? ' is-active' : ''}`} onClick={() => setTab('expressions')}>
+      <button type="button" role="tab" aria-selected={tab === 'expressions'} className="page-tab" onClick={() => setTab('expressions')}>
         <Icon name="ssis-expression" />
-        <span>Expressions</span>
+        <TabLabel text="Expressions" />
         {totalExpressionsCount > 0 && <span className="ssis-ed-badge">{totalExpressionsCount}</span>}
       </button>
     </div>

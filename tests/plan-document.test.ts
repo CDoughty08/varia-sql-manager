@@ -80,7 +80,7 @@ it('keeps the XML caret independent of graph selection across a document tab rou
     expect(source).toBe(true)
     await render(false)
     await render(true)
-    expect(buttons()[1].getAttribute('aria-pressed')).toBe('true')
+    expect(buttons()[1].getAttribute('aria-checked')).toBe('true')
     await act(async () => buttons()[0].click())
     expect(captured.viewer).toHaveBeenCalled()
     expect(captured.viewer.mock.lastCall?.[0].xmlNavigation).toBeUndefined()

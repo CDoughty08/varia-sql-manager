@@ -32,7 +32,8 @@ import SubDialog from '../dialogs/SubDialog'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
-import Tile, { tileName } from '../kit/Tile'
+import Tile, { failureTone, tileName } from '../kit/Tile'
+import SearchField from '../kit/SearchField'
 import { onGridHeader, registerLiveOutput, type LiveOutput } from '../menus/targets'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import type { GridViewState } from '../results/ResultsService'
@@ -525,19 +526,19 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   >
     <div className="agent-jobs fleet-jobs">
       <div className="agent-tiles" role="group" aria-label="Fleet job counts">
-        <button type="button" className="agent-tile" data-tone="accent" aria-pressed={state.filter.view === 'running'}
+        <button type="button" className="agent-tile" data-tone={state.kpis.running > 0 ? 'accent' : undefined} aria-pressed={state.filter.view === 'running'}
           aria-label={tileName({ caption: 'Running', value: formatCount(state.kpis.running) })}
           title={state.filter.view === 'running' ? 'Show every job' : 'Show only running jobs across the fleet'}
           onClick={() => service.toggleView('running')}>
           <Tile caption="Running" value={formatCount(state.kpis.running)} />
         </button>
-        <button type="button" className="agent-tile" data-tone="error" aria-pressed={state.filter.view === 'failed'}
-          aria-label={tileName({ caption: 'Failed', value: formatCount(state.kpis.failed) })}
+        <button type="button" className="agent-tile" data-tone={state.kpis.failed > 0 ? 'error' : undefined} aria-pressed={state.filter.view === 'failed'}
+          aria-label={tileName({ caption: 'Failed', value: formatCount(state.kpis.failed), ...failureTone(state.kpis.failed) })}
           title={state.filter.view === 'failed' ? 'Show every job' : 'Show only jobs whose last run failed'}
           onClick={() => service.toggleView('failed')}>
-          <Tile caption="Failed" value={formatCount(state.kpis.failed)} />
+          <Tile caption="Failed" value={formatCount(state.kpis.failed)} {...failureTone(state.kpis.failed)} />
         </button>
-        <button type="button" className="agent-tile" data-tone="muted" aria-pressed={state.filter.view === 'disabled'}
+        <button type="button" className="agent-tile" aria-pressed={state.filter.view === 'disabled'}
           aria-label={tileName({ caption: 'Disabled', value: formatCount(state.kpis.disabled) })}
           title={state.filter.view === 'disabled' ? 'Show every job' : 'Show only disabled jobs'}
           onClick={() => service.toggleView('disabled')}>
@@ -592,22 +593,14 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
       </div>}
 
       <div ref={toolbar} className="agent-jobs-toolbar" data-fleet="" data-stacked={fold > 2 || undefined} role="toolbar" aria-label="Fleet job actions">
-        <span className="activity-filter-box">
-          <Icon name="search" />
-          <label htmlFor={searchId} className="visually-hidden">Filter fleet jobs</label>
-          <input id={searchId} type="search" spellCheck={false} placeholder="Filter fleet jobs" maxLength={128}
-            value={searchDraft}
-            onChange={event => {
-              const next = event.target.value
-              setSearchDraft(next)
-              if (next === '' && state.filter.text !== '') service.setText('')
-            }}
-            onKeyDown={event => {
-              if (event.key === 'Enter') { event.preventDefault(); service.setText(searchDraft) }
-              else if (event.key === 'Escape' && searchDraft !== state.filter.text) { event.preventDefault(); event.stopPropagation(); setSearchDraft(state.filter.text) }
-            }}
-            onBlur={() => { if (searchDraft !== state.filter.text) service.setText(searchDraft) }} />
-        </span>
+        <SearchField id={searchId} className="activity-filter-box" label="Filter fleet jobs" spellCheck={false} placeholder="Filter fleet jobs" maxLength={128}
+          value={searchDraft}
+          onChange={next => {
+            setSearchDraft(next)
+            if (next === '' && state.filter.text !== '') service.setText('')
+          }}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); service.setText(searchDraft) } }}
+          onBlur={() => { if (searchDraft !== state.filter.text) service.setText(searchDraft) }} />
         <label htmlFor={outcomeId} className="visually-hidden">Filter by last run outcome</label>
         <select id={outcomeId} className="activity-tool fleet-outcome-select" value={state.filter.outcome}
           onChange={event => service.setOutcome(event.target.value as FleetOutcomeFilter)}>

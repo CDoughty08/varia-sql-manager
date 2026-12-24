@@ -97,7 +97,7 @@ export function SsisVariablesPane({
         </button>
         <PaneMenuButton workspace="ssis" pane="variables" />
       </div>
-      <EmptyState className="ssis-variables-empty" icon="ssis-expression" title="No package selected." detail="Open an SSIS package to view and edit its variables." />
+      <EmptyState className="ssis-variables-empty" icon="ssis-expression" title="No package selected" detail="Open an SSIS package to view and edit its variables." />
     </section>
   }
   return <VariablesDock

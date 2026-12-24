@@ -445,6 +445,8 @@ try {
   const unicodePath = artifact('unicode-query.sql')
   await writeFile(unicodePath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("SELECT N'日本語';", 'utf16le')]))
   await dialogs({ openPaths: [savedPath, unicodePath] })
+  // The closed tab goes a moment before its file task ends, and Open does nothing until then.
+  await expect(toolbarButton(page, 'Open')).toBeEnabled()
   await page.keyboard.press('Control+O')
   await expect(documentTabs(page).getByRole('tab')).toHaveCount(3)
   await expect.poll(editorText).toContain('日本語')

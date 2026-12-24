@@ -127,7 +127,8 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
       const wrapTarget = destination.length > 40 || [server, target.database].some(name => name.trim() !== name || name.includes('  ') || name.includes('·'))
       const fullTarget = 'Server "' + server.replaceAll('"', '""') + '" · Database "' + target.database.replaceAll('"', '""') + '"'
       const approval = quickInput.pick({
-        purpose: 'queryHints', title, ariaLabel: title, placeholder: 'Send the entire document, including literals, for metadata only?',
+        // The question is the title, which stays while the choices are filtered.
+        purpose: 'queryHints', title: title + ': send the entire document, including literals, for metadata only?', ariaLabel: title, placeholder: 'Filter choices',
         sort: 'none', noun: 'choices', activeId: 'cancel',
         items: [
           { id: 'cancel', label: 'Cancel', description: 'Keep the query local' },

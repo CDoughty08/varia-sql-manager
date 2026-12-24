@@ -1476,7 +1476,7 @@ export const commandCatalog = {
   },
   // Deadlock Graph Viewer (QOL-17): live system_health deadlocks and .xdl file viewing on the Pixi canvas.
   'deadlocks.recent': {
-    title: 'View Recent Deadlocks…', category: 'Tools', icon: 'graph',
+    title: 'View Recent Deadlocks…', category: 'Tools', icon: 'deadlock',
     keywords: ['deadlock', 'graph', 'systemhealth', 'xdl', 'xml', 'locks', 'victim', 'activity', 'events'],
     methods: ['deadlocks.list', 'deadlocks.get'],
     precondition: 'backendReady && !documentBusy',
@@ -1487,7 +1487,7 @@ export const commandCatalog = {
     ]
   },
   'deadlocks.openFile': {
-    title: 'Open Deadlock Graph…', category: 'File', icon: 'graph',
+    title: 'Open Deadlock Graph…', category: 'File', icon: 'deadlock',
     keywords: ['deadlock', 'xdl', 'graph', 'open', 'xml', 'victim'],
     precondition: '!documentBusy',
     unavailableHint: 'Wait for the open document task to finish.',

@@ -1221,14 +1221,14 @@ export const connectionDot = row => row.locator(part.explorerDot)
 export const statusChips = row => row.locator(`${part.explorerChips} ${part.statusPill}`)
 /** The server rows marked as the active query's server (at most one). */
 export const activeServerRows = page => serverRows(page).filter({ has: page.locator(part.explorerActive) })
-export const explorerSearchBox = page => page.getByRole('textbox', { name: 'Search in Object Explorer', exact: true })
+export const explorerSearchBox = page => page.getByRole('searchbox', { name: 'Search in Object Explorer', exact: true })
 export const explorerSearchField = page => page.locator(part.explorerSearchField)
 /** Object Explorer's search hits, the options of its results list. */
 export const explorerSearchHits = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option')
 /** The hit Enter in the box revealed last. */
 export const explorerSearchCurrent = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option', { selected: true })
 /** The Search Objects tab's box, its hits (the options of its results list), and the selected hit. */
-export const objectSearchBox = page => page.locator(part.objectSearchTab).getByRole('textbox', { name: 'Search objects', exact: true })
+export const objectSearchBox = page => page.locator(part.objectSearchTab).getByRole('searchbox', { name: 'Search objects', exact: true })
 /** The Search Objects tab's server picker (shown with several servers): a server, or All servers. */
 export const objectSearchServer = page => page.locator(part.objectSearchTab).getByRole('combobox', { name: 'Server', exact: true })
 /** The server picker's options while it is open (its listbox, named Server too): each named by its server, environment and results. */
@@ -1270,6 +1270,8 @@ export const renameBox = page => explorerTree(page).getByRole('textbox', { name:
 
 // Dialogs
 
+/** One choice of the Connect dialog's Server type: 'SQL Server' or 'BigQuery'. */
+export const serverTypeChoice = (dialog, name) => dialog.getByRole('radiogroup', { name: 'Server type', exact: true }).getByRole('radio', { name, exact: true })
 /** The Connect dialog's Error details expander under a failed connect, or under the database note (Load databases). */
 export const connectErrorDetails = dialog => dialog.locator(`${part.connectFailure} > details`)
 export const databaseErrorDetails = dialog => dialog.locator('[role="status"] + details')
@@ -1404,6 +1406,8 @@ export const optionsDescription = dialog => dialog.locator(part.optionsDescripti
 export const shortcutsTable = dialog => dialog.getByRole('grid', { name: 'Shortcuts', exact: true })
 /** A command's first row in the table, by its title. */
 export const shortcutsRow = (dialog, title) => shortcutsTable(dialog).getByRole('row').filter({ has: dialog.page().getByText(title, { exact: true }) }).first()
+/** The box of a shared search field, which carries its height, corners and focus ring; `input` is its text field. */
+export const searchFieldOf = input => input.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " search-field ")][1]')
 export const shortcutsSearch = dialog => dialog.getByRole('searchbox', { name: 'Search shortcuts', exact: true })
 export const shortcutsInspector = (dialog, title) => dialog.getByRole('region', { name: `Shortcuts for ${title}`, exact: true })
 /** A query's own prompt (cost, safety or Run Mode), over its editor in whichever window holds it: named

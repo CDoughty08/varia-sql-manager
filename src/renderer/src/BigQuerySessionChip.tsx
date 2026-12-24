@@ -6,6 +6,7 @@ import { modalOpen } from './core/modal'
 import { watchModals, windows } from './core/windows'
 import { documentProvider, runsFresh, type BigQueryMode, type QueryTab } from './documents'
 import Icon from './Icon'
+import Segmented from './kit/Segmented'
 import type { CommandArgs } from './core/types'
 import { isLiveConnection } from './services/connection-availability'
 import { liveBigQuerySession } from './services/queries'
@@ -104,6 +105,9 @@ export function DatasetOverridePill({ tabId }: { tabId: string | undefined }) {
   </>
 }
 
+/** The popover's tab stops: the mode switch has one, on the chosen mode. */
+const tabStops = 'button:not(:disabled):not([tabindex="-1"])'
+
 /**
  * The Session chip beside the estimate (option B): Fresh each run, or Session with a count of what the session holds. Its
  * popover lists the session's default project and dataset, temp tables and transaction, with the per-tab mode switch.
@@ -159,7 +163,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
   }, [menus, open])
   const placed = !!coords
   useLayoutEffect(() => {
-    if (open && placed && keyboard.current) popover.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+    if (open && placed && keyboard.current) popover.current?.querySelector<HTMLButtonElement>(tabStops)?.focus({ preventScroll: true })
   }, [open, placed])
   if (!bigQuery || !tab) return null
   const chip = sessionChipModel(info, fresh, billing)
@@ -173,7 +177,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); return }
     if (event.key !== 'Tab') return
     // Tab cycles inside the popover; it is a small dialog, not a menu.
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(tabStops)]
     if (!items.length) return
     const at = items.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLButtonElement)
     const next = event.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at + 1) % items.length
@@ -229,10 +233,8 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
         <div className="bigquery-session-mode">
           <div className="bigquery-session-mode-row">
             <span className="bigquery-session-key" id={`${popoverId}-mode`}>Mode for this tab</span>
-            <div className="bigquery-session-segments" role="group" aria-labelledby={`${popoverId}-mode`}>
-              <button type="button" aria-pressed={!fresh} disabled={busy} onClick={event => setMode('session', event.detail === 0)}>Session</button>
-              <button type="button" aria-pressed={fresh} disabled={busy} onClick={event => setMode('fresh', event.detail === 0)}>Fresh each run</button>
-            </div>
+            <Segmented id={`${popoverId}-modes`} labelledBy={`${popoverId}-mode`} manual value={fresh ? 'fresh' : 'session'} disabled={busy} onChange={(mode, byKey) => setMode(mode as BigQueryMode, byKey)}
+              segments={[{ value: 'session', label: 'Session' }, { value: 'fresh', label: 'Fresh each run' }]} />
           </div>
           <p>{fresh ? 'Session keeps temp tables, SET and transactions between Executes. New tabs follow Options › BigQuery › Sessions.' : 'Fresh each run ends this session now, asking first about a running query or an open transaction.'}</p>
         </div>

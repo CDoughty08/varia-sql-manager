@@ -55,6 +55,36 @@ describe('The Schedules grid', () => {
     expect(box()?.disabled).toBe(false)
   })
 
+  it('says that no schedule matches, and Clear filters shows them all and returns to the filter box', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentSchedules: model, elapsedMs: 1 } as ActionDescribeResult }))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => { await settle(); fixture.schedules.setFilter(id, 'nothing like it'); fixture.schedules.setView(id, 'disabled'); await settle() })
+    expect(host.querySelector('.empty-state')?.textContent).toContain('No schedules match the filters')
+    expect(host.textContent).not.toContain(schedulesText.unusedNote)
+    // An empty Unused view says what it counts in its one message, not in a line of its own under it.
+    await act(async () => { fixture.schedules.setView(id, 'unused'); await settle() })
+    expect(host.querySelector('.empty-state-detail')?.textContent).toContain(schedulesText.unusedNote)
+    expect(host.querySelector('.agent-schedules-note')).toBeNull()
+    const clear = [...host.querySelectorAll<HTMLButtonElement>('.empty-state button')].find(button => button.textContent === 'Clear filters')!
+    await act(async () => { clear.click(); await settle() })
+    const box = host.querySelector<HTMLInputElement>('input[type="search"]')!
+    expect(box.value).toBe('')
+    expect(document.activeElement).toBe(box)
+    expect(host.querySelector('[role="radio"][aria-checked="true"][data-value="all"]')).not.toBeNull()
+    expect(host.querySelectorAll('table.agent-table tbody tr')).toHaveLength(1)
+  })
+
   it('renders DocumentFrame header, Next Run column, ResizableSplit detail sash, and ScheduleEditor summary/cards', async () => {
     const enabledModel: AgentSchedulesModel = {
       ...model,

@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
-import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBar, queryBarButton, queryScope, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBar, queryBarButton, queryScope, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, serverTypeChoice, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-results-profile-'))
@@ -53,9 +53,9 @@ try {
   // Connect opens in its own window (or over the main one where it cannot).
   await toolbarButton(page, 'Connect').click()
   const { window: connectWindow, dialog: connect } = await connectDialogWindow(application)
-  const bigQueryType = connect.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true })
+  const bigQueryType = serverTypeChoice(connect, 'BigQuery')
   await bigQueryType.click()
-  await expect(bigQueryType).toHaveAttribute('aria-pressed', 'true')
+  await expect(bigQueryType).toBeChecked()
   await expect(connect.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
   await connect.getByLabel('Project', { exact: true }).fill(fake.project)
   await connect.getByLabel('Default dataset', { exact: true }).fill(fake.dataset)

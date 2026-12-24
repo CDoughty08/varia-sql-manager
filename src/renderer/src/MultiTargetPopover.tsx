@@ -10,6 +10,7 @@ import { requestFrame, watchModals, windows } from './core/windows'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import EnvironmentTag from './EnvironmentTag'
 import Icon from './Icon'
+import SearchField from './kit/SearchField'
 import { isBigQueryConnection, isLiveConnection } from './services/connection-availability'
 import type { LiveConnection } from './services/connections'
 import type { DatabaseLists } from './services/database-list'
@@ -871,16 +872,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
           </button>
         </div>
         {showFilter && <div className="multi-target-filter">
-          <Icon name="search" className="multi-target-filter-icon" />
-          <input
-            ref={filterInput}
-            type="text"
-            className="ui-field multi-target-filter-input"
-            aria-label="Filter target servers"
-            placeholder="Filter servers…"
-            value={filter}
-            onChange={event => setFilter(event.target.value)}
-          />
+          <SearchField inputRef={filterInput} label="Filter target servers" placeholder="Filter servers…" value={filter} onChange={setFilter} />
         </div>}
         <div className="multi-target-popover-body">
           {locked && <div className="multi-target-notice" role="status">Targets are locked while this query is executing.</div>}

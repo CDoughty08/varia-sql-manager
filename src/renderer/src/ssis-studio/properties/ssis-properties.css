@@ -17,7 +17,7 @@
   border-top: 1px solid var(--varia-panel-border);
 }
 
-/* 34px toolbar row: sort segmented toggle + search + filter chips */
+/* 34px toolbar row: sort toggle, search and filter */
 .ssis-props-toolbar {
   flex: none;
   min-height: 34px;
@@ -68,87 +68,6 @@
 .ssis-props-search {
   flex: 1 1 100px;
   min-width: 84px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  gap: var(--varia-space-1);
-  padding: 0 var(--varia-space-1);
-  background: var(--varia-input-background);
-  border: 1px solid var(--varia-input-border);
-  border-radius: var(--varia-radius-sm);
-  color: var(--varia-descriptionForeground);
-}
-
-.ssis-props-search:focus-within {
-  border-color: var(--varia-focusBorder);
-}
-
-.ssis-props-search-input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: var(--varia-input-foreground);
-  font-family: var(--varia-font-ui);
-  font-size: var(--varia-size-xs);
-  outline: none;
-  padding: 0;
-}
-
-.ssis-props-search-input::placeholder {
-  color: var(--varia-input-placeholderForeground);
-}
-
-.ssis-props-chips {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--varia-space-1);
-}
-
-.ssis-props-chip {
-  height: 22px;
-  padding: 0 var(--varia-space-2);
-  border-radius: var(--varia-radius-pill);
-  border: 1px solid var(--varia-panel-border);
-  background: var(--varia-tile-background);
-  color: var(--varia-descriptionForeground);
-  font-family: var(--varia-font-ui);
-  font-size: var(--varia-size-xs);
-  line-height: var(--varia-line-xs);
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--varia-space-1);
-  cursor: pointer;
-}
-
-.ssis-props-chip:hover {
-  color: var(--varia-button-secondaryHoverForeground);
-  border-color: var(--varia-button-border);
-  background: var(--varia-button-secondaryHoverBackground);
-  transition: background var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease);
-}
-
-.ssis-props-chip.is-active {
-  background: var(--varia-list-activeSelectionBackground);
-  color: var(--varia-list-activeSelectionForeground);
-  border-color: var(--varia-focusBorder);
-  font-weight: 600;
-  transition: none;
-}
-
-.ssis-props-chip-fx {
-  font-family: var(--varia-font-mono);
-  font-style: italic;
-  font-weight: 700;
-}
-
-.ssis-props-chip-count {
-  font-size: var(--varia-size-xs);
-  color: var(--varia-badge-foreground);
-  opacity: 0.85;
 }
 
 /* Scrolling 2-column grid */
@@ -812,14 +731,11 @@
 }
 
 @media (forced-colors: active) {
-  :is(.ssis-props-sort-btn.is-active, .ssis-props-chip.is-active, .ssis-props-fx-btn.has-expr):is(*, :hover:not(:disabled)) {
+  :is(.ssis-props-sort-btn.is-active, .ssis-props-fx-btn.has-expr):is(*, :hover:not(:disabled)) {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
-  }
-  .ssis-props-chip.is-active .ssis-props-chip-count {
-    color: HighlightText;
   }
   .ssis-props-row.is-focused {
     outline: 1px solid Highlight;

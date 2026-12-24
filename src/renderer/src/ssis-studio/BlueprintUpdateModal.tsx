@@ -22,6 +22,7 @@ import { focusToReturn, returnFocusTo } from '../core/focus'
 import { isBackdropPress } from '../kit/backdrop'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import { trapFocus } from '../trap-focus'
 import type { UpstreamColumnOption } from './BlueprintInstantiateModal'
 
@@ -819,10 +820,7 @@ export default function BlueprintUpdateModal({
 
           <div className="ssis-bp-update-detail" aria-label="Semantic Diff Preview">
             {!selectedInstance ? (
-              <div className="ssis-bp-update-empty">
-                <Icon name="git-compare" />
-                <span>Select a blueprint instance on the left to inspect its status and Semantic Diff preview.</span>
-              </div>
+              <EmptyState icon="git-compare" title="No instance selected" detail="Select a blueprint instance on the left to see its status and Semantic Diff preview." />
             ) : (
               <>
                 <div className="ssis-bp-update-detail-head">

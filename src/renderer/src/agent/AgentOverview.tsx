@@ -11,7 +11,7 @@ import DocumentFrame, { type Fact } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import StatusPill from '../kit/StatusPill'
-import Tile, { tileName } from '../kit/Tile'
+import Tile, { failureTone, tileName } from '../kit/Tile'
 import { formatClock, liveLabel } from '../kit/format'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -117,9 +117,9 @@ export default function AgentOverview({ documentId }: { readonly documentId: str
         : <>
           <div className="agent-tiles" role="group" aria-label="SQL Server Agent at a glance">
             {(state.tiles ?? []).map(tile => <button key={tile.id} type="button" className="agent-tile agent-overview-tile" data-tone={tile.tone}
-              aria-label={tileName({ caption: tile.label, value: tile.value, context: tile.detail || undefined })}
+              aria-label={tileName({ caption: tile.label, value: tile.value, context: tile.detail || undefined, ...failureTone(tile.tone === 'error' ? 1 : 0) })}
               title={tileHint(tile.id)} onClick={() => service.openTile(documentId, tile.id)}>
-              <Tile caption={tile.label} value={tile.value} {...tile.detail ? { context: tile.detail } : {}} />
+              <Tile caption={tile.label} value={tile.value} {...tile.detail ? { context: tile.detail } : {}} {...failureTone(tile.tone === 'error' ? 1 : 0)} />
             </button>)}
           </div>
           {attentionChecks.length > 0 && <CheckGroup id={`agent-checks-${documentId}`} title="Needs attention"

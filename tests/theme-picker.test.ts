@@ -79,10 +79,10 @@ async function picker(initial: ThemeState = state(1)) {
 describe('theme picker items', () => {
   it('lists the modes, then each type\'s usable themes (dual themes in both), then the unusable ones', () => {
     expect(ids(themePickerItems(state(1, { mode: 'dark', darkTheme: 'dusk' }), 'dark'))).toEqual([
-      ['mode.dark', 'Dark', 'mode', 'current', false], ['mode.light', 'Light', 'mode', '', false], ['mode.system', 'Follow System', 'mode', '', false],
-      ['dark.varia-dark', 'Varia Dark', 'dark themes', '', false], ['dark.dusk', 'Dusk', 'dark themes', 'current', false], ['dark.harbor', 'Harbor', 'dark themes', 'user theme', false],
-      ['light.varia-light', 'Varia Light', 'light themes', 'used in light mode', false], ['light.harbor', 'Harbor', 'light themes', 'user theme', false], ['light.paper', 'Paper', 'light themes', 'user theme', false],
-      ['unavailable.broken', 'broken', 'unavailable', 'invalid: 3 problems', true]
+      ['mode.dark', 'Dark', 'Mode', 'current', false], ['mode.light', 'Light', 'Mode', '', false], ['mode.system', 'Follow System', 'Mode', '', false],
+      ['dark.varia-dark', 'Varia Dark', 'Dark themes', '', false], ['dark.dusk', 'Dusk', 'Dark themes', 'current', false], ['dark.harbor', 'Harbor', 'Dark themes', 'user theme', false],
+      ['light.varia-light', 'Varia Light', 'Light themes', 'used in light mode', false], ['light.harbor', 'Harbor', 'Light themes', 'user theme', false], ['light.paper', 'Paper', 'Light themes', 'user theme', false],
+      ['unavailable.broken', 'broken', 'Unavailable', 'invalid: 3 problems', true]
     ])
     const broken = themePickerItems(state(1), 'dark').at(-1)!
     expect(broken.disabledHint).toBe('This theme has errors. Fix broken.json in the themes folder, then reload themes.')
@@ -166,7 +166,7 @@ describe('Color Theme picker', () => {
     void open()
     expect(view()).toMatchObject({ visible: true, ariaLabel: 'Select Color Theme', title: 'Select Color Theme', noun: 'themes' })
     expect(active()).toBe('dark.harbor')
-    expect(view().rows.filter(row => row.group).map(row => row.group)).toEqual(['mode', 'dark themes', 'light themes', 'unavailable'])
+    expect(view().rows.filter(row => row.group).map(row => row.group)).toEqual(['Mode', 'Dark themes', 'Light themes', 'Unavailable'])
     // The current theme is already on screen, so opening previews nothing.
     clock.advance(themePreviewDelay)
     expect(api.previewTheme).not.toHaveBeenCalled()

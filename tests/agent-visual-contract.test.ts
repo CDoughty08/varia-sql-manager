@@ -105,7 +105,7 @@ describe('The popovers of the job monitors and documents', () => {
 })
 
 describe('The end of a job toolbar', () => {
-  const bar = (stacked: boolean, chips: number) => `<div class="agent-jobs-toolbar" data-fleet=""${stacked ? ' data-stacked="true"' : ''}><span class="activity-filter-box"></span><div class="agent-jobs-toolbar-end"><span class="agent-bulk-count"></span>`
+  const bar = (stacked: boolean, chips: number) => `<div class="agent-jobs-toolbar" data-fleet=""${stacked ? ' data-stacked="true"' : ''}><div class="search-field activity-filter-box"></div><div class="agent-jobs-toolbar-end"><span class="agent-bulk-count"></span>`
     + '<button class="state-chip-trigger warn" data-warns=""><i class="icon"></i><span class="chip-text"><span class="chip-word"></span></span></button>'.repeat(chips)
     + '<button class="state-chip-trigger fleet-config-chip"><span class="chip-text config"></span></button></div></div>'
   it('gives way once the filter has, however wide the font, and asks for no width on a line of its own', () => {

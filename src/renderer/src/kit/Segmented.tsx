@@ -1,6 +1,15 @@
-import { useRef, type AriaAttributes, type KeyboardEvent } from 'react'
+import { useRef, useState, type AriaAttributes, type KeyboardEvent } from 'react'
+import { scrollRow } from './Chip'
 
-export interface Segment { readonly value: string; readonly label: string }
+export interface Segment {
+  readonly value: string
+  readonly label: string
+  /** The spoken name, where the label is an abbreviation. */
+  readonly name?: string
+  readonly title?: string
+  /** This value cannot be chosen now; the arrow keys pass over it. */
+  readonly disabled?: boolean
+}
 /** Enums with this many values or fewer show as a segmented control; longer ones keep a list (Calm Pro's rule). */
 export const segmentedMaximum = 4
 
@@ -23,37 +32,56 @@ export function segmentKey(key: string, count: number, index: number): number | 
 interface Props extends Pick<AriaAttributes, 'aria-describedby' | 'aria-invalid' | 'aria-errormessage'> {
   readonly id: string
   /** The element that names the group (the field's label). */
-  readonly labelledBy: string
+  readonly labelledBy?: string
+  /** The group's name where no visible label names it. */
+  readonly label?: string
   readonly segments: readonly Segment[]
   readonly value: string
-  readonly onChange: (value: string) => void
+  /** `keyboard` says the choice came from a key, for a surface that closes and returns focus. */
+  readonly onChange: (value: string, keyboard: boolean) => void
   readonly onFocus?: () => void
   readonly dataSetting?: string
   readonly disabled?: boolean
+  /** The arrow keys only move focus, and Enter, Space or a click chooses: for a choice that writes a project's files, goes back to a server or rebuilds a graph. */
+  readonly manual?: boolean
+  /** A choice is being applied: dimmed and unchangeable as when disabled, but focus stays where it is. */
+  readonly busy?: boolean
   /** Marks a value that differs from what was read (`data-changed`). */
   readonly changed?: boolean
+  /** In a narrow toolbar, scrolls sideways (the wheel too) instead of cutting its segments; a focused segment scrolls into view. */
+  readonly scroll?: boolean
 }
 
 /**
  * A short enum as one row of segments (a radio group): one tab stop, on the chosen value, and the arrow keys choose as
- * they move, as radio buttons do. The chosen segment is filled, outlined and bold, so the choice is not colour alone. A
- * value no segment has (one SQL Server reports that the list does not offer) leaves none chosen.
+ * they move, as radio buttons do. The chosen segment is filled, outlined and bold, so the choice is not colour alone; each
+ * keeps the room its bold label takes (`data-label`), so choosing one moves nothing beside it. A value no segment has (one
+ * SQL Server reports that the list does not offer) leaves none chosen. With `manual` the tab stop follows focus until it
+ * leaves the group, then returns to the chosen value.
  */
-export default function Segmented({ id, labelledBy, segments, value, onChange, onFocus, dataSetting, disabled, changed, ...aria }: Props) {
+export default function Segmented({ id, labelledBy, label, segments, value, onChange, onFocus, dataSetting, disabled, manual, busy, changed, scroll, ...aria }: Props) {
   const group = useRef<HTMLDivElement>(null)
+  const [focused, setFocused] = useState<number>()
   const chosen = segments.findIndex(segment => segment.value === value)
+  const open = (index: number) => index >= 0 && index < segments.length && !segments[index].disabled
+  const stop = manual && focused !== undefined && open(focused) ? focused : open(chosen) ? chosen : Math.max(0, segments.findIndex(segment => !segment.disabled))
+  const choose = (next: string, keyboard: boolean) => { if (next !== value && !busy) onChange(next, keyboard) }
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
-    const next = segmentKey(event.key, segments.length, chosen)
+    const count = segments.length, step = ['ArrowLeft', 'ArrowUp', 'End'].includes(event.key) ? count - 1 : 1
+    let next = segmentKey(event.key, count, manual ? stop : chosen)
     if (next === undefined) return
     event.preventDefault()
     event.stopPropagation()
-    if (segments[next].value !== value) onChange(segments[next].value)
+    for (let passed = 1; passed < count && !open(next); passed++) next = (next + step) % count
+    if (!open(next) || busy && !manual) return
+    if (!manual) choose(segments[next].value, true)
     group.current?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus()
   }
-  return <div ref={group} id={id} className="segmented" role="radiogroup" aria-labelledby={labelledBy} aria-disabled={disabled || undefined} data-changed={changed || undefined} {...aria} onFocusCapture={onFocus} onKeyDown={keyDown}>
-    {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" aria-checked={index === chosen} disabled={disabled}
+  return <div ref={group} id={id} className={scroll ? 'segmented scroll' : 'segmented'} role="radiogroup" aria-labelledby={labelledBy} aria-label={label} aria-disabled={disabled || busy || undefined} data-changed={changed || undefined} {...aria} onFocusCapture={onFocus}
+    onBlur={manual ? event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(undefined) } : undefined} onKeyDown={keyDown} onWheel={scroll ? scrollRow : undefined}>
+    {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" data-value={segment.value} data-label={segment.label} aria-label={segment.name} title={segment.title} aria-checked={index === chosen} disabled={disabled || segment.disabled} aria-disabled={busy || undefined}
       {...index === 0 && dataSetting ? { 'data-setting': dataSetting } : {}}
-      tabIndex={index === (chosen < 0 ? 0 : chosen) ? 0 : -1} onClick={() => { if (segment.value !== value) onChange(segment.value) }}>{segment.label}</button>)}
+      tabIndex={index === stop ? 0 : -1} onFocus={manual ? () => setFocused(index) : undefined} onClick={event => choose(segment.value, event.detail === 0)}>{segment.label}</button>)}
   </div>
 }

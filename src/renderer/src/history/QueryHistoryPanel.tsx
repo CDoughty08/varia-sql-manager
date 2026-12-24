@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { environmentTag } from '../../../shared/environments'
 import { groupHistoryEntries, type QueryHistoryDialect, type QueryHistoryEntry, type QueryHistoryStatus } from '../../../shared/query-history'
@@ -12,6 +12,8 @@ import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import ResizableSplit from '../kit/ResizableSplit'
 import StateChipPopover from '../kit/StateChipPopover'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`
@@ -128,6 +130,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
   const modelsRef = useRef<ReturnType<typeof ownDiffEditor> | null>(null)
   const initialRef = useRef({ original, modified, language: dialect === 'bigquery' ? 'googlesql' : 'sql' })
   const [sideBySide, setSideBySide] = useState(true)
+  const layoutId = useId()
   const language = dialect === 'bigquery' ? 'googlesql' : 'sql'
   const canUseMonacoDiff = !!monaco?.editor && typeof monaco.editor.createDiffEditor === 'function'
 
@@ -189,10 +192,8 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
   return <div className="qh-diff-wrap">
     <div className="qh-diff-bar">
       <span className="qh-diff-label">History entry vs. <strong>{activeTabName}</strong></span>
-      <div className="chip-group dense" role="group" aria-label="Diff layout">
-        <button type="button" className="chip" aria-pressed={sideBySide} onClick={() => setSideBySide(true)}>Side by side</button>
-        <button type="button" className="chip" aria-pressed={!sideBySide} onClick={() => setSideBySide(false)}>Inline</button>
-      </div>
+      <Segmented id={layoutId} label="Diff layout" value={sideBySide ? 'split' : 'inline'} onChange={value => setSideBySide(value === 'split')}
+        segments={[{ value: 'split', label: 'Side by side' }, { value: 'inline', label: 'Inline' }]} />
     </div>
     {canUseMonacoDiff
       ? <div className="qh-monaco-host" ref={hostRef} />
@@ -218,6 +219,8 @@ interface HistoryRowProps {
   readonly onTogglePin: (entryId: string) => void
   readonly onDelete: (entryId: string) => void
 }
+
+const engineSegments = [{ value: '', label: 'All Engines' }, { value: 'sqlserver', label: 'SQL Server' }, { value: 'bigquery', label: 'BigQuery' }]
 
 const HistoryRow = memo(function HistoryRow({
   entry,
@@ -432,15 +435,10 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
   const handleSearchChange = (value: string) => {
     setSearchInput(value)
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+    if (!value) { queryHistory.setFilter({ search: '' }); return }
     searchTimerRef.current = setTimeout(() => {
       queryHistory.setFilter({ search: value })
     }, 150)
-  }
-
-  const clearSearch = () => {
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
-    setSearchInput('')
-    queryHistory.setFilter({ search: '' })
   }
 
   const resetFilters = () => {
@@ -449,14 +447,11 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     queryHistory.resetFilters()
   }
 
-  const toggleDialect = (dialect: QueryHistoryDialect | undefined) => {
-    queryHistory.setFilter({ dialect })
-  }
-
   const toggleStatus = (status: QueryHistoryStatus | undefined) => {
     queryHistory.setFilter({ status })
   }
 
+  const engineId = useId()
   const statusInfo = state.status
   const isMemoryOnly = statusInfo?.persistenceMode === 'memory-only'
   const remainingCount = Math.max(0, state.total - state.entries.length)
@@ -502,24 +497,21 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       <div className="qh-header-actions">
         <button
           type="button"
-          className="ui-button"
-          data-control-variant="secondary"
+          className="document-verb"
           aria-pressed={!state.recordingEnabled}
           onClick={() => void queryHistory.toggleRecording()}
           title={state.recordingEnabled ? 'Pause recording new query executions' : 'Resume recording query executions'}
         >
           <Icon name={state.recordingEnabled ? 'debug-pause' : 'play'} />
-          <span>{state.recordingEnabled ? 'Pause Recording' : 'Resume Recording'}</span>
+          <span className="document-verb-label">{state.recordingEnabled ? 'Pause Recording' : 'Resume Recording'}</span>
         </button>
         <button
           type="button"
-          className="ui-button icon-button"
-          data-control-variant="secondary"
-          aria-label="Refresh history"
+          className="document-verb"
           title="Refresh history"
           onClick={() => void queryHistory.refresh()}
         >
-          <Icon name="refresh" />
+          <Icon name="refresh" /><span className="document-verb-label">Refresh</span>
         </button>
         {/* M1: Clear History confirmation uses StateChipPopover for Escape, outside-click, viewport clamping, and Cancel-first focus. */}
         <StateChipPopover
@@ -529,9 +521,10 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
           placement="below"
           align="end"
           autoFocusPopover
-          triggerButton={{ variant: 'secondary' }}
+          triggerButton="verb"
+          triggerTitle="Clear History"
           triggerDisabled={!statusInfo || statusInfo.entryCount === 0}
-          triggerContent={<><Icon name="trash" /><span>Clear History</span></>}
+          triggerContent={<><Icon name="trash" /><span className="document-verb-label">Clear History</span></>}
           popoverClassName="qh-clear-popover"
           popoverAriaLabel="Confirm clear query history"
         >
@@ -569,34 +562,17 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     </header>
 
     <ScrollStrip className="qh-filters" label="Query History filters">
-      <div className="qh-search-box">
-        <Icon name="search" />
-        <input
-          ref={searchInputRef}
-          type="text"
-          className="qh-search-input"
-          data-query-history-search=""
-          aria-label="Filter query history"
-          placeholder="Filter SQL, server, database…"
-          value={searchInput}
-          onChange={event => handleSearchChange(event.target.value)}
-        />
-        <button
-          type="button"
-          className="qh-search-clear"
-          aria-label="Clear search"
-          disabled={!searchInput}
-          onClick={clearSearch}
-        >
-          <Icon name="close" />
-        </button>
-      </div>
+      <SearchField
+        className="qh-search-box"
+        inputRef={searchInputRef}
+        data-query-history-search=""
+        label="Filter query history"
+        placeholder="Filter SQL, server, database…"
+        value={searchInput}
+        onChange={handleSearchChange}
+      />
 
-      <div className="chip-group dense" role="group" aria-label="Filter by provider">
-        <button type="button" className="chip" aria-pressed={!state.filters.dialect} onClick={() => toggleDialect(undefined)}>All Engines</button>
-        <button type="button" className="chip" aria-pressed={state.filters.dialect === 'sqlserver'} onClick={() => toggleDialect('sqlserver')}>SQL Server</button>
-        <button type="button" className="chip" aria-pressed={state.filters.dialect === 'bigquery'} onClick={() => toggleDialect('bigquery')}>BigQuery</button>
-      </div>
+      <Segmented id={engineId} label="Filter by provider" value={state.filters.dialect ?? ''} onChange={value => queryHistory.setFilter({ dialect: (value || undefined) as QueryHistoryDialect | undefined })} segments={engineSegments} />
 
       <div className="chip-group dense" role="group" aria-label="Filter by status">
         <button type="button" className="chip" aria-pressed={!state.filters.status} onClick={() => toggleStatus(undefined)}>Any Status</button>
@@ -718,7 +694,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       >
         <div className="qh-detail-pane">
           {!selectedEntry ? (
-            <EmptyState icon="file-code" title="Select a history entry" detail="Choose an executed query on the left to inspect, open, insert, copy, or diff its SQL." />
+            <EmptyState icon="file-code" title="No history entry selected" detail="Choose an executed query on the left to inspect, open, insert, copy, or diff its SQL." />
           ) : (
             <>
               <ScrollStrip className="qh-detail-toolbar" label="Query History actions">

@@ -71,7 +71,7 @@ function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled
   }
   const count = searchCount(search, formatCount)
   const modeSpec = searchModes.find(choice => choice.mode === search.mode) ?? searchModes[0]
-  return <div className="results-search" data-mode={search.mode} data-disabled={disabled || undefined}>
+  return <div className="search-field results-search" data-mode={search.mode} data-disabled={disabled || undefined}>
     <Icon name="search" className="results-search-icon" />
     {/* The field is at least as wide as its placeholder, drawn unseen beside the input (data-placeholder), so the whole
         placeholder shows in every font; the toolbar folds its groups rather than narrow it, until none is left to fold. */}
@@ -80,7 +80,7 @@ function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled
         value={search.text} title={disabled ? 'Select a result grid to search' : search.approximate ? 'Some long values were searched only as far as they were stored.' : undefined}
         onChange={event => resultsSearch.setText(tabId, event.target.value)} onKeyDown={keyDown} />
     </span>
-    {!disabled && search.text && <button type="button" className="results-search-clear" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)"
+    {!disabled && search.text && <button type="button" className="icon-button search-field-clear" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)"
       onClick={() => { resultsSearch.clear(tabId); inputRef.current?.focus() }}><Icon name="close" /></button>}
     {/* The count follows each keystroke and grid; the live region says only the settled count (TabSearch.announcement). */}
     <span className="results-search-count" title={searchCountTitle(search, count, formatCount)}>{count}</span>

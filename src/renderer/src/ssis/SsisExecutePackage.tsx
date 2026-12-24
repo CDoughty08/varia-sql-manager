@@ -19,6 +19,8 @@ import PropertyField from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { formatCount } from '../results/status'
 import { freshEnterOnly } from './CatalogPanel'
 import { samePackage, unconfirmedStartMessage } from './launch-outcome'
@@ -135,8 +137,7 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
   if (regular.length === 0) return <EmptyState icon="symbol-parameter" title="No parameters" detail="This package and its project declare no regular parameters." />
   return <div className="ssis-exec-panel" ref={root}>
     <div className="ssis-exec-toolbar" style={{ '--ssis-exec-count': `${formatCount(regular.length).length}ch` } as CSSProperties}>
-      <input type="text" className="property-input ssis-exec-search" placeholder="Filter parameters…" aria-label="Filter parameters" spellCheck={false}
-        value={search} onChange={event => setSearch(event.target.value)} />
+      <SearchField className="ssis-exec-search" placeholder="Filter parameters…" label="Filter parameters" spellCheck={false} value={search} onChange={setSearch} />
       <Chip label="Overridden only" count={overrideCount} pressed={overriddenOnly} onToggle={() => setOverriddenOnly(!overriddenOnly)} />
       <button type="button" className="ssis-tool" disabled={state.executing || (overrideCount === 0 && regularPendingSecretKeys.length === 0)} onClick={resetRegular}><Icon name="discard" />Reset overrides</button>
     </div>
@@ -801,10 +802,10 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
         </label>
       </div>
 
-      <div className="ssis-view-switch ssis-exec-tabs" role="tablist" aria-label="Execute Package sections">
-        {tabs.map(tab => <button key={tab.id} type="button" role="tab" aria-selected={state.activeTab === tab.id}
+      <div className="ssis-exec-tabs" role="tablist" aria-label="Execute Package sections">
+        {tabs.map(tab => <button key={tab.id} type="button" role="tab" className="page-tab" aria-selected={state.activeTab === tab.id}
           onClick={() => service.setActiveTab(documentId, tab.id)}>
-          <span className="ssis-view-label" data-label={tab.label}>{tab.label}</span>{tab.count !== undefined && <span className="chip-count">{tab.count}</span>}
+          <TabLabel text={tab.label} />{tab.count !== undefined && <span className="chip-count">{tab.count}</span>}
         </button>)}
       </div>
 

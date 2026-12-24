@@ -949,9 +949,17 @@ try {
   // Verify Schema Propagation / Refresh Metadata surface & Diagnostics inspector tab on Data Flow.
   const dfToolbar = page.getByRole('toolbar', { name: 'Data Flow designer toolbar' })
   await expect(dfToolbar.getByRole('button', { name: 'Refresh Metadata', exact: true })).toBeVisible()
+  // At the right dock's narrowest both tabs fit, with room for a count on Diagnostics, so choosing one never scrolls the strip.
+  expect(await lineageInspector.evaluate(panel => {
+    const strip = panel.querySelector('[role="tablist"]')
+    panel.style.width = '260px'
+    const spare = strip.parentElement.clientWidth - 16 - [...strip.children].reduce((sum, tab) => sum + tab.getBoundingClientRect().width, 0)
+    panel.style.width = ''
+    return spare
+  })).toBeGreaterThanOrEqual(24)
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
-  await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()
+  await lineageInspector.getByRole('tab', { name: /^Lineage/ }).click()
   // Verify Data Flow right dock pairs Properties | Column Lineage as tabs that can switch cleanly and support split/popout.
   const propsRightTab = ssisPaneTab(page, 'properties')
   const lineageRightTab = ssisPaneTab(page, 'columnLineage')
@@ -1096,7 +1104,7 @@ try {
   await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('LoadSales (Package)')
   const maxErrInput = propsPane.getByRole('textbox', { name: 'MaximumErrorCount', exact: true })
   await expect(maxErrInput).toBeVisible()
-  await expect(propsPane.getByRole('button', { name: /^Modified\s+0$/ })).toBeVisible()
+  await expect(propsPane.getByRole('radio', { name: 'Modified 0', exact: true })).toBeVisible()
   if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
     await dismissNotifications(page)
     await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-package-dark.png') })
@@ -1318,10 +1326,10 @@ try {
   await expect(scriptSection.locator('.monaco-editor').first()).toBeVisible()
   // Wait for real Varia.Ssis.ScriptLangHost Roslyn diagnostics to settle with 0 errors.
   await expect(scriptSection.getByRole('status')).toHaveText('Roslyn: 0 errors', { timeout: 30000 })
-  // Switch to Tier B (modern .NET Proxy) and verify tier button pressed state & $Project::ProxyPath delivery pill.
-  const tierBBtn = scriptSection.getByRole('button', { name: `Tier B · ${variaScriptSdkDisplayName} Proxy` })
+  // Switch to Tier B (modern .NET Proxy) and verify the tier chosen & $Project::ProxyPath delivery pill.
+  const tierBBtn = scriptSection.getByRole('radio', { name: `Tier B · ${variaScriptSdkDisplayName} Proxy` })
   await tierBBtn.click()
-  await expect(tierBBtn).toHaveAttribute('aria-pressed', 'true')
+  await expect(tierBBtn).toHaveAttribute('aria-checked', 'true')
   await expect(scriptSection.getByRole('button', { name: /\$Project::ProxyPath/ })).toBeVisible()
   await scriptSection.getByRole('button', { name: 'Close Script Editor', exact: true }).click()
   console.log(`SSIS Studio smoke [8/12]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
@@ -1333,13 +1341,13 @@ try {
   const solutionSearch = searchDock.getByLabel('Search SSIS solution', { exact: true })
   await expect(solutionSearch).toBeFocused()
   await solutionSearch.fill('staging.Sales')
-  await searchDock.getByRole('button', { name: 'Search', exact: true }).click()
+  await searchDock.getByRole('button', { name: 'Find', exact: true }).click()
   const searchResults = searchDock.getByRole('region', { name: 'Search results' })
   await expect(searchResults).toContainText('Prepare Staging', { timeout: 15_000 })
   expect(await searchResults.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
-  await searchDock.getByRole('tab', { name: 'Find All References', exact: true }).click()
+  await searchDock.getByRole('radio', { name: 'Find All References', exact: true }).click()
   await searchDock.getByLabel('Symbol to find references for', { exact: true }).fill('WarehouseSql')
-  await searchDock.getByRole('button', { name: 'Find Refs', exact: true }).click()
+  await searchDock.getByRole('button', { name: 'Find', exact: true }).click()
   await expect(searchResults).toContainText('WarehouseSql', { timeout: 15_000 })
   console.log('SSIS Studio smoke [9/12]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
 
@@ -1428,7 +1436,7 @@ try {
   await overview.getByRole('button', { name: /Git Diff/ }).click()
   const diffView = page.getByLabel('Semantic SSIS Git Diff')
   await expect(diffView).toBeVisible()
-  await diffView.getByRole('tablist', { name: 'Diff comparison mode' }).getByRole('tab', { name: 'Local File', exact: true }).click()
+  await diffView.getByRole('radiogroup', { name: 'Diff comparison mode' }).getByRole('radio', { name: 'Local File', exact: true }).click()
   await application.evaluate((_e, beforePath) => {
     globalThis.__ssisOpenQueue = [beforePath]
   }, fixture.beforeDtsxPath)
@@ -1442,6 +1450,15 @@ try {
   await expect(diffView.getByLabel('Diff overlay legend')).toBeVisible({ timeout: 15_000 })
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   await expect(diffView.getByTestId('ssis-semantic-diff-close')).toBeVisible()
+  // A narrow pane has less room than the canvas's legend and zoom controls want: the legend gives way, and neither is cut off.
+  const cutOff = await diffView.getByTestId('ssis-diff-canvas').evaluate(pane => {
+    pane.style.maxWidth = '300px'
+    const { left, right } = pane.getBoundingClientRect(), legend = pane.querySelector('[aria-label="Diff overlay legend"]')
+    const items = [...legend.children, ...pane.querySelectorAll('[role="group"][aria-label="Zoom"] > button')].map(item => ({ name: item.title, box: item.getBoundingClientRect() }))
+    pane.style.maxWidth = ''
+    return { width: right - left, count: items.length, cut: items.filter(({ box }) => box.left < left || box.right > right).map(({ name }) => name) }
+  })
+  expect(cutOff).toEqual({ width: 300, count: 7, cut: [] })
 
   // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through & durable diff restore.
   await overviewTab.click()

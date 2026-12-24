@@ -392,13 +392,13 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
             const digit = tabShortcutDigit(index, tabs.length)
             const shortcut = digit !== undefined ? tabShortcutLabel(digit, platform) : undefined
             const tooltip = [tab.title, tab.modified ? 'Modified' : undefined, tab.problem ? 'Needs attention' : undefined, shortcut].filter(Boolean).join(' · ')
-            return <button key={tab.id} type="button" role="tab" className="inspector-tab"
+            return <button key={tab.id} type="button" role="tab" className="inspector-tab page-tab"
               id={tabDomId(id, tab.id)} data-inspector-tab={tab.id}
               aria-selected={selected} aria-controls={`${id}-panel`}
               tabIndex={tab.id === rovingId ? 0 : -1} disabled={tab.disabled} title={tooltip}
               onClick={() => { if (!tab.disabled && tab.id !== currentId) onSelectTab(tab.id) }}>
               {digit !== undefined && <span className="inspector-tab-idx" aria-hidden="true">{digit}</span>}
-              <span className="inspector-tab-label">{tab.title}</span>
+              <span className="inspector-tab-label tab-label" data-label={tab.title}>{tab.title}</span>
               {tab.count !== undefined && <span className="inspector-tab-count">
                 {tab.countLabel
                   ? <><span aria-hidden="true">{formatTabCount(tab.count)}</span><span className="visually-hidden"> ({tab.countLabel})</span></>

@@ -14,7 +14,7 @@ import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, gridCell, gridPart,
   gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, resultGrid,
-  resultsToolsMenu, statusBar, submitConnect, toastStack, toolbarButton
+  resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
 } from './fixtures/ui.mjs'
 
 const project = 'varia-emulator'
@@ -337,7 +337,7 @@ try {
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await toolbarButton(page, 'Connect').click()
   const { window: connectWindow, dialog } = await connectDialogWindow(app)
-  await dialog.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true }).click()
+  await serverTypeChoice(dialog, 'BigQuery').click()
   await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
   await dialog.getByLabel('Project', { exact: true }).fill(project)
   await submitConnect(connectWindow, dialog, { timeout: 30000 })
@@ -397,11 +397,17 @@ try {
   expect(childListings.map(request => request.query.get('projection'))).toEqual(childListings.map(() => 'full'))
   await details.getByRole('button', { name: 'Close details', exact: true }).click()
   await expect(details).toHaveCount(0)
+  await expect(frame().getByRole('grid', { name: /^Jobs/ })).toBeFocused()
   console.log('Details passed: Enter shows the script\'s SQL and statements, which then show under it.')
 
   step = 'all users'
   // BigQuery refuses All users here: the toggle turns back to My jobs and says why.
-  await frame().getByRole('radio', { name: 'All users', exact: true }).click()
+  // The arrow key only moves to it, since each scope is a listing of its own; Enter picks.
+  await frame().getByRole('radio', { name: 'My jobs', exact: true }).press('ArrowRight')
+  await expect(frame().getByRole('radio', { name: 'All users', exact: true })).toBeFocused()
+  await expect(frame().getByRole('radio', { name: 'My jobs', exact: true })).toHaveAttribute('aria-checked', 'true')
+  expect(listings().some(request => request.query.get('allUsers') === 'true')).toBe(false)
+  await page.keyboard.press('Enter')
   await expect(frame().getByRole('status').filter({ hasText: 'BigQuery refused listing every user\'s jobs' })).toBeVisible({ timeout: 20000 })
   await expect(frame().getByRole('radio', { name: 'My jobs', exact: true })).toHaveAttribute('aria-checked', 'true')
   expect(listings().some(request => request.query.get('allUsers') === 'true')).toBe(true)

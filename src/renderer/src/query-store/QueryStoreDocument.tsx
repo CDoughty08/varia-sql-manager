@@ -25,11 +25,12 @@ import InlineError from '../kit/InlineError'
 import ScriptDrawer from '../kit/ScriptDrawer'
 import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import SearchField from '../kit/SearchField'
 import { chartLimits } from '../live/ChartView'
 import PlanViewer from '../plans/PlanViewer'
 import type { PlanSource } from '../plans/sources'
 import QueryStoreChart from './QueryStoreChart'
-import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, type QueryStoreDocumentState } from './QueryStoreService'
+import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreSource, type QueryStoreDocumentState } from './QueryStoreService'
 
 function stateTone(actualState: number | undefined): StateChipTone {
   if (actualState === 2) return 'success'
@@ -180,8 +181,56 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   return (
     <div className="qs-root document-frame" data-query-store="">
       {/* Single-row zero-shift toolbar */}
-      <ScrollStrip className="qs-toolbar" label="Query Store controls">
+      <ScrollStrip className="qs-toolbar" label="Query Store controls" end={<>
+        <StateChipPopover
+          open={statusPopoverOpen}
+          onOpenChange={setStatusPopoverOpen}
+          tone={doc.disconnected ? 'info' : stateTone(doc.options?.actualState)}
+          placement="below"
+          align="end"
+          triggerAriaLabel={`Query Store status: ${modeLabel}`}
+          triggerContent={
+            <StatusPill
+              tone={doc.disconnected ? 'neutral' : doc.options?.actualState === 2 ? 'success' : doc.options?.actualState === 1 ? 'warning' : doc.options?.actualState === 3 ? 'critical' : 'neutral'}
+              label={modeLabel}
+              size="small"
+            />
+          }
+          popoverAriaLabel="Query Store status details"
+        >
+          <div className="qs-status-popover">
+            <strong>{queryStoreSource(doc.serverLabel, doc.database)}</strong>
+            <p>Mode: {doc.options?.actualStateDesc ?? modeLabel}</p>
+            {doc.options && (
+              <p>Storage: {doc.options.currentStorageSizeMb.toLocaleString()} / {doc.options.maxStorageSizeMb.toLocaleString()} MB</p>
+            )}
+            {doc.capabilities && !doc.capabilities.supportsWaitStats && (
+              <p>Wait Time statistics are unavailable on SQL Server 2016 (requires SQL Server 2017+ or Azure SQL).</p>
+            )}
+            {writeReason && <p>{writeReason}</p>}
+          </div>
+        </StateChipPopover>
+
+        <button
+          type="button"
+          className="document-verb"
+          onClick={() => void queryStore.refresh(documentId)}
+          disabled={doc.disconnected || doc.loadingOverview || doc.loadingRanked}
+          title={doc.disconnected ? 'Connection lost' : 'Refresh Query Store data'}
+        >
+          <Icon name="refresh" />
+          <span className="document-verb-label">Refresh</span>
+        </button>
+      </>}>
         <div className="qs-toolbar-group">
+          {/* First, so a narrow pane that scrolls the controls still opens on the server they act on. */}
+          <span className="qs-db-badge" title={`${doc.serverLabel} / ${doc.database}`}>
+            <Icon name="database" />
+            <span>{doc.serverLabel}</span>
+            <span aria-hidden="true">/</span>
+            <span>{doc.database}</span>
+          </span>
+
           <label className="qs-control">
             <span className="qs-control-label">View</span>
             <select
@@ -243,65 +292,17 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
               className="qs-search-form"
               onSubmit={e => { e.preventDefault(); queryStore.submitTrackedSearch(documentId) }}
             >
-              <input
-                type="search"
-                className="qs-search-input"
-                aria-label="Query ID or SQL text"
+              <SearchField
+                className="qs-search-field"
+                label="Query ID or SQL text"
                 placeholder="Query ID or SQL text…"
                 maxLength={queryStoreLimits.maxSearchChars}
                 value={doc.searchText}
-                onChange={e => queryStore.setSearchText(documentId, e.target.value)}
+                onChange={text => queryStore.setSearchText(documentId, text)}
               />
               <button type="submit" className="qs-btn">Find</button>
             </form>
           )}
-        </div>
-
-        <div className="qs-toolbar-end">
-          <span className="qs-db-badge" title={`${doc.serverLabel} / ${doc.database}`}>
-            <Icon name="database" />
-            <span>{doc.database}</span>
-          </span>
-
-          <StateChipPopover
-            open={statusPopoverOpen}
-            onOpenChange={setStatusPopoverOpen}
-            tone={doc.disconnected ? 'info' : stateTone(doc.options?.actualState)}
-            placement="below"
-            align="end"
-            triggerAriaLabel={`Query Store status: ${modeLabel}`}
-            triggerContent={
-              <StatusPill
-                tone={doc.disconnected ? 'neutral' : doc.options?.actualState === 2 ? 'success' : doc.options?.actualState === 1 ? 'warning' : doc.options?.actualState === 3 ? 'critical' : 'neutral'}
-                label={modeLabel}
-                size="small"
-              />
-            }
-            popoverAriaLabel="Query Store status details"
-          >
-            <div className="qs-status-popover">
-              <strong>Query Store · {doc.database}</strong>
-              <p>Mode: {doc.options?.actualStateDesc ?? modeLabel}</p>
-              {doc.options && (
-                <p>Storage: {doc.options.currentStorageSizeMb.toLocaleString()} / {doc.options.maxStorageSizeMb.toLocaleString()} MB</p>
-              )}
-              {doc.capabilities && !doc.capabilities.supportsWaitStats && (
-                <p>Wait Time statistics are unavailable on SQL Server 2016 (requires SQL Server 2017+ or Azure SQL).</p>
-              )}
-              {writeReason && <p>{writeReason}</p>}
-            </div>
-          </StateChipPopover>
-
-          <button
-            type="button"
-            className="qs-btn"
-            onClick={() => void queryStore.refresh(documentId)}
-            disabled={doc.disconnected || doc.loadingOverview || doc.loadingRanked}
-            title={doc.disconnected ? 'Connection lost' : 'Refresh Query Store data'}
-          >
-            <Icon name="refresh" />
-            <span>Refresh</span>
-          </button>
         </div>
       </ScrollStrip>
 
@@ -454,7 +455,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             <section className="qs-detail-pane" aria-label="Selected query plans and execution plan">
               {doc.selectedQueryId === undefined ? (
                 <div className="qs-empty-surface">
-                  <EmptyState icon="execution-plan" title="Select a query" detail="Choose a query from the ranked list to inspect its execution plans, timeline, and force plan controls." />
+                  <EmptyState icon="execution-plan" title="No query selected" detail="Choose a query from the ranked list to inspect its execution plans, timeline, and force plan controls." />
                 </div>
               ) : doc.detailError ? (
                 <div className="qs-empty-surface">
