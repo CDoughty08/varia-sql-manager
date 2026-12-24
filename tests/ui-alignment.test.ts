@@ -113,6 +113,11 @@ describe('UI alignment', () => {
     expect(rule('.status-bar > .backend-status')).toContain('gap: 8px;')
     expect(rule('.state-chip-trigger .codicon')).toContain('font-size: var(--varia-glyph-sm);')
     expect(rule('.status-bar > .backend-status.notice')).toContain('gap: var(--varia-space-0);')
+    // Without its word the chip takes the plain segment's 10 px (2 + 6 + 2), and its own edge, focus ring included, ends 3 px short of the 6 px gap's end.
+    expect(rule('.status-bar > .backend-status.compact')).toContain('padding: 0 2px;')
+    expect(rule('.status-bar > .backend-status.state-chip-trigger.compact')).toContain('padding: 0 var(--varia-space-0); margin-inline: -3px;')
+    expect(rule('.status-bar > .status-environment + .backend-status.state-chip-trigger.compact')).toContain('margin-inline-start: 5px;')
+    expect(rule('.status-bar > .backend-status.compact + .query-status')).toContain('margin-left: 6px;')
   })
 
   // Buttons default to nowrap, so the target's description widened the menu and drew a horizontal scrollbar.

@@ -143,6 +143,53 @@ describe('BackendStateService', () => {
     connect('b', 5, 16)
     expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 0, recovered: true })
   })
+  it('waits only for what the restart took, not for a server that was offline before it', () => {
+    const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)
+    cleanups.push(() => { service.dispose(); connections.dispose() })
+    const targets = { a: '00000000-0000-4000-8000-000000000001', b: '00000000-0000-4000-8000-000000000002' }
+    const optionsOf = (server: string) => ({ server, database: '', authentication: 'windows' as const, trustServerCertificate: false })
+    const handleOf = (handle: number) => `00000000-0000-4000-8000-0000000000${handle}`
+    const connect = (server: 'a' | 'b', generation: number, handle: number) => connections.accept({ ...connectionInfo(handleOf(handle)), generation }, optionsOf(server), targets[server],
+      { principal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' } }, connections.beginConnect(optionsOf(server), generation, targets[server])!)
+    const settled = { unexpected: true, connections: 1, queries: 0, recovered: true }
+    connect('a', 1, 10)
+    connect('b', 1, 11)
+    service.receive(restarting(1, 'crash', 2))
+    service.receive(readyBackend(2))
+    // Dismissed, and nobody tried to reconnect a since.
+    service.dismiss()
+    connect('b', 2, 12)
+    service.receive(restarting(2, 'crash', 1))
+    service.receive(readyBackend(3))
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 0 })
+    connect('b', 3, 13)
+    expect(service.getSnapshot().notice).toEqual(settled)
+    // A reconnect of a that the next crash cuts off held no connection either.
+    service.dismiss()
+    connections.beginConnect(optionsOf('a'), 3, targets.a)
+    service.receive(restarting(3, 'crash', 1))
+    service.receive(readyBackend(4))
+    connect('b', 4, 14)
+    expect(service.getSnapshot().notice).toEqual(settled)
+    // Nor did one whose own connection had dropped.
+    service.dismiss()
+    connect('a', 4, 15)
+    expect(connections.connectionTargets.markHandleLost({ id: handleOf(15), generation: 4 })).toBe(true)
+    service.receive(restarting(4, 'crash', 1))
+    service.receive(readyBackend(5))
+    connect('b', 5, 16)
+    expect(service.getSnapshot().notice).toEqual(settled)
+    // Back again, a counts again, also when its loss was marked before the backend's own report of it.
+    service.dismiss()
+    connect('a', 5, 17)
+    connections.markLostBefore(6)
+    service.receive(restarting(5, 'crash', 2))
+    service.receive(readyBackend(6))
+    connect('b', 6, 18)
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 2, queries: 0 })
+    connect('a', 6, 19)
+    expect(service.getSnapshot().notice?.recovered).toBe(true)
+  })
   it('gives each state one severity: a silent backend warns, a stopped one is an error', () => {
     expect((['starting', 'ready', 'unresponsive', 'restarting', 'failed', 'stopped'] as const).map(status => backendSeverity({ status } as BackendState)))
       .toEqual([undefined, undefined, 'warning', 'error', 'error', 'error'])

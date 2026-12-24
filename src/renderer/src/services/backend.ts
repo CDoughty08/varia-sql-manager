@@ -1,7 +1,7 @@
 import type { BackendState, VariaApi } from '../../../shared/contracts'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
-import type { ConnectionService } from './connections'
+import type { ConnectionService, LiveConnection } from './connections'
 import { isLiveConnection } from './connection-availability'
 
 /** Losses the user has not dismissed yet, added up until every connection they took is live again or gone from Object
@@ -33,11 +33,14 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
   private counted = 0
   /** Targets of the noticed losses that are not live again yet. */
   private readonly lost = new Set<string>()
+  /** Targets the next loss can take: those holding a connection, or whose connection was marked lost before the loss itself arrived. */
+  private held: ReadonlySet<string> = new Set()
   private readonly unsubscribe: () => void
   private readonly stopFollowing: () => void
   constructor(private readonly api: BackendApi, private readonly connections: Pick<ConnectionService, 'markLostBefore' | 'getSnapshot' | 'subscribe'>) {
     super({ state: { status: 'starting', generation: 0 } })
-    this.stopFollowing = connections.subscribe(() => this.followLost())
+    this.held = this.holding()
+    this.stopFollowing = connections.subscribe(() => { this.held = this.holding(this.held); this.followLost() })
     // Main pushes every state after answering the request below, so applying both in arrival order keeps the latest.
     this.unsubscribe = api.onBackendState(state => this.receive(state))
     void api.getBackendState().then(result => { if (result.ok) this.receive(result.value) }, () => {})
@@ -71,11 +74,23 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
       if (updated && updated !== notice.details) notice = { ...notice, details: updated }
     }
     this.connections.markLostBefore(liveGeneration(state))
-    // Added to those an earlier loss still waits for, as the notice adds the losses up.
+    // Added to those an earlier loss still waits for, as the notice adds the losses up. One that was offline before this
+    // loss is not its own: its notice was dismissed, or it went for another reason.
     if (noticed) for (const connection of this.connections.getSnapshot()) {
-      if (connection.inExplorer !== false && (connection.lifecycle ? connection.lifecycle.state === 'lost' : connection.lost)) this.lost.add(connection.targetId ?? connection.id)
+      const id = connection.targetId ?? connection.id
+      if (this.held.has(id) && connection.inExplorer !== false && (connection.lifecycle ? connection.lifecycle.state === 'lost' : connection.lost)) this.lost.add(id)
     }
+    this.held = this.holding()
     this.publish({ state, notice })
+  }
+  /** Targets that hold a connection, and those of `before` whose connection only a backend loss has ended since. */
+  private holding(before?: ReadonlySet<string>): ReadonlySet<string> {
+    const holds = (connection: LiveConnection) => {
+      const { lifecycle } = connection
+      if (lifecycle ? lifecycle.state === 'connected' || lifecycle.state === 'disconnecting' : !connection.lost) return true
+      return !!before?.has(connection.targetId ?? connection.id) && (!lifecycle || lifecycle.state === 'lost' && lifecycle.reason === 'backend-lost')
+    }
+    return new Set(this.connections.getSnapshot().filter(holds).map(connection => connection.targetId ?? connection.id))
   }
   /** A failed or running reconnect leaves its target waiting: only a live connection, or its removal, settles it. */
   private followLost(): void {

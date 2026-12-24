@@ -380,6 +380,8 @@ try {
   await expect(banner().getByRole('button', { name: 'Reconnect…', exact: true })).toHaveCount(0)
   const besideBackend = () => statusBar().evaluate(bar => bar.children[1].getBoundingClientRect().left)
   const beside = await besideBackend()
+  // The open chip's fill and focus ring stay clear of the server's name.
+  expect(beside - await statusBar().evaluate(bar => bar.children[0].getBoundingClientRect().right)).toBeGreaterThanOrEqual(2.5)
   await banner().getByRole('button', { name: 'Dismiss', exact: true }).click()
   await expect(banner()).toHaveCount(0)
   // The backend's segment is as wide without its notice, so the server beside it stays put.

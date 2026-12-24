@@ -2817,11 +2817,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-bar > .backend-status.compact { align-self: stretch; gap: 0; padding: 0 2px; }
 .status-bar > .status-environment + .backend-status.compact { margin-left: 8px; }
 /* As a chip the segment keeps its place: the chip's padding hangs outside it, and a notice's icon with its gap is as wide
-   as the dot with its own, so the segments beside it stay put when a notice comes or goes. */
+   as the dot with its own, so the segments beside it stay put when a notice comes or goes. The compact chip is narrower, clear of the server's name. */
 .status-bar > .backend-status.state-chip-trigger { margin-inline: calc(-1 * var(--varia-space-1)); }
 .status-bar > .backend-status.notice { gap: var(--varia-space-0); }
-.status-bar > .backend-status.state-chip-trigger.compact { align-self: center; padding: 0 var(--varia-space-1); margin-inline: -5px; }
-.status-bar > .status-environment + .backend-status.state-chip-trigger.compact { margin-inline-start: 3px; }
+.status-bar > .backend-status.state-chip-trigger.compact { align-self: center; padding: 0 var(--varia-space-0); margin-inline: -3px; }
+.status-bar > .status-environment + .backend-status.state-chip-trigger.compact { margin-inline-start: 5px; }
 /* The outer segments keep their size. Scripting, in the middle, takes the space left over down to a floor that keeps
    Cancel and the start of its text; past that the server and database give way. The bar itself never widens the page.
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */
