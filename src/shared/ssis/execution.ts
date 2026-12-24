@@ -17,11 +17,13 @@ export const isExecutionId = (id: unknown): id is number => typeof id === 'numbe
 export const executionText = {
   noCatalog: 'This server has no SSIS Catalog. Create it on the Integration Services Catalogs node, or connect to a server that has one.',
   notExecution: (id: number) => `Operation ${id} is not an execution: only an execution has messages to view here.`,
-  disconnected: (server: string) => `${server} is not connected. Connect to it again to refresh this execution.`,
+  disconnected: (server: string) => `${server} is not connected. Connect to it again to refresh this page.`,
+  runsOffline: (server: string) => `${server} is not connected. Connect to it again to open its other runs.`,
   truncated: (shown: number) => `Showing the newest ${shown.toLocaleString('en-US')} messages of the types chosen; older ones are left out. Choose fewer types to see further back.`,
   cut: `A message longer than ${ssisLimits.executionMessageChars.toLocaleString('en-US')} characters ends in "…".`,
   noMessages: 'The catalog has no messages for this execution. Its logging level may be None, or it has not logged anything yet.',
   noMatch: 'No messages of the types chosen. Choose more types above.',
+  unread: 'The messages logged since this page was read are not here yet. Choose Refresh to read them.',
   running: 'This execution is still running: Refresh reads its newest messages.'
 } as const
 

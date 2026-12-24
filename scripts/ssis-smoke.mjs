@@ -244,14 +244,24 @@ try {
   await expect(documentCrumbs(frame('Daily.dtsx'))).toHaveText(['server-a', 'Integration Services Catalogs', 'SSISDB', 'Finance', 'Loads'])
   await (await explorerRow(page, ...finance, 'Environments', 'Test')).dblclick()
   await expect(tab('Environment Properties - Test')).toHaveAttribute('aria-selected', 'true')
+  // Names in the code font, a date and an empty description: every label sits on its value's line, in rows of one height.
+  const factLines = await frameSection(frame('Test'), 'General').locator('dl > div').evaluateAll(rows => rows.map(row => {
+    const textTop = element => { const range = document.createRange(); range.selectNodeContents(element); return range.getClientRects()[0].top }
+    const top = element => element.getBoundingClientRect().top, apart = (a, b) => Math.round((a - b) * 10) / 10 + 0
+    // The value's own line starts where its label's does; a name's smaller letters stand on that line, inside it.
+    const label = row.querySelector('dt'), value = row.querySelector('dd > span')
+    return { height: row.clientHeight, label: apart(textTop(label), top(row)), value: apart(top(value), top(label)) }
+  }))
+  expect(factLines.length).toBeGreaterThan(4)
+  for (const line of factLines) expect(line).toEqual({ ...factLines[0], value: 0 })
   const variables = localGrid(frame('Test'), 'Variables')
   expect(await rowText(variables, 1, 5)).toEqual(['Secret', 'String', '********', 'Yes', 'Never read'])
   await gridCell(variables, 1, 0).click()
   await gridCell(variables, 1, 4).click({ modifiers: ['Shift'] })
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toBe(['Secret', 'String', '********', 'Yes', 'Never read'].join('\t'))
-  // Clone Environment opens with focus in its form and its variables in view, each row whole; Escape goes back to its button.
-  const cloneButton = frame('Test').getByRole('toolbar', { name: 'Environment actions', exact: true }).getByRole('button', { name: 'Clone Environment…', exact: true })
+  // Clone environment opens with focus in its form and its variables in view, each row whole; Escape goes back to its button.
+  const cloneButton = frame('Test').getByRole('toolbar', { name: 'Environment actions', exact: true }).getByRole('button', { name: 'Clone environment…', exact: true })
   await cloneButton.click()
   const clonePanel = frame('Test').getByRole('group', { name: 'Clone environment', exact: true })
   await expect(clonePanel.getByRole('textbox').first()).toBeFocused()

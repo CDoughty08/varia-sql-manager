@@ -16,7 +16,7 @@ namespace Varia.Backend.Tests;
 /// properties, as AG-0 found. Only this run's job and login are created, each dropped in finally. AG-2's job verbs run on the
 /// same scratch job (AgentActionLiveChecks); AG-16 then runs a waiting job the Activity Monitor finds by name
 /// (ActivitySourceLiveChecks.AgentJobAsync); its service verbs are the AgentService suite. Later lanes add the
-/// Agent, AgentJobs and AgentRoles suites (docs/agent-plan.md › Testing).</summary>
+/// Agent, AgentJobs and AgentRoles suites (docs/sql-server-agent.md › Testing).</summary>
 internal static class AgentLiveChecks
 {
     /// <summary>Agent is up when Agent XPs is on and an Agent session is connected (Agent starts after the container's health

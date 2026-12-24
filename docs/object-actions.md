@@ -153,7 +153,7 @@ the Servers column above says which, and on another server the menu hides the it
 | `agentProxy` | Proxy Account Properties - <name> | Document tab | `agentProxy` | General (`settings-gear`), Subsystems (`settings-gear`), Principals (`settings-gear`), References (`settings-gear`) | No |
 | `credential` | Credential Properties - <name> | Document tab | `credential` | General (`settings-gear`), Used by (`settings-gear`) | No |
 
-A modal dialog is for a confirmation (Delete Object). A property sheet opens as a document tab instead (U1 D2): its
+A modal dialog is for a confirmation (Delete Object). A property sheet opens as a document tab instead: its
 pages are sections in one scrolling column with a section list beside it, and a Script drawer under it.
 
 The editable grids of these pages (New Database's files and filegroups, Restore's backup sets and files, Attach's
@@ -256,7 +256,7 @@ one used for replication, one with a database snapshot (3709, `DEPENDENTS`), in 
 blocking warning. The menu greys Detach… while the database is restoring, recovering or copying, and while it is suspect or
 recovery pending (SQL Server's 3707 asks for EMERGENCY first). A database that is not online on a Windows server is Not ready
 until its box is checked, Detach while offline (OFFLINE) or Detach anyway (EMERGENCY): SQL Server may leave a database
-detached in those states with files no attach can open (critic A27; probed for both, OS error 5). On Linux the dialog only
+detached in those states with files no attach can open (OS error 5). On Linux the dialog only
 says so. On Windows a SQL Server login also gets a note: SQL Server then lets only its service account open the detached
 files (probed), so a Windows-authenticated attach fails and the attach should use SQL Server authentication.
 
@@ -617,8 +617,8 @@ New Database (2), and so on. Its describe reads model as Database Properties rea
 model), the instance's default data and log folders, the server's collation, whether the login may create a database,
 master's compatibility level and the platform. The document sends the files, filegroups, collation, containment and
 ledger, and only the options and scoped configurations that differ from model: Script writes those, never every option as
-SSMS does. A file's default name is its logical name with .mdf, .ndf or .ldf, made safe for the server's platform
-(critic A23); a FILESTREAM or memory-optimized container is a folder named after it and grows as it needs. SQL Server on
+SSMS does. A file's default name is its logical name with .mdf, .ndf or .ldf, made safe for the server's platform;
+a FILESTREAM or memory-optimized container is a folder named after it and grows as it needs. SQL Server on
 Linux has no FILESTREAM, so its filegroups are not offered there.
 
 OK runs the steps "Create the database", then Database Properties' own ALTER steps for the options (titled by option),
@@ -849,7 +849,7 @@ against SSMS 22.
 
 ### Restore Files and Filegroups
 
-Restore Files and Filegroups (D1g) restores some files of an existing database: the Databases folder's Restore Files and
+Restore Files and Filegroups restores some files of an existing database: the Databases folder's Restore Files and
 Filegroups… (E) and a user database's Tasks › Restore › Files and Filegroups… (F) open the same document in its files mode
 ("Restore Files and Filegroups - <database>"), with SSMS's pages as sections (General, Options), and the same
 describes, Script drawer, verbs, Run panel, Stop and long run as Restore Database. General has To database (the server's
@@ -999,7 +999,7 @@ names by a live dry run:
 | Deny or Grant permission to connect | `DENY CONNECT SQL TO [login]`, `GRANT CONNECT SQL TO [login]` |
 | Drop the database user | `DROP USER [user]`, in its database |
 | Add to a server role (New Login) | `ALTER SERVER ROLE [role] ADD MEMBER [login]` |
-| Map a credential, Remove a credential (D2e) | `ALTER LOGIN [login] ADD CREDENTIAL [credential]`, `ALTER LOGIN [login] DROP CREDENTIAL [credential]` |
+| Map a credential, Remove a credential | `ALTER LOGIN [login] ADD CREDENTIAL [credential]`, `ALTER LOGIN [login] DROP CREDENTIAL [credential]` |
 | Create a user (User Mapping) | `CREATE USER [user] FOR LOGIN [login]`, in its database |
 | Set the default schema (User Mapping) | `ALTER USER [user] WITH DEFAULT_SCHEMA=[schema]`, in its database |
 | Create a schema (User Mapping) | `CREATE SCHEMA [schema] AUTHORIZATION [user]`, in its database, in a batch of its own |
@@ -1098,7 +1098,7 @@ Server's own logins) is its hint in the command palette.
 ### Unlock
 
 SSMS unlocks a SQL Server login only on Login Properties › Status, and only with a new password. Varia adds Unlock… to a
-SQL Server login's menu (after Disable or Enable, access key U), a modal with two choices (owner decision 9).
+SQL Server login's menu (after Disable or Enable, access key U), a modal with two choices.
 "Set a new password…", SSMS's way, is the default: OK, named "Continue in Login Properties…", closes the dialog and opens
 Login Properties on the same login with Login is locked out cleared, where a new password unlocks it (`UNLOCK`). It sends
 nothing itself, so its Script says "There is no action to be scripted." It also unlocks a login that must change its password.
@@ -1188,7 +1188,7 @@ SQL Server, Managed Instance; its target is the server.
   is checked (SQL Server refuses MUST_CHANGE without CHECK_EXPIRATION, 15099, and CHECK_EXPIRATION without CHECK_POLICY,
   15122); Default database and Default language (`<default>`: no DEFAULT_LANGUAGE clause). A note says when the server
   takes Windows authentication only, and when this login may lack ALTER ANY LOGIN. A blank password needs the password policy on.
-  D2e adds the other kinds and Map to Credential, below.
+  The other kinds and Map to Credential are below.
 - **Server Roles**: every server role, public checked and greyed (every login is a member).
 - **User Mapping**: the grid "Users mapped to this login:" (Map, Database, User, Default Schema), one row per database New Login
   listed, virtualized; a database that is not online, not open to this login, or read-only (set READ_ONLY, a log-shipping
@@ -1204,7 +1204,7 @@ SQL Server, Managed Instance; its target is the server.
   running); at most 256 roles and 1,024 schemas are listed, and 256 databases mapped.
 - **Status**: Permission to connect to database engine (Grant, Deny) and Login (Enabled, Disabled).
 
-#### Other kinds, Map to Credential and Check Names (D2e)
+#### Other kinds, Map to Credential and Check Names
 
 General lists the kinds the server offers (`newLoginAuthEngines` in logins.ts, which the backend reads from actions-catalog.json):
 
@@ -1277,8 +1277,8 @@ OK runs SSMS's statements in SSMS's order, one by one: `CREATE LOGIN`, `DENY CON
 (Disabled), then `ALTER SERVER ROLE … ADD MEMBER` per role by name, then per mapped database by name, in it: `CREATE USER … FOR
 LOGIN`, `ALTER USER … WITH DEFAULT_SCHEMA=` when one is chosen, `CREATE SCHEMA … AUTHORIZATION` the user when the database
 lacks it, and `ALTER ROLE … ADD MEMBER` per role by name (at most 512 statements in all, or OK and Script refuse:
-"This login would need more than 512 statements. Map fewer databases or change fewer permissions, or apply the rest afterwards."). They do not share a transaction (critic A24, owner decision
-6). On SQL Server 2025, an open transaction holding `CREATE LOGIN` can block a first sign-in until the transaction ends.
+"This login would need more than 512 statements. Map fewer databases or change fewer permissions, or apply the rest afterwards."). They do not share a transaction.
+On SQL Server 2025, an open transaction holding `CREATE LOGIN` can block a first sign-in until the transaction ends.
 A pending role membership change can block returning users too, although a cached login can still connect on Linux.
 A live check signs in four new logins while New Login waits before each later statement. Separate probes hold the
 transactions, report which sign-ins were blocked and verify that both logins can connect after rollback.
@@ -1300,7 +1300,7 @@ policy SQL Server on Linux applies), which keeps the dialog open with its passwo
 15122, 15006, 15407, 15259 and 37525 `NOT_SUPPORTED`; a certificate, key or credential that does not exist (15151) is `NOT_FOUND`, as above. After OK the server's Logins folder, once Object Explorer has listed it, reloads and selects the new login,
 and each mapped database's Users folder that Object Explorer has listed reloads (after a partial run too).
 
-Whether a server-side trace or Extended Events session can read the password from the RPC (critic A16) is checked by an opt-in live
+Whether a server-side trace or Extended Events session can read the password from the RPC is checked by an opt-in live
 check (`VARIA_TEST_SQL_XE=1`, set only for CI's disposable SQL Server container; it first checks, read-only, that every event,
 field, action and predicate it uses exists on the server): it records `rpc_starting`, `rpc_completed`,
 `sql_batch_starting`, `sql_batch_completed` and the statement-level events (statements, batch text, data streams and output
@@ -1308,8 +1308,7 @@ parameters) in a scratch session while New Login creates a login, Create Catalog
 changes a scratch login's password with Specify old password (`@password` and `@old_password`), and fails if any of their
 passwords appears in any field, as text, doubled quotes, XML-escaped or UTF-16 bytes. Each run counts only once the session has
 recorded that run's own RPC (its constant batch text, or SQL Server's notice that it hid the statement), polled for on the
-ring buffer rather than awaited for a fixed time. Developers' servers never run it (owner decision 14). It has not run yet:
-D2a does not merge until it has run once on a disposable server and its result is recorded here (critic A16).
+ring buffer rather than awaited for a fixed time. Developers' servers never run it.
 
 ### Login Properties
 
@@ -1333,9 +1332,9 @@ every page why they never change, and every page's controls are greyed.
   refuses the old password: "The login is locked out, and SQL Server refuses its old password then. Clear Specify old password: a new password unlocks it."); the policy options; User must change password
   at next login only once a new password is typed, and never for the login this connection uses, whose new sessions SQL Server
   would then refuse ("This is the login this connection uses. Requiring a new password at its next sign-in would refuse this connection's new sessions. Connect with another login to require it."); Default database and Default language (no `<default>`: SMO's ALTER for it
-  is unverified). Login name reads as text in a frame; the five kinds show read-only with the login's checked (D2e), a certificate
+  is unverified). Login name reads as text in a frame; the five kinds show read-only with the login's checked, a certificate
   or key login's certificate or key in its list, and a note names a Windows group or a Microsoft Entra group, which the radios do
-  not. Map to Credential and Mapped Credentials (D2e) list the credentials mapped to the login (`sys.server_principal_credentials`) and
+  not. Map to Credential and Mapped Credentials list the credentials mapped to the login (`sys.server_principal_credentials`) and
   change them: OK removes, then maps, after Connect and Enabled and before the server roles (`credentialsDrop`, `credentialsAdd`),
   greyed for a Microsoft Entra login. A certificate or key login's users never get a default schema ("A user mapped to a certificate or an asymmetric key has no default schema.").
 - **Server Roles**: the login's memberships checked; public checked and greyed.
@@ -1348,7 +1347,7 @@ every page why they never change, and every page's controls are greyed.
   reason beside them. Opened from Unlock's hand-off (Login is locked out cleared), the dialog puts focus in Password, whose
   first note then says a new password unlocks the login.
 
-Disabled or Deny asks first, with the Disable verb's message box (owner decisions 4 and 7; its button reads Deny for Deny), when
+Disabled or Deny asks first, with the Disable verb's message box (its button reads Deny for Deny), when
 someone would be locked out: sessions connected as the login, a service that runs as it, or Varia's other connections that sign
 in as it. With none of those it asks nothing, as SSMS. Cancel sends nothing.
 
@@ -1363,7 +1362,7 @@ or `UNLOCK` and `MUST_CHANGE`, never both. Script never carries a password: with
 batch under "/* Varia leaves passwords out of scripts. Replace <password> with the login's password, as an N'…' literal, before you run this script. */", `PASSWORD=<password>` (and `OLD_PASSWORD=<old password>`) unquoted, so it
 runs nothing unedited; without one it is SSMS's form, a `GO` after each statement.
 
-OK runs SSMS's statements in SSMS's order, one by one and without a transaction, as New Login does (critic A24): the options'
+OK runs SSMS's statements in SSMS's order, one by one and without a transaction, as New Login does: the options'
 `ALTER LOGIN` (only the changed clauses), the password's `ALTER LOGIN`, `GRANT` or `DENY CONNECT SQL`, `ENABLE` or `DISABLE`, each
 server role by name, then per changed database by name: `DROP USER` (in a batch that checks the user is still the one mapped to
 the login's SID), or `CREATE USER … FOR LOGIN` or `ALTER USER … WITH NAME`, then its default schema (and `CREATE SCHEMA` when the

@@ -181,8 +181,8 @@ export class SqlEditorHost {
     if (moved) slot.append(editor.element)
     editor.editor.setVisible(true)
     // Measured on every mount, moved or not: a panel mounts once before its chrome is rendered back and again after
-    // (docs/architecture.md, "A shown tab's editor finds its slot at its final size").
-    editor.editor.instance.layout?.()
+    // (docs/architecture.md, "A shown tab's editor finds its slot at its final size"). Drawn in the next frame: drawing here too would add to the task that shows the tab.
+    editor.editor.instance.layout?.(undefined, true)
     editor.shows = id
     this.workbench.documents.showIn(editor.editor.instance, id)
     if (keep && this.workbench.documents.getSnapshot().activeId === id && !editor.editor.contains(doc.activeElement)) this.workbench.documents.focusActive()

@@ -32,6 +32,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
 import { decodeKeptState, encodeKeptState, keptAgentText, rebaseKeptDraft, sameShape } from '../../../shared/agent/kept.ts'
 import type { QueryDocument } from '../documents'
+import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
 export type AgentObjectKind = 'agentAlert' | 'agentOperator' | 'agentOperators'
@@ -76,7 +77,6 @@ export interface AgentObjectState<M = unknown, D = unknown> {
   readonly edits: number
   readonly changes: number
   readonly error?: ActionError
-  readonly notice?: string
   /** A side action on its way (Send test e-mail, Delete operator, Add recommended alerts). */
   readonly busy?: string
   /** Saved but not read again yet: Save waits for a read (Reload), so a create or a rename is never sent twice. */
@@ -99,6 +99,8 @@ export interface AgentObjectServiceOptions extends CustomDocumentTargetOptions {
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'update' | 'setDirty' | 'activate' | 'getSnapshot' | 'subscribe'> & Partial<Pick<DocumentService, 'openKeptCustom'>> & DeliverScriptDeps['documents']
   readonly files: DeliverScriptDeps['files']
   readonly connections: ExternalStore<readonly LiveConnection[]>
+  /** Where what the last action did, or why it failed, is said. */
+  readonly notices?: DocumentNotices
   readonly focus?: (id: string) => void
   readonly timers?: Timers
   readonly newId?: () => string
@@ -188,6 +190,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
   readonly kind: AgentObjectKind
   readonly inSaveAll = false
   private readonly newId: () => string
+  private readonly feedback: DocumentFeedback
   private readonly timers: Timers
   private readonly registration: Disposable
   private readonly unsubscribe: (() => void)[]
@@ -206,6 +209,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     this.targetBindings = new CustomDocumentTargets(options)
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.timers = options.timers ?? browserTimers
+    this.feedback = new DocumentFeedback(options.notices)
     this.registration = options.documents.registerProvider(this)
     const changed = () => { try { this.connectionsChanged(); this.readRestored() } catch (failure) { onUnexpectedError(failure) } }
     this.unsubscribe = [options.connections.subscribe(changed), options.documents.subscribe(changed)]
@@ -251,7 +255,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const state = this.get(id)
     if (state?.draft === undefined || !this.canEdit(id)) return
     const draft = update(state.draft)
-    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, notice: undefined, error: undefined })
+    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, error: undefined })
     this.afterDraft(id)
   }
   problems(id: string): readonly Problem[] {
@@ -282,7 +286,8 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
   }
   reload(id: string): void {
     if (!this.canReload(id)) return
-    this.patch(id, { phase: 'loading', error: undefined, notice: undefined })
+    this.feedback.clear(id)
+    this.patch(id, { phase: 'loading', error: undefined })
     void this.describe(id)
   }
   /** With `kept` (a reopened document's first read, AG-6g), the user's draft is put on the object as read now rather than replaced. */
@@ -298,7 +303,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     if (!current) return
     if (failure || !model) {
       const shown = failure ?? fallback('NOT_FOUND', agentObjectText.readFailed(this.spec.noun))
-      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...shown, message: `${after === 'save' ? agentObjectText.savedUnread(this.spec.noun) : agentObjectText.actionUnread(this.spec.noun)} ${shown.message}` } : shown })
+      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice || kept ? { ...shown, message: `${kept ? keptAgentText.rereadFailed(this.spec.noun) : after === 'save' ? agentObjectText.savedUnread(this.spec.noun) : agentObjectText.actionUnread(this.spec.noun)} ${shown.message}` } : shown })
       return
     }
     const base = this.spec.initial(model)
@@ -306,15 +311,18 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
       // A new object's draft began from its preset's blank; an existing one's from the read (or, for the grid, what a partial save committed).
       const from = this.spec.exists(kept.model) ? kept.base : this.spec.initial(kept.model, current.preset)
       const rebased = rebaseKeptDraft(from, this.spec.exists(model) ? base : this.spec.initial(model, current.preset), kept.draft)
-      this.patch(id, { phase: 'ready', model, base, draft: rebased.draft, revision: current.revision + 1, unread: false, error: undefined,
-        notice: rebased.conflicts.length ? keptAgentText.conflicts(this.spec.noun) : keptAgentText.reread(this.spec.noun) })
+      this.patch(id, { phase: 'ready', model, base, draft: rebased.draft, revision: current.revision + 1, unread: false, error: undefined })
+      // Where both sides changed a value the person has to look, so that one stays.
+      const conflicts = rebased.conflicts.length > 0
+      this.feedback.say(id, namedNotice(this.noticeName(state), conflicts ? keptAgentText.conflicts(this.spec.noun) : keptAgentText.reread(this.spec.noun)), conflicts ? 'warning' : 'info', conflicts)
       this.afterDraft(id)
       return
     }
     const draft = this.spec.exists(model) ? base : this.spec.initial(model, current.preset)
     // A read that replaces the draft (Reload) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
-    this.patch(id, { phase: 'ready', model, base, draft, revision: current.revision + 1, changes: 0, unread: false, restored: undefined, error: undefined, notice, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
+    this.patch(id, { phase: 'ready', model, base, draft, revision: current.revision + 1, changes: 0, unread: false, restored: undefined, error: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
+    if (notice) this.feedback.say(id, after === 'save' || !this.objectName(state.target) ? namedNotice(this.noticeName(state), notice) : notice)
     // New Alert and New Operator stay clean until their first edit, as New Job does, so closing an untouched one asks nothing.
     this.options.documents.setDirty(id, false)
     this.schedulePreview(id, 0)
@@ -352,7 +360,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const built = this.built(state)
     if (!built.length) return true
     const connectionId = this.connectionOf(id)!
-    this.patch(id, { phase: 'saving', error: undefined, notice: undefined })
+    this.patch(id, { phase: 'saving', error: undefined })
     let done = 0
     for (const request of built) {
       const requestId = this.begin(id, 'save'), entry = this.requests.get(id)
@@ -402,7 +410,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     if (!state || !connectionId || !this.live(id) || state.busy || state.phase !== 'ready') return false
     // Delete and Add recommended alerts change what the draft shows, so they wait for unsaved changes; Send test e-mail changes nothing.
     if (state.changes > 0 && request.action !== 'notifyOperator') { this.patch(id, { error: fallback('SQL_ERROR', agentObjectText.saveFirst) }); return false }
-    this.patch(id, { busy, error: undefined, notice: undefined })
+    this.patch(id, { busy, error: undefined })
     const result = await this.call(() => this.options.api.executeObjectAction({ ...request, connectionId, requestId: this.newId() } as ActionExecuteRequest))
     if (this.disposed || !this.get(id)) return false
     // A side action whose connection closed may have run: say so as a save's loss does, not as a refusal.
@@ -412,7 +420,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     if (failure) return false
     // A draft with changes (only Send test e-mail runs beside them) keeps them; the read waits for Reload.
     if (this.get(id)!.changes === 0) { this.patch(id, { phase: 'loading' }); await this.describe(id, done, 'action') }
-    else this.patch(id, { notice: done })
+    else this.feedback.say(id, done)
     return true
   }
   /** Send test e-mail to a saved operator, through SQL Server Agent's own Database Mail profile (sysadmin). */
@@ -547,7 +555,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
       id: document.id, target: value.target, server: value.server, ...value.login ? { login: value.login } : {}, phase: 'ready', model, base, draft, revision: 1, edits: 0, changes: 0,
-      ...preset ? { preset } : {}, restored: true, error: fallback('CONNECTION_LOST', keptAgentText.restored(this.spec.noun, value.server)),
+      ...preset ? { preset } : {}, restored: true,
       frame: initialFrameState(this.spec.sections), script: { state: 'idle', message: noScriptNotice }
     })
     this.afterDraft(document.id)
@@ -564,7 +572,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
       if (!state.restored || !state.model || state.draft === undefined || state.base === undefined || !connectionId || !this.live(state.id) || this.requests.has(state.id) || this.rereadOn.get(state.id) === connectionId) continue
       this.rereadOn.set(state.id, connectionId)
       const kept = { model: state.model, base: state.base, draft: state.draft }
-      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined, notice: undefined })
+      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
       void this.describe(state.id, undefined, 'save', kept).finally(() => {
         // A read that did not land (the connection lost, or a refusal or failure while connected) leaves the document as kept: Save
         // waits, since the draft is still on last session's read, and the next connection reads again.
@@ -584,6 +592,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
   closed(id: string): void {
     this.targetBindings.forget(id)
     this.rereadOn.delete(id)
+    this.feedback.clear(id)
     const request = this.requests.get(id), preview = this.previews.get(id)
     this.cancel([request?.id, preview].filter((value): value is string => !!value))
     this.requests.delete(id)
@@ -612,7 +621,13 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const next = { ...state, ...patch } as AgentObjectState<M, D> & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
+    this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({
+      name: this.noticeName(next), context: `${this.spec.tabName(next.target)} on ${next.server}`,
+      ...next.unread || next.error?.code === 'NOT_FOUND' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
+    }))
   }
+  private objectName(target: ObjectRef | undefined): string | undefined { return target?.kind === this.spec.kind && 'name' in target ? target.name : undefined }
+  private noticeName(state: AgentObjectState<M, D>): string { return this.objectName(state.target) ?? `${this.spec.tabName(state.target)} on ${state.server}` }
   private put(state: AgentObjectState<M, D>): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
   connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
   live(id: string): boolean {

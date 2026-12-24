@@ -122,7 +122,7 @@ characters.
 
 ### Palette
 
-The 67 built-in slots, with both built-in values, are listed in [`tokens.md`](tokens.md#palette-slots-67). Slots group
+The built-in slots, with both built-in values, are listed in [`tokens.md`](tokens.md). Slots group
 the colors that belong together: surfaces (`canvas`, `panel`, `sideBar`, `chrome`, `raised`, `overlay`, `input`),
 interaction (`hover`, `active`, `selection`, `selectionStrong`), text tiers (`text` down to `textMuted`), borders,
 accents, status colors (with `successText`, the success color for text on tinted fills such as success pills), glyphs, the six connection colors, five chart series colors (`chart1` to `chart5`, a categorical

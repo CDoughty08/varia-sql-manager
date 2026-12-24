@@ -12,8 +12,6 @@ connection rather than half-working, through the catalogues' `providers` and the
 Provider gating): Activity Monitor, Integration Services, SQL Server Agent, Table Designer, object actions other than
 Properties, SQL Server execution plans (Estimated, Actual and Live), client statistics and Toggle Brackets. Object Explorer's live status chips
 have a BigQuery chip of their own ([Object Explorer](#object-explorer), Running jobs). A BigQuery connection's icon is Varia's own (a magnifier over bars), not Google's logo.
-[docs/mockups/bigquery-ui.html](mockups/bigquery-ui.html) mocks the BigQuery screens on Varia's own renderer; where it and
-this page differ, this page describes what ships.
 
 ## Editor hints
 

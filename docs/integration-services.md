@@ -8,16 +8,20 @@ package or environment, as in SSMS) opens its properties as a document tab, whic
 and environment variables (never querying or storing sensitive values), with dedicated **SSIS Packages** and **SSIS Catalog**
 filter chips, double-click/Enter opening their Properties tab, and a live details pane showing properties, parameters,
 variables, references and recent package runs. Varia writes to the catalog in five ways: **Create Catalog** (Integration
-Services Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does; **Execute Package** (package › Execute…,
+Services Catalogs › Create Catalog…), which creates `SSISDB` as SSMS 22 does; **Execute Package** (package › Execute…,
 Execute… on a package's runs page, or Re-run… on a past run page); **Stop Operation** (`ssis.execute`), offered both in
 Operations' list and directly on a running execution's run page; Project Properties' **References** section (Project
 references, below), which adds and removes a project's environment references; and **Catalog Properties** (below).
 
 ## Monitoring several executions
 
-In **All Executions**, select a row to inspect its run alongside the list. The preview keeps the execution ID
-when the list changes. In a narrow group, use **Choose another execution** to return to the list. Press Enter
-or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
+In **All Executions**, select a row to inspect its run alongside the list. The preview's side of the document is
+there from the start, so nothing moves when a run appears in it or you close it, and a double-click on its row opens the run. The preview keeps the execution ID
+when the list changes. Its header is the full page's, with the same buttons for this run (**Stop Operation** and **Pause**
+only while it runs) and **Close preview** at the top right. With no preview open, its side says how to open one: click a
+run, or press Space on the selected one. In a narrow group the preview takes the list's place, and **Choose another
+execution** returns to the list; the filters fold behind a **Filters** button, which counts those that
+are on, so the rows keep most of the height. Press Enter or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
 grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
 continue working. When a run already has its own tab, **Focus run** returns there.
 
@@ -121,7 +125,7 @@ under Configure Catalog in the reference below.
 
 Each connection has one **Operations** document. Select an execution and choose **Open in tab** to keep that run open
 while investigating others. **Open beside** puts it next to the source. If that would hide an investigation in another
-group, Varia asks before moving the tab. Each execution has its own filters, task selection and live updates. A second
+group, Varia asks before moving the tab. Either way the keyboard focus goes to the execution's messages. Each execution has its own filters, task selection and live updates. A second
 open of the same execution on the same connection focuses its tab. Closing the tab leaves the package running.
 
 **Open** drills down in Operations. If you return to a history entry whose execution is already open separately,
@@ -133,26 +137,36 @@ place in the history ("3 of 4"). Back and Forward show a step as it was left, wi
 F5 or Refresh reads the shown step again. A new step after Back drops the steps that were ahead, as a browser does.
 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
-  under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. While a
-  **Stop Operation** request is in flight (for example, waiting on SSISDB locks), an inline **Cancel** button lets you
-  cancel it from the UI. Stop results appear in a toast. Changing the selection or navigating to another page
-  dismisses an unanswered confirmation and tells you which operation was left alone. During refresh or after a
+  under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. **Stop Operation** asks
+  beside its button, over the page: **Keep running**, Escape, a click elsewhere or another tab leaves the operation alone. While a
+  request is in flight (for example, waiting on SSISDB locks), the header shows **Stopping operation**; choose it to
+  **Cancel** the request. When the list can no longer be read, its last rows stay and the header says since when they are
+  stale; choose that for the reason and **Refresh**. Stop results appear in a toast. When the operation's row or page goes from under
+  an open question without a click (the list refreshes, or a command takes you elsewhere), the question closes and a toast names the operation that was left alone. During refresh or after a
   timeout you can still stop a running execution using the last known package path. The catalog check verifies
-  the path before sending the request.
+  the path before sending the request. When you disconnect the server and keep the tab, the header says **Disconnected**, the
+  tiles keep their last counts, dimmed, with the time they were read, and the filters turn grey until you connect again. A name still being typed in one then waits there, applied to nothing.
+  Back and Forward still walk the pages already read; a page that was not read says **Disconnected**, and Older run, Newer run,
+  Last execution and the bars of the run history lead nowhere until then.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
-  a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
+  a row goes to that run, and the grid's selected run is outlined in the chart. Failed runs are tinted as in Operations, and
+  so are the errors and warnings among a run's messages. `ssis.packageRuns` reads it.
 - **A run** (Open on an operation, the package node's **Last Execution** — or **Current Live Execution** while the package is
   running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
-  duration (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run.
+  duration (with the package's usual time), error and warning counts, caller and environment, with arrows for Older run and Newer run. The run you step from stays, dimmed, until the next one is
+  read (a running one with the messages it streamed), and the arrow keeps the focus, so Enter steps on, once for each press. In a run's own tab a step
+  leads to the other run's own tab, where the same arrow has the focus once that run is read, unless you have gone back to the first tab beside it. Back and Forward (Alt+Left and Alt+Right) keep it on the same control
+  between two runs. Any other page you go to takes the focus on its rows, or on its first button when it has none.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`
   (`ssis.execution.live`, configurable `1 s / 2 s / 5 s` interval, Pause/Resume, and **Stop Operation** right in the header),
   streaming live messages newest-first through `LiveGridPane`, updating live task bars and `%` progress from `PreExecute` /
   `OnProgress` / `PostExecute` events, and live **Data Flows** row counts from `catalog.execution_data_statistics`. Two ticks
-  after reaching a final status, it settles cleanly into a finalized static view with **Re-run…**, Older run and Newer run.
+  after reaching a final status, it settles cleanly into a finalized static view, whose live controls turn grey where they are.
+  If the updates stop while the run goes on, the header says **Live updates stopped**; choose it for the reason and **Refresh**.
   Below the header: a callout with where a failed run failed, which tasks never ran (the first three, then how many more) and
-  its first error (Show errors keeps only the errors); this run against the package's 29 runs before it (the run history, with
+  its first error (Show errors keeps only the errors); this run and the package's 29 before it (the run history, with
   a line saying how this run compares with the median, the success rate and the failures, and All runs to go to the package's
   runs) and the task timeline (each task's bar against the run, its usual end dashed, its time and how far it is from usual; a
   task in a loop says how many times it ran; the first 8 tasks, running ones, failed ones and the chosen one show, and Show all
@@ -163,6 +177,8 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   - **Messages**: chips for the SSIS events the run logged, in the order a run logs them (All, Problems, then PreValidate,
     PostValidate, PreExecute, Information, Warning, Error, TaskFailed and the rest, each with its count), and the messages in a
     core grid filling the rest of the page, newest first, with the grid's column filters, sort, Copy and Save Results As.
+    A task chosen on the timeline shows as a tag after the chips; its cross brings every task's messages back. Where the
+    chips have less room than they need they scroll, and the one that is on stays in view.
     Beside it (below it in a narrow document) the selected message reads whole, with its source, path, source type and code,
     and its own Copy: the grid shows one line of a message, and real ones run to paragraphs.
   - **Data Flows**: aggregated row counts and buffer counts per Data Flow path (`catalog.execution_data_statistics`, populated at
@@ -180,18 +196,21 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 The package page and the run page chart a package's runs the same way: one bar per run, oldest on the left, its height the
 run's duration on a round scale (the value axis on the left, start days or, when every run started the same day, times
 under it). Succeeded runs are in the accent colour, failed and unexpectedly ended runs in the error colour, canceled and
-never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar.
+never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar, and a failed one as a
+taller one, so it is not missed.
 A dashed line is the median of the succeeded (and completed) runs (between two middle runs, their mean; on a run page the
 header's usual duration), and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without reading
 numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out).
-The legend names each colour and mark. On a run page this run is outlined and labelled This run, so even a run of seconds
-against a median of minutes is easy to find (when the bars reach the right end, the median's label moves to the left, clear of it), and measured against the
-others (it is left out of the median).
+The legend names each colour and mark, and gives the median. On a run page this run is outlined and labelled This run in the
+row over the plot, clear of every bar, so even a run of seconds against a median of minutes is easy to find, and it is measured
+against the others (it is left out of the median).
+Two runs picked to compare (**Select 2 Runs**, or Shift+Click on a bar) carry their numbers, 1 for the older and 2 for the newer,
+in the same row, and are outlined inside their bars, where the grid's selected run is outlined around its own.
 
-Hovering or focusing a bar shows its card: ID, status, start, duration against the median, errors, warnings (every operation
+Hovering anywhere in a run's column, or focusing its bar, shows its card: ID, status, start, duration against the median, errors, warnings (every operation
 message, as the package's runs count them, so a run that failed before its package logged can show an error the run's own
 message counts do not) and caller. It
-sits over the bar, or under the chart when the page has no room above. A click or Enter opens that run in the document
+sits over the bar, or under the chart when the page has no room above. A click in the column or Enter opens that run in the document
 (Back returns). The bars are one tab stop: Left and Right move between them, Home and End go to the oldest and newest.
 
 The package page adds tiles over the chart, for the runs it shows (the header's facts count every run read): success rate
@@ -241,8 +260,8 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 - **Environment Properties › Variables**: **Add variable** (`createEnvironmentVariable`), **Edit value**
   (`setEnvironmentVariableValue`, write-only password input for sensitive variables), **Edit property**
   (`setEnvironmentVariableProperty` for `Description`, `setEnvironmentVariableProtection` for `Sensitive`), **Delete variable** (`deleteEnvironmentVariable`),
-  **Delete environment** (`deleteEnvironment` with confirmation), and **Clone Environment…** (`cloneEnvironment`). Because
-  SSISDB never returns `sensitive = 1` variable values, Clone Environment prompts for replacement sensitive values or lets
+  **Delete environment** (`deleteEnvironment` with confirmation), and **Clone environment…** (`cloneEnvironment`). The deletes
+  are in the error colour. Because SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
   you mark individual sensitive variables **Skip** (with a clear warning) and reports per-step outcomes cleanly since SSISDB
   executes catalog steps without an outer transaction.
 - **Project & Package Properties › Parameters**: **Edit binding…** and **Reset to default** bind any project (`object_type = 20`)
@@ -269,9 +288,11 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
   or `Shift+Click` two bars → **Compare Executions**, or **Compare With…**), from a Run Page (**Compare with Previous
   Succeeded** or **Compare With…**), from the Operations grid context menu (**Compare With…**), or from the Command
   Palette (**Integration Services: Compare Executions…**). The comparison view displays:
-  - **Header Delta Strip:** Baseline vs. Target execution IDs, status pills, start times, total duration delta
-    (e.g., `+14.2s / +38%`), environment/server/package summary, **Swap Sides**, **Refresh**, **Copy Comparison Summary**
-    (Markdown), and **Open in SSIS Studio**.
+  - **Summary:** Baseline and Target execution IDs, status pills, start times, durations and environments (and packages,
+    when they differ), with what changed between them: the status first, then the total duration delta (e.g.,
+    `+00:00:14 / +38%`; durations under ten seconds show tenths, and the delta is of the exact times). **Swap Sides**, **Copy Comparison Summary** (Markdown)
+    and **Open in SSIS Studio** are here; the page's header has **Refresh**, which reads both runs again. The delta is
+    coloured as slower or faster only between two runs that finished: a failed run's short time is no improvement.
   - **Parameters & Overrides Diff:** Compares parameter values and sources (`Default`, `Configured`, `Set for this run`,
     matching `catalog.execution_parameter_values`) in a filterable, copyable `LocalGrid`. For `sensitive = 1` parameters,
     Varia never reads or renders plaintext values — sensitive rows show strictly `Sensitive · source changed` or
@@ -279,7 +300,8 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
   - **Task Duration Delta Table & Bars:** Matches tasks across runs by `catalog.executables.executable_guid` (`DTSID`),
     normalized `package_path`, or unambiguous task name, sorts by largest absolute delta, regressions first, or execution
     order, renders Calm Pro side-by-side duration bars highlighting regressions vs. improvements (requiring both ≥ 5% and
-    ≥ 100 ms to avoid millisecond jitter), respects `tasksTruncated` without fabricating added/removed rows, caps the
+    ≥ 100 ms to avoid millisecond jitter, and that the task succeeded on both sides, in runs that finished or that another
+    task failed), respects `tasksTruncated` without fabricating added/removed rows, caps the
     rendered list at 25 rows with a **Show all** toggle, and surfaces status-change badges.
   - **Data Flow Row-Count Deltas:** Compares `catalog.execution_data_statistics` per Data Flow path (`source → destination`)
     in a filterable, copyable `LocalGrid` showing baseline rows, target rows, signed delta, percentage change, and buffer
@@ -305,7 +327,7 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
 
 This page records what is known about the catalog that the SSIS work builds on, how it was found out, and the test
 fixtures that stand in for a catalog where there is none; its last part, generated from `src/shared/ssis/catalog.ts`,
-is the reference for the tree, the reads, the catalog's code tables and the limits. The design is D-ssis (wave 4).
+is the reference for the tree, the reads, the catalog's code tables and the limits.
 
 ## Fixtures
 
@@ -324,13 +346,13 @@ row-level security, no `internal` schema and no CLR, and nothing in it runs a pa
 execution to Running and `varia_fake_finish` ends it as the package runner would. `catalog.event_messages` is a view of
 `operation_messages` LEFT JOIN the fake's `varia_event_messages`, as the real view joins `internal.event_messages`, so
 a message whose event row is not there yet, or an operation-only message, reads with NULL event columns there as it
-does in a real catalog (14.3). The fake has the catalog's `ssis_admin` and `ssis_logreader` roles. Later SSIS work
+does in a real catalog. The fake has the catalog's `ssis_admin` and `ssis_logreader` roles. Later SSIS work
 points the backend at it through an internal test option, never a request field. Checks against it never claim real
 SSIS behaviour.
 
 The fake has no `internal` schema, so `SsisProfile` finds its features in the catalog's views instead, which the fake
 has as tables with the manifest's columns: `eventMessageGuid` is `catalog.event_messages.event_message_guid` and
-`executedCount` is `catalog.executions.executed_count` (D-ssis 4.1 named `internal` tables), so the fake reads as the
+`executedCount` is `catalog.executions.executed_count`, so the fake reads as the
 2025 catalog does. It has none of the catalog's functions and only eight of its procedures, so `operationLogSize` and
 `checkSchemaVersion` read as absent there.
 
@@ -465,52 +487,83 @@ What the checks prove:
   `VariaScratch_…_ssisref` database. Neither creates, changes or drops `SSISDB`; the restored copy is never named
   `SSISDB` and gets no master key, CLR, logins or jobs. Run it once per server version that has Integration Services.
 
-## Verified on
+## Verified catalog facts
 
-SQL Server 2025 RTM (17.0.1000.7) Enterprise Developer on Windows 11, with Integration Services 2025 installed
-(`MsDtsServer170`). The catalog had not been created yet (2026-10-21), so the facts below come from its catalog backup,
-`C:\Program Files\Microsoft SQL Server\170\DTS\Binn\SSISDBBackup.bak` (catalog schema version 8, build 17.0.1000.7),
-restored under a scratch name: the same file Create Catalog restores. They describe the catalog's schema and procedure
-code, not its behaviour under load. "Backup" marks what the backup shows, "fake" what the fake catalog reproduces, and
-"open" what still needs a real catalog (the probe, the drift check and the fixture project), another version or Azure.
+Most of these come from SQL Server 2025's catalog backup (`SSISDBBackup.bak`, schema version 8, build 17.0.1000.7),
+the file Create Catalog restores, and from SSMS 22's object model. They describe the catalog's schema and procedure
+code, not its behaviour under load.
 
-| Item | Question (D-ssis 14) | Answer | Status |
-| --- | --- | --- | --- |
-| 14.1 | SSISDB's compatibility level, RCSI default and collation | 2025's backup: compatibility level 170, READ_COMMITTED_SNAPSHOT off, snapshot isolation off, `SQL_Latin1_General_CP1_CI_AS`. So live reads default to READ UNCOMMITTED with `LOCK_TIMEOUT 1000` (owner decision 4). Whether Create Catalog changes any of these, and other versions, are not known; the drift check prints the real catalog's | Backup; open for a created catalog and 2016 to 2022 |
-| 14.2 | Indexes the tails read, and the cost of row-level security | `internal.operation_messages`: clustered `operation_message_id`, nonclustered `operation_id` (whose key carries the clustered key, so `operation_id = @op AND operation_message_id > @after` is a range seek); the same pair on `event_messages`; `executable_statistics` has `execution_id`; `execution_component_phases` has (`execution_id`, `sequence_id`); `execution_data_statistics` has only its clustered `data_stats_id`. Every view filters with `operation_id IN (SELECT id FROM internal.current_user_readable_operations) OR IS_MEMBER('ssis_admin') = 1 OR IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('ssis_logreader') = 1`. Its cost on a large catalog is not measured | Backup; open for timings |
-| 14.3 | Out-of-order identity commits; is `event_message_id` the `operation_message_id`? | Yes: `FK_EventMessages_OperationMessageId_OperationMessage` (`event_messages.event_message_id` to `operation_messages.operation_message_id`, cascade), and `internal.event_messages` has no identity. More: `catalog.event_messages` is `operation_messages LEFT JOIN event_messages` on that id, so it lists every operation message (event columns NULL when there is no event, as for the operation-only messages `internal.append_operation_message` writes), and one tail of `catalog.event_messages` reads every message. But `internal.append_event_message` inserts the operation message and then the event row as two separate statements, with no transaction, so the operation message commits first: for a moment, in every isolation mode, the view lists the message with its `message` and NULL `package_name`, `event_name`, `message_source_name`, `execution_path`, `threadID` and `message_code`. A tail that keys on the id must read again the rows whose event columns were NULL within the settle window (S4), or it keeps the incomplete row and drops the complete one as a duplicate; the fake reproduces it (`varia_fake_run @event_after_lock`). Scale Out messages come from `*_scaleout` tables with `operation_message_id = -1` and `event_message_id` NULL, so an id keyset never reads them; a Scale Out execution needs `event_message_guid`. `operation_message_id` is an identity, so concurrent writers can commit out of id order; the fake reproduces that, while ISServerExec's real ordering under load is not measured | Backup and fake; open for real load (fixture package Chatty) |
-| 14.4 | `execution_id` = `operation_id`, and for validations | Yes: `FK_Executions_ExecutionId_Operations` and `FK_Validations_ValidationId_Operations`, both cascading from `internal.operations`. A Stop Operation is an operation of its own (type 202) | Backup |
-| 14.5 | Does `validate_*` hold the call, does `deploy_project` return before ISServerExec finishes, can the procedures run inside a caller's transaction? | `deploy_project` holds it: after starting the deployment it polls every second until the deploy operation leaves Running (or its ISServerExec process is gone). It runs at SERIALIZABLE, and like `internal.prepare_stop` it takes a savepoint when the caller has a transaction open. `create_execution` serializes on the application lock `MS_ISServer_Create_Execution` (5 s, twice, then 27195). `start_execution` moves an execution to Pending (5) and leaves Running (2) to ISServerExec. Validation runs in CLR (`internal.validate_project_internal`), so whether it waits is not visible | Backup for deploy, create and start; open for validate and nesting in general |
-| 14.6 | Catalog property defaults, ranges, the startup-procedure default, `get_operation_log_size` and `check_schema_version` | 2025's backup: `RETENTION_WINDOW` 365, `MAX_PROJECT_VERSIONS` 10, `SERVER_LOGGING_LEVEL` 1, `OPERATION_CLEANUP_ENABLED` and `VERSION_CLEANUP_ENABLED` TRUE, `ENCRYPTION_ALGORITHM` AES_256, `SERVER_OPERATION_ENCRYPTION_LEVEL` 2, `DEFAULT_EXECUTION_MODE` 0, `SERVER_CUSTOMIZED_LOGGING_LEVEL` empty, `SCHEMA_VERSION` 8. There is no `VALIDATION_TIMEOUT` property. `catalog.get_operation_log_size()` and `get_version_log_size()` are scalar functions without parameters returning bigint; `check_schema_version` is a procedure taking `@use32bitruntime smallint`. Ranges are not known. SSMS 22's Create Catalog dialog checks its startup-procedure box when the server's `scan for startup procs` is on (its object model, S9a), so Varia's does too | Backup and SSMS's object model; open for ranges |
-| 14.7 | The SQL Server authentication error, and which procedures refuse | Error 27123, "The operation cannot be started by an account that uses SQL Server Authentication. Start the operation with an account that uses Integrated Authentication." 42 of the 56 catalog procedures raise it, themselves or through what they call (manifest `sqlAuthRefused`): every execution, validation, deployment, Export (`get_project`), version, folder, project, environment, reference, parameter, permission and Stop Operation procedure, `configure_catalog`, `check_schema_version` and the data-tap procedures. Only `get_parameter_values`, the customized logging level procedures, the Scale Out worker procedures, `update_logdb_info`, `update_master_address` and `startup` do not. The test is the caller's login being a SQL Server login, or a database user of type SQL with the login's sid. So D-ssis 8.3's "allowed" row (Configure, Environments, Folders, Stop Operation, Catalog Properties) is wrong for box servers: everything that changes the catalog needs Windows authentication | Backup and fake; open for a live call with a SQL login |
-| 14.8 | SSIS data type to SQL type mapping | `internal.data_type_mapping` (58 rows, manifest `typeMapping`): Boolean and the integer types accept bigint, bit, int, smallint and tinyint; DateTime datetime, datetime2 and smalldatetime; Decimal, Double and Single decimal, float, numeric and real; String char, nchar and nvarchar. The `SqlDbType` Varia must send for `set_execution_parameter_value` (sql_variant) is not checked yet | Backup; open (S6) |
-| 14.9 | Create Catalog: finding the backup and assembly, and post-restore steps | The backup is in the version's `DTS\Binn` folder next to `Microsoft.SqlServer.IntegrationServices.Server.dll` (see 14.12). It holds the `ISSERVER` and `Microsoft.SqlServer.Types` assemblies (UNSAFE), the `MS_SQLISSigningCertificate` certificate, the `ssis_admin`, `ssis_logreader`, `ssis_cluster_executor`, `ssis_cluster_worker` and `ssis_failover_monitoring_agent` roles and the `ddl_cleanup_object_permissions` database trigger, but no master key or symmetric key, and its `dbo` is `sa`. Restoring it upgrades it from database version 984 to the engine's. S9a read SSMS 22's object model (`Catalog.Create` and `CatalogHelper` in its Integration Services assemblies): sysadmin; the backup from the registry's `DTSPath` (`xp_regread` on the server, so a remote server works) checked with `xp_fileexist`; `DatabaseCheck.sql`; CLR in use; the new files beside `master.mdf`, refused if they exist; `RESTORE FILELISTONLY` and `RESTORE DATABASE … WITH REPLACE, MOVE …` with parameters, then `SET READ_WRITE` if needed; `DropMasterKey.sql` and the master key; `CreateCatalog.sql` (assembly trust, `sp_ssis_startup`, `sp_procoption`); `CreateCleanupJobLogin.sql` and `CreateMaintenanceJob.sql`; and on a failure from the restore on, `DropCatalog.sql` and `DropSSISDB.sql`. The dialog enables CLR through SMO first. Varia's Create Catalog does the same, except where noted under Create Catalog below; its dry run restores the backup and creates the master key on this machine, and its destructive live check (`VARIA_TEST_SSIS_CREATE=1`) the rest | SSMS's object model; dry run on 2025; open for the full create (the owner's first Create Catalog) |
-| 14.10 | Azure: SQL authentication and Entra for writes, a stopped IR, `SCHEMA_VERSION_AZURE` | Not checked: no Azure-SSIS IR was available | Open |
-| 14.11 | Lock behaviour of the row-level security under READ UNCOMMITTED, and error 601 during cleanup | The security filter reads `internal.current_user_readable_operations` and role functions (14.2), and `IS_MEMBER` waits on an uncommitted change to its role's members even under READ UNCOMMITTED (see the role functions below). In the fake, a READ COMMITTED read waits on a writer's row until `LOCK_TIMEOUT` (1222) while READ UNCOMMITTED reads through; how the real views behave under load and how often 601 occurs during the nightly cleanup are not measured | Fake; open for a real catalog |
-| 14.12 | The default path of `SSISDBBackup.bak` | `<shared features>\<major>0\DTS\Binn\SSISDBBackup.bak` on every version: SSMS 22's `Catalog.Create` and `EnableSupportForAlwaysOnSecondary` pass the one literal `SSISDBBackup.bak` to `CatalogHelper.GetCatalogBackupPath`, with no version branch, and no SSMS assembly names `SSISDB.bak` (U3's name, which an earlier S9a draft and owner decision "Create Catalog moves forward" took for the files of 2016 to 2022). The .NET check takes the shared-features folder to be the folder above `MSSQL<n>.<instance>` in the engine's service command line (`sys.dm_server_services`), which holds only when Setup put the instance root (`INSTANCEDIR`) and the shared features (`INSTALLSHAREDDIR`, where `DTS` goes) in one folder, as the defaults do and as on this machine; with custom folders it finds no backup and skips its drift check, saying why. The authoritative location is the registry's `HKLM\SOFTWARE\Microsoft\Microsoft SQL Server\<major>0\SSIS\Setup\DTSPath` (`C:\Program Files\Microsoft SQL Server\170\DTS\` here). Create Catalog reads `DTSPath` on the server as SSMS 22 does, so custom folders work; the path is not editable (SSMS's is not either) | Backup on 2025 with default folders; SSMS 22's object model for the name on 2016 to 2022 (no such server here) |
+- **Database settings.** Compatibility level 170, READ_COMMITTED_SNAPSHOT and snapshot isolation off,
+  `SQL_Latin1_General_CP1_CI_AS`. So live reads default to READ UNCOMMITTED with `LOCK_TIMEOUT 1000`.
+- **Indexes the tails read.** `internal.operation_messages` and `event_messages` each have a clustered message id and a
+  nonclustered `operation_id`, so `operation_id = @op AND operation_message_id > @after` is a range seek.
+  `executable_statistics` has `execution_id`; `execution_component_phases` has (`execution_id`, `sequence_id`);
+  `execution_data_statistics` has only its clustered `data_stats_id`.
+- **Row-level security.** Every view filters with `operation_id IN (SELECT id FROM
+  internal.current_user_readable_operations) OR IS_MEMBER('ssis_admin') = 1 OR IS_SRVROLEMEMBER('sysadmin') = 1 OR
+  IS_MEMBER('ssis_logreader') = 1`.
+- **Messages.** `event_message_id` is the `operation_message_id` (`FK_EventMessages_OperationMessageId_OperationMessage`,
+  cascade). `catalog.event_messages` is `operation_messages LEFT JOIN event_messages`, so one tail of it reads every
+  message, with NULL event columns for operation-only messages. `internal.append_event_message` inserts the operation
+  message and then the event row with no transaction, so for a moment, in every isolation mode, the view lists the
+  message without its `package_name`, `event_name`, `message_source_name`, `execution_path`, `threadID` and
+  `message_code`. A tail keyed on the id must read such rows again within the settle window, or it keeps the incomplete
+  row. The id is an identity, so concurrent writers can commit out of id order.
+- **Scale Out** messages come from `*_scaleout` tables with `operation_message_id = -1` and a NULL `event_message_id`,
+  so an id keyset never reads them; a Scale Out execution needs `event_message_guid`.
+- **Ids.** `execution_id` and `validation_id` are operation ids (foreign keys to `internal.operations`, cascading). A Stop
+  Operation is an operation of its own (type 202).
+- **Which calls hold.** `deploy_project` polls every second until its operation leaves Running or its ISServerExec
+  process is gone. It runs at SERIALIZABLE and, like `internal.prepare_stop`, takes a savepoint when the caller has a
+  transaction open. `create_execution` serializes on the application lock `MS_ISServer_Create_Execution` (5 s, twice, then
+  27195). `start_execution` moves an execution to Pending (5) and leaves Running (2) to ISServerExec.
+- **Property defaults.** `RETENTION_WINDOW` 365, `MAX_PROJECT_VERSIONS` 10, `SERVER_LOGGING_LEVEL` 1,
+  `OPERATION_CLEANUP_ENABLED` and `VERSION_CLEANUP_ENABLED` TRUE, `ENCRYPTION_ALGORITHM` AES_256,
+  `SERVER_OPERATION_ENCRYPTION_LEVEL` 2, `DEFAULT_EXECUTION_MODE` 0, `SERVER_CUSTOMIZED_LOGGING_LEVEL` empty,
+  `SCHEMA_VERSION` 8. There is no `VALIDATION_TIMEOUT`. `catalog.get_operation_log_size()` and `get_version_log_size()` are
+  scalar functions returning bigint; `check_schema_version` is a procedure taking `@use32bitruntime smallint`.
+- **SQL Server Authentication** is refused with error 27123 by 42 of the 56 catalog procedures (manifest
+  `sqlAuthRefused`): everything that changes the catalog, runs, validates, deploys, exports or stops needs Windows
+  authentication on box servers. Only `get_parameter_values`, the customized logging level procedures, the Scale Out
+  worker procedures, `update_logdb_info`, `update_master_address` and `startup` accept it. The test is the caller's login
+  being a SQL Server login, or a database user of type SQL with the login's sid.
+- **SSIS to SQL types** (`internal.data_type_mapping`, manifest `typeMapping`). Boolean and the integer types accept bigint,
+  bit, int, smallint and tinyint; DateTime accepts datetime, datetime2 and smalldatetime; Decimal, Double and Single accept
+  decimal, float, numeric and real; String accepts char, nchar and nvarchar.
+- **The backup's contents.** The `ISSERVER` and `Microsoft.SqlServer.Types` assemblies (UNSAFE), the
+  `MS_SQLISSigningCertificate` certificate, the `ssis_admin`, `ssis_logreader`, `ssis_cluster_executor`,
+  `ssis_cluster_worker` and `ssis_failover_monitoring_agent` roles and the `ddl_cleanup_object_permissions` trigger, but no
+  master key or symmetric key; its `dbo` is `sa`.
+- **How SSMS 22 creates a catalog.** As sysadmin: it finds the backup through the registry's `DTSPath` (`xp_regread` on the
+  server, checked with `xp_fileexist`); runs `DatabaseCheck.sql`; needs CLR in use (the dialog enables it first); refuses
+  files that exist beside `master.mdf`; restores with `REPLACE, MOVE`, then `SET READ_WRITE` if needed; runs
+  `DropMasterKey.sql` and makes the master key; then `CreateCatalog.sql` (assembly trust, `sp_ssis_startup`,
+  `sp_procoption`), `CreateCleanupJobLogin.sql` and `CreateMaintenanceJob.sql`. A failure from the restore on runs
+  `DropCatalog.sql` and `DropSSISDB.sql`. Its startup-procedure box is checked when the server's `scan for startup procs` is
+  on. Varia does the same, except where [Create Catalog](#create-catalog) says otherwise.
+- **The backup's path** is `SSISDBBackup.bak` in `DTSPath`'s `Binn` folder on every version
+  (`HKLM\SOFTWARE\Microsoft\Microsoft SQL Server\<major>0\SSIS\Setup\DTSPath`), so custom folders work. The .NET drift
+  check looks above the engine's instance folder instead (`sys.dm_server_services`), so with custom folders it finds no
+  backup and skips, saying why.
+- **Role functions wait on locks.** While another session holds an uncommitted change to a role's members, `IS_MEMBER` of
+  that role waits for it, under READ UNCOMMITTED too (1222 at `LOCK_TIMEOUT 1000`; without a timeout, until the change
+  ends). `IS_SRVROLEMEMBER('sysadmin')` and fixed database roles answer. So `SsisProfile` reads the roles under
+  `LOCK_TIMEOUT 1000`, evaluates `IS_MEMBER` only for logins that are not sysadmin, and answers a lock timeout `BLOCKED`.
+  Every catalog view calls the same `IS_MEMBER`s, so a view read can wait too.
+- **New connections can wait as well.** While another session's transaction creates a user in the catalog's database and
+  adds it to a role, a new connection there from a login without sysadmin waits in the post-login phase until its connect
+  timeout (15 s by default), which no `LOCK_TIMEOUT` bounds. The SSIS pool answers `CONNECTION_LOST`, retryable; a pooled
+  connection opened before is reused without the wait.
 
-Not yet done: the probe against a created catalog, the drift check against it, and the fixture project
-(`tests/fixtures/ssis/VariaFixtures/` with its `.ispac`), which needs Visual Studio's SSIS Projects extension. Each
-"open" item above is settled by one of them or by the PR named. Two more belong to later PRs:
+Not verified:
 
-- **The settle window (C-critic G15).** Whether 2 ticks and 5,000 ms, with a dedupe bound of 10,000 ids, cover how late
-  a real catalog's messages commit (14.3) and how long an event row trails its operation message. The fake only
-  reproduces the hazards; measuring them needs the fixture project's Chatty package on a created catalog. S4 settles
-  it before it ships the defaults.
-- **Role functions under locks (D-ssis 4.1).** D-ssis assumed `IS_MEMBER('ssis_admin')`, `IS_SRVROLEMEMBER('sysadmin')`
-  and `IS_MEMBER('ssis_logreader')` never wait on locks. Not so: while another session holds an uncommitted change to
-  a role's members, `IS_MEMBER` of that role waits for it, under READ UNCOMMITTED too (1222 at `LOCK_TIMEOUT 1000`;
-  without a timeout, until the change ends), as the fake catalog checks and a probe in tempdb showed for a sysadmin
-  caller. `IS_SRVROLEMEMBER('sysadmin')` and fixed database roles answered. That is the engine's behaviour, so
-  `SsisProfile` reads the roles under the live reads' `LOCK_TIMEOUT 1000`, evaluates `IS_MEMBER` only for logins that
-  are not sysadmin, and answers a lock timeout `BLOCKED` like any other read (checked against the fake with a SQL
-  Server login). S1b found that it reaches further: while another session's transaction creates a user in the
-  catalog's database and adds it to a role, a new connection that a login without sysadmin opens into that database
-  waits in the post-login phase until its connect timeout (15 s by default), which no `LOCK_TIMEOUT` bounds; the SSIS
-  pool answers that as `CONNECTION_LOST` ("Could not connect to the server"), retryable, and a pooled connection opened
-  before is reused without the wait. The fake checks warm the pool before they hold the change.
-  Every catalog view's row-level security filter calls the same `IS_MEMBER`s (14.2), so a view read can wait on such
-  a change too (14.11); how the real catalog's `grant_permission` and cleanup touch the roles is not checked.
+- Behaviour under real load: the cost of row-level security on a large catalog, how late messages commit (and so
+  whether a settle window of 2 ticks and 5,000 ms with a dedupe bound of 10,000 ids covers them), and how often error 601
+  occurs during the nightly cleanup. The fake only reproduces the hazards.
+- Whether validation holds its call (it runs in CLR), the catalog properties' ranges, a live 27123 from a SQL Server login,
+  and how `grant_permission` and cleanup touch the roles.
+- The database settings of a created catalog and of SQL Server 2016 to 2022.
+- Azure: SQL Server and Entra authentication for writes, a stopped integration runtime, `SCHEMA_VERSION_AZURE`.
 
 <!-- Generated below from src/shared/ssis/catalog.ts. Regenerate with: npx vitest run tests/ssis-catalog.test.ts -u -->
 

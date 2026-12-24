@@ -6,7 +6,7 @@ namespace Varia.Backend.Agent;
 /// <summary>One msdb write a job verb runs (AG-2): its batch text and the parameters it binds besides @name and @expected_job_id.</summary>
 internal sealed record AgentWrite(string Id, string Procedure, string Text, IReadOnlyList<AgentParameter> Parameters);
 
-/// <summary>SQL Server Agent's writes (docs/agent-plan.md › SQL rules) and the reads the job verbs and the service dialogs make outside
+/// <summary>SQL Server Agent's writes (docs/sql-server-agent.md › SQL rules) and the reads the job verbs and the service dialogs make outside
 /// <see cref="AgentReader"/>. Every write is one batch of exactly this shape: <see cref="Resolve"/> finds the job by name and the
 /// job_id the tree listed (the identity guard: 50010 when another job has taken the name since), one
 /// <c>EXEC @rc = msdb.dbo.&lt;procedure&gt; @arg = @arg, …;</c> of a procedure and arguments the catalogue lists

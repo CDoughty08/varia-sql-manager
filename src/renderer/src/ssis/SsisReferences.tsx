@@ -3,7 +3,7 @@ import { displayText } from '../../../shared/explorer/refs.ts'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import type { SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { LocalGrid } from '../grid/LocalGrid'
+import { GrownGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import InlineError from '../kit/InlineError'
 import SearchField from '../kit/SearchField'
@@ -106,14 +106,14 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     </p>}
     <div className="ssis-references-bar" role="toolbar" aria-label="References" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
       <button type="button" ref={addRef} disabled={!canEdit} onClick={() => service.openAddReference(documentId)}><Icon name="add" />{referencesText.add}</button>
-      <button type="button" ref={removeRef} disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
+      <button type="button" ref={removeRef} className="danger" disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
     </div>
     {editor.adding && <AddPanel documentId={documentId} model={model} />}
     {editor.removing !== undefined && <RemoveQuestion documentId={documentId} model={model} referenceId={editor.removing} />}
     {model.references.length === 0 ? <p className="ssis-properties-note">{referencesText.empty}</p>
       : <div className="ssis-properties-grid">
-        <LocalGrid table={table} label="References" preset="page" fit maxRows={Infinity} suggestedName={`${displayText(model.name)}-References`} state={gridState} rows={rows}
+        <GrownGrid table={table} label="References" preset="page" fit maxRows={Infinity} suggestedName={`${displayText(model.name)}-References`} state={gridState} rows={rows}
           onActiveRow={row => service.selectReference(documentId, row === undefined ? undefined : model.references[row]?.id)} />
       </div>}
   </div>

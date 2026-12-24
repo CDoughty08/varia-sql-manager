@@ -50,6 +50,14 @@ describe('theme tokens in the renderer', () => {
     expect(stylesheet).not.toMatch(/[\u0000-\u0008\u000e-\u001f]/)
   })
 
+  it('styles a class two components share only once at its base, so neither restyles the other\'s', () => {
+    const rules = new Map<string, number>()
+    for (const { at, selector } of stylesheetRules()) if (!at.length && /^\.[\w-]+$/.test(selector)) rules.set(selector.slice(1), (rules.get(selector.slice(1)) ?? 0) + 1)
+    const users = (name: string) => sources.filter(({ code }) => new RegExp(`[cC]lass(?:Name)?\\b[^\\n]*["'\`\\s]${name}["'\`\\s]`).test(code)).map(({ file }) => file)
+    const shared = [...rules].filter(([, count]) => count > 1).map(([name]) => ({ name, files: users(name) })).filter(({ files }) => files.length > 1)
+    expect(shared).toEqual([])
+    expect(users('ssis-studio-run-bar')).toHaveLength(1)
+  })
   it('keeps color literals out of styles.css and renderer code', () => {
     const found: string[] = []
     for (const { selector, property, value } of declarations) {

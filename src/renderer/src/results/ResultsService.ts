@@ -398,7 +398,9 @@ export interface TabResults {
 /** One grid's view, outside React and never in a snapshot: it survives tab switches, Ctrl+R and unmounting. */
 export interface GridViewState {
   topRow: number; virtualTop: number; scrollLeft: number; widths?: Float64Array
-  userSized?: Set<number>; sized: boolean; selection?: GridSelection
+  userSized?: Set<number>; sized: boolean;
+  /** The width the values of the column that fills the grid (`fillColumn`) ask for, which it never goes under. */
+  fillBase?: number; selection?: GridSelection
   /** Opt-in for this comparison's statistics. A replacement result starts without it. */
   profileStatistics?: boolean
   /** A follow-tail grid (a live log): whether its last frame showed the last row. A grid built over a state with false

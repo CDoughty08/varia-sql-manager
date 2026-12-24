@@ -13,10 +13,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import {
-  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentState, documentTab, documentVerb, editorSurface, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
-  liveGrid, part, quickInputRows, statusBar, stepCardFlowGeometry, submitConnect, toolbarButton, unsavedMark
+  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentHeadingProblems, documentProgress, documentState, documentTab, documentVerb, editorSurface, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
+  liveGrid, part, placesDuring, quickInputRows, seeToast, statusBar, stepCardFlowGeometry, submitConnect, toolbarButton, unsavedMark
 } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
+import { resizeContent } from './fixtures/window-resize.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'agent-job-profile-'))
@@ -168,10 +169,34 @@ try {
   // An edit counts on Save; Save sends only what changed with the version it read, then reads the job again.
   await job('Nightly').getByLabel('Description', { exact: true }).fill('Nightly integrity and index care.')
   await expect(verb('Nightly', 'Save · 1 change')).toBeEnabled()
+  // The header keeps the whole name beside its buttons, and nothing of it runs into them, with the job idle and while it saves.
+  const size = await page.evaluate(() => [innerWidth, innerHeight])
+  const headingFits = async state => {
+    await resizeContent(app, page, 1440, 900)
+    await expect.poll(() => documentHeadingProblems(job('Nightly')), { message: `the ${state} job's header at 1440 px` }).toEqual([])
+    await resizeContent(app, page, 1024, 900)
+    await expect.poll(async () => (await documentHeadingProblems(job('Nightly'))).filter(problem => problem.includes('past the heading')), { message: `the ${state} job's header at 1024 px` }).toEqual([])
+    // The path gives way in whole steps, and what follows it in turn: no width leaves a chevron without its words, or cuts the state or the title early.
+    for (const width of [1240, 1180, 1100, 1060, 1024]) {
+      await resizeContent(app, page, width, 900)
+      await expect.poll(async () => (await documentHeadingProblems(job('Nightly'))).filter(problem => /chevron|is cut beside/.test(problem)), { message: `the ${state} job's header at ${width} px` }).toEqual([])
+    }
+    // The tools for another server are icons there, still named.
+    for (const name of ['Compare…', 'Copy to Server…']) expect(await job('Nightly').getByRole('button', { name, exact: true }).evaluate(button => button.firstElementChild.getBoundingClientRect().width), name).toBeGreaterThan(8)
+    await resizeContent(app, page, ...size)
+  }
+  await headingFits('idle')
   await inspectorTab(job('Nightly'), 'Notifications & Alerts').click()
   await job('Nightly').getByRole('button', { name: 'Remove Nightly failed', exact: true }).click()
+  await mkdir(resolve(control, 'hold'), { recursive: true })
+  await writeFile(resolve(control, 'hold', 'actions.execute'), '')
   await verb('Nightly', 'Save · 2 changes').click()
-  await expect(job('Nightly').getByRole('status').filter({ hasText: 'The job was saved.' })).toBeVisible()
+  await expect(documentProgress(job('Nightly'))).toHaveText('Saving the job…')
+  await headingFits('saving')
+  // The progress shows without room for its words too: its spinner at least, clear of the state before it.
+  await expect(documentProgress(job('Nightly')).getByTitle('Saving the job…', { exact: true })).toBeVisible()
+  await rm(resolve(control, 'hold', 'actions.execute'))
+  await seeToast(page, 'The job was saved.')
   expect((await saves()).at(-1)).toMatchObject({ target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: 'A1B2C3D4-0000-4000-8000-000000000001' },
     agentJob: { version: 3, modified: '2026-11-10T09:15:30.120', description: 'Nightly integrity and index care.', removeAlerts: [{ id: 7, name: 'Nightly failed' }] } })
   await expect(verb('Nightly', 'Save')).toBeVisible()
@@ -192,7 +217,7 @@ try {
   await expect(compare).toHaveCount(0)
   await expect(job('Nightly').getByLabel('Description', { exact: true })).toHaveValue('Mine.')
   await verb('Nightly', 'Save · 1 change').click()
-  await expect(job('Nightly').getByRole('status').filter({ hasText: 'The job was saved.' })).toBeVisible()
+  await seeToast(page, 'The job was saved.')
   const [refused, accepted] = (await saves()).slice(-2)
   expect(accepted.agentJob.version).toBe(refused.agentJob.version + 1)
   console.log('Stale passed: a lost race opens the compare, and Reload and keep my changes saves on the next try.')
@@ -217,7 +242,7 @@ try {
   await section.getByRole('region', { name: 'Shared schedule Quarter end', exact: true }).getByRole('button', { name: 'Attach to this job', exact: true }).click()
   await page.screenshot({ path: 'artifacts/agent-job-schedules.png' })
   await verb('Nightly', 'Save · 2 changes').click()
-  await expect(job('Nightly').getByRole('status').filter({ hasText: 'The job was saved.' })).toBeVisible()
+  await seeToast(page, 'The job was saved.')
   expect((await saves()).at(-1).agentJob.schedules).toMatchObject({ attach: [{ id: 2, version: 1 }], add: [{ name: 'Weekly reports', enabled: true, timing: { freqType: 8, freqInterval: 62 } }] })
   await expect(section.getByRole('button', { name: /Weekly reports/ })).toBeVisible()
   console.log('Schedules passed: a preset fills a new schedule, a search finds a shared one to attach, and both go with the job\'s Save.')
@@ -231,14 +256,23 @@ try {
   await expect(documentTab(page, 'Schedules')).toHaveAttribute('aria-selected', 'true')
   const grid = page.getByRole('table', { name: 'Schedules', exact: true })
   await expect(grid.getByRole('button', { name: 'Weekly reports', exact: true })).toBeVisible()
-  await grid.getByRole('switch', { name: 'Enabled: Nightly 02:30', exact: true }).click()
-  await expect.poll(async () => (await scheduleSaves()).at(-1)).toMatchObject({ target: { kind: 'agent' }, agentSchedule: { op: 'disable', schedule: { id: 1, version: 2 } } })
-  await expect(grid.getByRole('switch', { name: 'Enabled: Nightly 02:30', exact: true })).not.toBeChecked()
+  const nightlySwitch = grid.getByRole('switch', { name: 'Enabled: Nightly 02:30', exact: true })
+  // Saving…, the outcome and the read after it all appear beside the grid, never above it: the switch stays under the pointer.
+  const switchPlaces = await placesDuring(grid, async () => {
+    await nightlySwitch.click()
+    await expect.poll(async () => (await scheduleSaves()).at(-1)).toMatchObject({ target: { kind: 'agent' }, agentSchedule: { op: 'disable', schedule: { id: 1, version: 2 } } })
+    await expect(nightlySwitch).not.toBeChecked()
+    await seeToast(page, 'Nightly 02:30')
+  })
+  expect(switchPlaces, 'the schedules grid does not move while a schedule is saved').toHaveLength(1)
+  // The row just disabled is as tall as the enabled ones, so the rows under it did not move either.
+  const rowHeights = await grid.getByRole('row').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height))
+  expect(new Set(rowHeights).size, 'enabled and disabled schedules have rows of one height').toBe(1)
   await grid.getByRole('button', { name: 'Quarter end', exact: true }).click()
   const detail = page.getByRole('region', { name: 'Schedule Quarter end', exact: true })
   await detail.getByLabel('Name', { exact: true }).fill('Quarter close')
   await detail.getByRole('button', { name: 'Save · 1 change', exact: true }).click()
-  await expect(page.getByRole('status').filter({ hasText: 'Saved Quarter close.' })).toBeVisible()
+  await seeToast(page, 'Saved Quarter close.')
   expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'update', schedule: { id: 2 }, name: 'Quarter close' } })
   await page.screenshot({ path: 'artifacts/agent-schedules-dark.png' })
   // With every change saved the tab closes at once, and New › Schedule… opens it again on a new schedule; Create adds it.
@@ -272,7 +306,7 @@ try {
   // Focus goes back to the part of the column last used.
   await expect(atPart('AM or PM')).toBeFocused()
   await created.getByRole('button', { name: 'Create', exact: true }).click()
-  await expect(page.getByRole('status').filter({ hasText: 'Created Ad hoc.' })).toBeVisible()
+  await seeToast(page, 'Created Ad hoc.')
   expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'create', name: 'Ad hoc', enabled: true, timing: { activeStartTime: 143000 } } })
   await expect(page.getByRole('region', { name: 'Schedule Ad hoc', exact: true })).toBeVisible()
   await documentTab(page, 'Job Properties - Nightly').click()
@@ -318,7 +352,7 @@ try {
   await job('Nightly').getByRole('button', { name: 'Undo', exact: true }).click()
   await expect(list.getByRole('option')).toHaveCount(3)
   await job('Nightly').getByRole('group', { name: 'Nightly actions', exact: true }).getByRole('button', { name: /^Save · [0-9]+ changes$/ }).click()
-  await expect(job('Nightly').getByRole('status').filter({ hasText: 'The job was saved.' })).toBeVisible()
+  await seeToast(page, 'The job was saved.')
   const stepsSave = (await saves()).at(-1).agentJob.steps
   expect(stepsSave.temporary).toHaveLength(3)
   expect(stepsSave.writes.map(write => write.name)).toEqual(['Update statistics', 'Check integrity', 'Rebuild indexes'])
@@ -352,7 +386,7 @@ try {
   await page.keyboard.press('ControlOrMeta+Shift+z')
   await expect(editorSurface(rebuild)).toContainText('Get-ChildItem')
   await job('Nightly').getByRole('group', { name: 'Nightly actions', exact: true }).getByRole('button', { name: /^Save · [0-9]+ changes?$/ }).click()
-  await expect(job('Nightly').getByRole('status').filter({ hasText: 'The job was saved.' })).toBeVisible()
+  await seeToast(page, 'The job was saved.')
   expect((await saves()).at(-1).agentJob.steps.writes.find(write => write.name === 'Rebuild indexes')).toMatchObject({ subsystem: 'PowerShell', command: 'Write-Output "Grüße"\r\nGet-ChildItem D:\\Backups\r\n' })
   console.log('Load from file passed: the step type\'s filter, the text as one undoable edit, and Save writes it.')
 
@@ -472,7 +506,7 @@ try {
   await draft.getByRole('group', { name: 'Job', exact: true }).getByLabel('Name', { exact: true }).fill('Backup weekly')
   await documentVerb(documentFrame(page, 'Backup weekly'), 'Backup weekly', 'Create').click()
   await expect(documentTab(page, 'Job Properties - Backup weekly')).toHaveAttribute('aria-selected', 'true')
-  await expect(documentFrame(page, 'Backup weekly').getByRole('status').filter({ hasText: 'The job was created.' })).toBeVisible()
+  await seeToast(page, 'The job was created.')
   expect((await saves()).at(-1)).toMatchObject({ target: { kind: 'agent' }, agentJob: { name: 'Backup weekly', description: 'Backup maintenance.', emailLevel: 2, emailOperator: 'DBA Team' } })
   expect((await saves()).at(-1).agentJob.version).toBeUndefined()
 
@@ -490,13 +524,20 @@ try {
   await expect(alert.getByRole('listitem').filter({ hasText: 'DBA Team' })).toBeVisible()
   await documentVerb(alert, 'Backup weekly late', 'Create').click()
   await expect(documentTab(page, 'Alert Properties - Backup weekly late')).toHaveAttribute('aria-selected', 'true')
-  await expect(alert.getByRole('status').filter({ hasText: 'The alert was created.' })).toBeVisible()
+  await seeToast(page, 'The alert was created.')
   const alertSave = (await calls('actions.execute')).filter(call => call.action === 'agentAlert').at(-1)
   expect(alertSave).toMatchObject({ target: { kind: 'agent' }, agentAlert: { name: 'Backup weekly late', severity: 17, notifications: [{ name: 'DBA Team', methods: 1, change: 'add' }] } })
   expect(alertSave.agentAlert.jobId).toBeTruthy()
   expect(alertSave.agentObjectId).toBeUndefined()
   await page.screenshot({ path: 'artifacts/agent-alert-dark.png' })
-  console.log('New alert passed: the job document opens New Alert for the job, and Create adds it with its operator.')
+  // The Agent node's New submenu opens both documents too; an untouched one closes at once.
+  for (const [item, title] of [['Alert…', 'New Alert'], ['Operator…', 'New Operator']]) {
+    await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], ['New', item])
+    await expect(documentTab(page, title)).toHaveAttribute('aria-selected', 'true')
+    await closeDocumentButton(page, title).click()
+    await expect(documentTab(page, title)).toHaveCount(0)
+  }
+  console.log('New alert passed: the job document opens New Alert for the job, Create adds it with its operator, and the Agent node\'s New opens New Alert and New Operator.')
 
   step = 'operators grid'
   // The palette opens the grid; a cell click cycles its methods, Save sends that alert's change with its id, and Send test e-mail runs at once.
@@ -509,12 +550,12 @@ try {
   await operators.getByRole('button', { name: 'Severity 017, On Call: not notified', exact: true }).click()
   await expect(operators.getByRole('button', { name: 'Severity 017, On Call: E-mail', exact: true })).toBeVisible()
   await documentVerb(operators, 'Operators and notifications', 'Save · 1 change').click()
-  await expect(operators.getByRole('status').filter({ hasText: 'The notifications were saved.' })).toBeVisible()
+  await seeToast(page, 'The notifications were saved.')
   expect((await calls('actions.execute')).filter(call => call.action === 'agentAlert').at(-1)).toMatchObject({ target: { kind: 'agentAlert', name: 'Severity 017' }, agentObjectId: 21,
     agentAlert: { notifications: [{ name: 'On Call', methods: 1, change: 'add' }] } })
   await operators.getByRole('button', { name: 'DBA Team', exact: true }).click()
   await operators.getByRole('button', { name: 'Send test e-mail', exact: true }).click()
-  await expect(operators.getByRole('status').filter({ hasText: 'Test e-mail queued for DBA Team.' })).toBeVisible()
+  await seeToast(page, 'Test e-mail queued for DBA Team.')
   expect((await calls('actions.execute')).filter(call => call.action === 'notifyOperator').at(-1)).toMatchObject({ target: { kind: 'agentOperator', name: 'DBA Team' }, agentObjectId: 1 })
   await page.screenshot({ path: 'artifacts/agent-operators-dark.png' })
   console.log('Operators grid passed: a changed cell saves as its alert\'s change, and Send test e-mail names the operator by id.')
@@ -539,9 +580,9 @@ try {
   await expect(matches).toHaveCount(1)
   await like.getByRole('button', { name: 'Replace 1 match', exact: true }).click()
   const archive = documentFrame(page, 'Copy of Archive')
-  await expect(archive.getByRole('status').filter({ hasText: 'Replaced 1 match.' })).toBeVisible()
+  await seeToast(page, 'Replaced 1 match.')
   await archive.getByRole('button', { name: 'Compare with source', exact: true }).click()
-  await expect(archive.getByRole('table', { name: 'Compare with source', exact: true })).toContainText('Copy of Archive')
+  await expect(page.getByRole('dialog', { name: 'Compare with source', exact: true }).getByRole('table', { name: 'Compare with source', exact: true })).toContainText('Copy of Archive')
   await page.screenshot({ path: 'artifacts/agent-job-create-like-dark.png' })
   await documentVerb(archive, 'Copy of Archive', 'Create').click()
   await expect(documentTab(page, 'Job Properties - Copy of Archive')).toHaveAttribute('aria-selected', 'true')
@@ -590,7 +631,7 @@ try {
   await expect(several.getByRole('table', { name: 'Results', exact: true })).toContainText('Skipped: A job with this name exists.')
   await page.screenshot({ path: 'artifacts/agent-job-create-several-results-dark.png' })
   await several.getByRole('button', { name: 'Enable the 3 created jobs', exact: true }).click()
-  await expect(several.getByRole('status').filter({ hasText: 'Enabled 3 jobs.' })).toBeVisible()
+  await seeToast(page, 'Enabled 3 jobs.')
   const enabled = (await calls('actions.execute')).filter(call => call.action === 'enable').slice(-3)
   expect(enabled.map(call => call.target.name)).toEqual(['Backup Ops', 'Backup HR', 'Backup Payroll'])
   expect(enabled.every(call => /^[0-9a-f-]{36}$/.test(call.agentIdentity.jobId))).toBe(true)
@@ -621,7 +662,7 @@ try {
   await nightlySchedule.getByLabel('Attach a job', { exact: true }).selectOption({ label: 'Backup' })
   await nightlySchedule.getByRole('button', { name: 'Attach', exact: true }).click()
   await nightlySchedule.getByRole('button', { name: /^Save · 1 change/ }).click()
-  await expect(page.getByRole('status').filter({ hasText: 'Saved Nightly 02:30.' })).toBeVisible()
+  await seeToast(page, 'Saved Nightly 02:30.')
   await page.getByRole('radio', { name: 'Timeline', exact: true }).click()
   const timeline = page.getByRole('grid', { name: 'Schedules timeline', exact: true })
   await expect(timeline.getByRole('rowheader', { name: /^Nightly/ })).toBeVisible()
@@ -690,7 +731,7 @@ try {
   await sharedBanner.getByRole('button', { name: 'Save as new schedule', exact: true }).click()
   const savedAsNew = page.getByRole('region', { name: 'New schedule', exact: true })
   await expect(savedAsNew.getByLabel('Name', { exact: true })).toHaveValue('Nightly 03:00')
-  await expect(page.getByRole('status').filter({ hasText: 'Nightly 02:30 keeps its settings' })).toBeVisible()
+  await seeToast(page, 'Nightly 02:30 keeps its settings')
   await savedAsNew.getByRole('button', { name: 'Discard', exact: true }).click()
   await expect(scheduleGrid.getByRole('button', { name: 'Nightly 02:30', exact: true })).toBeVisible()
   await documentTab(page, 'Job Properties - Nightly').click()

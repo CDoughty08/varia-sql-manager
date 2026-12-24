@@ -1,4 +1,4 @@
-// Create several (AG-6f, docs/agent-ui-rethink.md › Create several, mocks rx-create-several and rx-create-several-review): Create Job Like
+// Create several (docs/sql-server-agent.md › Create several): Create Job Like
 // This turned into a table, one row per new job. The copy as Changes from source left it is the template: an empty cell uses the template's
 // value (shown grey) and a typed one overrides that field for that row only. Columns offers every field a row can change: the job's own
 // fields, each template step's fields and each source schedule's Share, Copy or Leave out. A row opened in the full editor comes back as
@@ -26,6 +26,7 @@ export const createSeveralText = {
   startHint: 'The same fields as a table, one row per new job, for the “same job, different package” pattern.',
   tab: 'Create several jobs',
   banner: (name: string) => `Each row is a new job like ${name}. Gray cells use the value from Changes from source; anything you type overrides it for that job only.`,
+  disconnected: 'The server was disconnected. Reconnect to create the jobs.',
   addRow: 'Add row',
   duplicateRow: 'Duplicate row',
   removeRow: 'Remove row',
