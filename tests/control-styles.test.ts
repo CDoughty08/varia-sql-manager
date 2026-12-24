@@ -72,7 +72,18 @@ describe('shared control styles', () => {
 
   it('gives the "… N more" cell the dividers of the tabs beside it: square, with a line on the right and below only', () => {
     expect(['border', 'border-width', 'border-radius'].map(property => value('.query-shelf-more', property))).toEqual(['0 solid var(--varia-documentTabs-border)', '0 1px 1px 0', '0'])
+    // Pills have no divider between them.
+    expect([value('.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab', 'border-right'), value('.editor-groups[data-tab-style="floatingPill"] .query-shelf-more', 'border-right-width')]).toEqual(['0', '0'])
     expect([value('.query-tab', 'border-right'), value('.editor-groups .query-shelves-header::before', 'border-bottom')]).toEqual(Array(2).fill('1px solid var(--varia-documentTabs-border)'))
+  })
+
+  it('lets the line under a shelf show along its tabs: no fill of Dockview\'s, and a tab\'s own ends above it', () => {
+    for (const group of ['activegroup', 'inactivegroup']) for (const panel of ['visiblepanel', 'hiddenpanel']) expect(value('.varia-dock.editor-groups', `--dv-${group}-${panel}-tab-background-color`)).toBe('transparent')
+    expect(value('.editor-groups .dv-tab[data-shelf-foot] .query-tab:not(.active)', 'clip-path')).toBe('inset(0 0 1px)')
+    // A pill ends above the line by itself, and a stripe at a tab's foot moves up instead of losing half of its height.
+    expect(value('.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab', 'clip-path')).toBe('none')
+    expect(value('.editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab:not(.active)::after', 'bottom')).toBe('1px')
+    expect(value('.dv-tab-ghost-drag:has(.query-tab)', 'background')).toBe('var(--varia-documentTabs-background) !important')
   })
 
   it('shows one highlight where a docked panel lands, and the whole ring of a check box at the edge of its cell', () => {
@@ -119,6 +130,15 @@ describe('shared control styles', () => {
   it('keeps the layout dialog\'s size while its notes come and go', () => {
     expect(value('.layout-line', 'min-height')).toBeDefined()
     expect(value('.layout-outcome', 'height')).toBeDefined()
+  })
+
+  it('dims the layout dialog\'s buttons while an action runs, and draws no outline around the dialog itself', () => {
+    const busy = '.layout-dialog .ui-button[aria-disabled="true"]'
+    expect([value(busy, 'opacity'), value(busy, 'cursor')]).toEqual(['.5', 'default'])
+    const forced = rules.find(({ selector, at }) => selector === busy && at.some(rule => rule.includes('forced-colors')))
+    expect(forced?.declarations.map(({ property, value: set }) => `${property}: ${set}`)).toEqual(['color: GrayText', 'opacity: 1'])
+    const dialog = base.filter(({ selector }) => selectorAlternatives(selector).includes('.connection-modal.layout-dialog:focus'))
+    expect(dialog.flatMap(({ declarations }) => declarations.map(({ property, value: set }) => `${property}: ${set}`))).toEqual(['outline: none'])
   })
 
   it('keeps a query tab\'s name on its first line before there is a second, and centers the names of tabs that never get one', () => {

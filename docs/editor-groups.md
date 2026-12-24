@@ -126,7 +126,7 @@ Last Query, or results while focus is in the results pane):
   `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
   the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,
   `floatingPill`, `leftBar`, `contrastSplit`, or `baseline`) configured in **Tools › Options › Text Editor › Editor Tab
-  and Status Bar**. The style applies to SSIS Studio's tabs and to every window too.
+  and Status Bar**. The style applies in both workspaces and in their separate windows.
 - **Closing the panel.** The editor's panel menu (the **⋯** button at the right end of the top tab strip, or its panel tab
   when Panel Tabs are shown) says **Close Query Editor Panel** (**Close SSIS Editor Panel** in SSIS Studio): it hides the panel with every open document in it, while **Close** on a tab closes one.
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and

@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, dockPanelSash, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, paneMenuButton, partiallyVisibleDocumentTab, tabCountPlace, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown, tabDropCaret, tabsOutOfViewButton, tabsOutOfViewList } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, dockPanelSash, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, paneMenuButton, partiallyVisibleDocumentTab, tabCountPlace, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, shelfLinePoints, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown, tabDropCaret, tabsOutOfViewButton, tabsOutOfViewList } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -450,6 +450,18 @@ try {
   await wheelShelf(shelfGroup, false, -120)
   await expect.poll(() => rowCounts(shelfGroup)).toEqual(['1', '1'])
   expect(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())).toBe(zoom)
+  // One line runs under each shelf, along its inactive tabs and its list of hidden tabs as beside the strip.
+  const pixel = async ({ x, y }) => (await page.screenshot({ clip: { x, y, width: 1, height: 1 }, animations: 'disabled' })).toString('base64')
+  const expectShelfLines = async () => {
+    await page.mouse.move(600, 600)
+    for (const pinned of [true, false]) await expect(async () => {
+      const { beside, feet } = await shelfLinePoints(shelfGroup, pinned), line = await pixel(beside)
+      expect(feet.length).toBeGreaterThan(1)
+      expect(line).not.toBe(await pixel({ x: beside.x, y: beside.y - 1 }))
+      for (const foot of [feet[0], feet.at(-1)]) expect(await pixel(foot)).toBe(line)
+    }).toPass()
+  }
+  await expectShelfLines()
   // Plain wheel input leaves the row counts alone.
   const queryShelfBox = await tabShelf(shelfGroup).boundingBox()
   await page.mouse.move(queryShelfBox.x + 24, queryShelfBox.y + 12)
@@ -458,6 +470,7 @@ try {
   await wheelShelf(shelfGroup, true, 120)
   await wheelShelf(shelfGroup, false, 120)
   await expect.poll(() => rowCounts(shelfGroup)).toEqual(['2', '2'])
+  await expectShelfLines()
   for (const pinned of [true, false]) {
     const section = pinned ? 'pinned' : 'unpinned'
     const hidden = editorGroupTabs(shelfGroup).and(shelfGroup.locator(`[data-tab-shelf="${section}"][data-tab-overflow]`))

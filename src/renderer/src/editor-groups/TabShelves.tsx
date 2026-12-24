@@ -244,7 +244,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     const priorities = [renamingId, this.group.activePanel?.id, focused]
     const nodes = new Map(Array.from(this.list.querySelectorAll<HTMLElement>(':scope > .dv-tab')).map(node => [node.querySelector<HTMLElement>('[data-tab-id]')?.dataset.tabId, node]))
     const positions = new Map<string, number>()
-    const planned: { id: string; node: HTMLElement; key: string; overflow: boolean; left: number }[] = []
+    const planned: { id: string; node: HTMLElement; key: string; overflow: boolean; foot: boolean; left: number }[] = []
     let top = 0
     const shelves: ShelfState<TTab>[] = []
     for (const [sectionIndex, section] of sections.entries()) {
@@ -283,7 +283,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
         const slot = visible.indexOf(tab), overflow = slot < 0
         const left = overflow ? width + (index + 1) * cellWidth : rows === 1 ? index * cellWidth - offset : (slot % columns) * cellWidth
         if (!overflow) positions.set(tab.id, top + (rows === 1 ? 0 : Math.floor(slot / columns) * rowHeight))
-        planned.push({ id: tab.id, node, key, overflow, left })
+        planned.push({ id: tab.id, node, key, overflow, foot: !overflow && (rows === 1 || Math.floor(slot / columns) === rows - 1), left })
       }
       shelves.push({ pinned: isPinned, top, height: rows * rowHeight, rows, limit, scrollTop: 0, viewportHeight: this.viewportHeight, cellWidth, overflowLeft: ((slots - 1) % columns) * cellWidth, overflowTop: (rows - 1) * rowHeight, hidden })
       top += rows * rowHeight
@@ -304,6 +304,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     for (const item of planned) {
       item.node.dataset.tabShelf = item.key
       item.node.toggleAttribute('data-tab-overflow', item.overflow)
+      item.node.toggleAttribute('data-shelf-foot', item.foot)
       ringInset(item.node, 'left', item.overflow || item.left < 0 ? 0 : divided.left - item.left)
       item.node.style.left = `${item.left}px`
       item.node.style.width = `${cellWidth}px`

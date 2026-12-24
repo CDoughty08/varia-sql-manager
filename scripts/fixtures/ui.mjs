@@ -606,6 +606,14 @@ export const tabDropCaret = group => group.locator('.dv-tab--reorder-before, .dv
 /** One editor group's independent pinned or unpinned shelf and its row count. */
 export const tabShelf = (scope, pinned = false) => scope.locator(`[data-shelf-controls="${pinned ? 'pinned' : 'unpinned'}"]`)
 export const tabShelfRows = (scope, pinned = false) => tabShelf(scope, pinned).getAttribute('data-rows')
+/** Points on the line under a shelf: at the foot of its inactive tabs in view, of its list of hidden tabs, and beside the strip. */
+export const shelfLinePoints = (group, pinned = false) => group.evaluate((group, key) => {
+  const strip = group.querySelector('.query-shelves').getBoundingClientRect(), shelf = group.querySelector(`[data-shelf-controls="${key}"]`).getBoundingClientRect()
+  const y = Math.round(shelf.bottom) - 1, beside = group.querySelector('.tab-strip-more').getBoundingClientRect()
+  const feet = [...group.querySelectorAll(`.dv-tab.dv-inactive-tab[data-tab-shelf="${key}"], [data-shelf-controls="${key}"] .query-shelf-more`)].map(node => node.getBoundingClientRect())
+    .filter(box => Math.abs(box.bottom - shelf.bottom) < 1 && box.left >= strip.left && box.right <= strip.right + 1)
+  return { beside: { x: Math.round(beside.x + 4), y }, feet: feet.map(box => ({ x: Math.round(box.x + box.width / 2), y })) }
+}, pinned ? 'pinned' : 'unpinned')
 export const tabStackFeedback = scope => scope.getByRole('status', { name: 'Tab stack height', exact: true })
 /** The visible native tab strip viewport, including its vertical scroll offset for stacks taller than the group. */
 export const tabStackScrollTop = scope => documentTabs(scope).evaluate(strip => parseFloat(strip.style.getPropertyValue('--tab-stack-scroll-top')) || 0)

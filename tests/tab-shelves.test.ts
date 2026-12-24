@@ -1055,6 +1055,16 @@ describe('editor group tab shelves', () => {
     expect(styles).not.toMatch(/\.query-shelves-header[^{]*\{[^}]*(box-shadow|gradient)/)
   })
 
+  it('marks the tabs in the last row of each shelf, which stand on its line', () => {
+    const foot = (view: ReturnType<typeof fixture>) => view.tabs.filter(tab => view.nodes.get(tab.id)!.hasAttribute('data-shelf-foot')).map(tab => tab.id)
+    // Two columns; a taller shelf's last slot is its list of hidden tabs.
+    const view = fixture(3, 6, { pinned: 1, unpinned: 2 })
+    expect(foot(view)).toEqual(['p1', 'p2', 'p3', 'q3'])
+    view.editorGroups.setTabRows('g1', { pinned: 2, unpinned: 1 })
+    flushFrames()
+    expect(foot(view)).toEqual(['p3', 'q1', 'q2', 'q3', 'q4', 'q5', 'q6'])
+  })
+
   it('keeps each hidden tab\'s marks in the list, and moves through the list with the arrow keys', async () => {
     const view = fixture(0, 5, { pinned: 1, unpinned: 2 })
     view.layout.dispose()

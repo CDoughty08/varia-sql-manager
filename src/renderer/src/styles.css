@@ -1145,9 +1145,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .dock-shell.dock-dragging .ssis-inner-dock { pointer-events: none; }
 .editor-groups-dock { --dv-tabs-and-actions-container-height: var(--varia-documentTab); --dv-tab-font-size: var(--varia-size-sm); }
 .editor-groups .dv-tabs-and-actions-container { background: var(--varia-documentTabs-background); }
-.editor-groups .dv-tab { padding: 0; background: none; }
+.editor-groups .dv-tab { padding: 0; }
 /* The line under each shelf runs under its tabs, the count and the group's buttons to the group's edge: the pinned shelf's at the height
-   TabShelves gives. They are borders, since forced colors drop shadows and gradients, of a box before the tabs, whose bars and rings paint over it. */
+   TabShelves gives. They are borders, since forced colors drop shadows and gradients, of a box before the tabs, whose bars and rings paint
+   over it. Dockview fills every tab from these variables, which would hide the line; the strip has the same color, and an active tab its own fill. */
+.varia-dock.editor-groups {
+  --dv-activegroup-visiblepanel-tab-background-color: transparent;
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: transparent;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+}
 .editor-groups .query-shelves-header { position: relative; align-items: flex-start; }
 .editor-groups .query-shelves-header::before { content: ''; position: absolute; inset: 0; border-bottom: 1px solid var(--varia-documentTabs-border); pointer-events: none; }
 .editor-groups .query-shelves-header[data-shelf-line]::before { top: var(--tab-shelf-line); border-top: 1px solid var(--varia-documentTabs-border); }
@@ -1155,6 +1162,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups .query-shelves-header > .dv-void-container { flex: none; width: 0; }
 .editor-groups .query-shelves > .dv-tab { position: absolute; min-width: 0; box-sizing: border-box; }
 .editor-groups .query-shelves > .dv-tab[data-tab-overflow] { opacity: 0; pointer-events: none; }
+/* The tab under a dragging pointer copies the tab's style, inline, and would let what it passes show through. */
+.dv-tab-ghost-drag:has(.query-tab) { background: var(--varia-documentTabs-background) !important; }
+/* In a shelf's last row the fill of a pinned tab, or of one under the pointer, ends above the line. */
+.editor-groups .dv-tab[data-shelf-foot] .query-tab:not(.active) { clip-path: inset(0 0 1px); }
 .query-shelf { position: absolute; left: 0; right: 0; pointer-events: none; }
 .query-shelf-more { position: absolute; height: var(--varia-documentTab); box-sizing: border-box; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; color: var(--varia-documentTabs-inactiveForeground); background: var(--varia-documentTabs-background); border: 0 solid var(--varia-documentTabs-border); border-width: 0 1px 1px 0; border-radius: 0; pointer-events: auto; }
 .query-shelf-more:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
@@ -1236,6 +1247,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab { padding: 2px; }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab:is(:focus-visible, [data-menu-target])::after { inset: 2px; border-radius: var(--varia-radius-sm); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab { border-right: 0; border-radius: var(--varia-radius-sm); }
+.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab { clip-path: none; }
+.editor-groups[data-tab-style="floatingPill"] .query-shelf-more { border-right-width: 0; }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab::before,
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab::after { border-radius: var(--varia-radius-sm); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab:not(.active)::after { box-shadow: none; opacity: 0; }
@@ -1246,6 +1259,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups[data-tab-style="leftBar"] .dv-tabs-container .query-tab.active::before { background: var(--tab-focus-color); opacity: var(--tab-wash-opacity); }
 .editor-groups[data-tab-style="leftBar"] .dv-tabs-container .query-tab.active::after { box-shadow: none; opacity: 0; }
 .editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .query-tab:not(.active)::after { box-shadow: inset 0 -2px 0 var(--tab-accent, transparent); opacity: var(--tab-stripe-opacity); }
+.editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab:not(.active)::after { bottom: 1px; }
 .editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .query-tab.active { background: var(--varia-documentTabs-elevatedBackground); box-shadow: inset 0 var(--tab-bar-h) 0 var(--tab-focus-color), inset 0 -2px 0 var(--tab-accent, transparent); }
 .editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .query-tab.active::before { background: var(--tab-focus-color); opacity: var(--tab-wash-opacity); }
 .editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .query-tab.active::after { box-shadow: none; opacity: 0; }
