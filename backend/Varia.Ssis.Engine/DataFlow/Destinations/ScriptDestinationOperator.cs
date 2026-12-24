@@ -56,7 +56,7 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
 
             cancellationToken.ThrowIfCancellationRequested();
             var consumed = await Task.Run(
-                () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, inputScriptSchema, ReadNextBatch, compCtx),
+                () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, inputScriptSchema, ReadNextBatch, compCtx, context.TaskContext.RuntimeState.Options.ScriptComponentUnloadHook),
                 CancellationToken.None).ConfigureAwait(false);
             ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: true);
             return consumed;
@@ -81,12 +81,14 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
         string componentName,
         IReadOnlyList<SsisColumnSchema> inputScriptSchema,
         Func<PipelineBatch?> readNextBatch,
-        SsisComponentContext compCtx)
+        SsisComponentContext compCtx,
+        Action<string, WeakReference>? unloadHook)
     {
         var (compType, rowType, alc, weakRef) = ScriptComponentHostHelper.LoadComponentType(
             assemblyPath,
             componentName,
-            typeof(VariaDestinationComponent<>));
+            typeof(VariaDestinationComponent<>),
+            unloadHook);
 
         try
         {
@@ -103,7 +105,7 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
         finally
         {
             alc.Unload();
-            ScriptComponentHostHelper.OnAlcUnloadedForTest?.Invoke(componentName, weakRef);
+            unloadHook?.Invoke(componentName, weakRef);
         }
     }
 
