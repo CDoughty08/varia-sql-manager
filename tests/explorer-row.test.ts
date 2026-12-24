@@ -49,14 +49,17 @@ describe('Object Explorer rows', () => {
     expect(recoveryLabel({ type: 'none' })).toBeUndefined()
   })
 
-  it("pass a row's click to Open Peek as Tab's gesture, but not a twistie's or a double-click's second click", () => {
+  it("pass a row's click to Open Peek as Tab's gesture, but not an arrow's or a double-click's second click", () => {
     const actions = { click: vi.fn() }
     const target = (twistie: boolean) => ({ closest: (selector: string) => twistie && selector === '.oe-twistie' ? {} : null }) as unknown as EventTarget
-    rowClick(actions, 7, { ctrlKey: true, detail: 1, target: target(false) })
-    rowClick(actions, 7, { ctrlKey: true, detail: 2, target: target(false) })
-    rowClick(actions, 7, { ctrlKey: true, detail: 1, target: target(true) })
+    rowClick(actions, 7, { ctrlKey: true, detail: 1, target: target(false) }, true)
+    rowClick(actions, 7, { ctrlKey: true, detail: 2, target: target(false) }, true)
+    rowClick(actions, 7, { ctrlKey: true, detail: 1, target: target(true) }, true)
     expect(actions.click).toHaveBeenCalledTimes(1)
     expect(actions.click).toHaveBeenCalledWith(7, expect.objectContaining({ ctrlKey: true }))
+    // A row that does not expand has no arrow: its empty slot is the row's.
+    rowClick(actions, 8, { ctrlKey: true, detail: 1, target: target(true) }, false)
+    expect(actions.click).toHaveBeenLastCalledWith(8, expect.anything())
   })
   it('name a row by its label and sublabel as shown, then its state', () => {
     expect(rowName(node({ sublabel: '(System-Versioned)' }))).toBe('dbo.Orders (System-Versioned)')
@@ -371,8 +374,25 @@ describe('Object Explorer row styles', () => {
     expect(declared('.oe-server-sub-end', 'display')).toEqual(['contents'])
   })
   it('leave out a pinned row\'s chip glyphs in a narrow pane, where its pin button takes that room from the name', () => {
-    const narrow = stylesheetRules().filter(rule => rule.at.length === 1 && /^@container \(max-width:/.test(rule.at[0]) && rule.selector.startsWith('.oe-pinned-item .oe-chips'))
+    const narrow = stylesheetRules().filter(rule => rule.at.length === 1 && rule.at[0].startsWith('@container') && rule.selector.startsWith('.oe-pinned-item .oe-chips'))
     expect(narrow.flatMap(rule => rule.declarations)).toEqual([{ property: 'display', value: 'none' }])
+    // Where the narrowest pane leaves out the words instead, the glyph is all the chip has.
+    expect(narrow.map(rule => rule.at)).toEqual([['@container (18em < width <= 24em)']])
+  })
+  it('keep a preset environment whole at any width: the server\'s name gives way beside it', () => {
+    expect([declared('.oe-end > .environment-tag:not([data-custom])', 'flex'), declared('.oe-end > .environment-tag:not([data-custom])', 'max-width')]).toEqual([['none'], ['none']])
+    const top = '.oe-server-top:has(> .oe-end > .environment-tag:not([data-custom]))'
+    expect([declared(top + ' > .oe-end', 'flex-shrink'), declared(top + ' > .oe-label', 'min-width')]).toEqual([['0'], ['0']])
+  })
+  it('open the list of further pinned servers against the row that was clicked', () => {
+    for (const [edge, side] of [['top', 'bottom'], ['bottom', 'top']]) {
+      const menu = `.explorer-pin-band[data-edge="${edge}"] .explorer-pin-menu`
+      const anchor = declared(`.explorer-pin-band[data-edge="${edge}"] .explorer-pin-more`, 'anchor-name')
+      expect(anchor).toHaveLength(1)
+      expect([declared(menu, 'position-anchor'), declared(menu, 'position-area')]).toEqual([anchor, [side]])
+    }
+    // The row it opens from stays in view, so the list has the rest of the tree's height.
+    expect(declared('.explorer-pin-menu', 'max-height')).toEqual(['calc(var(--explorer-tree-height) - var(--varia-row))'])
   })
   it('give the picking check box the icon\'s width, so nothing beside it moves', () => {
     expect([...declared('.oe-server-check', 'width'), ...declared('.oe-server-check', 'margin'), ...declared('.oe-icon', 'width')]).toEqual(['14px', '0 1px', '16px'])

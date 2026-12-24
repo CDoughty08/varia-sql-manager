@@ -90,6 +90,11 @@
 - **Search says where it looked:** With more than one server connected, Object Explorer's search names the server its results come from.
 - **Search details in the right size:** The details beside Search Objects use the app's normal text size, and a column's name stays visible when its table's name is long.
 - **Script warnings you can read:** When a script may be missing parts, for example because of permissions, the whole warning shows in a notification that stays until you dismiss it.
+- **Object Explorer rows that respond everywhere:** Right-clicking a row's arrow opens that row's own menu, not the menu of the row selected before, and clicking the empty space before a row without an arrow selects the row.
+- **Search results you can tell apart:** In Object Explorer's search, a column shows its own name, with its table in the line below. A match inside a definition always stays in view, even in a narrow pane.
+- **Search Objects from the keyboard:** The first Down arrow from the search box selects the first result and shows its details.
+- **Tidier narrow panes:** In a narrow Object Explorer, tags such as PROD, status badges and the footer show whole or not at all, instead of being cut.
+- **Details in the right place:** The list of more servers above or below opens next to the row you clicked, the Peek card no longer covers the status bar, and the outline around a focused tree is complete.
 
 #### Object dialogs and designers
 

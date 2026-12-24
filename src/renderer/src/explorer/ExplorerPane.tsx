@@ -146,8 +146,7 @@ function ExplorerFooter({ servers, live, children }: { readonly servers: number;
   const words = health ? explorerLiveWords(health, root?.label, (footer.current?.clientWidth ?? 400) < 300) : undefined
   return <div className="explorer-footer" ref={footer}>
     {fresh && <span className="explorer-freshness">
-      <bdi className="explorer-freshness-scope">{displayText(fresh.label)}</bdi>
-      <span aria-hidden="true">·</span>
+      <span className="explorer-freshness-scope"><bdi>{displayText(fresh.label)}</bdi><span aria-hidden="true">·</span></span>
       <StaleBadge updatedAt={fresh.updatedAt} {...(fresh.staleSince !== undefined ? { stale: { since: fresh.staleSince } } : {})} />
     </span>}
     {words

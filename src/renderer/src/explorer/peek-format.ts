@@ -53,7 +53,7 @@ export function peekPropertiesText(facts: readonly (readonly [name: string, valu
   return facts.map(([name, value]) => `${field(name)}\t${field(value)}`).join(crlf ? '\r\n' : '\n')
 }
 
-/** Where the card goes: beside the pane on the side with room (right first), level with the row, inside the window. */
+/** Where the card goes: beside the pane on the side with room (right first), level with the row, inside `view` (the window above its status bar). */
 export function placePeek(row: { top: number; height: number } | undefined, pane: { left: number; right: number }, view: { width: number; height: number }, last?: { left: number; top: number }) {
   const width = Math.max(0, Math.min(cardWidth, view.width - 2 * gap)), height = Math.max(0, Math.min(cardHeight, view.height - 2 * gap))
   const left = pane.right + gap + width <= view.width - gap ? pane.right + gap
@@ -69,7 +69,7 @@ export const minAnchoredHeight = 200
 
 /**
  * Where a card anchored at a name goes (a query editor's Ctrl+hover): below the name, or above it when there is more room
- * there, starting at its left edge, inside the window; while the name is scrolled out of view it stays where it was.
+ * there, starting at its left edge, inside `view`; while the name is scrolled out of view it stays where it was.
  */
 export function placePeekAt(word: { left: number; top: number; bottom: number } | undefined, view: { width: number; height: number }, last?: { left: number; top: number; width: number; height: number }) {
   if (!word && last) return last

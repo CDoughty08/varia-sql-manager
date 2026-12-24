@@ -25,10 +25,17 @@ import { nameEnds } from '../../../shared/server-name.ts'
 const numbers = new Intl.NumberFormat('en-US')
 
 /** Row actions the tree carries out: selection, the chevron, and a lost server's buttons. */
-/** A row's click, for Open Peek as Tab's gesture: not on the twistie, and not a double-click's second click (Ctrl+double-click opens one tab). */
-export function rowClick(actions: Pick<RowActions, 'click'>, rowId: number, event: GestureEvent & { readonly detail: number; readonly target: EventTarget | null }): void {
-  const target = event.target as Element | null
-  if (event.detail <= 1 && !target?.closest?.('.oe-twistie') && !target?.closest?.('.oe-star-button') && !target?.closest?.('.oe-pin-button')) actions.click(rowId, event)
+/**
+ * Whether a primary press or click belongs to a part of the row with its own action, which leaves the selection alone: the
+ * arrow of a row that expands, or a button at its end. The arrow's slot in a row without one is the row's, as its name is.
+ */
+const onOwnPart = (target: EventTarget | null | undefined, expandable: boolean): boolean => {
+  const element = target as Element | null | undefined
+  return expandable && !!element?.closest?.('.oe-twistie') || !!element?.closest?.('.oe-actions')
+}
+/** A row's click, for Open Peek as Tab's gesture: not on its arrow, and not a double-click's second click (Ctrl+double-click opens one tab). */
+export function rowClick(actions: Pick<RowActions, 'click'>, rowId: number, event: GestureEvent & { readonly detail: number; readonly target: EventTarget | null }, expandable: boolean): void {
+  if (event.detail <= 1 && !onOwnPart(event.target, expandable)) actions.click(rowId, event)
 }
 
 /** Recovery buttons expose the synthetic row's Enter action while the tree keeps its single keyboard stop. */
@@ -235,10 +242,9 @@ function LostActions({ rowId, label, actions }: { rowId: number; label: string; 
   const explorer = useWorkbench().explorer, node = explorer.menuNode(rowId), args = node ? { target: { kind: 'explorer' as const, node } } : undefined
   const canReconnect = useCommandEnabled('connection.reconnect', args), canRemove = useCommandEnabled('connection.removeFromExplorer', args)
   const status = explorer.node(rowId), action = status ? serverConnectionStatus(status)?.action ?? 'Reconnect' : 'Reconnect'
-  const stop = (event: MouseEvent) => event.stopPropagation()
   return <span className="oe-actions">
-    <button tabIndex={-1} disabled={!canReconnect} aria-label={action === 'Reconnect' ? 'Reconnect ' + label : `${action} for ${label}`} title={action + '…'} onMouseDown={stop} onClick={event => { event.stopPropagation(); actions.reconnect(rowId) }}><Icon name="plug" /></button>
-    <button tabIndex={-1} disabled={!canRemove} aria-label={'Remove ' + label + ' from Explorer'} title="Remove from Explorer" onMouseDown={stop} onClick={event => { event.stopPropagation(); actions.remove(rowId) }}><Icon name="close" /></button>
+    <button tabIndex={-1} disabled={!canReconnect} aria-label={action === 'Reconnect' ? 'Reconnect ' + label : `${action} for ${label}`} title={action + '…'} onClick={event => { event.stopPropagation(); actions.reconnect(rowId) }}><Icon name="plug" /></button>
+    <button tabIndex={-1} disabled={!canRemove} aria-label={'Remove ' + label + ' from Explorer'} title="Remove from Explorer" onClick={event => { event.stopPropagation(); actions.remove(rowId) }}><Icon name="close" /></button>
   </span>
 }
 const systemFolders: ReadonlySet<FolderId> = new Set<FolderId>(systemFolderIds)
@@ -487,16 +493,14 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, f
     data-focused={focused ? '' : undefined} data-multi-selected={multiSelected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     onMouseDown={event => {
       const target = event.target as Element | null
-      if (event.button === 0 && !target?.closest?.('.oe-twistie') && !target?.closest?.('.oe-star-button') && !target?.closest?.('.oe-actions')
-        && !gestures?.matches('grid.secondaryClick', event)
-        && target?.closest?.('.oe-server-check')) {
+      if (event.button === 0 && !gestures?.matches('grid.secondaryClick', event) && target?.closest?.('.oe-server-check')) {
         lastToggleAt.current = performance.now()
       }
       select(event)
     }}
     onClick={event => {
       const target = event.target as Element | null
-      if (target?.closest?.('.oe-twistie') || target?.closest?.('.oe-star-button') || target?.closest?.('.oe-server-check') || target?.closest?.('.oe-actions')) return
+      if (onOwnPart(target, expandable) || target?.closest?.('.oe-server-check')) return
       if (actions.serverClick?.(rowId, event)) {
         lastToggleAt.current = performance.now()
       }
@@ -527,15 +531,13 @@ function DropLine({ drop, indent }: { drop: RowProps['drop']; indent: number | u
 function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed, text, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, renaming, status, recovery, drop, dropIndent }: RowProps) {
   const style = { transform: `translateY(${top}px)` }
   const indent = level > 1 ? <span className="oe-indent" style={{ width: (level - 1) * explorerLimits.indent }} aria-hidden="true" /> : null
-  const select = (event: MouseEvent) => {
-    if (event.button !== 0 && event.button !== 2) return
-    const target = event.target as Element
-    if (!target.closest('.oe-twistie') && !target.closest('.oe-star-button') && !target.closest('.oe-pin-button')) actions.select(rowId)
-  }
+  const gestures = useOptionalWorkbench()?.gestures
+  const expandable = kind === RowKind.Node && !!listed?.hasChildren && !listed.lost
+  // A press for the menu selects the row wherever it lands, so the menu is always the selected row's.
+  const selects = (event: MouseEvent) => event.button === 2 || event.button === 0 && (!!gestures?.matches('grid.secondaryClick', event) || !onOwnPart(event.target, expandable))
+  const select = (event: MouseEvent) => { if (selects(event)) actions.select(rowId) }
   const serverMouseDown = (event: MouseEvent) => {
-    if (event.button !== 0 && event.button !== 2) return
-    const target = event.target as Element
-    if (target.closest('.oe-twistie') || target.closest('.oe-star-button') || target.closest('.oe-actions')) return
+    if (!selects(event)) return
     if (actions.serverMouseDown) actions.serverMouseDown(rowId, event)
     else actions.select(rowId)
   }
@@ -562,9 +564,9 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
   // A job row the live read covers (AG-12) is dimmed and badged as that read finds it enabled or not, whatever its listing said.
   const job = listed.kind === 'agentJob' && status ? liveJob(listed, status) : undefined
   const node = live?.node ?? job ?? listed, note = live?.changed ? changedSentence : undefined
-  const expandable = node.hasChildren && !node.lost, folder = node.kind === 'folder', isServer = node.kind === 'server'
+  const folder = node.kind === 'folder', isServer = node.kind === 'server'
   const isPinnedFolder = node.syntheticKind === 'pinnedFolder', isConnectionFolder = node.syntheticKind === 'connectionFolder'
-  const toggle = (event: MouseEvent) => { event.stopPropagation(); if (expandable) actions.toggle(rowId) }
+  const toggle = (event: MouseEvent) => { if (expandable) { event.stopPropagation(); actions.toggle(rowId) } }
   const dimmed = node.status === 'disabled' || node.status === 'unavailable' || node.status === 'noAccess' || node.lost
   const sublabel = node.kind === 'folder' && node.folder === 'queryStore' && queryStoreChips(node.sublabel).length > 0 ? undefined : shownSublabel(node)
   const tag = isServer ? environmentTag(environment) : undefined
@@ -601,7 +603,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
       aria-label={`Star ${node.label}`}
       aria-pressed={starRole === 'starred'}
       title={starRole === 'starred' ? 'Unstar project' : 'Star project to keep in Object Explorer'}
-      onMouseDown={event => { event.preventDefault(); event.stopPropagation() }} onDoubleClick={stop}
+      onMouseDown={event => event.preventDefault()} onDoubleClick={stop}
       onClick={event => { event.stopPropagation(); actions.toggleProjectStar?.(rowId) }}>
       <Icon name={starRole === 'starred' ? 'star-full' : 'star-empty'} />
     </button>
@@ -614,7 +616,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={rowDescription(node, note)} title={clip(tooltip)} style={style} draggable={(draggable && !renaming) || undefined}
     data-peekable={peekable || undefined} data-drop={drop} data-focused={focused ? '' : undefined}
     onMouseDown={select} onDoubleClick={() => { if (expandable) actions.toggle(rowId); else actions.activate(rowId) }}
-    onClick={(event: MouseEvent) => rowClick(actions, rowId, event)}
+    onClick={(event: MouseEvent) => rowClick(actions, rowId, event, expandable)}
     onMouseMove={(event: MouseEvent) => actions.peekHover(rowId, event)} onMouseLeave={() => actions.peekHover(rowId)}
     onDragStart={draggable ? (event: DragEvent) => { if (!actions.dragStart(rowId, event.dataTransfer)) event.preventDefault() } : undefined}
     onDragOver={(event: DragEvent) => actions.dragOver(rowId, edgeOf(event), event)} onDragEnd={() => actions.dragEnd()}>

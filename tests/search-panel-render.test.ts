@@ -307,6 +307,21 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
       (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
     })
     expect(objectSearch.toggleGroup).toHaveBeenCalledWith('s1', 'c2')
+
+    // With the groups open, the first ↓ from the box selects the hit it reaches, as every later arrow does, so its details show.
+    objectSearch.pick.mockImplementation((id: string, index: number) => {
+      const now = objectSearch.getSnapshot()
+      objectSearch.update({ ...now, documents: { ...now.documents, [id]: { ...now.documents[id]!, current: index } } })
+    })
+    await act(async () => {
+      const now = objectSearch.getSnapshot()
+      objectSearch.update({ ...now, documents: { ...now.documents, s1: { ...now.documents.s1!, collapsed: [] } } })
+    })
+    await act(async () => { input.focus() })
+    searchDetails.show.mockClear()
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+    expect([(document.activeElement as HTMLElement).dataset.index, document.activeElement?.getAttribute('aria-selected')]).toEqual(['0', 'true'])
+    expect(searchDetails.show).toHaveBeenLastCalledWith('s1', 'c1', hitA)
   })
 
   it('H37 Round-1 regressions: resets scrollTop across 0-hit EmptyState, avoids insertBefore on focused pinned rows, clears stale pendingFocus, and uses 0-DOM logical scroll anchoring across large insertions', async () => {

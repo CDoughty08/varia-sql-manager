@@ -13,10 +13,12 @@ server; with more than one server connected, the line above the hits starts with
 band above the tree; a hit reveals its object in the tree below.
 
 - In the box: Enter reveals the first hit and keeps focus; each further Enter reveals the next, wrapping (Shift+Enter goes
-  back); typed before the answer, it searches at once. ↓ moves into the hits. Escape clears the text, or in an empty box
+  back); typed before the answer, it searches at once. ↓ moves into the hits and selects the first. Escape clears the text, or in an empty box
   returns to the tree, where Left and Right collapse and expand.
 - In the hits (one tab stop): ↑ ↓, Page Up, Page Down, Home and End walk; a click or Enter reveals with focus kept; ↑ on
-  the first hit, or Escape, returns to the box.
+  the first hit, or Escape, returns to the box. A child shows its own name, with its table or module in the path below
+  (`Sales › dbo.Orders › Columns`), so columns of one table can be told apart in the narrow pane; a match that reaches into
+  the table's name shows the full label.
 - Scope (All, Names, Definitions) stays visible. Object types opens a checkbox popover (stacked below the scope in narrow
   sidebars, following the pane's width); chosen types show as a summary with Clear. Search options holds Match Case,
   Match Whole Word, Use Regular Expression, Fuzzy Match and Ignore object declaration (on by default when searching
@@ -29,7 +31,7 @@ appears when more than one server is connected and can also search *All servers*
 results are scoped to that database in a removable Database chip; clearing it, or choosing another server or All
 servers, searches every database (the index still covers the whole server). Hits are one tab stop: a click selects; ↑ ↓,
 Page Up, Page Down (to the last hit in view first, then a page on), Home and End move; double-click or Enter reveals the
-hit in Object Explorer without taking focus. ↑ on the first hit, and Escape, return to the box. Beside the hits, behind a
+hit in Object Explorer without taking focus. ↓ in the box selects the first hit, which shows its details. ↑ on the first hit, and Escape, return to the box. Beside the hits, behind a
 sash (below them when the tab is narrower than 760 px), is [the details pane](#the-details-pane).
 
 **The header's Search** (View › Search…, Ctrl+Q on Windows) lists objects below the queries and commands it matches: names
@@ -843,6 +845,7 @@ and BigQuery's background re-read is scheduled by the backend.
   search counts the schema-qualified name (`dbo.Orders` matches `dbo.Orders` exactly, `dbo.Orders.id` by prefix). Within
   a group, by database then name.
 - **Definition hits** show the line, a preview with the visible portion of the match marked, and how many more matches the definition has.
+  Where the line is too long, the text after the match gives way first, then the start of the text before it, so the match stays in view.
 - **During a build** a search answers from what the index holds so far and runs again when the build ends, keeping the
   selected hit (so Enter in Object Explorer's box continues from it) and the scroll position.
 

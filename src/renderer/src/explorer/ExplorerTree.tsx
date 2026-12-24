@@ -609,7 +609,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     const others = explorer.rootIds.filter(id => id !== from), at = others.indexOf(mark.rowId)
     if (at >= 0) explorer.moveServer(from, at + (mark.edge === 'after' ? 1 : 0))
   }
-  // Rows are menu targets: right-click has selected the row; its menu returns focus to the tree, including from inner actions.
+  // Rows are menu targets: right-click has selected the row, wherever on it; its menu returns focus to the tree, including from inner actions.
   const rowTarget = useMenuTarget<HTMLDivElement>(row => {
     const node = explorer.menuNode(Number(row.getAttribute('data-row-id')))
     if (!node) return null

@@ -1760,8 +1760,11 @@ try {
   const footerFit = () => page.evaluate(part => {
     const footer = document.querySelector(part.explorerFooter), box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom)
     const count = footer.querySelector(part.explorerServers), servers = count.getBoundingClientRect(), clipped = element => element.scrollWidth > element.clientWidth
+    const badge = footer.querySelector(part.staleBadge).getBoundingClientRect()
     return {
       servers: servers.top >= bottom ? 'hidden' : servers.bottom <= bottom && servers.right <= box.right && !clipped(count) ? 'whole' : 'fragment',
+      // How old the listing is shows whole, whatever else goes.
+      fresh: badge.bottom <= bottom && badge.right <= box.right,
       clipped: [...footer.querySelectorAll(`${part.explorerFreshnessScope}, ${part.staleBadge}`)].filter(clipped).map(element => element.className)
     }
   }, part)
@@ -1770,6 +1773,8 @@ try {
     if (width) await pane.evaluate((element, value) => { element.style.width = value }, `${width}px`)
     const fit = await footerFit()
     expect(fit.servers).not.toBe('fragment')
+    expect(fit.fresh, JSON.stringify(fit)).toBe(true)
+    expect(fit.clipped).not.toContain(part.staleBadge.slice(1))
     if (!width) expect(fit.clipped).toEqual([])
   }
   await pane.evaluate(element => { element.style.width = '' })
@@ -1784,10 +1789,12 @@ try {
   // scrollWidth past its clientWidth.
   await expect(statusChips(serverRow)).toHaveCount(0)
   const tagFit = text => serverRow.evaluate((row, { text, part }) => {
+    const preset = text === 'STAGING'
     const make = value => {
       const tag = document.createElement('span'), pill = document.createElement('span'), label = document.createElement('span')
       tag.className = part.environmentTag.slice(1)
       tag.dataset.place = 'explorer'
+      if (!preset) tag.dataset.custom = ''
       pill.className = part.statusPill.slice(1) + ' tag small'
       pill.dataset.tone = 'neutral'
       label.className = part.statusPillLabel.slice(1)
@@ -1853,6 +1860,27 @@ try {
   // 40% rule, is what cuts the label.
   await pane.evaluate(element => { element.style.width = '200px' })
   const narrow = await tagFit('PRODUCTION EU WEST')
+  // A preset's word is never cut, and a database's chip is its whole glyph there, or gone, never a slice.
+  expect(await tagFit('STAGING')).toMatchObject({ whole: true, dotInside: true })
+  const chipFit = await (await explorerRow(page, 'server-a', 'Databases', 'AppData')).evaluate((row, part) => ['', '15px'].map(room => {
+    const end = row.querySelector(part.explorerEnd), chips = document.createElement('span'), pill = document.createElement('span'), glyph = document.createElement('span'), label = document.createElement('span')
+    chips.className = part.explorerChips.slice(1)
+    pill.className = part.statusPill.slice(1) + ' small'
+    glyph.className = 'codicon codicon-warning'
+    label.className = part.statusPillLabel.slice(1)
+    label.textContent = 'OFFLINE'
+    pill.append(glyph, label)
+    chips.append(pill)
+    end.append(chips)
+    // A deeper row leaves its end less room.
+    end.style.maxWidth = room
+    const box = end.getBoundingClientRect(), shown = pill.getBoundingClientRect(), mark = glyph.getBoundingClientRect()
+    const state = shown.top >= box.bottom || shown.bottom <= box.top ? 'gone' : mark.left >= Math.max(box.left, shown.left) && mark.right <= Math.min(box.right, shown.right) && !label.getClientRects().length ? 'glyph' : 'slice'
+    chips.remove()
+    end.style.maxWidth = ''
+    return state
+  }), part)
+  expect(chipFit).toEqual(['glyph', 'gone'])
   await pane.evaluate(element => { element.style.width = '' })
   expect(narrow).toMatchObject({ whole: false, capped: true, dotInside: true })
   exact(narrow)
@@ -2215,6 +2243,9 @@ try {
     await moreAbove.focus()
     await page.keyboard.press('Enter')
     await expect(aboveMenu.getByRole('menuitem', { name: /^Jump to pin-a/ })).toBeFocused()
+    // The list hangs from the row that opened it, over the pinned servers.
+    const [row, list] = [await moreAbove.boundingBox(), await aboveMenu.boundingBox()]
+    expect(Math.abs(list.y - (row.y + row.height))).toBeLessThanOrEqual(1)
   }
   for (const keyboard of [false, true]) {
     await openAbove()

@@ -7,8 +7,8 @@ import { peekDefinitionParamsSchema, peekDependenciesParamsSchema, peekParamsSch
 import { requestSchemas } from '../src/main/validation'
 import { methodPolicies } from '../src/shared/ipc/methods'
 import { cancellableRequests } from '../src/main/backend/renderer-requests'
-import { definitionLoading, PeekBoundary, PeekListView, Properties } from '../src/renderer/src/explorer/PeekCard'
-import { formatPeekValue, peekListTable, peekPropertiesText, placePeek, cardWidth } from '../src/renderer/src/explorer/peek-format'
+import { definitionLoading, PeekBoundary, PeekListView, peekRoom, Properties } from '../src/renderer/src/explorer/PeekCard'
+import { formatPeekValue, peekListTable, peekPropertiesText, placePeek, placePeekAt, cardWidth } from '../src/renderer/src/explorer/peek-format'
 import { copyableDefinition, PeekService, type PeekChange } from '../src/renderer/src/explorer/PeekService'
 import { maxClipboardText, type ApiResult, type ExplorerChildrenResult, type QueryResult } from '../src/shared/contracts'
 import { fakeResults, summary } from './fixtures/peek-results'
@@ -136,6 +136,16 @@ describe('Peek card layout and values', () => {
     expect(narrow.top + narrow.height).toBeLessThanOrEqual(600 - 8)
     // A row scrolled out of view keeps the card where it was.
     expect(placePeek(undefined, { left: 0, right: 300 }, view, { left: 308, top: 120 }).top).toBe(120)
+  })
+  it('stops above the status bar, in a window that has one', () => {
+    const windowWith = (bar?: { top: number; height: number }) => ({ innerWidth: 1440, innerHeight: 900, document: { querySelector: (selector: string) => selector === '.status-bar' && bar ? { getBoundingClientRect: () => bar } : null } }) as unknown as Window
+    const low = { top: 850, height: 22 }, pane = { left: 0, right: 278 }
+    const card = placePeek(low, pane, peekRoom(windowWith({ top: 876, height: 24 })))
+    expect(card.top + card.height).toBe(876 - 8)
+    const anchored = placePeekAt({ left: 400, top: 200, bottom: 700 }, peekRoom(windowWith({ top: 876, height: 24 })))
+    expect(anchored.top + anchored.height).toBeLessThanOrEqual(876 - 8)
+    // A popout without one, or a bar that is not shown, leaves the whole window.
+    expect([peekRoom(windowWith()), peekRoom(windowWith({ top: 0, height: 0 }))]).toEqual([{ width: 1440, height: 900 }, { width: 1440, height: 900 }])
   })
 })
 

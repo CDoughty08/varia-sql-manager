@@ -167,7 +167,7 @@ export const part = {
   ssisExplorerHeader: `${ssisScope} .explorer-header`,
   ssisExplorerFooter: `${ssisScope} .explorer-footer`,
   explorerFreshness: '.explorer-freshness',
-  explorerFreshnessScope: '.explorer-freshness-scope',
+  explorerFreshnessScope: '.explorer-freshness-scope > bdi',
   explorerServers: '.explorer-servers',
   /** The states kit's "Updated …" or, with data-stale, "Stale since …" (src/renderer/src/kit/LivePill.tsx). */
   staleBadge: '.stale-badge',

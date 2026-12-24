@@ -204,33 +204,44 @@ const dragEnds = ['pointerup', 'pointercancel', 'lostpointercapture'] as const
 /** The splitter's pane (Object Explorer's column) and the band's own box. */
 const paneBox = (band: HTMLElement) => band.parentElement?.getBoundingClientRect()
 
-/** `text` with [start, length] marked; names keep displayText's markers for hidden characters. An approximate (Fuzzy Match)
- *  name match is marked apart, with a dotted underline. */
-function Marked({ text, range, approximate }: { readonly text: string; readonly range?: readonly [number, number]; readonly approximate?: boolean }): ReactNode {
-  if (!range || range[1] <= 0) return displayText(text)
+const rightToLeft = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
+/** `text` with [start, length] marked, on one line that keeps the match in view: what follows the match gives way first, then
+ *  the start of what precedes it. `before` and `after` are what surrounds the text on that line. Names keep displayText's
+ *  markers for hidden characters. An approximate (Fuzzy Match) name match is marked apart, with a dotted underline. */
+function Marked({ text, range, approximate, before = '', after }: { readonly text: string; readonly range?: readonly [number, number]; readonly approximate?: boolean; readonly before?: string; readonly after?: ReactNode }): ReactNode {
+  if (!range || range[1] <= 0) return <>{before}{displayText(text)}{after}</>
   const [start, length] = range
-  return <>{displayText(text.slice(0, start))}<mark data-approximate={approximate ? '' : undefined} title={approximate ? 'Approximate match' : undefined}>{displayText(text.slice(start, start + length))}</mark>{displayText(text.slice(start + length))}</>
+  const lead = before + displayText(text.slice(0, start)), rest = displayText(text.slice(start + length))
+  const mark = <mark data-approximate={approximate ? '' : undefined} title={approximate ? 'Approximate match' : undefined}>{displayText(text.slice(start, start + length))}</mark>
+  // Parts of their own would put the pieces of a right-to-left word in the wrong order, so such text stays one run.
+  if (rightToLeft.test(text)) return <>{lead}{mark}{rest}{after}</>
+  return <span className="object-search-match">
+    {lead && <span className="object-search-match-lead"><bdi dir="ltr">{lead}</bdi></span>}
+    {mark}
+    {(rest || after) && <span className="object-search-match-rest">{rest}{after}</span>}
+  </span>
 }
 const fuzzyLabel = 'Fuzzy Match'
 const fuzzyTitle = 'Fuzzy Match: names also match with typos or by sound (not with regular expressions)'
 const ignoreDeclarationLabel = 'Ignore object declaration'
 const ignoreDeclarationTitle = 'Ignore object declaration: skip the object’s own CREATE/ALTER name header when searching definitions'
 
-/**
- * Where a hit is, for its row: a server object's folders below the server (Security › Logins), a database's Databases folder,
- * and anything else its database and folder (Sales › Columns; the label names a child's parent).
- */
 export { searchHitLabel }
 
 /** How many databases (BigQuery: datasets) an index read, for Object Explorer's search band. */
 export const indexedCount = (index: ObjectIndexStatus): string => count(index.indexed, index.provider === 'bigquery' ? 'dataset' : 'database')
 
-export function searchHitPath(hit: ObjectSearchHit): string {
-  const object = hit.object
+/**
+ * Where a hit is, for its row: a server object's folders below the server (Security › Logins), a database's Databases folder,
+ * and anything else its database and folder (Sales › Columns; the label names a child's parent, or else `parent` does here:
+ * Sales › dbo.Orders › Columns).
+ */
+export function searchHitPath(hit: ObjectSearchHit, parent?: string): string {
+  const object = hit.object, below = parent ? [parent] : []
   if (object.project !== undefined) {
     // BigQuery: the project, its dataset and the folder (a dataset is listed by its project alone), then a column's type or a
     // sharded table's shards.
-    const where = [object.project, ...object.dataset === undefined ? [] : [object.dataset], ...hit.folder ? [folderSpecs[hit.folder].label] : []].join(' › ')
+    const where = [object.project, ...object.dataset === undefined ? [] : [object.dataset], ...below, ...hit.folder ? [folderSpecs[hit.folder].label] : []].join(' › ')
     const shards = hit.shards && `${count(hit.shards.count, 'shard')}, ${hit.shards.first}–${hit.shards.last}`
     return [where, hit.type, shards].filter(Boolean).join(' · ')
   }
@@ -265,7 +276,19 @@ export function searchHitPath(hit: ObjectSearchHit): string {
     for (let at: FolderId | undefined = hit.folder; at; at = folderSpecs[at].parent) labels.unshift(folderSpecs[at].label)
     return labels.join(' › ')
   }
-  return `${hit.object.database} › ${folderSpecs[hit.folder].label}`
+  return [object.database, ...below, folderSpecs[hit.folder].label].join(' › ')
+}
+
+/**
+ * A hit's two lines in Object Explorer's narrow band: a child (a column, a key, a parameter) by its own name, with its table or
+ * module in the path, so a long table name never pushes the name that matched out of view. A match that reaches into the
+ * parent's name keeps the whole label, which shows it.
+ */
+export function paneHitText(hit: ObjectSearchHit): { readonly label: ReturnType<typeof searchHitLabel>; readonly path: string } {
+  const label = searchHitLabel(hit), { name, parent, table } = hit.object
+  const cut = name && (parent || table) && label.text.endsWith('.' + name) ? label.text.length - name.length : 0
+  if (!cut || label.range && label.range[0] < cut) return { label, path: searchHitPath(hit) }
+  return { label: { text: name!, ...label.range ? { range: [label.range[0] - cut, label.range[1]] as const } : {} }, path: searchHitPath(hit, label.text.slice(0, cut - 1)) }
 }
 
 /** The engines of the servers a search asks. */
@@ -674,7 +697,8 @@ export interface SearchHitRowProps {
 
 /** One search result row: memoized so typing in the search box or unrelated index progress ticks do not re-render unchanged hits. */
 export const SearchHitRow = memo(function SearchHitRow({ hit, index, rowKey, selected, tabbable, pane, registerHit, onSelect, onOpen }: SearchHitRowProps) {
-  const path = searchHitPath(hit), label = searchHitLabel(hit)
+  const { label, path } = pane ? paneHitText(hit) : { label: searchHitLabel(hit), path: searchHitPath(hit) }
+  const { definition } = hit, more = definition && moreMatches(definition)
   const elRef = useRef<HTMLElement | null>(null)
   const bindRef = useCallback((element: HTMLDivElement | null) => {
     const previous = elRef.current
@@ -684,16 +708,18 @@ export const SearchHitRow = memo(function SearchHitRow({ hit, index, rowKey, sel
   }, [index, registerHit])
   // A click selects; in the tab only a double-click (or Enter) opens or reveals, so a click never takes focus away from the list.
   // Each hit is an option, the tab stop on the selected one, which a screen reader announces as selected.
+  // Its name is given whole: the parts Marked lays out would be read apart, in the middle of a word.
+  const name = [displayText(label.text), displayText(path), definition && `${definition.line}: ${definition.before ? '…' : ''}${displayText(definition.preview)}${definition.after ? '…' : ''}`, more && `(${more})`].filter(Boolean).join(' ')
   return <li data-anchor-key={rowKey} role="presentation" className="object-search-hit">
-    <div ref={bindRef} role="option" className="object-search-open" data-hit data-index={index} tabIndex={tabbable ? 0 : -1} aria-selected={selected}
+    <div ref={bindRef} role="option" className="object-search-open" data-hit data-index={index} tabIndex={tabbable ? 0 : -1} aria-selected={selected} aria-label={name}
       title={hitOpenTitle(hit, pane)} onClick={() => { if (pane) onOpen(index); else onSelect(index) }} onDoubleClick={pane ? undefined : () => onOpen(index)}>
       <KindBadge kind={hit.object.kind} />
       <span className="object-search-name"><Marked text={label.text} range={label.range} approximate={hit.approximate} /></span>
       <span className="object-search-path">{displayText(path)}</span>
-      {hit.definition && <span className="object-search-line">
-        <span className="object-search-line-number">{hit.definition.line}:</span>
-        {hit.definition.before && '…'}<Marked text={hit.definition.preview} range={hit.definition.range} />{hit.definition.after && '…'}
-        {moreMatches(hit.definition) && <span className="object-search-more"> ({moreMatches(hit.definition)})</span>}
+      {definition && <span className="object-search-line">
+        <span className="object-search-line-number">{definition.line}:</span>
+        <Marked text={definition.preview} range={definition.range} before={definition.before ? '…' : ''}
+          after={(definition.after || more) && <>{definition.after && '…'}{more && <span className="object-search-more"> ({more})</span>}</>} />
       </span>}
     </div>
   </li>
@@ -1124,18 +1150,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       // M25: reach the selected hit, else first shown hit, else first collapsed group header in All-Servers mode.
       const selectedStop = current !== undefined ? layoutModel.stopByHit.get(current) : undefined
       const targetIndex = selectedStop ?? layoutModel.firstHitStop ?? 0
-      const target = layoutModel.stops[targetIndex]
-      if (target) {
-        objectSearch.markInteracted(searchId)
-        if (virtualized) scrollStopIntoView(target)
-        const dom = target.kind === 'hit' ? hitElements.current.get(target.index) : headElements.current.get(target.connectionId)
-        if (dom) {
-          pendingFocus.current = null
-          dom.focus({ preventScroll: virtualized })
-        } else {
-          pendingFocus.current = target.kind === 'hit' ? { kind: 'hit', index: target.index } : { kind: 'head', connectionId: target.connectionId }
-        }
-      }
+      moveToStop(layoutModel.stops[targetIndex])
     }
     else if (event.key === 'Escape' && state.text) set({ text: '' })
     else if (onLeave && (event.key === 'Escape' || event.key === 'ArrowDown' || event.key === 'Enter')) onLeave()

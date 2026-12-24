@@ -107,6 +107,7 @@ async function mountExplorerPane(harness: ReturnType<typeof createExplorerHarnes
   return { host, root, tree: () => host.querySelector<HTMLDivElement>('[data-explorer-tree]')! }
 }
 
+const folderWire = (folder: string) => ({ ref: { type: 'folder', owner: { kind: 'server' }, folder }, kind: 'folder', folder, label: folder, icon: 'folder', hasChildren: true })
 const serverRowId = (workbench: ReturnType<typeof workbenchFixture>, label: string) =>
   workbench.explorer.settle().rows.nodes.find(node => node?.parent === 0 && node.label === label)!.id
 
@@ -949,7 +950,8 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
   })
 
   it('suppresses synthesized ServerTreeRow click after Ctrl+Click on .oe-server-check, plain mousedown + mid-click modifier, macOS Control+Cmd+Click, and LostActions click', async () => {
-    const harness = createExplorerHarness('win32')
+    // Servers with something below them, so each has an arrow.
+    const harness = createExplorerHarness('win32', () => ({ nodes: [folderWire('serverObjects')], elapsedMs: 1, total: 1 }) as unknown as ExplorerChildrenResult)
     const { workbench } = harness
     connectSql(workbench, 'click-sql-1')
     connectSql(workbench, 'click-sql-2')
@@ -1052,6 +1054,41 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       top2.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, ctrlKey: true }))
     })
     expect(workbench.explorer.getSnapshot().multiSelected).toEqual([s1, s2])
+  })
+
+  it('selects a row by any press on it but its own arrow: the empty slot of a row that does not expand, and a right-click anywhere', async () => {
+    const login = { ref: { type: 'object', object: { kind: 'login', name: 'app' } }, kind: 'login', label: 'app', icon: 'person', hasChildren: false }
+    for (const platform of ['win32', 'darwin'] as const) {
+      const harness = createExplorerHarness(platform, ({ node }) => ({
+        nodes: (node as { type: string }).type === 'object' ? [folderWire('serverSecurity'), folderWire('serverObjects')] : [login], elapsedMs: 1, total: 1
+      }) as unknown as ExplorerChildrenResult)
+      const { workbench } = harness
+      connectSql(workbench, 'press-sql')
+      const { host } = await mountExplorerPane(harness)
+      const root = serverRowId(workbench, 'press-sql')
+      await act(async () => { workbench.explorer.open(root) })
+      const byName = (name: string) => [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(row => row.getAttribute('aria-label')?.startsWith(name))!
+      await vi.waitFor(async () => { await act(async () => {}); expect(byName('serverObjects'), host.textContent!).toBeDefined() })
+      const id = (name: string) => Number(byName(name).dataset.rowId)
+      await act(async () => { workbench.explorer.open(id('serverSecurity')) })
+      await vi.waitFor(async () => { await act(async () => {}); expect(byName('app')).toBeDefined() })
+      const press = async (name: string, init: MouseEventInit, part = '.oe-twistie') => {
+        const target = byName(name).querySelector<HTMLElement>(part)!
+        await act(async () => { workbench.explorer.select(id('serverObjects')) })
+        await act(async () => { target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, ...init })) })
+        return workbench.explorer.getSnapshot().selected
+      }
+      // The arrow itself opens the row and leaves the selection where it is.
+      expect(await press('serverSecurity', { button: 0 })).toBe(id('serverObjects'))
+      expect(await press('press-sql', { button: 0 })).toBe(id('serverObjects'))
+      // A right-click opens the row's menu, so it selects the row, as Control+click does on macOS.
+      for (const secondary of [{ button: 2 }, ...platform === 'darwin' ? [{ button: 0, ctrlKey: true }] : []]) {
+        expect(await press('serverSecurity', secondary)).toBe(id('serverSecurity'))
+        expect(await press('press-sql', secondary)).toBe(root)
+      }
+      // A row without an arrow is selected by a press on the slot where one would be.
+      expect(await press('app', { button: 0 })).toBe(id('app'))
+    }
   })
 
   it('prevents snapshot tearing between connections updates and deferred ExplorerService flushes', async () => {
