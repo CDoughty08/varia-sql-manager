@@ -410,8 +410,11 @@ describe('Object Explorer row styles', () => {
   it('put a live status notice before the listing\'s name and age in the footer, which wrap away from it', () => {
     const footer = '.explorer-footer:has(> .explorer-live)'
     expect([declared('.explorer-footer', 'flex-wrap'), declared(footer, 'flex-wrap'), declared(footer, 'align-content')]).toEqual([['nowrap'], ['wrap-reverse'], ['flex-end']])
-    // Beside it the listing's age asks for its least, so it wraps away whole rather than pushing the notice.
-    expect(declared(footer + ' .explorer-freshness', 'flex-basis')).toEqual(['min-content'])
+    // Beside it the listing's age asks for its least, so it wraps away whole, past the footer's padding too, rather than
+    // pushing the notice. The name wraps away from the age in turn; explorer-smoke sweeps the widths.
+    const freshness = footer + ' .explorer-freshness'
+    expect([declared(footer, 'row-gap'), declared(freshness, 'flex-basis'), declared(freshness, 'flex-wrap'), declared(freshness, 'align-content')]).toEqual([['var(--varia-space-2)'], ['min-content'], ['wrap-reverse'], ['flex-end']])
+    expect(declared(freshness + ' > .stale-badge', 'max-width')).toEqual(['100%'])
   })
   it('keep a preset environment whole at any width: the server\'s name gives way beside it', () => {
     expect([declared('.oe-end > .environment-tag:not([data-custom])', 'flex'), declared('.oe-end > .environment-tag:not([data-custom])', 'max-width')]).toEqual([['none'], ['none']])

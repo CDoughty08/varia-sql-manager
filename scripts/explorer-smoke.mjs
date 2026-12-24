@@ -1802,31 +1802,41 @@ try {
     const range = document.createRange()
     range.selectNodeContents(badge)
     const fit = {
-      servers: servers.top >= bottom ? 'hidden' : servers.bottom <= bottom && servers.right <= box.right && !clipped(count) ? 'whole' : 'fragment',
+      servers: servers.top >= box.bottom ? 'hidden' : servers.bottom <= bottom && servers.right <= box.right && !clipped(count) ? 'whole' : 'fragment',
       says: count.querySelector(part.explorerDot).checkVisibility() ? 'dot' : count.innerText,
       clipped: [...clipped(scope) ? ['name'] : [], ...range.getBoundingClientRect().width > badge.getBoundingClientRect().width + 0.01 ? ['age'] : []]
     }
     scope.firstChild.nodeValue = before[0]; text.nodeValue = before[1]
     return fit
   }, { part, name })
-  // A live status notice takes the count's place (the stub has none, so it is drawn with its own markup): whole at every
-  // width, with the listing's age beside it whole or not at all.
-  const liveFit = (state, words) => page.evaluate(({ part, state, words }) => {
-    const footer = document.querySelector(part.explorerFooter), count = footer.querySelector(part.explorerServers), badge = footer.querySelector(part.staleBadge), text = badge.firstChild, before = text.nodeValue
-    const notice = document.createElement('span'), label = document.createElement('span'), dot = document.createElement('span')
-    notice.className = `${part.explorerLive.slice(1)} ${part.livePill.slice(1)}`; notice.dataset.state = state
-    dot.className = part.liveDot.slice(1); label.textContent = words
-    notice.append(dot, label); count.replaceWith(notice); text.nodeValue = 'Updated 23 min ago'
-    const box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom), range = document.createRange()
-    const shows = element => {
-      range.selectNodeContents(element)
-      const own = element.getBoundingClientRect(), words = range.getBoundingClientRect()
-      return own.top >= bottom || own.bottom <= box.top ? 'hidden' : own.top >= box.top && own.bottom <= bottom + 0.01 && own.right <= box.right && words.width <= own.width + 0.01 ? 'whole' : 'fragment'
+  // A live status notice takes the count's place (the stub has none, so it is drawn with ExplorerPane's markup): whole at
+  // every width, with the listing's age beside it whole or not at all. A wider pane never takes the age away again, and the
+  // name shows only with room for some of it. Only what is past the footer's own edge is hidden: its padding still shows.
+  const liveSweep = (state, words, age, widths) => page.evaluate(({ part, state, words, age, widths }) => {
+    const footer = document.querySelector(part.explorerFooter), pane = footer.parentElement, count = footer.querySelector(part.explorerServers), badge = footer.querySelector(part.staleBadge), scope = footer.querySelector(part.explorerFreshnessScope)
+    const element = (className, ...children) => { const made = document.createElement('span'); made.className = className; made.append(...children); return made }
+    const stale = text => { const made = element(part.staleBadge.slice(1), element('codicon codicon-warning'), element('', text)); made.dataset.stale = ''; return made }
+    const notice = element(`${part.explorerLive.slice(1)} ${part.livePill.slice(1)}`, ...state === 'waiting' ? [stale(words)] : [element(part.liveDot.slice(1)), element('', words)])
+    notice.dataset.state = state
+    const drawn = age.startsWith('Stale') ? stale(age) : element(part.staleBadge.slice(1), age)
+    const before = pane.style.width, range = document.createRange(), found = { faults: [], age: '' }
+    count.replaceWith(notice); badge.replaceWith(drawn)
+    const text = owner => { range.selectNodeContents(owner); return range.getBoundingClientRect().width }
+    const shows = (owner, words = owner) => {
+      const box = footer.getBoundingClientRect(), own = owner.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom)
+      return own.top >= box.bottom || own.bottom <= box.top ? 'hidden' : own.top >= box.top && own.bottom <= bottom + 0.01 && own.right <= box.right && text(words) <= words.getBoundingClientRect().width + 0.01 ? 'whole' : 'fragment'
     }
-    const fit = { notice: shows(notice), age: shows(badge) }
-    text.nodeValue = before; notice.replaceWith(count)
-    return fit
-  }, { part, state, words })
+    for (const width of widths) {
+      pane.style.width = width ? `${width}px` : before
+      const own = shows(drawn, drawn.lastElementChild ?? drawn), name = scope.getBoundingClientRect(), nameShows = scope.checkVisibility() && name.top < drawn.getBoundingClientRect().bottom
+      if (shows(notice) !== 'whole') found.faults.push(`${width}: notice ${shows(notice)}`)
+      if (own === 'fragment' || own === 'hidden' && found.age === 'whole') found.faults.push(`${width}: age ${own}`)
+      if (own === 'whole' && nameShows && name.width < Math.min(text(scope), 40) - 0.01) found.faults.push(`${width}: ${name.width} px of the name`)
+      found.age = own
+    }
+    pane.style.width = before; drawn.replaceWith(badge); notice.replaceWith(count)
+    return found
+  }, { part, state, words, age, widths })
   const pane = explorerFooter(page).locator('..')
   for (const width of [undefined, 232, 200]) {
     if (width) await pane.evaluate((element, value) => { element.style.width = value }, `${width}px`)
@@ -1834,12 +1844,17 @@ try {
     expect(await footerFit('server-a')).toEqual({ servers: 'whole', says, clipped: [] })
     // The narrow pane shows no name at all.
     expect(await footerFit('sql-reporting-production-01.warehouse.example.com')).toEqual({ servers: 'whole', says, clipped: width ? [] : ['name'] })
-    for (const [state, words] of [['waiting', 'Live status waiting'], ['slowed', 'Slowed to 6 s']]) {
-      const fit = await liveFit(state, words)
-      expect(fit, `${state} at ${width}`).toEqual({ notice: 'whole', age: expect.stringMatching(/^(whole|hidden)$/) })
-      if (!width) expect(fit.age, state).toBe('whole')
+  }
+  await pane.evaluate(element => { element.style.width = '' })
+  // Every width from the narrowest pane up, then the default one.
+  const widths = Array.from({ length: 221 }, (_, index) => 180 + index)
+  for (const [state, words] of [['waiting', 'Live status waiting'], ['slowed', 'Slowed to 6 s'], ['slowed', 'Slowed to 1 min'], ['slowed', 'Live status slowed to 6 s']]) {
+    for (const age of ['Updated 23 min ago', 'Stale since 15:20:33']) {
+      expect(await liveSweep(state, words, age, widths), `${words}, ${age}`).toEqual({ faults: [], age: 'whole' })
+      if (words.length < 20 && age.startsWith('Updated')) expect(await liveSweep(state, words, age, [undefined]), `${words}, ${age} at the default width`).toEqual({ faults: [], age: 'whole' })
     }
   }
+  await pane.evaluate(element => { element.style.width = '200px' })
   // What the narrow pane leaves out is in the tooltips.
   await expect(explorerFreshnessScope(page)).toBeHidden()
   await expect(explorerFreshness(page)).toHaveAttribute('title', 'Server Objects')

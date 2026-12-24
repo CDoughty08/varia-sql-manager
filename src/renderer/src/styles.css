@@ -408,14 +408,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .explorer-freshness ~ .explorer-servers .explorer-servers-state { position: absolute; clip-path: inset(50%); }
 }
 /* A live notice stays whole, before the listing's age, which shows beside it only when all of it fits: the reversed wrap puts
-   what does not on a line that the fixed height hides, a gap below the padding. The name asks for no room of its own there, so it never sends the age away. */
+   what does not on a line that the fixed height hides, a gap below the padding. The name gives way the same way inside its
+   part, to the age: it shows with room for its first letters or all of it, and never sends the age away. */
 .explorer-footer:has(> .explorer-live) { flex-wrap: wrap-reverse; align-content: flex-end; row-gap: var(--varia-space-2); }
-.explorer-footer:has(> .explorer-live) .explorer-freshness { flex-basis: min-content; }
-.explorer-footer:has(> .explorer-live) .explorer-freshness-scope { flex: 1 1 0; width: 0; max-width: max-content; }
-@container (width < 300px) {
-  .explorer-freshness:has(~ .explorer-live[data-state="waiting"]) > :is(.explorer-freshness-scope, .explorer-freshness-separator) { display: none; }
-  .explorer-freshness:has(~ .explorer-live[data-state="waiting"]) > .stale-badge { max-width: 100%; }
-}
+.explorer-footer:has(> .explorer-live) .explorer-freshness { flex-basis: min-content; flex-wrap: wrap-reverse; align-content: flex-end; line-height: 20px; }
+.explorer-footer:has(> .explorer-live) .explorer-freshness-scope { flex: 1 1 5em; width: 0; max-width: max-content; }
+.explorer-footer:has(> .explorer-live) .explorer-freshness > .stale-badge { max-width: 100%; line-height: 20px; }
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 /* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */
 .explorer-live { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
