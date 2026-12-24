@@ -89,9 +89,10 @@ export function truncatedNote(state: SsisPropertiesState): string | undefined {
   return `This ${noun} has more ${model.view === 'package' ? 'parameters' : 'variables'} than one read returns: the list shows its first ${first}.`
 }
 
-const monoGeneral = new Set(['Name', 'Identifier', 'Folder', 'Project', 'Version LSN', 'Version', 'Created by', 'Deployed by',
+/** The facts that are names, in the code font; numbers and words keep the page's own. */
+const monoGeneral = new Set(['Name', 'Folder', 'Project', 'Created by', 'Deployed by',
   // An execution's Details.
-  'Execution', 'Package', 'Environment', 'Executed as', 'Caller', 'Stopped by', 'Server', 'Machine'])
+  'Package', 'Environment', 'Executed as', 'Caller', 'Stopped by', 'Server', 'Machine'])
 
 type Row = readonly [label: string, value: string]
 /** Label and value pairs as click-to-copy FactGrid rows (facts as text, not input boxes); an empty value says None. */

@@ -314,6 +314,8 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['live.pausedForeground'], ...contentSurfaces),
   // The stale badge also goes in the status bar (every state) and on Object Explorer rows.
   ...text(['live.staleForeground'], ...kitSurfaces.map(surface => [...surface, 'live.staleBackground'] as ColorKey[])),
+  // A pressed tile (Operations' counts) has an on chip's fill under its own text.
+  ...text(['foreground', 'descriptionForeground'], [...tile, 'chip.activeBackground']),
   // A tile's threshold outline and glyph.
   ...graphic(['tile.warningBorder', 'tile.criticalBorder'], tile),
 

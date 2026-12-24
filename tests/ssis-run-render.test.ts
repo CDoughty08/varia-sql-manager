@@ -441,6 +441,18 @@ it('leaves the messages room beside a long source name, in the page\'s grid as i
   expect(live!.columns.filter(column => Object.hasOwn(messagesMost, column.id)).map(column => column.name)).toEqual(['Source'])
 })
 
+it('marks a section heading under the pointer by its fill alone, not a line under its arrow and another under its name', async () => {
+  const { operations, api, host, mount } = setup()
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  await mount([operations.openExecution('source', 105)])
+  await settle()
+  const parts = [...host.querySelectorAll('.ssis-run-section-toggle')].flatMap(heading => [heading, ...heading.children])
+  expect(parts.length).toBeGreaterThan(2)
+  const underlining = stylesheetRules().filter(rule => rule.selector.includes(':hover') && rule.declarations.some(({ property, value }) => property.startsWith('text-decoration') && value.includes('underline')))
+    .map(rule => rule.selector.replaceAll(':hover', ''))
+  expect(underlining.filter(selector => parts.some(part => part.matches(selector)))).toEqual([])
+})
+
 it('lists an execution\'s details as the properties pages list theirs', async () => {
   const { operations, api, host, mount } = setup()
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)

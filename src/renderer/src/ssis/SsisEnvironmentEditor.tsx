@@ -445,12 +445,12 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
       <button type="button" disabled={!canWrite} onClick={event => openAddVar(event.currentTarget)}><Icon name="add" />Add variable</button>
       <button type="button" disabled={!canWrite || !selectedVar} onClick={event => openEditValue(event.currentTarget)}><Icon name="edit" />Edit value</button>
       <button type="button" disabled={!canWrite || !selectedVar} onClick={event => openEditProperty(event.currentTarget)}><Icon name="settings-gear" />Edit property</button>
-      <button type="button" disabled={!canWrite || !selectedVar} onClick={event => {
+      <button type="button" className="danger" disabled={!canWrite || !selectedVar} onClick={event => {
         if (!selectedVar) return
         triggerRef.current = event.currentTarget
         setPanel({ kind: 'deleteVar', variableName: selectedVar.name })
       }}><Icon name="trash" />Delete variable</button>
-      <button type="button" data-opens="cloneEnv" disabled={!canWrite} onClick={event => openClone(event.currentTarget)}><Icon name="copy" />Clone Environment…</button>
+      <button type="button" data-opens="cloneEnv" disabled={!canWrite} onClick={event => openClone(event.currentTarget)}><Icon name="copy" />Clone environment…</button>
       <button type="button" className="danger" disabled={!canWrite} onClick={event => {
         triggerRef.current = event.currentTarget
         setPanel({ kind: 'deleteEnv' })
@@ -562,7 +562,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
       <p>This permanently deletes the environment and all {model.variables.length} of its variables from SSISDB.</p>
     </CatalogQuestion>}
 
-    {panel.kind === 'cloneEnv' && <CatalogPanel documentId={documentId} label="Clone environment" title="Clone Environment" opened={panel}
+    {panel.kind === 'cloneEnv' && <CatalogPanel documentId={documentId} label="Clone environment" title="Clone environment" opened={panel}
       onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Clone environment to ${cloneFolder.trim()}\\${cloneName.trim()}`)} submitLabel="Clone environment" submitDisabled={!canWrite || cloneFolder.trim().length === 0 || cloneName.trim().length === 0 || missingSensitiveClone.length > 0 || overCloneCap || overClonePayloadLimit}>
       <p className="ssis-properties-note">Creates a new environment and copies variables step by step without an outer transaction; per-step outcomes are reported after execution.</p>
       {model.truncated && <p className="ssis-properties-note">
@@ -572,7 +572,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
         SSISDB never returns sensitive variable values (<code>sensitive = 1</code>). Provide a new value for each sensitive variable below, or choose Skip to omit it from the clone.
       </p>}
       {model.variables.length > ssisLimits.cloneVariables && <p className="ssis-properties-note">
-        At most {ssisLimits.cloneVariables} variables can be copied in one Clone Environment operation ({includedCloneCount} / {ssisLimits.cloneVariables} selected).
+        At most {ssisLimits.cloneVariables} variables can be copied in one clone ({includedCloneCount} / {ssisLimits.cloneVariables} selected).
       </p>}
       <div className="ssis-references-field">
         <label htmlFor={`${documentId}-clone-folder`}>Target folder</label>

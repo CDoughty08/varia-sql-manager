@@ -14,6 +14,7 @@ import SsisProperties from '../src/renderer/src/ssis/SsisProperties'
 import { catalogWriteReadOnlyReason } from '../src/renderer/src/ssis/SsisPropertiesService'
 import SsisReferences from '../src/renderer/src/ssis/SsisReferences'
 import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from '../src/renderer/src/ssis/SsisEnvironmentEditor'
+import { stylesheetRules } from './fixtures/css-rules'
 import { deferred } from './fixtures/documents'
 import { settle as settled } from './fixtures/settle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -144,7 +145,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     act(() => { cancelBtn.click() })
 
     // 3. Open Clone Environment -> sensitive values must NOT be prefilled, and Clone button stays disabled until every sensitive var is filled or skipped.
-    const cloneToolbarBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Clone Environment'))!
+    const cloneToolbarBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Clone environment…')!
     act(() => { cloneToolbarBtn.click() })
 
     const clonePanel = container.querySelector<HTMLElement>('[aria-label="Clone environment"]')!
@@ -373,7 +374,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     ['environment', 'Add variable', '[aria-label="Add environment variable"]', 'input'],
     ['environment', 'Edit value', '[aria-label="Edit variable value"]', 'input'],
     ['environment', 'Edit property', '[aria-label="Edit variable property"]', 'select'],
-    ['environment', 'Clone Environment…', '[aria-label="Clone environment"]', 'input'],
+    ['environment', 'Clone environment…', '[aria-label="Clone environment"]', 'input'],
     ['environment', 'Delete environment', '[aria-label="Delete environment"]', 'button'],
     ['project', 'Edit binding…', '[aria-label="Edit parameter binding"]', 'input:checked'],
     ['references', 'Add reference', '[aria-label="Add reference"]', 'input'],
@@ -411,7 +412,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
   it('keeps every value of a form chosen again, and starts over for another variable or parameter', async () => {
     const secrets = { ...environment, variables: [...environment.variables, { name: 'Token', type: 'String', sensitive: true }] }
     const clone = await openEditor('environment', secrets)
-    clone.open('Clone Environment…')
+    clone.open('Clone environment…')
     const secret = () => clone.container.querySelector<HTMLInputElement>('[aria-label="Sensitive value for Token"]')!
     act(() => { setInputValue(secret(), 's3cret') })
     await act(async () => { await clone.fixture.commands.execute('ssis.cloneEnvironment', { tabId: clone.documentId }, 'palette'); await settled() })
@@ -440,7 +441,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
 
   // The menu and the palette open the panel and then show the document, whose own first control must not take focus from it.
   it.each([
-    ['environment', 'ssis.cloneEnvironment', 'Clone environment', 'Clone Environment…'],
+    ['environment', 'ssis.cloneEnvironment', 'Clone environment', 'Clone environment…'],
     ['folder', 'ssis.newEnvironment', 'New environment', 'New environment…'],
     ['folder', 'ssis.newFolder', 'New folder', 'New folder…'],
     ['project', 'ssis.editParameterBinding', 'Edit parameter binding', 'Edit binding…'],
@@ -590,11 +591,27 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     }
   })
 
+  it('names its verbs in one case, and draws the ones that delete in the error colour, a running write\'s Stop too', async () => {
+    const { fixture, documentId, container } = await openEditor('environment')
+    const bar = container.querySelector('[role="toolbar"]')!
+    const errorColoured = () => {
+      const rules = stylesheetRules().filter(rule => !rule.at.length && rule.declarations.some(({ property, value }) => property === 'color' && value === 'var(--varia-errorForeground)'))
+      return [...bar.querySelectorAll('button')].filter(item => rules.some(rule => item.matches(rule.selector))).map(item => item.textContent)
+    }
+    const words = [...bar.querySelectorAll('button')].map(item => item.textContent!)
+    expect(words).toContain('Clone environment…')
+    expect(words.filter(text => /^\S.*\s[A-Z]/.test(text))).toEqual([])
+    expect(errorColoured()).toEqual(['Delete variable', 'Delete environment'])
+    fixture.api.executeSsis.mockReturnValueOnce(deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>().promise)
+    act(() => { void fixture.ssisProperties.runCatalogAction(documentId, { verb: 'createFolder', folder: 'Nightly' }, 'Create folder Nightly') })
+    expect(errorColoured()).toContain('Stop')
+  })
+
   it('says in one line why a clone is too large, and clones nothing', async () => {
     const variables = (count: number, value: string): SsisEnvironmentModel['variables'] => Array.from({ length: count }, (_, index) => ({ name: `V${index}`, type: 'String', sensitive: false, value }))
     const clone = async (model: SsisEnvironmentModel) => {
       const { container, open } = await openEditor('environment', model)
-      open('Clone Environment…')
+      open('Clone environment…')
       const panel = container.querySelector<HTMLElement>('form[aria-label="Clone environment"]')!
       const status = () => [...panel.children].filter(item => item.matches('.ssis-exec-table-wrap ~ .ssis-properties-note')).map(item => item.textContent)
       return { panel, status, submit: button(panel, 'Clone environment') }

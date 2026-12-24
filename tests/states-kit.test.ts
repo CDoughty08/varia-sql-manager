@@ -217,6 +217,14 @@ describe('states kit styles and colors', () => {
     // An off chip still takes the shared hover fill.
     expect(computed(['button', '.chip', ':not(:disabled)', ':hover']).get('background-color')).toBe('var(--varia-button-secondaryHoverBackground)')
   })
+  it('fills a pressed count tile as an on chip, so only the keyboard focus draws a ring', () => {
+    const pressed = declarationsOf('.ssis-tile[aria-pressed="true"] .tile')
+    expect(Object.fromEntries(pressed.map(({ property, value }) => [property, value]))).toEqual({ background: computed(onChip).get('background-color'), 'border-color': computed(onChip).get('border-color') })
+    expect(computed(['button', '.ssis-tile', '[aria-pressed="true"]', ':focus-visible']).get('outline-color')).toBe('2px solid var(--varia-focusBorder)')
+    // Under forced colors too: a fill, and every word on it in the system's own colour.
+    expect(['forced-color-adjust', 'background', 'color', 'outline'].map(property => valueOf('.ssis-tile[aria-pressed="true"] .tile', property, forced))).toEqual(['none', 'Highlight', 'HighlightText', undefined])
+    expect(valueOf('.ssis-tile[aria-pressed="true"] .tile *', 'color', forced)).toBe('inherit')
+  })
   it('keep the kit legible under forced colors', () => {
     expect(valueOf('.status-pill, .stale-badge[data-stale], .tile', 'border', forced)).toBe('1px solid CanvasText')
     expect(valueOf('[aria-selected="true"] .status-pill', 'color', forced)).toBe('inherit')
