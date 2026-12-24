@@ -595,7 +595,7 @@ try {
   const runTitle = runningRun.getByRole('heading', { level: 1 })
   expect(await runTitle.evaluate(heading => heading.scrollWidth <= heading.clientWidth)).toBe(true)
   const layout = async () => (await Promise.all([runTitle, stop, runningRun.getByRole('button', { name: 'Refresh', exact: true }), runningRun.getByRole('region', { name: 'Tasks', exact: true })]
-    .map(part => part.boundingBox()))).map(({ x, y }) => [Math.round(x), Math.round(y)])
+    .map(item => item.boundingBox()))).map(({ x, y }) => [Math.round(x), Math.round(y)])
   const settled = await layout()
   await mkdir(resolve(control, 'hold'), { recursive: true })
   await writeFile(resolve(control, 'hold', 'ssis.execute'), '')

@@ -191,6 +191,32 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
   expect(verbs()).toEqual(actions)
 })
 
+it('keeps a run whose refresh fails on the page, with the reason and Retry behind a chip in its header', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.openExecution('source', 105)
+  await mount([id])
+  await settle()
+  const flow = () => [...host.querySelector('.ssis-page')!.children].map(child => child.className)
+  const before = flow()
+  api.executionSsis.mockImplementation((async () => ({ ok: true, value: { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'Timed out', retryable: true } } })) as never)
+  await act(async () => button(host, 'Refresh').click())
+  await settle()
+  expect(flow()).toEqual(before)
+  expect(host.querySelector('.inline-error')).toBeNull()
+  await act(async () => host.querySelector<HTMLButtonElement>('.document-heading .ssis-state-chip')!.click())
+  const reason = document.querySelector('.ssis-state-popover')!
+  expect(reason.textContent).toContain('Timed out')
+  // Reading again brings the chip's end, and the focus in its popover goes to the page.
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  await act(async () => button(reason, 'Retry').click())
+  await settle()
+  expect(host.querySelector('.document-heading .ssis-state-chip')).toBeNull()
+  expect(document.querySelector('.ssis-state-popover')).toBeNull()
+})
+
 it('keeps the preview\'s place in All Executions, and opens the run a double-click chose wherever its second press lands', async () => {
   const { operations, api, host, mount } = setup()
   document.body.append(host)
