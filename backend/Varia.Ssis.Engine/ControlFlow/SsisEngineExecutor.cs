@@ -562,6 +562,11 @@ public sealed class SsisEngineExecutor
                 ? HybridTaskProxyExecutor.LocalHostOrigin
                 : null;
         state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: nodeHostOrigin);
+        // A proxied leaf's log comes back from the Windows host, with its own start and finish lines.
+        if (!willProxyRemotely)
+        {
+            state.Telemetry.EmitLog("info", exec.ObjectName, $"Started '{exec.ObjectName}'.", hostOrigin: nodeHostOrigin);
+        }
 
         var childAncestors = new List<AncestorFrame>(parentAncestors.Count + 1);
         childAncestors.AddRange(parentAncestors);
@@ -774,6 +779,16 @@ public sealed class SsisEngineExecutor
             endedAtMs: endedAtMs,
             rowsProcessed: rowsProcessed,
             hostOrigin: nodeHostOrigin);
+        if (!willProxyRemotely)
+        {
+            // Not an error line even when it failed: the failure is already logged, and error lines are what the run counts.
+            var outcomeText = status == SsisExecutionStatus.Cancelled ? "canceled" : statusWire;
+            state.Telemetry.EmitLog(
+                "info",
+                exec.ObjectName,
+                $"Finished '{exec.ObjectName}' ({outcomeText}, {Math.Max(0, endedAtMs - startedAtMs)} ms).",
+                hostOrigin: nodeHostOrigin);
+        }
 
         return new ExecutableOutcome(status, Skipped: false, Disabled: false, FailParentOnFailure: failParentOnFailure, FailPackageOnFailure: failPackageOnFailure, ErrorMessage: errorMessage);
     }

@@ -1829,6 +1829,13 @@ internal static class SsisEngineDataFlowChecks
                 && sink.PathRowCounts.Any(rc => rc.PathId == "path-tap-1" && rc.Rows == 15),
                 "DataFlowTaskRunner integrates natively into Control Flow with variable write-back and PathRowCountItem telemetry");
 
+            var flowLog = sink.Events.Where(e => e.Source == "DF_Viewer").ToList();
+            check(flowLog.Count == 3
+                && flowLog[0].Message == "Started 'DF_Viewer'."
+                && flowLog[1] is { Level: "rows", Rows: 15, Message: "Src to Cnt: 15 rows" }
+                && flowLog[2].Level == "info" && flowLog[2].Message.StartsWith("Finished 'DF_Viewer' (succeeded, ", StringComparison.Ordinal),
+                "The execution log has a data flow's start, the rows of each path and its finish under the task's name");
+
             check(metaEnvelope is not null
                 && batchEnvelopes.Count >= 1
                 && batchEnvelopes.All(b => b.Sensitive && b.SerializedByteSize <= NativeDataViewerSession.MaxBatchWireBytes)
@@ -3407,7 +3414,8 @@ internal static class SsisEngineDataFlowChecks
         public Action<DataViewerEventEnvelope>? OnViewerEventCallback { get; set; }
         public Action<PathRowCountItem>? OnPathRowCountCallback { get; set; }
 
-        public void OnEvent(ExecutionEventEntry entry) { }
+        public ConcurrentQueue<ExecutionEventEntry> Events { get; } = new();
+        public void OnEvent(ExecutionEventEntry entry) => Events.Enqueue(entry);
         public void OnNodeState(ExecutionNodeStateUpdate update) { }
         public void OnPerfSpan(ExecutionPerfSpan span) { }
         public void OnPathRowCount(PathRowCountItem item)

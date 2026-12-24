@@ -1,3 +1,4 @@
+using System.Globalization;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.DataFlow;
 using Varia.Ssis.Core.Expressions;
@@ -321,6 +322,21 @@ public sealed class PipelineExecutor
                 }
                 cancellationToken.ThrowIfCancellationRequested();
                 throw;
+            }
+            finally
+            {
+                // Under the task's own name, so its log group shows what moved along each path, also when it stopped early.
+                foreach (var output in nodes.SelectMany(node => node.ConnectedOutputs))
+                {
+                    var moved = output.Channel.TotalRows;
+                    telemetry.EmitLog(
+                        "rows",
+                        taskContext.Executable.ObjectName,
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"{output.Channel.SourceComponentName} to {output.Channel.DestComponentName}: {moved:N0} {(moved == 1 ? "row" : "rows")}"),
+                        rows: moved);
+                }
             }
 
             // Return sum of destination rows (or max rows across components if pipeline has no destination).
