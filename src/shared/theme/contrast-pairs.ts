@@ -275,7 +275,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['icon.foreground', 'objectExplorer.chevronForeground', 'objectExplorer.folderIconForeground', 'objectExplorer.objectIconForeground'], sideBarHover),
   ...graphic(['objectExplorer.chevronForeground', 'objectExplorer.folderIconForeground', 'objectExplorer.objectIconForeground'], treeHover, treeServer),
   // A row icon's status badge sits on a disc of the row's own fill: disabled and errors in red, no access in amber.
-  ...graphic(['errorForeground', 'warningForeground'], sideBar, treeHover, treeServer, treeActive, treeInactive),
+  ...graphic(['errorForeground', 'warningForeground', 'descriptionForeground'], sideBar, treeHover, treeServer, treeActive, treeInactive),
   // A server's connection dot keeps its color on every row state; its shape (dot or ring) and the row's words say the same.
   ...graphic(['objectExplorer.connectedIndicator', 'objectExplorer.connectionErrorIndicator', 'objectExplorer.disconnectedIndicator'], sideBar, treeHover, treeServer, treeActive, treeInactive),
   // A column's PK badge, on every row state.

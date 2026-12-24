@@ -414,12 +414,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* A server leads its tree as a flush 44 px 2-line band (explorerLimits.serverRowHeight) for 1:1 jump-free sticky handoff. */
 .explorer-row.server { height: 44px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 3px var(--varia-space-2) 3px var(--varia-space-1); border-radius: 0; isolation: isolate; }
 /* Its hairlines, one between two servers: tree-model.ts (serverLines) says which edges are the band's. A `pane` edge already
-   has a line of the pane's own, which only a connection color adds to. */
-.explorer-row.server::after { content: ''; position: absolute; inset: 0; z-index: 0; border: 0 solid var(--varia-sideBarSectionHeader-border); pointer-events: none; }
+   has a line of the pane's own, which only a connection color adds to. The lines and the wash lie under the focus ring. */
+.explorer-row.server::after { content: ''; position: absolute; inset: 0; z-index: -1; border: 0 solid var(--varia-sideBarSectionHeader-border); pointer-events: none; }
 .explorer-row.server:is([data-lines~="above"], [data-accent][data-lines~="pane"])::after { border-top-width: 1px; }
 .explorer-row.server[data-lines~="below"]::after { border-bottom-width: 1px; }
 /* Unified connection-color hairline and soft directional wash: driven strictly by --server-accent, neutral when unset. */
-.explorer-row.server[data-accent]::before { content: ''; position: absolute; inset: 0; z-index: 0; background: linear-gradient(90deg, var(--server-accent) 0%, transparent 72%); opacity: 0.1; pointer-events: none; }
+.explorer-row.server[data-accent]::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, var(--server-accent) 0%, transparent 72%); opacity: 0.1; pointer-events: none; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]::before { opacity: 0.08; }
 .explorer-row.server[data-accent]:hover::before { opacity: 0.14; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]:hover::before { opacity: 0.11; }
@@ -475,7 +475,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-icon.folder { color: var(--varia-objectExplorer-folderIconForeground); }
 .oe-icon .oe-badge { position: absolute; right: -3px; bottom: -3px; font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
 .oe-badge[data-badge="disabled"], .oe-badge[data-badge="error"] { color: var(--varia-errorForeground); }
-.oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-disabledForeground); }
+.oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-descriptionForeground); }
 .oe-badge[data-badge="noAccess"] { color: var(--varia-warningForeground); }
 /* The badge's disc takes the row's fill, laid over the side bar as the row's is, so no ring of side bar shows around it on
    the active server's, a hovered or a selected row. The order and states follow the row's own rules above. */
@@ -2945,11 +2945,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .intellisense-popover-bar, .intellisense-popover-pill { border: 1px solid CanvasText; }
   .intellisense-popover-bar > span { forced-color-adjust: none; background: CanvasText; }
 }
-.status-scripting { display: flex; align-items: center; align-self: stretch; justify-content: safe center; gap: 8px; flex: 1 1 0; min-width: 0; overflow: hidden; margin: 0 8px; padding: 0 4px; }
+.status-scripting { display: flex; align-items: center; align-self: stretch; gap: 8px; flex: 1 1 0; min-width: 0; overflow: hidden; margin: 0 8px; padding: 0 4px; }
 .status-scripting:not(:empty) { min-width: 20em; }
 /* Its own left gap: the status bar's second child otherwise loses it to the auto margin above. */
 .status-bar > .status-scripting:not(:empty) { margin-left: 8px; }
+.status-scripting .codicon { flex-shrink: 0; font-size: var(--varia-glyph-sm); }
 .status-scripting-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A notice, which has no spinner, stands where the text it follows stood. */
+.status-scripting-text:first-child { margin-left: calc(var(--varia-glyph-sm) + 8px); }
 .status-scripting-more { flex-shrink: 0; white-space: nowrap; }
 .status-scripting button { flex-shrink: 0; color: inherit; border-color: currentColor; padding: 0 6px; font-size: var(--varia-size-xs); line-height: 14px; }
 .global-error { display: flex; align-items: center; justify-content: space-between; background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); padding: 6px 12px; font-size: var(--varia-size-sm); }
@@ -4784,7 +4787,9 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .object-search-hit:has(> [aria-selected="true"]) { color: var(--varia-list-inactiveSelectionForeground); background: var(--varia-list-inactiveSelectionBackground); }
 .object-search-hit:has(> [aria-selected="true"]:focus) { color: var(--varia-list-activeSelectionForeground); background: var(--varia-list-activeSelectionBackground); }
 .object-search-open { flex: 1; min-width: 0; display: grid; grid-template-columns: var(--varia-glyph-md) minmax(0, 1fr) auto; column-gap: var(--varia-space-2); align-items: center; padding: var(--varia-space-1); text-align: start; color: inherit; background: transparent; border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); cursor: pointer; }
-.object-search-open:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+/* The ring is the row's, not the option's, so it follows the fill to the list's edges. */
+.object-search-open:focus-visible { outline: none; }
+.object-search-hit:has(> .object-search-open:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .object-search-kind { display: grid; place-items: center; width: var(--varia-glyph-md); height: var(--varia-glyph-md); border-radius: var(--varia-radius-sm); color: var(--varia-searchKind-foreground); font: 700 var(--varia-size-xs)/var(--varia-line-xs) var(--varia-font-mono); letter-spacing: -0.04em; }
 .object-search-kind[data-tone="table"] { background: var(--varia-searchKind-tableBackground); }
 .object-search-kind[data-tone="view"] { background: var(--varia-searchKind-viewBackground); }
@@ -7537,7 +7542,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-status-segment { display: inline-flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-statusBar-foreground); white-space: nowrap; }
 .status-bar > .backend-status + .ssis-status-segment,
 .status-bar > .ssis-status-segment + .ssis-status-segment { margin-left: var(--varia-space-3); padding-left: var(--varia-space-3); border-left: 1px solid var(--varia-toolbar-separatorBackground); }
-.ssis-status-spacer { flex: 1; }
 
 /* PR 3A: PixiJS Control Flow & Event Handlers Designer */
 .ssis-tab-dirty-dot { width: 6px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-focusBorder); flex: none; }

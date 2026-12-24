@@ -84,7 +84,7 @@ export const codiconIcons = [
   'graph-line', 'history', 'info', 'insert', 'json', 'law', 'layers', 'layout', 'link', 'link-external', 'list-flat', 'list-ordered', 'list-tree', 'loading', 'lock', 'mail',
   'milestone', 'multiple-windows', 'new-file', 'output', 'package', 'pass', 'person', 'play', 'plug', 'project', 'pulse', 'record-keys', 'redo', 'references',
   'pin', 'pinned', 'refresh', 'regex', 'remote', 'remove', 'replace', 'save', 'save-all', 'save-as', 'screen-full', 'search', 'settings-gear', 'split-horizontal', 'star-empty',
-  'star-full', 'symbol-color', 'symbol-constant', 'symbol-field', 'symbol-file', 'symbol-function', 'symbol-key', 'symbol-namespace', 'symbol-numeric',
+  'star-full', 'stop-circle', 'symbol-color', 'symbol-constant', 'symbol-field', 'symbol-file', 'symbol-function', 'symbol-key', 'symbol-namespace', 'symbol-numeric',
   'symbol-operator', 'symbol-parameter', 'symbol-ruler', 'symbol-snippet', 'symbol-structure', 'symbol-variable', 'sync', 'tag', 'tools', 'trash',
   'triangle-right', 'type-hierarchy', 'unlock', 'verified',
   'warning', 'watch', 'whitespace', 'whole-word', 'window', 'word-wrap', 'workspace-trusted', 'zap', 'zoom-in', 'zoom-out'

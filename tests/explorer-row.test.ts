@@ -406,6 +406,8 @@ describe('Object Explorer row styles', () => {
     expect([declared(line, 'border'), declared(first, 'border-top-width'), declared('.explorer-row.server[data-lines~="below"]::after', 'border-bottom-width')])
       .toEqual([['0 solid var(--varia-sideBarSectionHeader-border)'], ['1px'], ['1px']])
     expect(declared('.explorer-row.server[data-accent]::after', 'border-color')).toEqual(['var(--server-accent)'])
+    // The row's own outline, its focus ring, is painted over them and the color's wash, so the ring keeps one color.
+    expect([declared(line, 'z-index'), declared('.explorer-row.server[data-accent]::before', 'z-index'), declared('.explorer-row.server', 'isolation')]).toEqual([['-1'], ['-1'], ['isolate']])
     // No rule beside these draws another line on a server's band.
     const others = rules.filter(rule => /\.explorer-pinned-server|\.explorer-row\.server(?!::after)/.test(rule.selector) && !rule.selector.includes('::after') && rule.declarations.some(({ property, value }) => property === 'box-shadow' && value !== 'none' || /^border-(top|bottom)/.test(property)))
     expect(others.map(rule => rule.selector)).toEqual([])
@@ -435,7 +437,7 @@ describe('Object Explorer row styles', () => {
   it('colour each status badge by its state, a denied login and a database the login cannot open in amber', () => {
     const colours = Object.fromEntries(['disabled', 'error', 'unavailable', 'lost', 'noAccess', 'loading'].map(badge => [badge, declared(`.oe-badge[data-badge="${badge}"]`, 'color')]))
     expect(colours).toEqual({
-      disabled: ['var(--varia-errorForeground)'], error: ['var(--varia-errorForeground)'], unavailable: ['var(--varia-disabledForeground)'], lost: ['var(--varia-disabledForeground)'],
+      disabled: ['var(--varia-errorForeground)'], error: ['var(--varia-errorForeground)'], unavailable: ['var(--varia-descriptionForeground)'], lost: ['var(--varia-descriptionForeground)'],
       noAccess: ['var(--varia-warningForeground)'], loading: []
     })
   })
@@ -447,8 +449,8 @@ describe('Object Explorer row styles', () => {
       const [fill] = declared(state, 'background')
       expect(fill, state).toMatch(/^var\(--varia-[\w-]+\)$/)
       expect(declared(`${state} .oe-badge`, 'background'), state).toEqual([`linear-gradient(${fill}, ${fill}) var(--varia-sideBar-background)`])
-      // The red and amber badges are contrast-checked on that disc, as on the plain side bar.
-      for (const foreground of ['errorForeground', 'warningForeground'] as const) {
+      // The red, amber and gray badges are contrast-checked on that disc, as on the plain side bar.
+      for (const foreground of ['errorForeground', 'warningForeground', 'descriptionForeground'] as const) {
         for (const background of [['sideBar.background'], ['sideBar.background', keyOf.get(fill)]]) {
           expect(contrastPairs.some(pair => pair.foreground === foreground && pair.background.join() === background.join()), `${foreground} on ${background.join(' + ')}`).toBe(true)
         }

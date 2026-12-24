@@ -10,6 +10,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { hitKey, serverHitKey, type ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
 import SearchPanel, { captureLogicalAnchor, pageFromLogical, searchVirtualThreshold, sliceVirtualWindow, slowAnswerMs } from '../src/renderer/src/search/SearchPanel'
 import { stylesheetRules } from './fixtures/css-rules'
+import { selectorParts } from './fixtures/css-cascade'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -682,6 +683,12 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     expect(host.querySelector('.object-search-pane-status [role="status"]')!.textContent).toBe('srv-1 · Searching…')
     // The status line keeps its room while it is empty, so the button after it stays at the row's end.
     expect(stylesheetRules().filter(({ selector, declarations }) => /object-search-summary:empty$/.test(selector) && declarations.some(({ property }) => property === 'display'))).toEqual([])
+  })
+
+  it('draws the focus ring around the whole row, as its fill, not around the option inside it', () => {
+    const declared = (selector: string, property: string) => stylesheetRules().filter(rule => rule.at.length === 0 && selectorParts(rule.selector).includes(selector)).flatMap(rule => rule.declarations).filter(value => value.property === property).map(({ value }) => value)
+    const row = '.object-search-hit:has(> .object-search-open:focus-visible)'
+    expect([declared('.object-search-open:focus-visible', 'outline'), declared(row, 'outline'), declared(row, 'outline-offset')]).toEqual([['none'], ['2px solid var(--varia-focusBorder)'], ['-2px']])
   })
 
   it('says once, on the box, that a regular expression searched on every server is not valid', async () => {

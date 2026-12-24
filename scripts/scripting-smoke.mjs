@@ -351,17 +351,29 @@ try {
   await commandBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   console.log('Scripting checks: an encrypted procedure\'s CREATE shows the backend\'s message in the banner.')
 
-  // 9. A slow script shows in the status bar with Cancel, which cancels it in main and opens nothing.
+  // 9. A slow script shows in the status bar with Cancel, right after the connection's text in either workspace, and Cancel
+  // cancels it in main and opens nothing.
   await scriptFrom(['server-a', 'Databases', 'AppData', 'Tables', 'dbo.Slow'], 'Script Table as', 'CREATE To', 'New Query Editor Window')
   await expect(scriptStatus()).toContainText('Scripting dbo.Slow…')
   const slow = (await stubCalls('scripting.script')).at(-1)
   expect(slow.targets[0].name).toBe('Slow')
+  const gapBefore = () => scriptStatus().evaluate((status, text) => Math.round(status.querySelector(text).getBoundingClientRect().left - status.previousElementSibling.getBoundingClientRect().right), part.statusSegmentText)
+  const workspaceTab = name => page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name, exact: true })
+  const gap = await gapBefore()
+  expect(gap).toBeGreaterThan(0)
+  expect(gap).toBeLessThan(40)
+  await workspaceTab('SSIS Studio').click()
+  await expect(scriptStatus()).toContainText('Scripting dbo.Slow…')
+  await expect.poll(gapBefore).toBe(gap)
+  await workspaceTab('SQL Workbench').click()
+  await explorerTree(page).focus()
   // From the keyboard: the button goes with its request, and focus returns to the tree it came from, not to the page.
   await expect(explorerTree(page)).toBeFocused()
   await scriptStatus().getByRole('button', { name: 'Cancel scripting', exact: true }).focus()
   await page.keyboard.press('Enter')
   await expect.poll(stubCancels).toEqual([slow.requestId])
   await expect(scriptStatus()).toHaveText('Scripting canceled.')
+  expect(await gapBefore()).toBe(gap)
   await expect(explorerTree(page)).toBeFocused()
   await expect(tabs()).toHaveCount(opened)
   await expect(commandBanner()).toHaveCount(0)

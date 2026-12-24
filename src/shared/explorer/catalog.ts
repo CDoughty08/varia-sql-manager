@@ -142,7 +142,7 @@ export const folderIcon = 'folder', folderOpenedIcon = 'folder-opened'
 export const nodeStatuses = ['disabled', 'unavailable', 'readOnly', 'noAccess'] as const
 export type NodeStatus = typeof nodeStatuses[number]
 /** Codicons of the status badge at a row icon's bottom right; `readOnly` has none, because the sublabel says it. */
-export const statusBadges = { disabled: 'arrow-small-down', unavailable: 'arrow-small-down', noAccess: 'circle-slash', error: 'error', loading: 'loading' } as const satisfies Record<string, CodiconId>
+export const statusBadges = { disabled: 'arrow-small-down', unavailable: 'stop-circle', noAccess: 'circle-slash', error: 'error', loading: 'loading' } as const satisfies Record<string, CodiconId>
 
 /** `category` is a SQL Server Agent job's (the Jobs folder's Filter by category). */
 export const filterProperties = ['name', 'schema', 'owner', 'created', 'category'] as const

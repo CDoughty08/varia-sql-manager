@@ -221,7 +221,7 @@ export function renderExplorerDocs(): string {
     `A ${glyphSizes.badge.px} px badge (\`--varia-glyph-badge\`) at the bottom right of the row icon.`,
     'Disabled, unavailable and inaccessible nodes are dimmed as well; read-only databases are not, because their sublabel says it.',
     'The badge is red (`errorForeground`) for a disabled node and an error, amber (`warningForeground`) for `noAccess` (a database',
-    'the current login cannot open, a login denied permission to connect), grey (`disabledForeground`) for an unavailable',
+    'the current login cannot open, a login denied permission to connect), gray (`descriptionForeground`) for an unavailable',
     'database and a lost server, and the icon\'s colour while loading. It sits on a disc of the row\'s own fill, hovered and',
     'selected included, so the icon under it does not show through.',
     '',

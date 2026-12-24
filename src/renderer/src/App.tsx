@@ -276,7 +276,6 @@ function SsisFooterSegments() {
     {ssisWorkspaces.length > 1 && <span className="ssis-status-segment ssis-status-solution-count" data-ssis-solution-count={ssisWorkspaces.length}>
       {ssisWorkspaces.length} solutions
     </span>}
-    <span className="ssis-status-spacer" />
     <ScriptingStatus /><IndexStatus /><AgentStartReviews /><AgentJobStatus />
     <span className="ssis-status-segment">SSIS Studio</span>
     <UpdateStatus />

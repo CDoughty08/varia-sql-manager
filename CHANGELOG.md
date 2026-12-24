@@ -101,6 +101,8 @@
 - **Cleaner lines and calmer colors:** One line, in the connection's color if it has one, now lies between two servers in Object Explorer and above every server. The dots, tags and counts at the end of its rows hold still when the scrollbar appears, and the **PK** badge of a primary key is gray, as amber means that something needs attention.
 - **Rename in place:** Pressing F2 on an object leaves its name exactly where it was, with its schema in gray in front. Selected text in every text box now uses the theme's color.
 - **Neater Peek and Properties:** The tab names in Properties are centered and line up with the content below. The Peek card has one **X**, which closes it; the button in its header shows and hides **Vitals**.
+- **Clear outlines and marks:** The focus outline of a server with a connection color is now one color all the way around, and the outline of a search result follows the whole row. An offline or restoring database has a gray stop sign on its icon that you can recognize, instead of a speck.
+- **Script progress in one place:** While Varia writes a script, or renames or disables an object, the status bar shows it with a spinner right after the connection, in the same place in SQL Workbench and SSIS Studio.
 
 #### Object dialogs and designers
 

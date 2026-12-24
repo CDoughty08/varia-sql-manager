@@ -1,11 +1,12 @@
 import { useCallback, useRef, type FocusEvent } from 'react'
 import { stateJobsText } from '../actions/ObjectActionService'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import Icon from '../Icon'
 
 /**
  * The status bar's Object Explorer segment: "Renaming dbo.Orders to Orders2…" (or another state job: "Disabling AppUser…")
  * with Stop once it has run for 300 ms (DDL waits for locks without a timeout, so Stop is how it ends), then "Scripting dbo.Orders…" with Cancel once
- * a request has run for 300 ms, else the latest notice (copied, saved or cancelled). One polite live region holds them, so each is
+ * a request has run for 300 ms, one spinner before them, else the latest notice (copied, saved or cancelled). One polite live region holds them, so each is
  * announced. A script's warnings are a toast instead (ScriptingService `warn`).
  */
 export default function ScriptingStatus() {
@@ -30,6 +31,7 @@ export default function ScriptingStatus() {
     }
   }, [documents])
   return <span className="status-scripting" role="status" onFocus={entered}>
+    {(first || shown.length > 0) && <Icon name="loading" spin />}
     {first && <>
       <span className="status-scripting-text">{first.text}</span>
       {running.length > 1 && <span className="status-scripting-more">(+{running.length - 1} more)</span>}
