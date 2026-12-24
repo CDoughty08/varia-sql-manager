@@ -515,6 +515,7 @@ describe('H-26: Edit Delete / Select All routing for non-SQL Monaco editors and 
 
     const makeMockEl = (opts: { canvas?: boolean; textInput?: boolean }) => ({
       nodeType: 1,
+      tagName: opts.textInput ? 'INPUT' : 'DIV',
       isContentEditable: false,
       focus: () => {},
       matches: (sel: string) => !!opts.textInput && sel.includes('input'),

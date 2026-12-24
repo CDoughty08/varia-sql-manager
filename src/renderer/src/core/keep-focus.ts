@@ -14,6 +14,11 @@ export function pressesBlank(event: Pick<PointerEvent, 'button' | 'target'>, bar
 
 const dividers = '.dv-sash, .output-sash'
 const bars = '.status-bar, .query-status-bar'
+const chrome = `${bars}, .query-bar, .title-bar, [data-document-tab]`
+
+/** Whether the keyboard is in no pane of the window: nothing has the focus, or only a bar around the query or its editor group itself (a press on the tab strip's blank part) does. */
+export const focusOnChrome = (element: Element | null | undefined): boolean =>
+  !element || element === element.ownerDocument.body || element.matches('.editor-groups .dv-groupview') || !!element.closest(chrome)
 
 /**
  * A press on a window's own dividers and blank status bar keeps focus where it was (the query, usually), so typing and F5

@@ -307,6 +307,40 @@ describe('Workspace-scoped ContextKeyService, CommandService, MenuService, and M
     expect(triggerSpy).not.toHaveBeenCalled()
   })
 
+  it('selects the active query from the SQL workspace\'s bars, a field\'s own text in a field, and never the whole page', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose, () => document.body.replaceChildren())
+    document.body.innerHTML = '<div class="query-bar"><button></button></div><div class="explorer-tree" tabindex="0"></div><input type="text"><input type="checkbox"><div class="host"></div>'
+    const host = document.querySelector<HTMLElement>('.host')!, trigger = vi.fn(), focus = vi.fn()
+    host.checkVisibility = () => true
+    const editor = { getContainerDomNode: () => host, hasTextFocus: () => false, focus, trigger }
+    const fakeDocuments = { boundEditor: editor, activeEditors: () => [editor], editorOf: (id: string) => id === 'q1' ? editor : undefined, getSnapshot: () => ({ documents: [{ id: 'q1' }], activeId: 'q1', busy: false }) }
+    vi.spyOn(windows, 'activeDocument').mockReturnValue(document)
+    const runRole = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const commands = new CommandService({ state: ws => f.context.getState(ws) })
+    const registered = editContribution({ commands, documents: fakeDocuments as unknown as typeof f.documents, menuTargets: f.menuTargets, workspace: { active: 'sql' } }, { runRole })
+    cleanups.push(() => { registered.dispose(); commands.dispose() })
+    const from = async (selector: string, command: 'edit.selectAll' | 'edit.delete' = 'edit.selectAll') => {
+      (document.activeElement as HTMLElement | null)?.blur()
+      if (selector) document.querySelector<HTMLElement>(selector)!.focus()
+      trigger.mockClear(); runRole.mockClear()
+      await commands.execute(command, undefined, 'keybinding')
+      return [trigger.mock.calls.map(call => call[1]), runRole.mock.calls.length]
+    }
+    expect(await from('')).toEqual([['editor.action.selectAll'], 0])
+    expect(await from('.query-bar button')).toEqual([['editor.action.selectAll'], 0])
+    expect(focus).toHaveBeenCalledTimes(2)
+    for (const elsewhere of ['.explorer-tree', '[type="checkbox"]']) expect(await from(elsewhere), elsewhere).toEqual([[], 0])
+    expect(await from('', 'edit.delete')).toEqual([[], 0])
+    expect(await from('[type="text"]')).toEqual([[], 1])
+    // Hidden behind a full-height output, or behind a dialog, the query is not changed unseen.
+    host.checkVisibility = () => false
+    expect(await from('')).toEqual([[], 0])
+    host.checkVisibility = () => true
+    document.body.insertAdjacentHTML('beforeend', '<div aria-modal="true"></div>')
+    expect(await from('')).toEqual([[], 0])
+  })
+
   it('notifies CommandService when Main switches sql -> ssis and then a sql popout gains focus', () => {
     const main = makeFakeWindow('main')
     const sqlPop = makeFakeWindow('varia-popout-sql-focus')

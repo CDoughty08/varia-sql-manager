@@ -142,15 +142,20 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   const barEnvironment = isMulti ? 'Production' : presentation.environment
   const barEnvironmentAbout = isMulti ? `${multiProdCount} Production ${multiProdCount === 1 ? 'target' : 'targets'}` : undefined
 
+  // It appears as a run opens a transaction, on the side with room, so the facts stay put: before the bar's, which end at
+  // the right, and after the segment's, which start beside the connection's dot. A long server name gives way to it.
+  const transactionChip = !isMulti && <ConnectedOpenTransactionChip tabId={tab.id} placement={bar && top ? 'below' : 'above'} variant="status" />
+
   return <div className={className} role="status" aria-label="Query status" data-tone={model.tone} data-location={location} data-compact={quietReady ? 'true' : undefined} data-multi-server={isMulti ? 'true' : undefined} style={edge} title={[model.place, versions].filter(Boolean).join('\n')}>
     <span className={quietReady ? 'query-status-state visually-hidden' : 'query-status-state'}>{!quietReady && <Icon name={model.icon} spin={model.icon === 'loading'} />}<span className="query-status-text">{model.text}</span></span>
     <span className="query-status-segments">
-      {!isMulti && <ConnectedOpenTransactionChip tabId={tab.id} placement={bar && top ? 'below' : 'above'} variant="status" />}
+      {bar && transactionChip}
       {!isMulti && connection?.providerId === 'bigquery' && <BigQuerySpendChip placement={bar && top ? 'below' : 'above'} />}
       {showBarEnvironment && <span className="query-status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={barEnvironment} place="queryStatus" about={barEnvironmentAbout} /></span>}
       {visibleSegments.map(segment => <span key={segment.key} className={`query-status-segment query-status-${segment.key}`} aria-live={segment.key === 'time' || segment.key === 'rows' ? 'off' : undefined}>
         <span className="visually-hidden">{segment.label}: </span>{segment.key === 'login' ? <span className="status-session">{segment.text}</span> : segment.text}
       </span>)}
     </span>
+    {!bar && transactionChip}
   </div>
 }

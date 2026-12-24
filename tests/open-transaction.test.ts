@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { OpenTransactionChip, formatElapsedMmSs } from '../src/renderer/src/OpenTransactionPopover'
@@ -407,6 +408,33 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     expect(document.activeElement).toBe(elsewhere)
     expect(onReturnFocus).toHaveBeenCalledOnce()
     elsewhere.remove()
+  })
+
+  it.each(['below', 'above'] as const)('keeps its actions in place while one runs and after it fails, opening %s its chip', async placement => {
+    const txn: TransactionIndicatorState = { connectionId: 'conn-1', tranCount: 2, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() }
+    const chip = (patch: Partial<TransactionIndicatorState> = {}) => createElement(OpenTransactionChip, {
+      transaction: { ...txn, ...patch }, provider: 'sqlserver', running: false, placement, onInspect: vi.fn(async () => {}), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
+    })
+    const { host, root } = mountChip(chip())
+    await act(async () => { host.querySelector<HTMLButtonElement>('button.query-txn-chip')!.click() })
+    const popover = document.querySelector('.query-txn-popover')!, actions = popover.querySelector('.query-txn-actions')!
+    // What takes room in the popover, in order: hidden text and a spinner inside a button take none.
+    const parts = () => [...popover.children].filter(part => !part.classList.contains('visually-hidden')).map(part => part.className)
+    const resting = parts()
+    act(() => { root.render(chip({ actionInFlight: 'commitAll' })) })
+    expect(parts()).toEqual(resting)
+    const busy = [...actions.querySelectorAll('[data-busy]')]
+    expect(busy.map(button => button.textContent)).toEqual(['Commit All (2)'])
+    expect(busy[0].querySelector('[data-icon="loading"], .codicon-loading')).not.toBeNull()
+    expect(popover.querySelector('[role="status"]')!.textContent).toBe('Committing transaction…')
+    // The popover grows away from its chip, so the error goes on that side of the actions.
+    act(() => { root.render(chip({ actionError: 'Timed out' })) })
+    expect(parts()).toEqual(placement === 'below' ? [...resting, 'query-txn-error'] : [...resting.slice(0, -1), 'query-txn-error', resting.at(-1)])
+    // "Copied" keeps its button's width, and an error wraps in the popover's.
+    expect(actions.querySelector('.query-txn-copy')!.getAttribute('data-room')).toBe('Copy ROLLBACK')
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/^\.query-txn-copy::after \{ content: attr\(data-room\);/m)
+    expect(css).toMatch(/^\.query-txn-error \{ width: 0; min-width: 100%;/m)
   })
 
   it('hides Commit All on BigQuery and exposes CommandService enablement via activeTabHasOpenTransaction', async () => {

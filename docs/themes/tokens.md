@@ -118,7 +118,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (367)
+## Color keys (369)
 
 ### Query hints
 
@@ -178,6 +178,8 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `icon.foreground` | VS Code | `$icon` | `#a3a9b5` | `#4d5461` | Default glyph color. |
 | `widget.shadow` | VS Code | `$shadow` | `#00000085` | `#10182824` | Shadow of dialogs and editor widgets. |
 | `widget.border` | VS Code | `@editorWidget.border` | `#3a404d` | `#d4d8df` | Border of popovers and widgets. |
+| `textLink.foreground` | VS Code | `$accent` | `#8f9cff` | `#4453d0` | Links in the editor's hovers and problem panel, such as View Problem. |
+| `textLink.activeForeground` | VS Code | `@textLink.foreground` | `#8f9cff` | `#4453d0` | Links in the editor's hovers and problem panel, when hovered. |
 | `textPreformat.foreground` | VS Code | `$textSecondary` | `#bcc1cb` | `#3a404b` | Preformatted text in the editor. |
 | `sash.hoverBorder` | VS Code | `$focus` | `#8f9cff` | `#4453d0` | Dock splitter while it is hovered or dragged. |
 | `scrollbarSlider.background` | VS Code | `$textMuted/40` | `#9298a466` | `#5c637066` | Scrollbar thumb. |

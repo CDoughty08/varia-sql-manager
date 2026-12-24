@@ -724,6 +724,12 @@ export function queryHintOptions(window) {
   }
 }
 export const editorFindWidget = scope => editorSurface(scope).locator('.find-widget')
+/** The sizes of the open Find box's buttons after its match count, and whether their centers differ by more than half a pixel. */
+export const editorFindButtons = scope => editorFindWidget(scope).evaluate(box => {
+  const buttons = ['find-previous-match', 'find-next-match', 'find-selection', 'widget-close'].map(name => box.querySelector(`.codicon-${name}`).getBoundingClientRect())
+  const centers = buttons.map(button => button.top + button.height / 2)
+  return { sizes: [...new Set(buttons.map(button => `${Math.round(button.width)}x${Math.round(button.height)}`))], uneven: Math.max(...centers) - Math.min(...centers) > 0.6 }
+})
 // Read rendered SQL even when Monaco has added inline decorations since the previous assertion.
 // Remove only hint nodes in a detached copy. Brackets and spaces in the source are significant.
 const sourceText = lines => lines.evaluate(view => {

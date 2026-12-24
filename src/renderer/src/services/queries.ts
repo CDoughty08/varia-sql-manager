@@ -65,7 +65,10 @@ export interface ReadOnlyBlockedState {
   readonly revision: number
   readonly statements: readonly ClassifiedStatement[]
   readonly summary: string
+  /** The statement Next blocked statement goes to. */
   readonly cursor: number
+  /** The statement it went to last, which the popover describes; the first until then. */
+  readonly shown?: number
   readonly at: number
 }
 /** A read-only violation refused locally before any IPC is sent (`QueryService.refuseReadOnly`). */
@@ -390,7 +393,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   }
   setCostGate(gate: CostGate): void { this.costGate = gate }
   setSafetyGate(gate: SafetyGate): void { this.safetyGate = gate }
-  setReadOnlyBlocked(tabId: string, statements: readonly ClassifiedStatement[], summary: string): void {
+  /** `revealed`: the caller puts the caret on the first statement itself, so Next goes on to the second. */
+  setReadOnlyBlocked(tabId: string, statements: readonly ClassifiedStatement[], summary: string, revealed = false): void {
     if (this.disposed || !this.documents.get(tabId)) return
     const current = this.getSnapshot()[tabId]
     const at = Math.max(this.now(), (current?.readOnlyBlocked?.at ?? -1) + 1, this.lastReadOnlyBlockedAt + 1)
@@ -401,7 +405,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         revision: this.documents.revision(tabId),
         statements,
         summary,
-        cursor: 0,
+        cursor: revealed && statements.length > 1 ? 1 : 0,
         at
       }
     })
@@ -424,7 +428,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const index = blocked.cursor % blocked.statements.length
     const target = blocked.statements[index]!
     const nextCursor = (index + 1) % blocked.statements.length
-    this.update(tabId, { ...current, readOnlyBlocked: { ...blocked, cursor: nextCursor } })
+    this.update(tabId, { ...current, readOnlyBlocked: { ...blocked, cursor: nextCursor, shown: index } })
     this.documents.revealLine(tabId, target.startLine, blocked.revision)
     return target
   }
@@ -1722,7 +1726,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       if (!safetyResult.allowed) {
         this.stopGated(tabId, queryId)
         if (!cte && safetyResult.blocked?.length) {
-          this.setReadOnlyBlocked(tabId, safetyResult.blocked, safetyResult.summary ?? 'Blocked in Read-Only mode.')
+          this.setReadOnlyBlocked(tabId, safetyResult.blocked, safetyResult.summary ?? 'Blocked in Read-Only mode.', true)
           this.documents.revealLine(tabId, safetyResult.blocked[0]!.startLine, revision, bigQuery ? 'bigquery' : 'sqlserver')
         } else if (lens && safetyResult.unverified) {
           this.notify?.('Varia could not verify statement safety. The statement was not run.')

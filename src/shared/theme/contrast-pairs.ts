@@ -107,6 +107,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['list.activeSelectionForeground', 'dialog.descriptionForeground'], activeSelection),
   ...text(['list.inactiveSelectionForeground'], inactiveSelection),
   ...text(['list.highlightForeground'], widget, sideBar),
+  ...text(['textLink.foreground', 'textLink.activeForeground'], widget),
   ...text(['quickInput.foreground'], quickInput),
   ...text(['quickInputList.focusForeground'], quickInputActive),
   // On the active row these parts take quickInputList.focusForeground (styles.css), as in VS Code: $textMuted and $accent

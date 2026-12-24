@@ -202,7 +202,7 @@ import { listenIndexChanged } from '../search/index-changed'
 import { MenuService } from '../menus/MenuService'
 import { trackWindowFocus } from '../menus/menubar'
 import { followReducedMotion, reducedMotionQuery } from '../services/reduced-motion'
-import { MenuTargetService } from '../menus/targets'
+import { MenuTargetService, selectsOwnText } from '../menus/targets'
 import { QuickInputService } from '../quickinput/QuickInputService'
 import { CommandService } from './commands'
 import { NotificationService } from './notifications'
@@ -1383,6 +1383,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
         || !!documents.boundEditor?.getContainerDomNode().contains(target)
         || ssisDocuments.scripts.containsTarget(target)
     },
+    browserSelectsAll: () => selectsOwnText(windows.activeElement()),
     keyDown: event => {
       peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat)
       statementPreview.handleKeyDown(event)

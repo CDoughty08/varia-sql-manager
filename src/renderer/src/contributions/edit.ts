@@ -2,10 +2,13 @@ import type { RendererRole } from '../../../shared/commands/catalog'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { anyPopoutWindowName, dialogWindowKind } from '../../../shared/popouts'
 import { isElement, pendingFocusedWindow } from '../core/focus'
+import { focusOnChrome } from '../core/keep-focus'
+import { modalOpen } from '../core/modal'
 import { mainDocument, windows } from '../core/windows'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
-import { inputOf, type InputTarget } from '../menus/targets'
+import { promptHolds } from '../editor/actions'
+import { inputOf, isEditableText, selectsOwnText, type InputTarget } from '../menus/targets'
 import { getSsisCanvasController } from '../ssis-studio/canvas/canvas-registry'
 import { focusedOutput } from './output-target'
 
@@ -17,7 +20,8 @@ const field = (allowed: (input: InputTarget) => boolean) => (args?: CommandArgs)
  * Edit › Cut, Copy, Paste, Delete, and Select All from custom menus. They run after focus is back where the menu was
  * opened, so Electron's roles act on that element: Chromium sends cut, copy, and paste to the query editor's
  * EditContext like any field, and copy to the results grid, which copies its cells. Delete and Select All have no such
- * path into the editor, so they run its own commands; Select All in Query Output selects only that view.
+ * path into the editor, so they run its own commands; Select All in Query Output selects only that view, and with the
+ * focus on nothing or on a bar around the query, the active query.
  */
 export function editContribution(
   { commands, documents, menuTargets, monaco, workspace }: Pick<Workbench, 'commands' | 'documents' | 'menuTargets'> & {
@@ -39,6 +43,13 @@ export function editContribution(
     if (!view) return undefined
     if (typeof window !== 'undefined' && view === window) return 'main'
     return typeof view.name === 'string' && (anyPopoutWindowName(view.name) || !!dialogWindowKind(view.name)) ? view.name : undefined
+  }
+  const selectActiveQuery = (doc: Document) => {
+    const editor = modalOpen() ? undefined : documents.editorOf(documents.getSnapshot().activeId)
+    const container = editor?.getContainerDomNode()
+    if (!editor || container?.ownerDocument !== doc || !container.checkVisibility() || promptHolds(editor)) return
+    editor.focus()
+    editor.trigger('menu', 'editor.action.selectAll', null)
   }
   const role = (name: RendererRole) => async (args?: CommandArgs) => {
     const targetWindow = targetWindowOf(args)
@@ -79,10 +90,7 @@ export function editContribution(
       otherMonaco.trigger('menu', action, null)
       return
     }
-    const inTextControl = isElement(activeElement)
-      && (activeElement.matches('input, textarea') || activeElement.isContentEditable)
-      && !activeElement.closest('.monaco-editor')
-    if (inTextControl) {
+    if (isElement(activeElement) && isEditableText(activeElement) && !activeElement.closest('.monaco-editor')) {
       await role(fallback)(args)
       return
     }
@@ -94,13 +102,14 @@ export function editContribution(
         return
       }
     }
-    // Never fall through to Chromium's page-wide Delete/Select All on SSIS Studio window chrome (Main or SSIS popout).
+    // Never fall through to Chromium's page-wide Delete/Select All: it would highlight labels across the window.
     const main = mainDocument()
     const surfaceWorkspace = activeDoc?.defaultView
       ? (activeDoc === main ? workspace?.active : windows.workspaceOf(activeDoc.defaultView))
       : workspace?.active
     if (surfaceWorkspace && surfaceWorkspace !== 'sql') return
-    await role(fallback)(args)
+    if (!activeDoc || selectsOwnText(activeElement)) { await role(fallback)(args); return }
+    if (fallback === 'selectAll' && focusOnChrome(activeElement)) selectActiveQuery(activeDoc)
   }
   const registrations = [
     commands.register('edit.cut', { when: field(input => !input.readOnly && !input.secret && input.hasSelection), run: role('cut') }),

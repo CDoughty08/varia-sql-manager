@@ -1496,7 +1496,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query Bar's blank parts
     (`pressesBlank`) and its buttons; a menu or popover choice there that takes the focus away with it returns it
     (`DocumentService.focusActive`). The Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one
-    (`RunButtonRoom`), so selecting and running move nothing. A run that waits at such a question shows no running color or
+    (`RunButtonRoom`), so selecting and running move nothing. Where the bar is too narrow for its scope label, a ring on
+    Execute (`data-selection`) says that only the selection runs. The open transaction chip appears on the side of the
+    status facts that has room, and its popover's actions hold their place while one runs and after it fails. Select All
+    never reaches Chromium's page-wide command, which highlights the window's labels: from a bar, or with nothing focused,
+    it takes the active query (`focusOnChrome`), and from any other pane that has none of its own, nothing. A run that waits at such a question shows no running color or
     time (`useUnsentRunWaiting`), and its time counts from its dispatch.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and

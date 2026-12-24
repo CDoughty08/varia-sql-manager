@@ -344,6 +344,8 @@ describe('query bar', () => {
     // Single-line selection uses "Line N".
     vi.spyOn(editorStatus, 'getSnapshot').mockReturnValue({ line: 2, column: 5, character: 5, eol: 'lf', selection: { uri: documentUri(query.id), startLine: 2, endLine: 2 } })
     expect(render(createElement(QueryBar))).toContain('<span class="query-scope" data-selection="" title="Execution scope: Line 2"><span class="query-scope-text">Line 2</span></span>')
+    // The button carries it too, for the widths that hide the label and its own words.
+    expect(modernSelected).toMatch(/<button[^>]*query-run[^>]* data-selection=""/)
     documents.create('b.sql', '', 'master')
     const html = render(createElement(QueryBar))
     expect(html).toContain('aria-label="Execute"')
@@ -394,6 +396,9 @@ describe('query bar', () => {
     // Only a narrower run draws a pill; at rest it is plain text, not a disabled button.
     expect(value('.query-bar .query-scope', 'background')).toBeUndefined()
     expect(value('.query-bar-label', 'display', ['@container (max-width: 650px)'])).toBe('none')
+    // From there on a ring on Execute says that only the selection runs. It lies over the button and takes no room.
+    expect([value('.query-run[data-selection]::after', 'display'), value('.query-run[data-selection]::after', 'display', ['@container (max-width: 650px)']), value('.query-run[data-selection]::after', 'position'), value('.query-run[data-selection]::after', 'border')])
+      .toEqual(['none', 'block', 'absolute', '2px solid var(--varia-warningForeground)'])
     expect(value('.query-run kbd', 'display', ['@container (max-width: 960px)'])).toBe('none')
     expect(value('.query-bar .query-scope', 'display', ['@container (max-width: 700px)'])).toBe('none')
     expect(value('.query-bar-sep, .query-elapsed', 'display', ['@container (max-width: 400px)'])).toBe('none')

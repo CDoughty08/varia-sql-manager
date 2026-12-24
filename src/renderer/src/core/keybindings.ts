@@ -45,6 +45,11 @@ export interface KeybindingServiceOptions {
   readonly menus?: MenuKeyRouter
   /** What a key's command acts on, when focus names it (a focused query tab: `tabId`); menus and the palette act on the active document. */
   readonly keyArgs?: (command: CommandId) => CommandArgs | undefined
+  /**
+   * Whether Select All's key, which no handler took, belongs to the browser (a text field's own text). Elsewhere Chromium
+   * would highlight the whole page, so the command runs in its place and decides what to select, if anything.
+   */
+  readonly browserSelectsAll?: (event: KeyDownEvent) => boolean
   /** Every key press, first, consumed or not: Peek peeks the row under a still pointer when its modifier goes down. Never consumes. */
   readonly keyDown?: (event: KeyDownEvent) => void
   /** Every key release, after the menus': Peek forgets a Ctrl+hover when Ctrl goes up with the pointer still. Never consumes. */
@@ -170,11 +175,13 @@ export class KeybindingService implements Disposable {
   /** Listens in `target`: the main window, and each popout window while it is open. */
   attach(target: Pick<EventTarget, 'addEventListener' | 'removeEventListener'>): Disposable {
     const keyDown = (event: Event) => this.handleKeyDown(event as KeyboardEvent)
+    const unclaimed = (event: Event) => this.handleUnclaimedKeyDown(event as KeyboardEvent)
     const keyUp = (event: Event) => this.handleKeyUp(event as KeyboardEvent)
     const reset = () => { this.pendingNativePrefix = undefined }
     // Monaco moves focus to its IME text area while it waits for a chord's second key; that is not leaving the editor.
     const focusOut = (event: Event) => { if (!this.options.editorContains?.((event as FocusEvent).relatedTarget)) reset() }
     target.addEventListener('keydown', keyDown, true)
+    target.addEventListener('keydown', unclaimed)
     target.addEventListener('keyup', keyUp, true)
     target.addEventListener('focusout', focusOut, true)
     const blur = (event: Event) => {
@@ -184,6 +191,7 @@ export class KeybindingService implements Disposable {
     target.addEventListener('blur', blur)
     const detach = () => {
       target.removeEventListener('keydown', keyDown, true)
+      target.removeEventListener('keydown', unclaimed)
       target.removeEventListener('keyup', keyUp, true)
       target.removeEventListener('focusout', focusOut, true)
       target.removeEventListener('blur', blur)
@@ -239,6 +247,18 @@ export class KeybindingService implements Disposable {
         ? baseArgs
         : { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: workspace } }
       void this.options.commands.execute(rule.command, args, 'keybinding')
+    } catch (error) { onUnexpectedError(error) }
+  }
+  /** After the page's own handlers (Monaco, the grids): the browser's Select All, where it would highlight the whole page. */
+  handleUnclaimedKeyDown(event: KeyDownEvent): void {
+    try {
+      const { platform, browserSelectsAll, commands, menus } = this.options
+      if (event.defaultPrevented || event.isComposing || !browserSelectsAll) return
+      const chord = chordFromEvent(event, platform)
+      if (!chord || !this.rules.some(rule => rule.command === 'edit.selectAll' && rule.native && rule.chords.length === 1 && rule.chords[0] === chord)) return
+      if (browserSelectsAll(event)) return
+      event.preventDefault()
+      if (!event.repeat && !menus?.ownsKeyboard()) void commands.execute('edit.selectAll', undefined, 'keybinding')
     } catch (error) { onUnexpectedError(error) }
   }
   private captureKey(state: CaptureState, event: KeyDownEvent): void {

@@ -531,6 +531,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       <button type="button"
         className={`ui-button query-bar-action query-run ${running ? 'cancel' : 'execute primary'}`}
         data-waiting={waiting && running ? '' : undefined}
+        data-selection={scope.selected && !running ? '' : undefined}
         aria-label={running ? 'Cancel' : scope.label}
         aria-keyshortcuts={running ? keys.cancel?.aria : keys.execute?.aria}
         disabled={running ? !canCancel : !canExecute}
@@ -635,6 +636,9 @@ function ReadOnlyLockChip({
     )
   }
   const blockedCount = blocked.statements.length
+  // The statement Next went to last, else the first: the caret's own, so the message never talks about another line.
+  const shownIndex = blocked.shown ?? 0, shown = blocked.statements[shownIndex]
+  const reason = shownIndex > 0 ? shown?.readOnlyReason ?? blocked.summary : blocked.summary
   return (
     <StateChipPopover
       open={popoverOpen}
@@ -646,7 +650,7 @@ function ReadOnlyLockChip({
       dismissOnModal
       autoFocusOnKeyboard
       triggerClassName="ui-button query-bar-action query-lock-button"
-      triggerTitle={`Blocked in Read-Only mode: ${blocked.summary}`}
+      triggerTitle={`Blocked in Read-Only mode: ${reason}`}
       triggerAriaLabel="Read-Only Lock blocked execution"
       triggerDisabled={disabled}
       triggerDataAttributes={{ 'data-tab-id': tabId, 'data-locked': locked ? '' : undefined, 'data-blocked': '' }}
@@ -661,8 +665,8 @@ function ReadOnlyLockChip({
         <Icon name="lock" className="state-chip-popover-icon" />
         <div className="safety-readonly-popover-copy">
           <strong>Blocked in Read-Only mode</strong>
-          <span>{blocked.summary}</span>
-          {blockedCount > 1 && <small>{blockedCount} statements blocked in this script.</small>}
+          <span>{reason}</span>
+          {blockedCount > 1 && shown && <small>{`Line ${shown.startLine}, ${shownIndex + 1} of ${blockedCount}`}</small>}
         </div>
       </div>
       <div className="safety-readonly-popover-actions">

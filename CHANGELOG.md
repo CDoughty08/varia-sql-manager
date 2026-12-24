@@ -74,7 +74,11 @@
 - **Clearer execution scope:** **All** is now plain text beside Execute instead of a gray box that looked like a disabled button. A filled label appears only when less than the whole query, or both engines, will run.
 - **Prompts no longer look like running queries:** While a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a timer, the status bar keeps its usual color, and Query Targets says that your answer unlocks the targets. The time starts when the query is sent.
 - **Argument hints sit beside their own value:** In `SUBSTRING(name, 1, 3)`, the label for `1` now comes before the comma, so it no longer reads as the name of the next value. Labels at the end of a line are unchanged.
-- **A cleaner problem panel:** The panel that Next SQL Issue (Alt+F8) opens no longer shows an internal ID in its heading.
+- **Select All selects the query:** With the focus on a bar around the query, or on nothing, Ctrl+A (⌘A on macOS) and **Edit › Select All** now select the active query. They no longer highlight line numbers, placeholders and other labels across the window.
+- **See when only the selection will run:** In a query bar too narrow for its scope label, Execute shows an amber ring while text is selected.
+- **Each blocked statement explained:** In a read-only tab, **Next blocked statement** now describes the statement it moves to, with its line and its place among them, such as `Line 3, 2 of 2`. Its first click goes to the second statement, because the refused run already put the caret on the first.
+- **Steady transaction buttons:** Commit, Roll Back and Copy ROLLBACK stay in one row and in place while a commit or rollback runs and after it fails. In the status bar, the open transaction indicator now follows the server and database instead of pushing them aside.
+- **Tidier problem details and Find box:** The panel that Next SQL Issue (Alt+F8) opens no longer shows an internal ID in its heading. An error tooltip's footer has one even background and links in Varia's accent color. The buttons in the Find box and the problem panel are full size and in line.
 
 #### Results and output
 

@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
@@ -129,6 +130,28 @@ describe('the query status facts\' environment tag', () => {
     expect(render('bar')).toContain('PROD')
     expect(render('segment')).not.toContain('query-status-environment')
     expect(render('segment')).not.toContain('PROD')
+  })
+
+  it('puts the open transaction chip after the window status bar\'s facts and before the query window bar\'s, so neither moves', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const theme = { subscribe: () => () => {}, getSnapshot: () => 0, accent: (color?: string) => color }
+    const connection: LiveConnection = { id: 'c1', server: 'sql01', database: 'master', serverVersion: '16.00.4135', generation: 1, options: { server: 'sql01', database: 'master', authentication: 'windows', trustServerCertificate: false } }
+    const tab: QueryTab = fixture.documents.create('SQLQuery1.sql', 'SELECT 1', 'master', 'c1')
+    const state = { [tab.id]: { transaction: { connectionId: 'c1', tranCount: 2, tranState: 'open' as const, xactState: 'committable' as const } } }
+    vi.spyOn(fixture.queries, 'getSnapshot').mockReturnValue(state as never)
+    vi.spyOn(fixture.connections, 'getSnapshot').mockReturnValue([connection])
+    const workbench = { ...fixture, theme } as unknown as Workbench
+    const order = (variant: 'segment' | 'bar') => {
+      const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(QueryStatusBar, { tab, connection, variant, compact: variant === 'segment' }) }))
+      return [html.indexOf('query-status-server'), html.indexOf('query-txn-status-chip')]
+    }
+    const [server, chip] = order('segment'), [barServer, barChip] = order('bar')
+    expect(chip).toBeGreaterThan(server)
+    expect(barChip).toBeGreaterThan(-1)
+    expect(barChip).toBeLessThan(barServer)
+    // Outside the facts, which give way to it, it is never cut off by a long server name.
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.query-status \.query-status-segments \{ margin-left: 0; overflow: hidden; \}$/m)
   })
 
   it('collapses the redundant plug icon and Connected label when compact is enabled for a ready connection, while keeping non-ready states prominent', () => {

@@ -230,6 +230,33 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     expect(focusSpy).toHaveBeenCalledOnce()
   })
 
+  it('names the blocked statement at the caret, and its place among them, as Next moves on', async () => {
+    const { connections, documents, queries, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'SELECT 1;\nUPDATE t SET a = 1;\nDELETE t;', 'master', 'a')
+    documents.update(q.id, { readOnlyLock: true })
+    const statement = (kind: string, line: number) => ({
+      category: 'dmlUnscoped' as const, kind, startLine: line, startColumn: 1, endLine: line, endColumn: 9, batchNumber: 1, tempOnly: false, readOnlyAllowed: false,
+      summary: kind, readOnlyReason: `${kind} is not allowed in Read-Only mode.`
+    })
+    const revealed = vi.spyOn(documents, 'revealLine').mockReturnValue(true)
+    await mount(createElement(QueryBar, { tabId: q.id }))
+    const said = () => document.querySelector('.safety-readonly-popover-copy')!.textContent
+    const next = () => act(async () => { [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Next blocked statement')!.click() })
+    const statements = [statement('UPDATE', 2), statement('DELETE', 3)]
+    await act(async () => { queries.setReadOnlyBlocked(q.id, statements, statements[0].readOnlyReason, true) })
+    expect(said()).toContain('UPDATE is not allowed in Read-Only mode.Line 2, 1 of 2')
+    // Refusing the run put the caret on the first, so Next goes to the second, then round.
+    await next()
+    expect(said()).toContain('DELETE is not allowed in Read-Only mode.Line 3, 2 of 2')
+    await next()
+    expect(said()).toContain('UPDATE is not allowed in Read-Only mode.Line 2, 1 of 2')
+    expect(revealed.mock.calls.map(call => call[1])).toEqual([3, 2])
+    await act(async () => { queries.setReadOnlyBlocked(q.id, statements.slice(1), statements[1].readOnlyReason, true) })
+    expect(said()).toBe('Blocked in Read-Only modeDELETE is not allowed in Read-Only mode.')
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/\.safety-readonly-popover-copy small \{\s+font-size: var\(--varia-size-xs\);/)
+  })
+
   it('keeps focus in the query through a press on a blank part of its bar, and moves it there from another group', async () => {
     const { connections, documents, mount } = fixture()
     connections.add(connectionInfo('a'), connectionOptions)

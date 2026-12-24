@@ -10,6 +10,14 @@ import { queryConnectionPresentation } from './query-connection'
 
 const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button === 0) event.preventDefault() }
 
+/** A transaction action's button: its spinner lies over its own label while it runs, so nothing in the popover moves. */
+function ActionButton({ label, primary, busy, disabled, onRun }: { readonly label: string; readonly primary?: boolean; readonly busy: boolean; readonly disabled: boolean; readonly onRun: (button: HTMLButtonElement) => void }) {
+  return <button type="button" className={primary ? 'ui-button primary' : 'ui-button'} data-busy={busy ? '' : undefined} disabled={disabled} onPointerDown={keepFocus} onClick={event => onRun(event.currentTarget)}>
+    <span className="query-txn-action-label">{label}</span>
+    {busy && <Icon name="loading" spin />}
+  </button>
+}
+
 /** Whether the popover holding `button` has the focus, or had it and it went nowhere; false once the user moved on. */
 const focusLost = (button: HTMLButtonElement): boolean => {
   const doc = button.ownerDocument, active = doc.activeElement
@@ -126,6 +134,9 @@ export function OpenTransactionChip({
           ? 'Checking…'
           : 'Unknown'
 
+  // On the popover's free side: it grows away from its chip, so the actions stay under the pointer.
+  const failure = transaction.actionError && <div className="query-txn-error" role="alert">{transaction.actionError}</div>
+
   return <StateChipPopover
     open={open}
     onOpenChange={handleOpenChange}
@@ -164,26 +175,16 @@ export function OpenTransactionChip({
       {spid !== undefined && <><dt>SPID</dt><dd>{spid}</dd></>}
       {provider !== 'bigquery' && <><dt>XACT_STATE()</dt><dd>{xactLabel}</dd></>}
     </dl>
-    {transaction.actionInFlight && <div className="query-txn-busy" role="status">
-      <Icon name="loading" spin />
-      <span>{transaction.actionInFlight === 'rollback' ? 'Rolling back transaction…' : 'Committing transaction…'}</span>
-    </div>}
-    {transaction.actionError && <div className="query-txn-error" role="alert">{transaction.actionError}</div>}
+    {placement === 'above' && failure}
     {readOnlyLocked && <div className="query-txn-note" role="note">Tab is Read-Only — Roll Back or unlock tab to commit</div>}
     <div className="query-txn-actions">
-      <button type="button" className={uncommittable ? 'ui-button' : 'ui-button primary'} disabled={commitDisabled} onPointerDown={keepFocus} onClick={event => void runAction('commit', event.currentTarget)}>
-        Commit
-      </button>
-      {provider !== 'bigquery' && transaction.tranCount > 1 && <button type="button" className="ui-button" disabled={commitDisabled} onPointerDown={keepFocus} onClick={event => void runAction('commitAll', event.currentTarget)}>
-        Commit All ({transaction.tranCount})
-      </button>}
-      <button type="button" className={uncommittable ? 'ui-button primary' : 'ui-button'} disabled={actionsDisabled} onPointerDown={keepFocus} onClick={event => void runAction('rollback', event.currentTarget)}>
-        Roll Back
-      </button>
-      <button type="button" className="ui-button" onPointerDown={keepFocus} onClick={handleCopy}>
-        {copied ? 'Copied' : 'Copy ROLLBACK'}
-      </button>
+      <ActionButton label="Commit" primary={!uncommittable} busy={actionInFlight === 'commit'} disabled={commitDisabled} onRun={button => void runAction('commit', button)} />
+      {provider !== 'bigquery' && transaction.tranCount > 1 && <ActionButton label={`Commit All (${transaction.tranCount})`} busy={actionInFlight === 'commitAll'} disabled={commitDisabled} onRun={button => void runAction('commitAll', button)} />}
+      <ActionButton label="Roll Back" primary={uncommittable} busy={actionInFlight === 'rollback'} disabled={actionsDisabled} onRun={button => void runAction('rollback', button)} />
+      <button type="button" className="ui-button query-txn-copy" data-room="Copy ROLLBACK" onPointerDown={keepFocus} onClick={handleCopy}>{copied ? 'Copied' : 'Copy ROLLBACK'}</button>
     </div>
+    {placement === 'below' && failure}
+    <span className="visually-hidden" role="status">{actionInFlight ? actionInFlight === 'rollback' ? 'Rolling back transaction…' : 'Committing transaction…' : ''}</span>
   </StateChipPopover>
 }
 

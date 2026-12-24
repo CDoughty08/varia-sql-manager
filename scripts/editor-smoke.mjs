@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -1202,8 +1202,25 @@ try {
   await page.keyboard.insertText("SELECT 'STMT_AT_CARET_FIRST';")
   await page.keyboard.press('F5')
   await expect(resultGrid(page, 'Result 1')).toContainText('STMT_AT_CARET_FIRST')
+  // From a bar's control or with nothing focused, Select All takes the query; from the tree, nothing. It never highlights
+  // the window's own labels, as Chromium's would.
+  for (const focus of [() => queryBarButton(page, 'Parse').focus(), () => page.evaluate(() => document.activeElement.blur())]) {
+    await textbox().focus()
+    await page.keyboard.press('Control+Home')
+    await expect(queryBarButton(page, 'Execute')).toBeVisible()
+    await focus()
+    await page.keyboard.press('Control+A')
+    await expect(textbox()).toBeFocused()
+    await expect(queryBarButton(page, 'Run Selection')).toBeVisible()
+  }
+  await page.keyboard.press('Control+Home')
+  await explorerTree(page).focus()
+  await page.keyboard.press('Control+A')
+  await expect(queryBarButton(page, 'Execute')).toBeVisible()
+  expect(await page.evaluate(() => getSelection().toString())).toBe('')
+  await textbox().focus()
   await resizeContent(application, page, ...windowSize)
-  console.log('Editor checks: selecting and running leave the query bar in place with its lists in their box at 1024 px, and typing and F5 go on after dragging the Explorer divider and pressing the status bar.')
+  console.log('Editor checks: selecting and running leave the query bar in place with its lists in their box at 1024 px, typing and F5 go on after dragging the Explorer divider and pressing the status bar, and Select All takes the query or nothing.')
   const narrowTabFit = () => narrowTab.evaluate((tab, part) => {
     const box = element => element.getBoundingClientRect(), outer = box(tab), select = box(tab.querySelector(part.tabSelect))
     const sidElement = tab.querySelector(part.tabSid), sid = box(sidElement)
@@ -1328,9 +1345,11 @@ try {
       return fw.top >= editor.top
     })).toBe(true)
   }
+  // The four buttons after the match count are one size on one line, as Monaco draws them.
+  expect(await editorFindButtons(splitRightGroup)).toEqual({ sizes: ['22x22'], uneven: false })
   // Test closing the INACTIVE left pane first (with right pane active), then the right pane (now inactive after left click).
   for (const [label, group] of [['inactive left', splitLeftGroup], ['right', splitRightGroup]]) {
-    const closeBtn = group.locator('.find-widget.visible .button.codicon-widget-close')
+    const closeBtn = group.locator('.find-widget.visible .codicon-widget-close')
     await expect(closeBtn).toBeVisible()
     const box = await closeBtn.boundingBox()
     const cx = box.x + box.width / 2
