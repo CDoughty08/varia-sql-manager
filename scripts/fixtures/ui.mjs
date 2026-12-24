@@ -164,7 +164,7 @@ export const part = {
   explorerSearchFilters: '.object-search-pane .object-search-pane-filters',
   /** The pane's footer: the selection's listing and its freshness, then the connected servers. */
   explorerFooter: `${sqlScope} .explorer-footer`,
-  ssisExplorerHeader: `${ssisScope} .explorer-header`,
+  ssisExplorerHeader: `${ssisScope} .ssis-explorer > .explorer-header`,
   ssisExplorerFooter: `${ssisScope} .explorer-footer`,
   explorerFreshness: '.explorer-freshness',
   explorerFreshnessScope: '.explorer-freshness-scope',
