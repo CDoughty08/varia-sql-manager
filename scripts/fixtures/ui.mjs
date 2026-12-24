@@ -1540,6 +1540,8 @@ export const formattingControls = rule => rule.locator(part.formattingControls)
 export const optionsNotes = dialog => dialog.locator(part.optionsNote)
 /** The scrolling side of Options beside the page tree. */
 export const optionsPage = dialog => dialog.locator(part.optionsPage)
+/** The left edges a page's controls start on: one, unless a control is out of its column. */
+export const optionsControlStarts = dialog => optionsForm(dialog).locator('.options-row-controls > :first-child').evaluateAll(controls => [...new Set(controls.map(control => Math.round(control.getBoundingClientRect().left)))])
 export const optionsForm = dialog => dialog.locator(part.optionsForm)
 export const optionsDescription = dialog => dialog.locator(part.optionsDescription)
 /** Options › Environment › Shortcuts: the table of commands' shortcuts, a command's first row, its inspector, and the page's sheets. */
@@ -1815,7 +1817,7 @@ export const fieldRingAndNote = control => control.evaluate(element => {
 // Editor Tab Emphasis Studio (Options) and SQL editor tab groups.
 export const tabStudio = scope => scope.getByRole('region', { name: 'Editor Tab Emphasis Studio', exact: true })
 export const tabStyleCards = scope => tabStudio(scope).getByRole('radiogroup', { name: 'Active tab emphasis style', exact: true }).getByRole('radio')
-export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-tstyle="${styleId}"]`))
+export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-value="${styleId}"]`))
 export const tabStudioGroups = scope => scope.locator(part.tabStudioGroups)
 export const tabStudioTabIcon = scope => scope.locator(part.tabStudioTabIcon)
 export const tabStudioTabEnvironment = scope => scope.locator(part.tabStudioTabEnvironment)

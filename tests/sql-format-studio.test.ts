@@ -2825,7 +2825,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
 
       // While preview source is T-SQL Sample, last editor run skipped spans must NOT pollute the preview badge or popover (SF4)!
       const reportBtn = host.querySelector('[data-sql-fmt-report-trigger="true"]') as HTMLButtonElement
-      expect(reportBtn.textContent).toContain('Report · 0')
+      expect(reportBtn.textContent).toBe('Report')
+      expect(reportBtn.getAttribute('aria-label')).toBe('Formatting Report')
 
       // Switch preview source to Current Editor SQL -> now last editor run skipped spans ARE counted and surfaced in popover!
       const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
@@ -2833,6 +2834,8 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
+      expect(reportBtn.textContent).toBe('Report · 1 issue')
+      expect(reportBtn.getAttribute('aria-label')).toBe('Formatting Report · 1 issue')
       await act(async () => { reportBtn.click() })
       expect(document.querySelector('[data-last-run-report="true"]')?.textContent).toContain('unsupportedConstruct')
     } finally {
@@ -3766,14 +3769,14 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       const reportBtn = host.querySelector('[data-sql-fmt-report-trigger="true"]') as HTMLButtonElement
       const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
 
-      // Check T-SQL Sample, Custom SQL, and Tab A Current Editor SQL -> ALL stay at Report · 0!
+      // Check T-SQL Sample, Custom SQL, and Tab A Current Editor SQL -> ALL stay at Report, with no issues!
       for (const mode of ['tsqlSample', 'custom', 'currentEditor'] as const) {
         await act(async () => {
           sourceSelect.value = mode
           sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
         })
         await vi.waitFor(() => {
-          expect(reportBtn.textContent).toContain('Report · 0')
+          expect(reportBtn.textContent).toBe('Report')
         })
         expect(host.querySelector('.sql-fmt-feedback-strip')?.textContent ?? '').not.toContain('Syntax error in Tab B')
       }

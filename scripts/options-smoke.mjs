@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, formattingRule, formattingInfo, formattingControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsPage, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
+  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsControlStarts, formattingRule, formattingInfo, formattingControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsPage, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
   shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox, searchFieldOf
 } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
@@ -205,6 +205,13 @@ try {
   await options.keyboard.press(mac ? 'Meta+o' : 'Control+o')
   await expect(shortcutsInspector(dialog(), 'New Query')).toContainText('is already used by')
   expect([await tableHeight(), await captureTop()]).toEqual([resting, captureAt])
+  // Escape in the sheet Assign opened gives the focus back to Assign.
+  await options.keyboard.press('Tab')
+  await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeFocused()
+  await options.keyboard.press('Enter')
+  await expect(shortcutsSheet(dialog(), /is already used$/)).toBeVisible()
+  await options.keyboard.press('Escape')
+  await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeFocused()
   // A page opens at its top, wherever the page before it was scrolled.
   await showPage('Text Editor', 'Query Hints', 'Inline')
   await optionsPage(dialog()).evaluate(element => { element.scrollTop = element.scrollHeight })
@@ -224,12 +231,17 @@ try {
   await field('Size').fill('16')
   await expect(fontPreview).toHaveCSS('font-size', '16px')
   await field('Size').fill('13')
+  // Every control starts on one line, the theme list and the widest segmented control included.
+  const controlStarts = () => optionsControlStarts(dialog())
+  await node('General').first().click()
+  expect(await controlStarts()).toHaveLength(1)
   // Text Editor › Monaco Advanced: live preview responds to draft edits, section filter chips narrow rows & sync description, Live Preview toggles, and Reset Page restores defaults.
   await node('Monaco Advanced').click()
   await expect(heading()).toHaveText('Text Editor › Monaco Advanced')
   const monacoPreview = dialog().getByLabel('Monaco Advanced live preview', { exact: true })
   await expect(monacoPreview).toBeVisible()
   await expect(field('Highlight matching selections')).toBeChecked()
+  expect(await controlStarts()).toHaveLength(1)
   const sections = dialog().getByRole('group', { name: 'Monaco Advanced sections', exact: true })
   await sections.getByRole('button', { name: /^Minimap & Scrolling/ }).click()
   await expect(field('Show minimap')).toBeVisible()

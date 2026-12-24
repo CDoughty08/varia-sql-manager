@@ -407,6 +407,70 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(has('.ssis-rhost-path-input', 'min-width', '0')).toBe(true)
   })
 
+  it('moves through the color theme and tab style cards with the arrow keys, from one tab stop', async () => {
+    await mountOptions('environment.general')
+    for (const [page, name] of [['environment.general', 'Color theme mode'], ['textEditor.editorTabAndStatusBar', 'Active tab emphasis style']] as const) {
+      if (page !== 'environment.general') { await act(async () => { treeItem('textEditor').click() }); await act(async () => { treeItem(page).click() }) }
+      const cards = () => [...host.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${name}"] [role="radio"]`)]
+      const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+      const at = () => [cards().findIndex(card => card.getAttribute('aria-checked') === 'true'), cards().findIndex(card => card.tabIndex === 0), cards().indexOf(document.activeElement as HTMLButtonElement)]
+      expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
+      cards()[0].focus()
+      await key('ArrowRight')
+      expect(at()).toEqual([1, 1, 1])
+      await key('ArrowUp')
+      await key('ArrowUp')
+      const last = cards().length - 1
+      expect(at()).toEqual([last, last, last])
+      await key('Home')
+      expect(at()).toEqual([0, 0, 0])
+      expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
+    }
+  })
+
+  it('keeps the focus near Apply, Revert, Reset and the links between results and a page', async () => {
+    await mountOptions('environment.autoRecover')
+    const field = (name: string) => host.querySelector<HTMLInputElement>(`input[data-setting="environment.autoRecover.${name}"]`)!
+    const press = async (button: HTMLElement) => { await act(async () => { button.focus() }); await act(async () => { button.click() }); return document.activeElement }
+    await act(async () => { setInputValue(field('keepDays'), '9') })
+    expect(await press(footerButton('Apply')!)).toBe(footerButton('OK'))
+    expect(footerButton('Apply')!.disabled).toBe(true)
+    // Its Reset button goes once the row has its default.
+    expect(await press(host.querySelector<HTMLElement>('[aria-label="Reset Keep AutoRecover information for"]')!)).toBe(field('keepDays'))
+
+    await act(async () => { treeItem('environment.general').click() })
+    const recent = host.querySelector<HTMLInputElement>('.options-page input[type="number"]')!
+    await act(async () => { setInputValue(recent, '12') })
+    const pill = host.querySelector<HTMLElement>('.options-modified-pill')!
+    await act(async () => { pill.click() })
+    const reverts = () => [...host.querySelectorAll<HTMLElement>('button[aria-label^="Revert "]')]
+    expect(reverts()).toHaveLength(2)
+    const second = reverts()[1]
+    expect(await press(reverts()[0])).toBe(second)
+    expect(reverts()).toEqual([second])
+    expect(await press(second)).toBe(pill)
+    await act(async () => { pill.click() })
+
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'time-out') })
+    const crumb = () => host.querySelector<HTMLElement>('.options-search-crumb')!
+    const back = await press(crumb()) as HTMLElement
+    expect(back.textContent).toBe('Back to all search results')
+    expect(await press(back)).toBe(crumb())
+  })
+
+  it('says once beside the title what applies to every row, and on the rows where they differ', async () => {
+    await mountOptions('queryExecution.safety')
+    expect([...host.querySelectorAll('.options-page .options-badge')].map(badge => [badge.textContent, badge.parentElement!.className])).toEqual([['Next execution', 'options-heading-row']])
+    const production = host.querySelector<HTMLSelectElement>('select[data-setting="queryExecution.safety.productionPrompt"]')!
+    // The lists are 210 px wide.
+    for (const list of host.querySelectorAll<HTMLSelectElement>('.options-row-controls select')) for (const option of list.options) expect(option.text.length, option.text).toBeLessThan(34)
+    expect(production.selectedOptions[0].text).toBe('Recommended')
+    expect(production.getAttribute('aria-description')).toContain('unscoped DML, destructive DDL, dynamic SQL and statements that could not be parsed')
+    // Search shows rows of several pages, so each says it.
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'Production connections') })
+    expect(host.querySelector('.options-row-title .options-badge')?.textContent).toBe('Next execution')
+  })
+
   it('memoizes pageForm and pendingSettingsCount so focus moves do not recompute the form (P13b)', async () => {
     await mountOptions('textEditor.monacoAdvanced')
     const rows = [...host.querySelectorAll<HTMLElement>('.options-form-row')]

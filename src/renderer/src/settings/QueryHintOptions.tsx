@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { providerIds, type ProviderId } from '../../../shared/providers'
 import { queryHintCatalog, type QueryHintId } from '../../../shared/query-hints/catalog'
 import { pageById, settingDef, type SettingKey } from '../../../shared/settings/catalog'
 import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, type HintMode } from '../../../shared/settings/query-hints'
+import { focusFirst } from '../core/focus'
 import Switch from '../kit/Switch'
 import type { Preset, QueryHintDraft } from './query-hint-draft'
 import './query-hint-options.css'
@@ -51,6 +53,9 @@ export function HintPresets({ hints, onEdit }: { hints: QueryHintDraft, onEdit: 
   const [preset, setPreset] = useState<Preset>('quiet')
   const [provider, setProvider] = useState<ProviderId>()
   const [includeCustomized, setIncludeCustomized] = useState(false)
+  const presetList = useRef<HTMLSelectElement>(null), use = useRef<HTMLButtonElement>(null), undo = useRef<HTMLButtonElement>(null)
+  /** Each button is disabled once it has done its work, so the other one takes the focus. */
+  const edit = (change: (next: QueryHintDraft) => void, then: typeof use) => { flushSync(() => onEdit(change)); focusFirst([then.current, presetList.current]) }
   const options = { provider, includeCustomized }
   const changes = hints.preview(preset, options)
   const after = hints.copy()
@@ -62,7 +67,7 @@ export function HintPresets({ hints, onEdit }: { hints: QueryHintDraft, onEdit: 
     </div>
     <div className="options-hint-pickers">
       <label>Visibility preset
-        <select className="ui-field" value={preset} onChange={event => setPreset(event.target.value as Preset)}>
+        <select ref={presetList} className="ui-field" value={preset} onChange={event => setPreset(event.target.value as Preset)}>
           {available.map(key => <option key={key} value={key}>{presets[key]}</option>)}
         </select>
       </label>
@@ -76,10 +81,10 @@ export function HintPresets({ hints, onEdit }: { hints: QueryHintDraft, onEdit: 
     <div className="options-hint-toolbar">
       <Switch id="hint-customized" checked={includeCustomized} onChange={setIncludeCustomized} />
       <label htmlFor="hint-customized">Include customized settings</label>
-      <button className="ui-button" type="button" data-control-variant="secondary" data-control-size="dense" disabled={!changes.length}
-        onClick={() => onEdit(next => next.applyPreset(preset, options))}>Use preset</button>
-      <button className="ui-button" type="button" data-control-variant="secondary" data-control-size="dense" disabled={!hints.canUndoPreset}
-        onClick={() => onEdit(next => next.undoPreset())}>Undo preset</button>
+      <button ref={use} className="ui-button" type="button" data-control-variant="secondary" data-control-size="dense" disabled={!changes.length}
+        onClick={() => edit(next => next.applyPreset(preset, options), undo)}>Use preset</button>
+      <button ref={undo} className="ui-button" type="button" data-control-variant="secondary" data-control-size="dense" disabled={!hints.canUndoPreset}
+        onClick={() => edit(next => next.undoPreset(), use)}>Undo preset</button>
     </div>
     <div className="options-hint-preview" aria-live="polite">
       {changes.length ? <table aria-label="Preset preview">

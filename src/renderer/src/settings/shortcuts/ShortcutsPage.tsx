@@ -11,10 +11,10 @@ import Segmented from '../../kit/Segmented'
 import SearchField from '../../kit/SearchField'
 import StateChipPopover from '../../kit/StateChipPopover'
 import CaptureField, { KeyCaps, type CaptureSource } from './CaptureField'
-import { Sheet } from './ConflictSheet'
+import { captureFieldId, Sheet } from './ConflictSheet'
 import { filterGestureRows, gestureRows, type LinkedSettings } from './gesture-rows'
 import ImportPreview, { type ImportMode } from './ImportPreview'
-import Inspector, { captureFieldId } from './Inspector'
+import Inspector from './Inspector'
 import MouseView from './MouseView'
 import {
   commandRows, draftProblems, importSummary, mergeImport, removeEntries, replaceImport, resetAll, resetAllCounts, resetRow, stagedChanges, type CommandRow, type ImportSummary
@@ -205,8 +205,8 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
           {shortcutSchemes.map(scheme => <option key={scheme.id} value={scheme.id}>{scheme.title}</option>)}
           {!shortcutSchemes.some(scheme => scheme.id === draft.scheme) && <option value={draft.scheme}>{draft.scheme} (not in this version)</option>}
         </select>
-        <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={busy} onClick={() => void startImport()}><Icon name="folder-opened" />Import…</button>
-        <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={busy} onClick={() => void startExport()}><Icon name="export" />Export…</button>
+        <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-disabled={busy || undefined} onClick={() => void startImport()}><Icon name="folder-opened" />Import…</button>
+        <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-disabled={busy || undefined} onClick={() => void startExport()}><Icon name="export" />Export…</button>
         <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={!reset.here && !reset.elsewhere && !reset.gestures} onClick={() => setSheet({ kind: 'resetAll', everywhere: false })}><Icon name="discard" />Reset All…</button>
       </div>
     </div>
@@ -240,7 +240,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
         {current && <Inspector key={current.row.id} row={current.row} draft={draft} platform={platform} onChange={editCurrent} capture={capture} />}
       </>}
     <span className="visually-hidden" role="status">{staged ? `${plural(staged, 'shortcut change')} staged` : ''}</span>
-    {sheet?.kind === 'resetAll' && <Sheet title="Reset all shortcuts?" onCancel={() => setSheet(undefined)}>
+    {sheet?.kind === 'resetAll' && <Sheet title="Reset all shortcuts?" fallback="shortcuts-scheme" onCancel={() => setSheet(undefined)}>
       <p>This removes your {plural(reset.here, 'change')} on {platformTitles[platform]} and restores the defaults.{reset.gestures ? ' Mouse gestures reset too.' : ''}{reset.elsewhere && !sheet.everywhere ? ` ${plural(reset.elsewhere, 'entry', 'entries')} for other platforms stay in the file.` : ''}</p>
       {reset.elsewhere > 0 && <label className="shortcuts-check"><input type="checkbox" checked={sheet.everywhere} onChange={event => setSheet({ kind: 'resetAll', everywhere: event.target.checked })} />Also remove entries for other platforms</label>}
       <p className="shortcuts-muted">Nothing changes until you choose OK in Options.</p>

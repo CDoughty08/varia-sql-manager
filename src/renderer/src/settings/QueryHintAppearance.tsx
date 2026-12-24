@@ -112,7 +112,7 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
           aria-describedby={field + '-ratio'} aria-description={settingDef(key).description}
           onFocus={() => onFocus(key)} onChange={event => onChange(key, event.target.value)} />
         <button type="button" className="ui-button icon-button options-row-reset" disabled={!text} title="Use theme color"
-          aria-label={`Reset ${name} theme color`} onClick={() => onChange(key, '')}><Icon name="discard" /></button>
+          aria-label={`Reset ${name} theme color`} onClick={event => { event.currentTarget.parentElement?.querySelector<HTMLElement>('[data-setting]')?.focus(); onChange(key, '') }}><Icon name="discard" /></button>
       </div>
       <div className="options-hint-example" style={{ backgroundColor: theme.colors['editor.background'], color: theme.colors['editor.foreground'] }}>
         {sample && <span>{sample}</span>}
@@ -140,7 +140,7 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
         </optgroup>)}
       </select>
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={!customized(id)}
-        aria-label={`Reset ${hint.label} appearance`} onClick={onReset}>Reset appearance</button>
+        aria-label={`Reset ${hint.label} appearance`} onClick={event => { event.currentTarget.parentElement?.querySelector('select')?.focus(); onReset() }}>Reset appearance</button>
     </div>
     <div className="options-hint-choices">{select('style')}{select('fontSize')}{select('opacity')}</div>
     <div className="options-hint-themes">{preview('dark')}{preview('light')}</div>

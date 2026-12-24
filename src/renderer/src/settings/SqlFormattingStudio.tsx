@@ -413,7 +413,9 @@ const StudioRuleRow = memo(function StudioRuleRow({
             data-control-size="dense"
             aria-label={`Reset ${ui.label} to base`}
             title={`Reset ${ui.label} to ${profileExtends ?? 'Calm Pro'} base`}
-            onClick={() => {
+            onClick={event => {
+              // The button goes once the rule has its base value again, so the rule's own control takes the focus first.
+              event.currentTarget.closest('[data-rule]')?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), button:not(:disabled)')?.focus()
               setIntDrafts({})
               setKwDraft(null)
               onResetRule(meta.key)

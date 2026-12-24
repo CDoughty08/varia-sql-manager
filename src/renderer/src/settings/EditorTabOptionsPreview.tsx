@@ -14,6 +14,7 @@ import {
 import type { ThemeState } from '../../../shared/theme/types'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
+import RadioCards from '../kit/RadioCards'
 import Segmented from '../kit/Segmented'
 import Switch from '../kit/Switch'
 import { controlId } from './PropertyGrid'
@@ -418,24 +419,15 @@ export default function EditorTabOptionsPreview({
           </button>
         </div>
       </div>
-      <div
+      <RadioCards
+        label="Active tab emphasis style"
         className="tab-style-gallery"
-        role="radiogroup"
-        aria-label="Active tab emphasis style"
+        value={presentation.styleId}
+        onChange={applyStylePreset}
         {...rowHover('textEditor.editorTab.activeTabEmphasis')}
-      >
-        {styleOrder.map(styleId => {
+        cards={styleOrder.map(styleId => {
           const item = tabStyleSpecs[styleId]
-          const active = presentation.styleId === styleId
-          return <button
-            key={styleId}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            className={`tab-style-card${active ? ' is-active' : ''}${item.span2 ? ' is-span-2' : ''}`}
-            data-tstyle={styleId}
-            onClick={() => applyStylePreset(styleId)}
-          >
+          return { value: styleId, className: `tab-style-card${presentation.styleId === styleId ? ' is-active' : ''}${item.span2 ? ' is-span-2' : ''}`, content: <>
             <span className="tab-style-card-top">
               <span className="tab-style-card-title">{styleName(styleId)}</span>
               {item.isDefault && <span className="status-pill" data-tone="success">Default</span>}
@@ -446,9 +438,9 @@ export default function EditorTabOptionsPreview({
               <span className="tab-style-thumb-item is-right" />
             </span>
             {item.span2 && <span className="tab-style-card-sub">{item.description}</span>}
-          </button>
+          </> }
         })}
-      </div>
+      />
     </div>
 
     {/* Contextual Per-Style Appearance Controls */}

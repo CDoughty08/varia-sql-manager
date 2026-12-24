@@ -392,7 +392,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
 
       const cards = host.querySelectorAll('.tab-style-card')
       expect(cards.length).toBe(activeTabEmphasisValues.length)
-      expect(host.querySelector('.tab-style-card[data-tstyle="abCombined"]')?.classList.contains('is-active')).toBe(true)
+      expect(host.querySelector('.tab-style-card[data-value="abCombined"]')?.classList.contains('is-active')).toBe(true)
 
       const css = readFileSync('src/renderer/src/styles.css', 'utf8')
       // One plain name per style, on its card, in the preview and in the heading of its controls; no codes or raw values.

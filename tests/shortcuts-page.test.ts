@@ -16,6 +16,7 @@ import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { defaultSettings } from '../src/shared/settings/catalog'
+import { stylesheetRules } from './fixtures/css-rules'
 
 const shortcutsPageId = 'environment.shortcuts'
 import * as gestureRowsModule from '../src/renderer/src/settings/shortcuts/gesture-rows'
@@ -347,8 +348,11 @@ describe('Shortcuts page', () => {
     await press(capture, { key: 'E', code: 'KeyE', ctrlKey: true, shiftKey: true })
     expect(capture.value).toBe('Ctrl+Shift+E')
     expect(q('.shortcuts-message')?.textContent).toContain('Ctrl+Shift+E is not used.')
+    button('Assign')!.focus()
     await click(button('Assign'))
     expect(latest.bindings).toEqual([{ command: 'file.saveAs', key: 'mod+shift+e' }])
+    // Assign is disabled again, so the box for the next key has the focus.
+    expect(document.activeElement).toBe(capture)
     expect(row('file.saveAs')?.querySelector('[aria-label="Changed"]')).not.toBeNull()
     expect(capture.value).toBe('')
     // Tab is never recorded: it leaves the box.
@@ -357,6 +361,23 @@ describe('Shortcuts page', () => {
     // The row's Reset drops the staged entry.
     await click(button('Reset Ctrl+Shift+E for Save As…'))
     expect(latest.bindings).toEqual([])
+  })
+  it('keeps the focus beside a control its own action takes away or disables', async () => {
+    const store = <T>(value: T) => ({ getSnapshot: () => value, subscribe: () => () => {} })
+    const workbench = { settings: store({ values: defaultSettings }), keybindings: { ...store(0), getRevision: () => 0, lookup: () => undefined } } as unknown as Workbench
+    const initial = file([{ command: 'file.saveAs', key: 'mod+shift+e' }, { command: 'file.saveAs', key: 'mod+alt+f9' }], { gestures: { 'grid.addToSelection': 'alt' } })
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { initial }) })))
+    await search('file.saveAs')
+    const press = async (name: string) => { button(name)!.focus(); await click(button(name)); return document.activeElement }
+    expect(await press('Remove Ctrl+Alt+F9')).toBe(button('Remove Ctrl+Shift+E'))
+    expect(await press('Remove Ctrl+Shift+E')).toBe(q('#shortcuts-scope'))
+    await click([...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse'))
+    await search('')
+    const reset = q<HTMLButtonElement>('.mouse-reset:not(:disabled)')!
+    reset.focus()
+    await click(reset)
+    expect(document.activeElement).toBe(reset.closest('tr')!.querySelector('select'))
+    expect(reset.disabled).toBe(true)
   })
   it('refuses a key Assign may not take, and opens the conflict sheet for one in use', async () => {
     await render()
@@ -368,6 +389,7 @@ describe('Shortcuts page', () => {
     expect(button('Assign')?.disabled).toBe(true)
     await press(capture, { key: 'u', code: 'KeyU', ctrlKey: true })
     expect(host.textContent).toContain('Change Database…')
+    button('Assign')!.focus()
     await click(button('Assign'))
     const sheet = q('[role="alertdialog"]')!
     expect(sheet.querySelector('h4')?.textContent).toBe('Ctrl+U is already used')
@@ -375,9 +397,11 @@ describe('Shortcuts page', () => {
     // Escape cancels the sheet and nothing is staged.
     await press(sheet, { key: 'Escape', code: 'Escape' })
     expect(q('[role="alertdialog"]')).toBeNull()
+    expect(document.activeElement).toBe(button('Assign'))
     expect(latest.bindings).toEqual([])
     await click(button('Assign'))
     await click(button('Reassign'))
+    expect(document.activeElement).toBe(capture)
     expect(latest.bindings).toEqual([{ command: 'query.changeDatabase', key: 'mod+u', remove: true }, { command: 'file.saveAs', key: 'mod+u' }])
   })
   it('records through the workbench\'s capture when there is one, two-part chords included', async () => {
@@ -474,10 +498,23 @@ describe('Shortcuts page', () => {
     expect(status).toBe('')
     expect(q('.shortcuts-sheet')?.textContent).toContain('The shortcuts could not be exportedThe disk is full.')
     await click(button('OK'))
+    button('Reset All…')!.focus()
     await click(button('Reset All…'))
     expect(q('[role="alertdialog"]')?.textContent).toContain('1 entry for other platforms stay in the file')
     await click([...q('[role="alertdialog"]')!.querySelectorAll('button')].find(item => item.textContent === 'Reset All'))
     expect(latest.bindings).toEqual([{ command: 'file.closeAll', key: 'meta+q', platform: 'darwin' }])
+    // Other platforms' entries can still be reset, so the button that asked has the focus back.
+    expect(document.activeElement).toBe(button('Reset All…'))
+    await click(button('Reset All…'))
+    await click(q('[role="alertdialog"] input'))
+    await click([...q('[role="alertdialog"]')!.querySelectorAll('button')].find(item => item.textContent === 'Reset All'))
+    expect(document.activeElement).toBe(q('#shortcuts-scheme'))
+  })
+  it('keeps a table header\'s line with the header while the rows scroll under it', () => {
+    // A collapsed border belongs to the table and scrolls away from a sticky header.
+    const value = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations.filter(item => item.property === property).map(item => item.value))
+    expect(value('.shortcuts-table table, .mouse-view', 'border-collapse')).toEqual(['separate'])
+    for (const header of ['.shortcuts-table thead th', '.mouse-view thead th']) expect([value(header, 'position'), value(header, 'border-bottom')[0]]).toEqual([['sticky'], expect.stringMatching(/^1px solid /)])
   })
   it('keeps the inspector\'s command highlighted when Show other platforms keeps one row a command', async () => {
     // #223

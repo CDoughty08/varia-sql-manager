@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { commandDescriptor } from '../../../../shared/commands/catalog'
 import type { ShortcutVerdict } from '../../../../shared/commands/conflicts'
 import { keybindingLabel, type Platform } from '../../../../shared/commands/keybindings'
@@ -7,11 +7,8 @@ import type { ShortcutFile } from '../../../../shared/commands/shortcut-schema'
 import Icon from '../../Icon'
 import type { IconId } from '../../../../shared/icons'
 import CaptureField, { KeyCaps, type CaptureSource } from './CaptureField'
-import ConflictSheet from './ConflictSheet'
+import ConflictSheet, { captureFieldId } from './ConflictSheet'
 import { assignShortcut, removeRule, resetCommand, restoreRule, ruleScope, scopeTitle, verdictFor, type CommandRow } from './shortcut-draft'
-
-/** The id of the "Press shortcut keys" box, which Enter on a table row focuses. */
-export const captureFieldId = 'shortcuts-capture'
 
 type MessageKind = ShortcutVerdict['verdict'] | 'info' | 'pending'
 const messageIcons: Readonly<Record<MessageKind, IconId>> = { ok: 'pass', warning: 'warning', shadow: 'layers', conflict: 'warning', refused: 'error', info: 'info', pending: 'info' }
@@ -41,10 +38,19 @@ export default function Inspector({ row, draft, platform, onChange, capture }: P
   const label = chords.length ? keybindingLabel(chords, platform) : undefined
   const locked = row.lock !== undefined
   const commit = (next: ShortcutFile) => { onChange(next); setChords([]); setSheet(undefined) }
+  const scopeList = useRef<HTMLSelectElement>(null), captureRow = useRef<HTMLDivElement>(null)
   const assign = () => {
     if (!verdict || verdict.verdict === 'refused') return
     if (verdict.verdict === 'conflict') { setSheet(verdict); return }
+    // Assign is disabled until another key is pressed, so the box for one takes the focus.
+    captureRow.current?.querySelector('input')?.focus()
     commit(assignShortcut(draft, row.id, chords, scope, platform))
+  }
+  /** Removing your own shortcut takes the list's last line away: the line above keeps the focus, or the list of scopes. */
+  const remove = (button: HTMLElement, index: number) => {
+    const binding = row.bindings[index]
+    if (binding.source === 'user' && index === row.bindings.length - 1) (button.closest('li')?.previousElementSibling?.querySelector('button') ?? scopeList.current)?.focus()
+    onChange(removeRule(draft, binding.rule, platform))
   }
   const used = verdict ? [...verdict.conflicts, ...verdict.shadows.map(shadow => shadow.rule)] : []
   const describedBy = 'shortcuts-capture-hint'
@@ -61,22 +67,22 @@ export default function Inspector({ row, draft, platform, onChange, capture }: P
             <span className="shortcuts-muted">{binding.scopeTitle}{binding.source === 'removed' ? ' · removed' : binding.source === 'user' ? ' · yours' : ''}</span>
             {row.lock ? <span className="shortcuts-lock" title={row.lock.reason}><Icon name="lock" /></span>
               : binding.source === 'removed' ? <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary" aria-label={`Restore ${binding.label.text}`} onClick={() => onChange(restoreRule(draft, binding.rule, platform))}>Restore</button>
-                : <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary" aria-label={`Remove ${binding.label.text}`} onClick={() => onChange(removeRule(draft, binding.rule, platform))}>Remove</button>}
+                : <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary" aria-label={`Remove ${binding.label.text}`} onClick={event => remove(event.currentTarget, index)}>Remove</button>}
           </li>) : <li className="shortcuts-muted">No shortcuts</li>}
         </ul>
-        <div><button type="button" className="ui-button" data-control-variant="secondary" disabled={!row.changed} onClick={() => onChange(resetCommand(draft, row.id, platform))}><Icon name="discard" />Reset command</button></div>
+        <div><button type="button" className="ui-button" data-control-variant="secondary" disabled={!row.changed} onClick={() => { scopeList.current?.focus(); onChange(resetCommand(draft, row.id, platform)) }}><Icon name="discard" />Reset command</button></div>
       </div>
       <fieldset className="shortcuts-new" disabled={locked}>
         <legend className="visually-hidden">New shortcut</legend>
         <div className="shortcuts-field">
           <label htmlFor="shortcuts-scope">Use new shortcut in:</label>
-          <select id="shortcuts-scope" className="ui-field" value={scope} onChange={event => setScope(event.target.value as ScopeId)}>
+          <select ref={scopeList} id="shortcuts-scope" className="ui-field" value={scope} onChange={event => setScope(event.target.value as ScopeId)}>
             {shortcutScopes.map(preset => <option key={preset.id} value={preset.id}>{preset.title}</option>)}
           </select>
         </div>
         <div className="shortcuts-field">
           <label htmlFor={captureFieldId}>Press shortcut keys:</label>
-          <div className="shortcuts-capture-row">
+          <div ref={captureRow} className="shortcuts-capture-row">
             <CaptureField id={captureFieldId} platform={platform} value={chords} onChange={setChords} capture={capture} label="Press shortcut keys" describedBy={describedBy} />
             <button type="button" className={verdict && verdict.verdict !== 'refused' ? 'ui-button primary' : 'ui-button'} disabled={!verdict || verdict.verdict === 'refused'} onClick={assign}>Assign</button>
           </div>

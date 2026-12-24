@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { pageById, pagePath, settingDef, settingPages, visibleSettings, type SettingDef, type SettingKey } from '../../../shared/settings/catalog'
 import { defaultThemePreference } from '../../../shared/theme/format'
 import { builtinThemes } from '../../../shared/theme/palette'
@@ -9,6 +10,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import Switch from '../kit/Switch'
 import Segmented from '../kit/Segmented'
+import RadioCards from '../kit/RadioCards'
 import DialogFooter from '../kit/DialogFooter'
 import ResizableSplit from '../kit/ResizableSplit'
 import SearchField from '../kit/SearchField'
@@ -35,7 +37,7 @@ import { usesProxyServer } from '../../../shared/network'
 import type { SqlFormatRuleKey } from '../../../shared/formatting'
 import type { SecretStorageState } from '../../../shared/connections'
 import { highlightParts, normalizeQuery, searchAllOptions } from './search'
-import { focusToReturn, isElement, returnFocusBeside } from '../core/focus'
+import { focusFirst, focusToReturn, isElement, returnFocusBeside } from '../core/focus'
 import { useShortcuts, useShortcutsSnapshot } from '../core/ShortcutsContext'
 import type { ShortcutFile } from '../../../shared/commands/shortcut-schema'
 import type { CaptureSource } from './shortcuts/CaptureField'
@@ -91,6 +93,9 @@ function descriptionSnippetFor(def: SettingDef, query: string): ReactNode {
   return parts.map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text)
 }
 
+const appliesBadges = { immediately: undefined, nextExecution: 'Next execution', newConnections: 'New connections' } as const
+const appliesBadge = (def: SettingDef) => appliesBadges[def.applies ?? 'immediately']
+
 interface RowProps {
   row: SettingRow
   effective?: string
@@ -98,6 +103,8 @@ interface RowProps {
   focused: boolean
   searchQuery: string
   showDescriptionSnippet?: boolean
+  /** The page's title already says when every row on it applies. */
+  appliesOnPage?: boolean
   /** In the Modified view every unsaved row's button puts back the saved value, not the default. */
   canRevert?: boolean
   onFocusKey(key: SettingKey): void
@@ -113,11 +120,15 @@ interface RowProps {
 /** What follows a control in the hint column: an integer's unit, then the setting's hint ("GiB · 0 = automatic"). */
 export const rowHint = (row: SettingRow): string => [row.def.type === 'integer' ? row.def.unit : undefined, row.def.hint].filter(Boolean).join(' · ')
 
+/** Resetting a row takes its button away, so the row's own control takes the focus first. */
+const focusRowControl = (button: HTMLElement) =>
+  button.closest('.options-row-controls')?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), [role="radio"][tabindex="0"]:not(:disabled)')?.focus()
+
 /**
  * A compact single-line form row: label + badges on the left, optional search description snippet only when
  * matching in the description rather than the label, and aligned control + reserved per-row reset slot on the right.
  */
-const FormRow = memo(function FormRow({ row, effective, error, focused, searchQuery, showDescriptionSnippet, canRevert, onFocusKey, onHoverKey, onLeaveKey, onBlurKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
+const FormRow = memo(function FormRow({ row, effective, error, focused, searchQuery, showDescriptionSnippet, appliesOnPage, canRevert, onFocusKey, onHoverKey, onLeaveKey, onBlurKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
   const { def, key } = row, id = controlId(key), hint = rowHint(row), isSegmented = def.type === 'enum' && def.presentation === 'radio'
   const onFocus = () => onFocusKey(key)
   const onBlur = () => onBlurKey(key)
@@ -146,11 +157,11 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
       {def.values.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select>
       {hint && <span className="options-hint">{hint}</span>}</>
   }
-  const appliesBadge = def.applies === 'nextExecution' ? 'Next execution' : def.applies === 'newConnections' ? 'New connections' : undefined
+  const applies = appliesOnPage ? undefined : appliesBadge(def)
   const resetAction = canRevert && onRevertKey
-    ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Revert ${def.label}`} title={`Revert ${def.label} to its saved value`} onClick={event => { event.stopPropagation(); onRevertKey(key) }}><Icon name="discard" /></button>
+    ? <button type="button" className="ui-button icon-button options-row-reset" data-revert aria-label={`Revert ${def.label}`} title={`Revert ${def.label} to its saved value`} onClick={event => { event.stopPropagation(); onRevertKey(key) }}><Icon name="discard" /></button>
     : row.changed
-      ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${def.label}`} title={`Reset ${def.label} to default`} onClick={event => { event.stopPropagation(); onResetKey(key) }}><Icon name="discard" /></button>
+      ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${def.label}`} title={`Reset ${def.label} to default`} onClick={event => { event.stopPropagation(); focusRowControl(event.currentTarget); onResetKey(key) }}><Icon name="discard" /></button>
       : <span className="options-row-reset-slot" aria-hidden="true" />
   return <div className="options-form-row" data-focused={focused || undefined} data-changed={row.changed || undefined} data-disabled={row.disabled || undefined} onPointerDown={onFocus} onPointerEnter={() => onHoverKey(key)} onPointerLeave={() => onLeaveKey(key)}>
     <div className="options-row-meta">
@@ -159,7 +170,7 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
         {isSegmented
           ? <span className="options-label" id={id + '-label'}>{label}</span>
           : <label className="options-label" htmlFor={id}>{label}</label>}
-        {appliesBadge && <span className="options-badge" data-tone="warning">{appliesBadge}</span>}
+        {applies && <span className="options-badge" data-tone="warning">{applies}</span>}
         {def.type !== 'integer' && problem}
       </div>
       {descriptionSnippet && <p className="options-row-desc">{descriptionSnippet}</p>}
@@ -181,6 +192,7 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
   && prev.focused === next.focused
   && prev.searchQuery === next.searchQuery
   && prev.showDescriptionSnippet === next.showDescriptionSnippet
+  && prev.appliesOnPage === next.appliesOnPage
   && prev.canRevert === next.canRevert
   && prev.onFocusKey === next.onFocusKey
   && prev.onHoverKey === next.onHoverKey
@@ -222,10 +234,9 @@ function ThemeSection({ preference, themes, activeType, highlight, onChange, onC
       <h4 className="options-category">{highlight('Color theme')}</h4>
       <p className="options-section-description">Choose a palette mode and theme, or follow your operating system.</p>
     </div>
-    <div className="options-theme-cards" role="radiogroup" aria-label="Color theme mode">
-      {themeModes.map(item => {
-        const selected = preference.mode === item.mode
-        return <button key={item.mode} type="button" role="radio" aria-checked={selected} className="options-theme-card" onClick={() => onChange({ ...preference, mode: item.mode })}>
+    <RadioCards label="Color theme mode" className="options-theme-cards" value={preference.mode} onChange={mode => onChange({ ...preference, mode })}
+      cards={themeModes.map(item => ({
+        value: item.mode, className: 'options-theme-card', content: <>
           {item.mode === 'system'
             ? <span className="options-theme-preview options-theme-system" aria-hidden="true">
               <span className="options-theme-half" style={darkVars}><span className="options-theme-bar" /><span className="options-theme-bar" data-accent /></span>
@@ -235,12 +246,11 @@ function ThemeSection({ preference, themes, activeType, highlight, onChange, onC
               <span className="options-theme-rail" /><span className="options-theme-canvas"><span className="options-theme-bar" data-accent /><span className="options-theme-bar" /><span className="options-theme-bar" /></span>
             </span>}
           <span className="options-theme-meta"><strong>{item.label}</strong><span>{item.caption}</span></span>
-        </button>
-      })}
-    </div>
-    {usable.length > 0 && <div className="options-theme-row">
-      <label className="options-label" htmlFor="options-color-theme">{highlight(activeType === 'dark' ? 'Dark theme palette' : 'Light theme palette')}</label>
-      <div className="options-theme-actions">
+        </>
+      }))} />
+    {usable.length > 0 && <div className="options-form-row">
+      <div className="options-row-meta"><label className="options-label" htmlFor="options-color-theme">{highlight(activeType === 'dark' ? 'Dark theme palette' : 'Light theme palette')}</label></div>
+      <div className="options-row-controls">
         <select id="options-color-theme" className="ui-field options-control" value={usable.some(item => item.id === currentId) ? currentId : builtinThemes[activeType].id}
           onChange={event => {
             const picked = usable.find(item => item.id === event.target.value)
@@ -250,11 +260,11 @@ function ThemeSection({ preference, themes, activeType, highlight, onChange, onC
           }}>
           {usable.map(item => <option key={item.id} value={item.id}>{item.name}{item.source === 'user' ? ' (user)' : ''}</option>)}
         </select>
-        {onCommand && <>
-          <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => onCommand('preferences.createTheme')}>Create Custom Theme…</button>
-          <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => onCommand('preferences.openThemesFolder')}>Open Themes Folder</button>
-        </>}
       </div>
+    </div>}
+    {usable.length > 0 && onCommand && <div className="options-theme-actions">
+      <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => onCommand('preferences.createTheme')}>Create Custom Theme…</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => onCommand('preferences.openThemesFolder')}>Open Themes Folder</button>
     </div>}
   </section>
 }
@@ -408,12 +418,13 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const previewSeq = useRef(0), previewing = useRef(false)
   const request = useServiceSnapshot(settings.dialog)
   const [formElement, setForm] = useState<HTMLFormElement | null>(null)
-  const savingFocus = useRef<HTMLElement | null>(null)
+  const savingFocus = useRef<HTMLElement | null>(null), okButton = useRef<HTMLButtonElement>(null), modifiedPill = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (saving || !formElement) return
     const target = savingFocus.current
     savingFocus.current = null
-    if (target?.isConnected && formElement.ownerDocument.activeElement === formElement) target.focus({ preventScroll: true })
+    // Apply is disabled once everything is saved, so OK beside it takes the focus.
+    if (target && formElement.ownerDocument.activeElement === formElement) focusFirst([target, okButton.current])
   }, [saving, formElement])
 
   const applicable = useMemo(() => applicableOptions(hints), [hints])
@@ -470,6 +481,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     () => form.page.id === 'textEditor.monacoAdvanced' && monacoSection !== 'all' ? form.groups.filter(group => group.label === monacoSection) : form.groups,
     [form, monacoSection]
   )
+  const pageApplies = useMemo(() => { const badge = shownRows.length ? appliesBadge(shownRows[0].def) : undefined; return shownRows.every(row => appliesBadge(row.def) === badge) ? badge : undefined }, [shownRows])
   const visibleRows = useMemo(() => visibleGroups.flatMap(group => group.rows), [visibleGroups])
   const showingUnified = browseScope === 'all' && (!!searchResult || modifiedOnly)
 
@@ -587,6 +599,15 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     hoverStore.set(undefined)
     setExpanded(current => new Set([...current, ...ancestorIds(target), ...target === id ? [] : [id]]))
   }
+  /** A link on the page that opens another view goes with it, so the focus moves to where that view takes the user back. */
+  const openFromPage = (id: string) => {
+    flushSync(() => showPage(id))
+    focusFirst([formElement?.querySelector<HTMLElement>('.options-back-link'), tree.current?.querySelector<HTMLElement>(`[data-page="${firstPage(id)}"]`), search.current])
+  }
+  const backToResults = () => {
+    flushSync(() => setBrowseScope('all'))
+    focusFirst([formElement?.querySelector<HTMLElement>(`.options-search-crumb[data-page="${page}"]`), search.current])
+  }
   const changeQuery = (text: string) => {
     setQuery(text)
     setBrowseScope(text.trim() || modifiedOnly ? 'all' : 'page')
@@ -644,6 +665,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setFocused(current => current === key ? undefined : current)
     setError(''); setNotice(''); setConfirmClose(false)
   }, [])
+  /** Reverting a row takes it out of the Modified view: the next one's Revert has the focus, or the filter once none is left. */
+  const revertInList = useCallback((key: SettingKey) => {
+    const buttons = [...content.current?.querySelectorAll<HTMLElement>('[data-revert]') ?? []], at = buttons.findIndex(button => button === button.ownerDocument.activeElement)
+    if (at >= 0) (buttons[at + 1] ?? buttons[at - 1] ?? modifiedPill.current)?.focus()
+    revertOneSetting(key)
+  }, [revertOneSetting])
   const resetOneSetting = useCallback((key: SettingKey) => {
     setDraft(current => resetSetting(current, key))
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
@@ -792,7 +819,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       {(form.page.id === 'textEditor.queryHints.inline' || form.page.id === 'textEditor.queryHints.trace' || form.page.id === 'textEditor.queryHints.statement') && <HintActions first={group.rows[0].key} onEdit={changeHints} />}
     </div>}
     <div className="options-grid">
-      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} effective={effectiveModeSummary(hints, row.key)}
+      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} appliesOnPage={!!pageApplies} effective={effectiveModeSummary(hints, row.key)}
         onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting} />)}
     </div>
   </section>)
@@ -842,7 +869,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           <SearchField inputRef={search} data-options-search label="Search Options" placeholder={platform === 'darwin' ? 'Search Options (⌘E)' : 'Search Options (Ctrl+E)'}
             maxLength={256} value={query} autoFocus={!confirmClose} onChange={changeQuery} />
           <div className="options-nav-filters">
-            <button type="button" className="chip options-modified-pill" aria-pressed={modifiedOnly} onClick={toggleModified}>
+            <button ref={modifiedPill} type="button" className="chip options-modified-pill" aria-pressed={modifiedOnly} onClick={toggleModified}>
               Modified ({totalUnsaved})
             </button>
           </div>
@@ -872,34 +899,35 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
             ? <p className="options-empty" role="status">{query.trim() ? 'No settings match.' : 'No unsaved changes.'}</p>
             : <div className="options-form options-search-results">
               {unifiedEntries.map(entry => <div key={entry.pageId} className="options-search-group">
-                <button type="button" className="options-search-crumb" onClick={() => showPage(entry.pageId)}>{entry.path} ›</button>
+                <button type="button" className="options-search-crumb" data-page={entry.pageId} onClick={() => openFromPage(entry.pageId)}>{entry.path} ›</button>
                 {entry.appearance && <MatchingHints {...entry.appearance} onSelect={selectAppearance} />}
                 {entry.showTheme && themeState && <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />}
                 {entry.settings.length > 0 && <div className="options-grid">
                   {entry.settings.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} showDescriptionSnippet={!!searchResult} effective={effectiveModeSummary(hints, row.key)}
                     onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting}
-                    canRevert={modifiedOnly && unsavedSet.has(row.key)} onRevertKey={revertOneSetting} />)}
+                    canRevert={modifiedOnly && unsavedSet.has(row.key)} onRevertKey={revertInList} />)}
                 </div>}
                 {entry.hidden?.map(def => <div key={def.key} className="options-hint-toolbar">
                   <span>{def.label} · {String(draft[def.key as SettingKey])} (pending while hidden)</span>
                   <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense"
-                    aria-label={`Revert ${def.label}`} onClick={() => revertOneSetting(def.key as SettingKey)}>Revert</button>
+                    data-revert aria-label={`Revert ${def.label}`} onClick={() => revertInList(def.key as SettingKey)}>Revert</button>
                 </div>)}
                 {entry.showShortcuts && <div className="options-shortcut-hit">
                   <span>Keyboard and mouse shortcuts ({stagedShortcuts ? `${stagedShortcuts} staged` : 'Open page to search or assign keys'})</span>
-                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => showPage(shortcutsPage)}>Open Shortcuts…</button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => openFromPage(shortcutsPage)}>Open Shortcuts…</button>
                 </div>}
               </div>)}
             </div>}
         </> : <>
           {(searchResult || modifiedOnly) && <div className="options-filter-bar">
-            <button type="button" className="options-back-link" onClick={() => setBrowseScope('all')}><Icon name="arrow-left" />Back to all {searchResult ? 'search results' : 'modified settings'}</button>
+            <button type="button" className="options-back-link" onClick={backToResults}><Icon name="arrow-left" />Back to all {searchResult ? 'search results' : 'modified settings'}</button>
           </div>}
-          <h3 className="options-heading">{ancestors && <span className="options-crumb">{ancestors}<span className="visually-hidden"> › </span></span>}<span className="options-title">{form.page.title}</span></h3>
+          <div className="options-heading-row"><h3 className="options-heading">{ancestors && <span className="options-crumb">{ancestors}<span className="visually-hidden"> › </span></span>}<span className="options-title">{form.page.title}</span></h3>
+            {pageApplies && <span className="options-badge" data-tone="warning">{pageApplies}</span>}</div>
           {form.page.layout === 'form' && form.page.description && <p className="options-note">{highlight(form.page.description)}</p>}
           {form.page.id === 'objectExplorer.commands' && indexStorageText && <p className="options-note" data-tone="warning" role="note"><Icon name="warning" /><span>{indexStorageText}</span></p>}
           {form.page.layout === 'shortcuts'
-            ? <ShortcutsPage draft={shortcutDraft} stored={shortcutEdit.base.file} platform={platform} files={shortcuts} capture={capture} linked={linked} onOpenPage={showPage}
+            ? <ShortcutsPage draft={shortcutDraft} stored={shortcutEdit.base.file} platform={platform} files={shortcuts} capture={capture} linked={linked} onOpenPage={openFromPage}
               salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onStatus={setNotice} onChange={next => { setShortcutDraft(next); setError(''); setNotice(''); setConfirmClose(false) }} />
             : <div className="options-form">
                 {form.provider === 'theme' && (themeState
@@ -939,6 +967,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       prompt={showingUnified ? undefined : pagePrompts[form.page.id]} fallbackText={showingUnified ? '' : form.page.description ?? ''} />}
     {error && <p className="connect-error options-error" role="alert">{error}</p>}
     {conflicts.length > 0 && <OptionsConflict keys={conflicts} onResolve={keep => {
+      okButton.current?.focus()
       setEdit(current => resolveOptionsConflict(current, conflicts, keep))
       setConflicts([]); setError(''); setNotice('')
     }} />}
@@ -954,7 +983,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       </span>}
       trailing={<>
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving || totalPending === 0} onClick={() => void commit(true)}>Apply</button>
-        <button className="ui-button primary" type="submit" disabled={saving}>OK</button>
+        <button ref={okButton} className="ui-button primary" type="submit" disabled={saving}>OK</button>
         <button className="ui-button" data-control-variant="secondary" type="button" disabled={saving} onClick={requestClose}>Cancel</button>
       </>}
       confirm={confirmClose ? {

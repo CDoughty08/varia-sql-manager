@@ -6,6 +6,7 @@ import {
   type SsisRemoteHostMode
 } from '../../../shared/ssis-studio/remote-hosts'
 import Icon from '../Icon'
+import RadioCards from '../kit/RadioCards'
 import Switch from '../kit/Switch'
 
 interface SsisRemoteHostSectionProps {
@@ -392,39 +393,24 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         </div>
       </div>
 
-      <div className="ssis-rhost-mode-group" role="radiogroup" aria-label="Host run mode">
-        <button
-          type="button"
-          role="radio"
-          aria-checked={mode === 'userSession'}
-          className={`ssis-rhost-mode-card${mode === 'userSession' ? ' is-selected' : ''}`}
-          disabled={busy}
-          onClick={() => setMode('userSession')}
-        >
+      <RadioCards label="Host run mode" className="ssis-rhost-mode-group" value={mode} disabled={busy} onChange={setMode} cards={[
+        { value: 'userSession', className: `ssis-rhost-mode-card${mode === 'userSession' ? ' is-selected' : ''}`, content: <>
           <div className="ssis-rhost-mode-head">
             <Icon name="person" />
             <strong>User-Session Auto-Start</strong>
             <span className="options-badge">Personal Dev Box</span>
           </div>
           <p>Runs under your logged-in Windows account (HKCU logon task). Preserves 1-hop Windows Auth / Kerberos, user shares, and interactive desktop access.</p>
-        </button>
-
-        <button
-          type="button"
-          role="radio"
-          aria-checked={mode === 'windowsService'}
-          className={`ssis-rhost-mode-card${mode === 'windowsService' ? ' is-selected' : ''}`}
-          disabled={busy}
-          onClick={() => setMode('windowsService')}
-        >
+        </> },
+        { value: 'windowsService', className: `ssis-rhost-mode-card${mode === 'windowsService' ? ' is-selected' : ''}`, content: <>
           <div className="ssis-rhost-mode-head">
             <Icon name="server" />
             <strong>Windows Service (Unattended)</strong>
             <span className="options-badge">Shared Runner</span>
           </div>
           <p>Runs unattended under an explicit user account or gMSA (Session 0). Hard-refuses NT AUTHORITY\SYSTEM at startup.</p>
-        </button>
-      </div>
+        </> }
+      ]} />
 
       {mode === 'windowsService' && <div className="options-form-row">
         <div className="options-row-meta">
