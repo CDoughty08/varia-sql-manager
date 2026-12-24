@@ -8703,7 +8703,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-output-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 18px; user-select: text; background: var(--varia-editor-background); }
 .ssis-exec-output-body:has(> .empty-state) { display: flex; flex-direction: column; }
 /* The panel under the canvas can be a few rows high. */
-.ssis-exec-output-dock .empty-state { flex: 1 0 auto; padding: var(--varia-space-2) var(--varia-space-4); font-family: var(--varia-font-ui); }
+.ssis-exec-output-dock .empty-state { flex: 1 0 auto; padding: var(--varia-space-1) var(--varia-space-4); font-family: var(--varia-font-ui); }
+.ssis-exec-output-dock .empty-state-detail { max-width: 100ch; }
+.ssis-exec-output-dock .empty-state-icon { margin-bottom: 0; }
+.ssis-exec-output-dock .empty-state-actions { margin-top: var(--varia-space-1); }
 .ssis-gantt-dock > .empty-state { flex: 1; overflow: auto; justify-content: safe center; }
 .ssis-exec-groups { display: flex; flex-direction: column; gap: 2px; padding: 2px 6px 6px; }
 .ssis-exec-group { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); overflow: hidden; }
