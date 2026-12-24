@@ -252,6 +252,12 @@ describe('backend context keys and commands', () => {
     await commands.execute('connection.reconnect', undefined, 'palette')
     expect(quickInput.getSnapshot()).toMatchObject({ visible: true, ariaLabel: 'Reconnect' })
     expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['server-a', 'server-b'])
+    quickInput.accept()
+    expect(host.reconnect).toHaveBeenLastCalledWith('server-a')
+    // Picked after the notice's button, too, the focus stays with the document.
+    await commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar')
+    quickInput.accept()
+    expect(host.reconnect).toHaveBeenLastCalledWith('server-a', { keepFocus: true })
     api.restartBackend.mockResolvedValueOnce({ ok: false, error: 'Untrusted IPC sender.' })
     quickInput.hide('cancel')
     await commands.execute('backend.restart', undefined, 'palette')

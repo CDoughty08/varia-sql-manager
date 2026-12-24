@@ -74,6 +74,10 @@ describe('Connect dialog v2 form', () => {
     expect([valueOf('.connect-note-space', 'display'), valueOf('.connect-note-space > *', 'grid-area')]).toEqual(['grid', '1 / 1'])
     expect([valueOf('.connect-note-space > [data-note]::before', 'content'), valueOf('.connect-note-space > [data-note]::before', 'visibility')]).toEqual(['attr(data-note)', 'hidden'])
   })
+  it('gives the header actions a line of their own by the form\'s width, never by which buttons they are', () => {
+    expect(valueOf('.connect-form-header', 'container')).toBe('connect-form-header / inline-size')
+    expect(valueOf('.connect-header-actions', 'flex-basis', ['@container connect-form-header (width < 500px)'])).toBe('100%')
+  })
   it('scrolls the password panel\'s buttons into view with the panel\'s own edge below them', () => {
     expect(valueOf('.connect-change-password-actions', 'scroll-margin-bottom')).toBe('calc(var(--varia-space-3) + 1px)')
     expect(valueOf('.connect-change-password', 'padding')).toBe('var(--varia-space-3)')

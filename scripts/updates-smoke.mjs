@@ -215,7 +215,7 @@ try {
   await expect(aboutRetryButton).not.toHaveAttribute('aria-disabled', 'true')
   // The box grows with the long failure text instead of leaving its button outside.
   const updateBox = window => aboutDialog(window).getByRole('region', { name: 'Application updates', exact: true })
-  const failedBox = await updateBox(aboutWindow).evaluate(box => ({ height: box.offsetHeight, overflow: box.scrollHeight - box.clientHeight }))
+  const failedBox = await updateBox(aboutWindow).evaluate(box => ({ height: box.offsetHeight, width: box.offsetWidth, overflow: box.scrollHeight - box.clientHeight }))
   expect(failedBox.overflow).toBe(0)
   await pressToClose(aboutWindow, 'Escape')
   await dialogClosed(aboutWindow, 'About Varia')
@@ -259,10 +259,12 @@ try {
   await expect(about).toContainText(`Version ${version} is ready`)
   await expect(about.getByRole('button', { name: 'Restart to Update', exact: true })).toBeEnabled()
   // At rest everything fits without a scroll bar, with room kept for the progress bar.
-  const readyBox = await updateBox(aboutWindow).evaluate(box => ({ height: box.offsetHeight, scrolls: box.parentElement.scrollHeight - box.parentElement.clientHeight }))
+  const readyBox = await updateBox(aboutWindow).evaluate(box => ({ height: box.offsetHeight, width: box.offsetWidth, scrolls: box.parentElement.scrollHeight - box.parentElement.clientHeight }))
   expect(readyBox.height).toBeGreaterThanOrEqual(128)
   expect(failedBox.height).toBeGreaterThan(readyBox.height)
   expect(readyBox.scrolls).toBe(0)
+  // Whether or not the failure needed the scroll bar, nothing narrowed for it.
+  expect(failedBox.width).toBe(readyBox.width)
   await about.screenshot({ path: 'artifacts/about-update-ready.png' })
   await page.screenshot({ path: 'artifacts/updates-ready.png' })
   const state = await page.evaluate(async () => (await window.varia.getUpdateState()).value)

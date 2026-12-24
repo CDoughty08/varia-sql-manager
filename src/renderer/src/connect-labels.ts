@@ -13,7 +13,8 @@ export interface FormBeginning extends FormSettings { readonly labels: FormLabel
 export interface FormNow extends FormSettings {
   /** The saved entry these settings name. */
   readonly entry?: FormLabels
-  /** The entry main records a connect in: `entry`, else the first of several with these settings. */
+  /** The entry main records a connect in: `entry`, else the first of several with these settings; with none saved, the open
+   *  connection that has them. */
   readonly recorded?: FormLabels
   /** The form still names the Object Explorer connection it was opened for, whose own labels it shows. */
   readonly opened?: boolean

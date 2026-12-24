@@ -68,7 +68,8 @@
   color and read-only choice along with its environment. Cancel no longer asks to save changes you did not make, but
   does ask about a name you typed before the server, and Connect no longer offers to clear those labels. Going on to
   another saved connection shows that one's labels, saved or not, so neither Save nor Connect writes one connection's
-  name, color or production tag over another's. Saving a BigQuery connection found by typing its project keeps its saved
+  name, color or production tag over another's. A server that is still connected shows its labels after you remove it from
+  History too. Saving a BigQuery connection found by typing its project keeps its saved
   location and maximum bytes billed unless you change them.
 - **A steady Connect form:** typing a password, checking Remember password, loading databases, projects or datasets and
   changing the server type no longer move the fields, in a narrow window too. Only an error, or a very long BigQuery
@@ -85,17 +86,16 @@
   the green dot of a connected one.
 - **The restart notice gets out of the way:** once every lost connection is back, the notice closes by itself. A server
   lost in an earlier restart and still disconnected keeps it open too, unless you dismissed that notice. Its report
-  stays behind the status bar until you dismiss it, and the keyboard goes back to your query or page, after its Reconnect
-  buttons too. The next notice
-  then counts only what its own restart took. While the backend is not responding, the status bar turns amber like the
-  notice, not red.
+  stays behind the status bar until you dismiss it. When you dismiss it or use one of its Reconnect buttons, the keyboard
+  goes back to your query or page. The next notice counts only what its own restart took. While the backend is not
+  responding, the status bar turns amber like the notice, not red.
 - **The right reason for a new session:** after you disconnect and reconnect, Messages says the old session ended because
   you disconnected, not because the SQL backend restarted.
 - **One question for a whole folder:** Disconnect Folder and Disconnect Selected ask once, listing every server with its
   query tabs, and Cancel leaves all of them connected and a running Connect Folder at work. Connect Folder is off when
   there is nothing left to connect.
 - **A shorter Disconnect prompt:** it lists the affected tabs and says in one line what each choice does. Keeping the tabs
-  is the highlighted choice. Closing them now also closes one whose query was still running and is canceled for it.
+  is the highlighted choice. Disconnect and Close Query Tabs now also closes the tabs whose running query it canceled.
 - **Moved servers stay in sight:** a server dropped on a collapsed connection folder opens the folder and stays selected.
 - **Colors shown as colors:** Use selected connection details? shows a color as its swatch and name, not as a code.
 - **A status bar that holds still:** nothing moves in the status bar when you dismiss the backend's notice. Dismissing the
@@ -108,7 +108,8 @@
 - **Select all shows a partial choice:** in Recover Unsaved Queries, the box in the header shows a dash while only some
   queries are selected.
 - **A steadier About Varia:** the links stay in place while an update downloads, the button no longer crowds the progress bar
-  or shows an arrow while Varia works, and the window fits its content without a scroll bar.
+  or shows an arrow while Varia works, and the window fits its content without a scroll bar. A long update error
+  no longer narrows the text and links either.
 
 #### Query editor
 

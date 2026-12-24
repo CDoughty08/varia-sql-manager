@@ -8,7 +8,7 @@ import type { ReconnectFailure } from './services/startup-reconnect'
 import { liveGeneration } from './services/backend'
 import { isLiveConnection } from './services/connection-availability'
 import { advancedDefaults, advancedToStore, canRememberPassword, connectionDefaults, credentialBinding, rememberedProfile, type ConnectionLibrary, type ConnectionLibraryView, type ConnectionProfile, type ConnectionProfileInput, type ConnectionSaveView, type SecretStorageState } from '../../shared/connections'
-import { bigQueryTargetOptions, connectionTargetOptions, isBigQueryTarget } from '../../shared/connection-targets'
+import { bigQueryTargetOptions, connectionTargetOptions } from '../../shared/connection-targets'
 import { connectionKey, matchingAlias, unlabelled } from '../../shared/connections'
 import { connectionDropSlot, connectionFolderMemberKey, connectionFolderNameErrors, groupConnectionsByFolder, type DropEdge } from '../../shared/connection-folders'
 import type { BigQueryConnectionProfile, BigQueryLibraryView, PickedKeyFile } from '../../shared/bigquery-connections'
@@ -498,19 +498,18 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const activeAdvancedError = isBigQuery ? bigQueryAdvancedError : sqlAdvancedError
   const ready = isBigQuery ? bigQueryReady(bigQuery) && !bigQueryAdvancedError : authReady && !sqlAdvancedError
 
+  /** The open connections: the entries they were made from, and their labels by the settings they were made with. */
   const liveTargets = useMemo(() => {
-    const profileIds = new Set<string>(), sqlKeys = new Set<string>(), bqKeys = new Set<string>()
+    const profileIds = new Set<string>(), labels = new Map<string, FormLabels | undefined>()
     const liveTargetIds = new Set(liveConnections.filter(c => isLiveConnection(c) && c.targetId).map(c => c.targetId!))
     for (const target of connectionTargets) {
       if (!liveTargetIds.has(target.id)) continue
       if (target.credential?.profileId) profileIds.add(target.credential.profileId)
       const k = entryKey(target.options as ProviderConnectionOptions)
-      if (!k) continue
-      if (isBigQueryTarget(target.options)) bqKeys.add(k)
-      else sqlKeys.add(k)
+      if (k && !labels.has(k)) labels.set(k, connections.details(target.id))
     }
-    return { profileIds, sqlKeys, bqKeys }
-  }, [liveConnections, connectionTargets])
+    return { profileIds, labels }
+  }, [connections, liveConnections, connectionTargets])
 
   /** Main forgot every remembered password for these credentials, which SQL Server rejected. */
   function passwordRejected() {
@@ -675,15 +674,17 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }, [incomingRequest])
 
   useEffect(() => { identityLookup.authenticationChanged(options.authentication) }, [identityLookup, options.authentication])
-  // After every render, and before it is painted: whatever changed the settings, no label of another connection stays.
+  // After every render, and before it is painted: whatever changed the settings, no label of another connection stays. Settings
+  // no longer in History are still an open connection's, which Connect would reuse: its labels are the ones to show.
   useLayoutEffect(() => {
     const key = entryKey(options), recorded = entry ?? (key === undefined ? undefined : library.profiles.find(profile => entryKeys.get(profile.id) === key))
-    const { autoReconnect: reconnect, ...patch } = labelsOf.follow({ ...options, autoReconnect }, { key, place: labelPlace(options.server), entry: entryLabels(entry), recorded: entryLabels(recorded), opened: !!initialTarget(options) })
+    const { autoReconnect: reconnect, ...patch } = labelsOf.follow({ ...options, autoReconnect }, { key, place: labelPlace(options.server), entry: entryLabels(entry), recorded: entryLabels(recorded) ?? (key === undefined ? undefined : liveTargets.labels.get(key)), opened: !!initialTarget(options) })
     if (reconnect) setAutoReconnect(reconnect)
     if (Object.keys(patch).length) setOptions(current => ({ ...current, ...patch }))
   })
   useLayoutEffect(() => {
-    const { autoReconnect: reconnect, ...patch } = bigQueryLabelsOf.follow({ ...bigQuery, autoReconnect: bigQueryReconnect }, { key: bigQueryKey(bigQuery), place: labelPlace(bigQuery.project), entry: entryLabels(bigQueryEntry), recorded: entryLabels(bigQueryEntry ?? bigQueryMatches[0]), opened: !!initialBigQueryTarget(bigQuery) })
+    const key = bigQueryKey(bigQuery)
+    const { autoReconnect: reconnect, ...patch } = bigQueryLabelsOf.follow({ ...bigQuery, autoReconnect: bigQueryReconnect }, { key, place: labelPlace(bigQuery.project), entry: entryLabels(bigQueryEntry), recorded: entryLabels(bigQueryEntry ?? bigQueryMatches[0]) ?? (key === undefined ? undefined : liveTargets.labels.get(key)), opened: !!initialBigQueryTarget(bigQuery) })
     if (reconnect) setBigQueryReconnect(reconnect)
     if (Object.keys(patch).length) setBigQuery(current => ({ ...current, ...patch }))
   })
@@ -1922,7 +1923,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function bigQueryRow(profile: BigQueryConnectionProfile, keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: HistoryRow) => void, folderContext?: { readonly folderId: string; readonly keys: readonly string[] }, index = 0) {
     const name = profile.options.displayName || profile.options.project
     const memberKey = connectionFolderMemberKey({ options: profile.options })
-    const connectedLive = liveTargets.profileIds.has(profile.id) || (() => { try { return liveTargets.bqKeys.has(connectionKey(profile.options)) } catch { return false } })()
+    const connectedLive = liveTargets.profileIds.has(profile.id) || (() => { try { return liveTargets.labels.has(connectionKey(profile.options)) } catch { return false } })()
     const drag = rowDragHandlers(memberKey, folderContext, index)
     return <div key={profile.id} className={'connection-list-row' + (bigQuerySelected?.id === profile.id && isBigQuery ? ' selected' : '') + rowDropClass(folderContext, index)} {...drag}>
       <button type="button" className="connection-choice" disabled={locked} onClick={() => chooseBigQuery(profile)} onKeyDown={event => keyDown(event, { bigQuery: profile })} onDoubleClick={event => { if (gestures.matches('connections.connect', event)) connectButton.current?.click() }} title={[profile.options.displayName, `${profile.options.project} · ${profile.options.dataset || '<no default dataset>'}`].filter(Boolean).join('\n')}>
@@ -1942,7 +1943,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function sqlRow(profile: ConnectionProfile, keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: HistoryRow) => void, folderContext?: { readonly folderId: string; readonly keys: readonly string[] }, index = 0) {
     const k = entryKeys.get(profile.id)
     const memberKey = connectionFolderMemberKey({ options: profile.options })
-    const connectedLive = liveTargets.profileIds.has(profile.id) || (!!k && liveTargets.sqlKeys.has(k))
+    const connectedLive = liveTargets.profileIds.has(profile.id) || (!!k && liveTargets.labels.has(k))
     const name = profile.options.displayName || profile.options.server
     const detail = [profile.options.displayName ? profile.options.server : '', profile.options.database || '', showsIdentity(profile.options.authentication) ? identityOf(profile.options.authentication) : profile.options.username ?? ''].filter(Boolean).join(' · ')
     const drag = rowDragHandlers(memberKey, folderContext, index)

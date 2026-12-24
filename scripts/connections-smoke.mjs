@@ -1772,8 +1772,13 @@ async function bigQueryEmulator() {
     for (const width of [usualSize[0], 740]) {
       await size(width, usualSize[1])
       await expect.poll(async () => Math.abs((await dialog.boundingBox()).width - width) <= 2).toBe(true)
+      // BigQuery has no Register server, and the tabs stay all the same where the actions need a line of their own.
       await serverTypeChoice(dialog, 'SQL Server').click()
+      await expect(dialog.getByRole('button', { name: 'Register server', exact: true })).toBeVisible()
+      const sqlTabs = await tabsTop()
       await serverTypeChoice(dialog, 'BigQuery').click()
+      await expect(dialog.getByRole('button', { name: 'Register server', exact: true })).toHaveCount(0)
+      expect(await tabsTop(), `tabs at ${width}`).toBe(sqlTabs)
       const top = await projectTop()
       await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
       expect(await projectTop(), `account at ${width}`).toBe(top)

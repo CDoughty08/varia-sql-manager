@@ -2,7 +2,7 @@ import { electron, expect, within } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, documentFrame, documentTabs, editorTextbox, errorMessagesText, expectEditorShown, explorerLabel, explorerSearchBox, explorerTree, gridCell as gridCellOf, livePill, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, pressToClose, queryBarButton, queryStatus, statusBar as statusBarOf, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, documentFrame, documentTabs, editorTextbox, errorMessagesText, expectEditorShown, explorerLabel, explorerSearchBox, explorerTree, gridCell as gridCellOf, livePill, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, pressToClose, queryBarButton, queryStatus, quickInputRows, statusBar as statusBarOf, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 // Backend restarts end to end: the real backend's readiness and reload, a fake backend (tests/fixtures/backend.mjs)
@@ -495,6 +495,10 @@ try {
 
   step = 'Reconnect from the notice'
   // Without a dialog, too, the notice's Reconnect… gives the focus to the query in front once its server is back.
+  const second = await connectDialog()
+  await fillLogin(second.dialog, 'second-server')
+  await submitConnect(second.window, second.dialog)
+  await explorerLabel(await explorerRow(page, 'pages-server')).click()
   await toolbarButton(page, 'New query').click()
   await expect(queryStatus(page)).toContainText('pages-server')
   await app.evaluate(() => globalThis.__variaTest.kill())
@@ -503,7 +507,16 @@ try {
   await expect(lostServerRows(page).filter({ hasText: 'pages-server' })).toHaveCount(0)
   await expect(queryStatus(page)).not.toContainText('Disconnected')
   await expect(editorTextbox(page)).toBeFocused()
-  console.log('Reconnect from the notice passed: the focus is in the query.')
+  // The query's own server is back, so Reconnect… asks which of the others. A Connect dialog already open takes the request,
+  // and the focus still goes to the query.
+  const waiting = await connectDialog()
+  await banner().getByRole('button', { name: 'Reconnect…', exact: true }).click()
+  await quickInputRows(page).filter({ hasText: 'second-server' }).click()
+  await expect(waiting.dialog.getByLabel('Server Name', { exact: true })).toHaveValue('second-server')
+  await submitConnect(waiting.window, waiting.dialog)
+  await expect(lostServerRows(page).filter({ hasText: 'second-server' })).toHaveCount(0)
+  await expect(editorTextbox(page)).toBeFocused()
+  console.log('Reconnect from the notice passed: directly, or picked with Connect open, the focus is in the query.')
   expect(failures).toEqual([])
 
   step = 'quit'

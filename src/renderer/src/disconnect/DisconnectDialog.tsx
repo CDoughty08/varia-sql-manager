@@ -30,7 +30,7 @@ function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonl
   }
   const { servers, folder } = prompt, only = servers.length === 1 ? servers[0]! : undefined
   const running = servers.some(server => server.tabs.some(tab => tab.running))
-  return createPortal(<div className="modal-backdrop"><div className="connection-modal disconnect-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} tabIndex={-1} onKeyDown={keyDown}>
+  return createPortal(<div className="modal-backdrop"><div className="connection-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} tabIndex={-1} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id={titleId}>Disconnect {only ? only.name : `${servers.length} connections${folder ? ` in ${folder}` : ''}`}?</h2></div>
     <div className="connection-scroll" id={descriptionId}>
       {only

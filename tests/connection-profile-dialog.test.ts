@@ -1337,6 +1337,32 @@ describe('a server typed by hand that a saved connection already names', () => {
     expect(view.saveConnectionProfile).not.toHaveBeenCalled()
   })
 
+  it("shows an open connection's labels once its History entry is gone, so Connect does not offer to clear them", async () => {
+    const saved = labelled(), targetId = id(50), authentication = { principal: { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'sid:fixture' } }
+    const info = { id: id(100), targetId, generation: 1, server: 'sql-prod', database: saved.options.database, serverVersion: '17', authentication }
+    const view = await mount(undefined, { profiles: [], initial: blank(), beforeRender: workbench => {
+      const attempt = workbench.connections.beginConnect(saved.options, 1, targetId, detailsOf(saved.options, 'off'))!
+      workbench.connections.accept(info, saved.options, targetId, authentication, attempt)
+    } })
+    view.api.connect.mockResolvedValue({ ok: true, value: info })
+    const reviews: boolean[] = []
+    view.onConnected.mockImplementation(async (receipt, chosen, preference, attempt, requestId) => {
+      const opened = await acceptConnectionReceipt({ ...view, api: view.api, info: receipt, options: chosen, details: detailsOf(chosen, preference), attempt, requestId })
+      reviews.push(needsDetailsConfirmation(opened!))
+      finishConnectionDetails(view.connections, opened!, 'current')
+    })
+    await pick(view, '#connect-server', 'sql-prod')
+    expect([name(view), field<HTMLSelectElement>(view, '#connect-environment').value, view.select().value]).toEqual(['Sales production', 'Production', 'off'])
+    await act(async () => view.button('Connect').click())
+    expect(reviews).toEqual([false])
+    // One cleared by hand is still the user's choice, and another server shows none of them.
+    await pick(view, '#connect-name', '')
+    await act(async () => view.button('Connect').click())
+    expect(view.onConnected.mock.calls[1]?.[6]).toEqual(['displayName'])
+    await pick(view, '#connect-server', 'sql-other')
+    expect([name(view), field<HTMLSelectElement>(view, '#connect-environment').value]).toEqual(['', ''])
+  })
+
   it('keeps the other saved labels while a Custom environment is still blank', async () => {
     const profiles = [labelled()], view = await mount(undefined, { profiles, initial: blank() })
     await pick(view, '#connect-server', 'sql-prod')

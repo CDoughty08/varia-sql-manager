@@ -10,6 +10,7 @@ import { UpdateService } from '../src/renderer/src/updates/UpdateService'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import { windows } from '../src/renderer/src/core/windows'
 import type { UpdateState } from '../src/shared/updates'
+import { stylesheetRules } from './fixtures/css-rules'
 import { updatesApi } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -55,6 +56,13 @@ async function mount(initial: UpdateState = { ...base, status: 'idle' }) {
 }
 
 describe('About dialog', () => {
+  it('keeps room for the scroll bar out of the side padding, so a long update error narrows nothing', () => {
+    const scroll = stylesheetRules().filter(rule => rule.selector === '.about-dialog .connection-scroll').flatMap(rule => rule.declarations)
+    const valueOf = (property: string) => scroll.find(declaration => declaration.property === property)?.value
+    expect(valueOf('scrollbar-gutter')).toBe('stable')
+    expect(valueOf('padding')).toBe('var(--varia-space-3) calc(var(--varia-space-4) - 8px) var(--varia-space-4) var(--varia-space-4)')
+  })
+
   it('opens without a SQL backend, performs no update check on mount, and returns focus on Escape', async () => {
     const view = await mount()
     expect(view.host.textContent).toContain('Version 0.8.0')

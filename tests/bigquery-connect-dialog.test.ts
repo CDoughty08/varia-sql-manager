@@ -172,6 +172,18 @@ describe('Connect dialog: BigQuery', () => {
     expect(labels()).toEqual(['Mine', 'Production'])
   })
 
+  it("shows an open connection's labels when its project is typed and History has no entry for it", async () => {
+    const options: BigQueryConnectionOptions = { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName: 'Alpha billing', environment: 'Production' }
+    const view = await mount({ initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    const authentication = { principal: { provider: 'bigquery' as const, project: 'varia-alpha', principal: 'bigquery:user:ada@example.com' } }
+    await act(async () => {
+      const attempt = view.connections.beginConnect(options, 1, id(50), detailsOf(options, 'inherit'))!
+      view.connections.accept({ id: id(100), targetId: id(50), generation: 1, server: 'varia-alpha', database: '', serverVersion: 'BigQuery', providerId: 'bigquery', authentication }, options, id(50), authentication, attempt)
+    })
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect([view.$<HTMLInputElement>('#connect-name')!.value, view.$<HTMLSelectElement>('#connect-environment')!.value]).toEqual(['Alpha billing', 'Production'])
+  })
+
   it("shows and connects with the labels of the saved connection a chosen one's edited project names", async () => {
     const saved = (value: number, project: string, displayName: string, environment: string, autoReconnect: 'on' | 'off'): BigQueryConnectionProfile => ({ id: id(value), options: { provider: 'bigquery', project, authentication: 'gcloud', displayName, environment }, favorite: true, autoReconnect })
     const view = await mount({ bigQuery: [saved(1, 'varia-alpha', 'Alpha billing', 'Development', 'off'), saved(2, 'varia-beta', 'Beta ledger', 'Production', 'on')], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })

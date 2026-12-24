@@ -197,8 +197,8 @@ first one they come to name on that server: it stays as you left it for that one
 another saved connection shows its own. One set before any server was typed is for the first saved one you type. Cancel
 asks about it, and Connect saves it, as for one set after. Environment is the exception: one chosen before the server
 gives way, without a question, to the saved connection's own (none included), so a server never shows a tag meant for
-another. Save makes the labels that connection's, so nothing set
-before it follows you to another.
+another. Save makes the labels that connection's, so nothing set before it follows you to another. Settings that are not in
+History but are those of an open connection show that connection's labels.
 
 An Advanced value out of range turns off Connect, Save, Test Connection, Add favorite and Register server. A line above the
 buttons says which value and what it may be, on every tab, and so does the tooltip of each button it turns off. A folder name that cannot be used says why under its field.
