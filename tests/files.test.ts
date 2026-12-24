@@ -370,6 +370,17 @@ describe('file commands', () => {
     expect(files.getSnapshot().error).toBe('1 query is still running and stayed open.')
     expect(documents.getSnapshot().documents.map(document => document.name)).toEqual(['a.sql'])
   })
+  it('says which kept queries only wait at a check or prompt when closing many', async () => {
+    const { documents, queries, commands, files } = fixture()
+    const [sent, waiting] = [documents.create('a.sql', '', 'master'), documents.create('b.sql', '', 'master')]
+    queries.isRunning.mockImplementation(id => id === sent.id || id === waiting.id)
+    Object.assign(queries, { isGated: (id: string) => id === waiting.id })
+    await commands.run('file.closeAll')
+    expect(files.getSnapshot().error).toBe('1 query is still running and stayed open. 1 query is being checked or waits for your answer and stayed open.')
+    await files.closeMany([waiting.id])
+    expect(files.getSnapshot().error).toBe('1 query is being checked or waits for your answer and stayed open.')
+    expect(documents.get(sent.id)).toBeDefined()
+  })
   it('keeps open a query that finished with a transaction while Close All asked about the others', async () => {
     const { documents, queries, api, commands, files } = fixture()
     const [first] = documents.getSnapshot().documents

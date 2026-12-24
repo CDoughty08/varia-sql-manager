@@ -325,12 +325,13 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
   const sqlIndexReady = !sqlIndexBuilding && sqlStatus?.state === 'ready'
   const hasChildrenLeftOut = !!sqlStatus?.skipped.some(entry => entry.code === 'CHILDREN_LEFT_OUT')
   const issuesPaused = issues?.label === 'SQL analysis paused'
+  // The badge describes IntelliSense, so what it found in the script colors only the issues line.
+  const issueTone = !issues ? undefined : /\berrors?\b/i.test(issues.label) ? 'error' : /\bwarnings?\b/i.test(issues.label) ? 'warning' : undefined
   const headerTone: StatusTone = !connected ? 'neutral'
-    : issues && /\berrors?\b/i.test(issues.label) ? 'critical'
-      : (language?.label === 'IntelliSense unavailable' || issues?.label === 'SQL analysis unavailable' || issues?.label === 'Dry run unavailable' || (issues && /\bwarnings?\b/i.test(issues.label))) ? 'warning'
-        : (language?.label === 'IntelliSense refreshing' || language?.label === 'IntelliSense loading' || language?.label === 'IntelliSense indexing' || language?.label === 'IntelliSense starting' || (isBigQuery && waves?.state === 'building') || (!isBigQuery && sqlIndexBuilding)) ? 'running'
-          : (language?.label === 'IntelliSense off' || language?.label === 'IntelliSense paused' || language?.label === 'IntelliSense disconnected' || issuesPaused || (isBigQuery && waves?.state === 'none') || (!isBigQuery && !sqlIndexReady)) ? 'neutral'
-            : 'success'
+    : (language?.label === 'IntelliSense unavailable' || issues?.label === 'SQL analysis unavailable' || issues?.label === 'Dry run unavailable') ? 'warning'
+      : (language?.label === 'IntelliSense refreshing' || language?.label === 'IntelliSense loading' || language?.label === 'IntelliSense indexing' || language?.label === 'IntelliSense starting' || (isBigQuery && waves?.state === 'building') || (!isBigQuery && sqlIndexBuilding)) ? 'running'
+        : (language?.label === 'IntelliSense off' || language?.label === 'IntelliSense paused' || language?.label === 'IntelliSense disconnected' || issuesPaused || (isBigQuery && waves?.state === 'none') || (!isBigQuery && !sqlIndexReady)) ? 'neutral'
+          : 'success'
 
   const suspended = !!langContext?.suspended
   const headerStatusText = suspended
@@ -574,10 +575,10 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
           </div>
         )}
 
-        {issues && (/\berrors?\b|\bwarnings?\b/i.test(issues.label) || issues.label === 'SQL analysis incomplete' || issues.label === 'SQL analysis unavailable' || issues.label === 'Dry run unavailable') && (
+        {issues && (issueTone || issues.label === 'SQL analysis incomplete' || issues.label === 'SQL analysis unavailable' || issues.label === 'Dry run unavailable') && (
           <div className="intellisense-popover-section intellisense-popover-issues">
             <div className="intellisense-popover-row">
-              <span>{issues.label}</span>
+              <span className="intellisense-popover-issue" data-tone={issueTone}>{issues.label}</span>
               {canNextIssue && !isBigQuery && (
                 <button type="button" className="intellisense-popover-inline-action" onClick={() => { onClose(false); if (documents.getSnapshot().activeId !== active.id) documents.activate(active.id); void commands.execute('edit.nextSqlIssue', undefined, 'toolbar') }}>
                   Next issue{nextIssueKey ? ` (${nextIssueKey.text})` : ''}

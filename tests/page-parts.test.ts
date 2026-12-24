@@ -305,6 +305,8 @@ describe('a choice of one', () => {
     const system = (selector: string, property: string) => forced.filter(rule => rule.parts.includes(selector)).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
     const thick = ['.bigquery-session-chip', '.bigquery-session-popover', '.bigquery-session-chip[data-changed]', '.query-session-override'].map(selector => [system(selector, 'border-color'), system(selector, 'border-width')])
     expect(thick).toEqual([['CanvasText', undefined], ['CanvasText', undefined], [undefined, '2px'], ['CanvasText', '2px']])
+    // The chip's second pixel comes out of its padding, so its neighbors stay where they are.
+    expect(system('.bigquery-session-chip[data-changed]', 'padding')).toBe('0 calc(var(--varia-space-2) - 1px)')
     // A selector listed twice is two rules run together, the first one's declarations lost.
     expect(rules.map(rule => rule.selector).filter(selector => { const parts = selectorParts(selector); return new Set(parts).size < parts.length })).toEqual([])
   })

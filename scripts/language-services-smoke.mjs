@@ -328,12 +328,15 @@ try {
   const card = peekCard(page, 'dbo.Orders'), queryText = page.getByRole('textbox', { name: 'Editor content', exact: true })
   await expect.poll(() => text(page)).toBe('SELECT * FROM dbo.Orders')
   const orders = await editorWordPoint(page, 'Orders')
-  const definitions = (await languageCalls('language.definition')).length
+  const definitions = (await languageCalls('language.definition')).length, plainHover = editorHover(page, 'fake language service')
   await page.mouse.move(orders.x, orders.y)
+  await expect(plainHover).toBeVisible()
   await page.keyboard.down(mod)
   await page.mouse.move(orders.x + 1, orders.y)
   await expect(card).toBeVisible()
   await page.keyboard.up(mod)
+  // The card takes the plain hover's place.
+  await expect(plainHover).toBeHidden()
   expect(await peekCardInEditor(card)).toBe(true)
   await expect(queryText).toBeFocused()
   expect((await languageCalls('language.definition')).length).toBe(definitions + 1)

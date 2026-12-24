@@ -82,7 +82,43 @@
 
 #### Query editor
 
-<!-- ui-fixes:editor -->
+- **The query keeps the keyboard:** Dragging a divider, clicking a blank part of the status bar or query bar, choosing
+  from the **Plan** menu, unlocking a read-only tab, and committing or rolling back an open transaction all leave you in
+  the query, so typing and Execute carry on. With queries side by side, using the other one's buttons or output divider
+  takes you to it. If a commit or rollback you started from the keyboard fails, focus returns to its button, or to the
+  query when its session is gone.
+- **Select All selects the query:** With the focus on a bar around the query, or on nothing, Ctrl+A (⌘A on macOS) and
+  **Edit › Select All** now select the active query, not line numbers, placeholders and other labels across the window.
+  In release notes, a message and other text you can only read, they select that text alone.
+- **A steady query bar that fits narrow windows:** Selecting text, starting a query, its growing time and an
+  open transaction no longer push the other buttons sideways, also in a split, and Execute and Cancel swap without fading
+  through an unreadable color. As the window or a split gets narrower, the least important labels go first, so
+  server and database names stay in their box, buttons stay easy to click, Execute keeps its word for longer and a
+  BigQuery estimate keeps its price beside **Parameters**.
+- **See what will run:** The execution scope is plain text for the whole query and a filled label when only a part of
+  it, or both engines, will run. Where the bar has no room for it, an amber ring around Execute says that only the
+  selection runs. With queries side by side, each bar shows its own query's selection, also the one you are not in.
+- **Checks and prompts no longer look like running queries:** While Varia checks a query's safety or estimates its
+  cost, or a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a
+  timer, the status bar keeps its usual color, the tab says what the query waits for, and Query Targets and a server
+  dragged onto the query say why its servers cannot change. Closing or disconnecting such a query no longer says that it
+  is executing. The time starts when the query is sent. A typed confirmation starts with an empty field that no longer
+  shows the name to type in gray.
+- **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement
+  unless you have moved on to something else, and **Next blocked statement** describes the one it moves to, with its line
+  and its place among them, such as `Line 3, 2 of 2`. Queries for several servers do the same.
+- **Buttons that hold still:** Commit, Roll Back and Copy ROLLBACK stay in place while a commit or rollback runs and
+  after it fails, and the **Read-Only** button keeps its size when it turns red. In the **Plan** menu, an option that is
+  on shows its check mark, and only the row you are on is filled.
+- **Help that stays out of the way:** Function help opens below the line near the top of the editor instead of covering
+  the query bar, and holding Ctrl (⌘ on macOS) over a name shows only the definition card. In `SUBSTRING(name, 1, 3)`,
+  the label for `1` now comes before the comma, beside its own value.
+- **A clearer status bar:** It says **Disconnected** once, and its dot is no longer green while the active query has no
+  connection. The open transaction indicator follows the server and database instead of pushing them aside. An error in
+  your query no longer turns the status in the IntelliSense panel's title red; only the error count has the color.
+- **Tidier popups in the editor:** **Format With Profile** wraps its descriptions, shows a profile's base by name and
+  has one outline. The panel of **Next SQL Issue** (Alt+F8) shows no internal ID, error tooltips have an even footer
+  with links in Varia's accent color, and the buttons in the Find box and the problem panel are full size and in line.
 
 #### Results and output
 

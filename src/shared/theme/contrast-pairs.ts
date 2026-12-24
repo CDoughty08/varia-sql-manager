@@ -79,6 +79,8 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['memoryPanel.rawForeground'], ['menu.background', 'memoryPanel.rawBackground']),
   ...text(['memoryPanel.packedForeground'], ['menu.background', 'memoryPanel.packedBackground']),
   ...statusTones.flatMap(tone => text([toneKeys(tone).foreground], ['menu.background', toneKeys(tone).background])),
+  // The IntelliSense popover's count of the query's own errors or warnings.
+  ...text(['errorForeground', 'warningForeground'], ['menu.background']),
   ...text(['button.foreground'], ['menu.background', 'button.background'], ['menu.background', 'button.hoverBackground']),
   ...text(['button.secondaryForeground'], ['menu.background']),
   ...text(['button.secondaryHoverForeground'], hovered('menu.background')),
@@ -107,6 +109,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['list.activeSelectionForeground', 'dialog.descriptionForeground'], activeSelection),
   ...text(['list.inactiveSelectionForeground'], inactiveSelection),
   ...text(['list.highlightForeground'], widget, sideBar),
+  ...text(['textLink.foreground', 'textLink.activeForeground'], widget),
   ...text(['quickInput.foreground'], quickInput),
   ...text(['quickInputList.focusForeground'], quickInputActive),
   // On the active row these parts take quickInputList.focusForeground (styles.css), as in VS Code: $textMuted and $accent

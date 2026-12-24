@@ -15,7 +15,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import QueryBar from '../src/renderer/src/QueryBar'
 import StandardToolbar from '../src/renderer/src/ShellToolbar'
 import { DocumentTab } from '../src/renderer/src/editor-groups/EditorArea'
-import { EditorStatusService, type EditorStatusSnapshot } from '../src/renderer/src/services/editor-status'
+import { EditorStatusService, type EditorSelection, type EditorStatusSnapshot } from '../src/renderer/src/services/editor-status'
 import { documentUri } from '../src/renderer/src/services/documents'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { TargetService } from '../src/renderer/src/services/targets'
@@ -64,12 +64,19 @@ function perfFixture() {
     asksAboveThreshold: () => true,
     thresholdFor: () => 1
   })
+  const editorSelections = new MutableStore<ReadonlyMap<string, EditorSelection>>(new Map())
+  // As one editor's selection events reach both: its status each time, its lines for the query bar.
+  editorStatus.subscribe(() => {
+    const selection = editorStatus.getSnapshot()?.selection
+    editorSelections.emit(new Map(selection ? [[selection.uri, selection]] : []))
+  })
   const workbench = {
     ...value,
     targets,
     connectionTargets: registry,
     theme,
     editorStatus,
+    editorSelections,
     tabRename,
     menuTargets,
     gestures,

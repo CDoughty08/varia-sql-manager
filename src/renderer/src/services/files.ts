@@ -53,6 +53,13 @@ interface ReviewedClose { readonly decision: 'save' | 'discard'; readonly revisi
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 /** What a document keeps of an opened file: everything but its text and line endings, which the model holds. */
 export const registeredFile = ({ id, name, path, encoding, codePage, readOnly }: OpenSqlFile | SqlFile): SqlFile => ({ id, name, path, encoding, ...codePage ? { codePage } : {}, readOnly })
+/** Queries Close All or Disconnect All Queries left as they were: `running` ones, of which `unsent` are still in their
+ *  checks or prompts, so nothing of them was sent. */
+export const stillBusy = (running: number, unsent: number, stayed: 'open' | 'connected'): string => {
+  const sent = running - unsent
+  return [sent ? sent === 1 ? `1 query is still running and stayed ${stayed}.` : `${sent} queries are still running and stayed ${stayed}.` : '',
+    unsent ? unsent === 1 ? `1 query is being checked or waits for your answer and stayed ${stayed}.` : `${unsent} queries are being checked or wait for your answer and stayed ${stayed}.` : ''].filter(Boolean).join(' ')
+}
 /** Queries that were running when the prompt opened, and finished since with a transaction: they were not asked about,
  *  so they stay (`open` or `connected`) rather than have it rolled back without asking. */
 export const unfinished = (count: number, stayed: 'open' | 'connected'): string => !count ? ''
@@ -68,7 +75,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
   exiting = false
   /** Also covers the wait for accepted reconnects or another document task before close can take the lock. */
   get windowClosing(): boolean { return !!this.closing || this.exiting }
-  constructor(private documents: DocumentService, private queries: Pick<QueryService, 'isRunning' | 'mayHaveTransaction' | 'confirmSessions'> & Partial<Pick<QueryService, 'sessionNote' | 'holdsJob' | 'restoredCancelsSettled'>>, private api: FileApi, private readonly options: FileServiceOptions = {}) {
+  constructor(private documents: DocumentService, private queries: Pick<QueryService, 'isRunning' | 'mayHaveTransaction' | 'confirmSessions'> & Partial<Pick<QueryService, 'sessionNote' | 'holdsJob' | 'isGated' | 'restoredCancelsSettled'>>, private api: FileApi, private readonly options: FileServiceOptions = {}) {
     super({ error: '', kind: 'error' })
   }
   canRun(): boolean { return !this.disposed && !this.documents.getSnapshot().busy }
@@ -419,10 +426,10 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       if (!plan || this.disposed) return
       const reviewed = await this.reviewUnsaved([...asked])
       if (!reviewed || this.disposed) return
-      let running = 0, unasked = 0
+      let running = 0, unsent = 0, unasked = 0
       for (const { id } of this.documents.getSnapshot().documents.filter(document => wanted.has(document.id))) {
         if (!this.documents.get(id)) continue
-        if (this.queries.isRunning(id) || holding.has(id) && await this.queries.holdsJob?.(id)) { running++; continue }
+        if (this.queries.isRunning(id) || holding.has(id) && await this.queries.holdsJob?.(id)) { running++; if (this.queries.isGated?.(id)) unsent++; continue }
         if (!asked.has(id) && await this.queries.mayHaveTransaction(id)) { unasked++; continue }
         const approved = await this.confirmClose(id, revisions.get(id), reviewed.get(id))
         if (approved === undefined || this.disposed) return
@@ -435,7 +442,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         if (note) this.queries.sessionNote?.(id, note, name)
         if (!this.documents.get(id) && file) await this.releaseUnclaimed([file])
       }
-      const kept = [running ? (running === 1 ? '1 query is still running and stayed open.' : `${running} queries are still running and stayed open.`) : '', unfinished(unasked, 'open')]
+      const kept = [stillBusy(running, unsent, 'open'), unfinished(unasked, 'open')]
       if (running || unasked) throw new Error(kept.filter(Boolean).join(' '))
     })
   }

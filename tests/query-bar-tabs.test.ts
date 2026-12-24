@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactElement } from 'react'
+import { act, createElement, Fragment, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
@@ -7,13 +7,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import QueryBar from '../src/renderer/src/QueryBar'
+import { keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
+import { windows } from '../src/renderer/src/core/windows'
+import QuerySplit from '../src/renderer/src/results/QuerySplit'
 import { DocumentTab } from '../src/renderer/src/editor-groups/EditorArea'
+import { useSqlTabMarks } from '../src/renderer/src/editor-groups/SqlDocumentTab'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { TargetService } from '../src/renderer/src/services/targets'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
+import { stylesheetRules } from './fixtures/css-rules'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -202,6 +207,254 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     expect(menu()).toBeNull()
   })
 
+  it('gives focus to the query after a Plan choice by key and after unlocking the tab', async () => {
+    const { connections, documents, queries, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'SELECT 1', 'master', 'a')
+    documents.update(q.id, { readOnlyLock: true })
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [q.id]: { readOnlyBlocked: { statements: [{ line: 1, message: 'DELETE is blocked', dialect: 'sqlserver' }] } } } as never)
+    const focusSpy = vi.spyOn(documents, 'focusActive')
+    const { host } = await mount(createElement(QueryBar, { tabId: q.id }))
+
+    const trigger = host.querySelector<HTMLButtonElement>('button.plan-menu-trigger')!
+    await act(async () => { trigger.focus(); trigger.click() })
+    focusSpy.mockClear()
+    // A click without a pointer is what Enter and Space send.
+    await act(async () => { document.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][aria-label="Include Actual Plan"]')!.click() })
+    expect(documents.get(q.id)?.includeActualPlan).toBe(true)
+    expect(focusSpy).toHaveBeenCalledOnce()
+
+    await act(async () => { host.querySelector<HTMLButtonElement>('button.query-lock-button')!.click() })
+    const unlock = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent!.trim() === 'Unlock tab for writes')!
+    const press = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+    unlock.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+    focusSpy.mockClear()
+    await act(async () => { unlock.click() })
+    expect(documents.get(q.id)?.readOnlyLock).toBeFalsy()
+    expect(focusSpy).toHaveBeenCalledOnce()
+  })
+
+  it('moves by arrow keys in the order drawn, with the open transaction\'s chip after the buttons in a narrow bar', async () => {
+    const { connections, documents, queries, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'BEGIN TRAN', 'master', 'a')
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [q.id]: { transaction: { connectionId: 'a', tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() } } })
+    const { host } = await mount(createElement(QueryBar, { tabId: q.id }))
+    const chip = host.querySelector<HTMLButtonElement>('button.query-txn-chip')!, order = [...host.querySelectorAll<HTMLElement>('.query-bar button, .query-bar select')]
+    const name = (element: Element | null) => element?.getAttribute('aria-label')?.replace(/ \(.*| ·.*/, '')
+    const arrow = async (from: HTMLElement) => { await act(async () => { from.focus(); from.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })) }); return name(document.activeElement) }
+    const place = (drawn: readonly HTMLElement[]) => { drawn.forEach((element, index) => { vi.spyOn(element, 'getBoundingClientRect').mockReturnValue({ left: index * 30 } as DOMRect) }) }
+    place(order)
+    expect([await arrow(order[0]!), await arrow(chip)]).toEqual(['Open transaction', 'Parse'])
+    const lock = host.querySelector<HTMLButtonElement>('button.query-lock-button')!, buttons = order.filter(element => element !== chip)
+    buttons.splice(buttons.indexOf(lock) + 1, 0, chip)
+    place(buttons)
+    expect([await arrow(order[0]!), await arrow(lock), await arrow(chip)]).toEqual(['Parse', 'Open transaction', 'Query server'])
+  })
+
+  it('gives focus to the query once Roll Back from its open transaction\'s popover is done, in its own window', async () => {
+    const { connections, documents, queries, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'BEGIN TRAN', 'master', 'a')
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [q.id]: { transaction: { connectionId: 'a', tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() } } })
+    vi.spyOn(queries, 'inspectTransaction').mockResolvedValue(undefined)
+    let done!: () => void
+    const action = vi.spyOn(queries, 'executeTransactionAction').mockImplementation(() => new Promise(resolve => { done = () => { resolve(undefined) } }))
+    const { host } = await mount(createElement('div', null, createElement(QueryBar, { tabId: q.id }), createElement('textarea')))
+    const query = host.querySelector('textarea')!, raise = vi.spyOn(window, 'focus')
+    vi.spyOn(documents, 'editorOf').mockImplementation(id => id === q.id ? { getContainerDomNode: () => query, focus: () => { query.focus() } } as never : undefined)
+    const rollBack = async () => {
+      await act(async () => { host.querySelector<HTMLButtonElement>('button.query-txn-chip')!.click() })
+      const button = [...document.querySelectorAll<HTMLButtonElement>('.query-txn-actions button')].find(item => item.textContent!.trim() === 'Roll Back')!
+      await act(async () => { button.focus(); button.click() })
+      expect(action).toHaveBeenLastCalledWith(q.id, 'rollback')
+    }
+    await rollBack()
+    await act(async () => { done() })
+    expect(document.activeElement).toBe(query)
+
+    // The query waits behind its own prompt by then: the prompt has the focus, never the editor under it.
+    await rollBack()
+    const around = document.createElement('div'), split = document.createElement('div')
+    split.className = 'query-split'
+    split.inert = true
+    around.innerHTML = '<div class="document-prompt-layer"><button data-prompt-focus></button></div>'
+    query.replaceWith(around)
+    split.append(query)
+    around.prepend(split)
+    const focusEditor = vi.spyOn(query, 'focus')
+    await act(async () => { done() })
+    expect(document.activeElement).toBe(around.querySelector('[data-prompt-focus]'))
+    expect(focusEditor).not.toHaveBeenCalled()
+    focusEditor.mockRestore()
+    around.replaceWith(query)
+
+    // The user is typing in another window by the time it is done: this one stays behind, and has the query as they return.
+    query.blur()
+    await rollBack()
+    const active = vi.spyOn(windows, 'active').mockReturnValue({} as Window)
+    // Another query is the active one there.
+    vi.spyOn(documents, 'getSnapshot').mockReturnValue({ ...documents.getSnapshot(), activeId: 'elsewhere' })
+    const focusActive = vi.spyOn(documents, 'focusActive')
+    raise.mockClear()
+    await act(async () => { done() })
+    expect(document.activeElement).not.toBe(query)
+    active.mockRestore()
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(document.activeElement).toBe(query)
+    expect([raise.mock.calls.length, focusActive.mock.calls.length]).toEqual([0, 0])
+  })
+
+  it('changes only the color of the Read-Only button when it blocks a run', async () => {
+    const { connections, documents, queries, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'UPDATE t SET a = 1', 'master', 'a')
+    documents.update(q.id, { readOnlyLock: true })
+    const { host } = await mount(createElement(QueryBar, { tabId: q.id }))
+    const button = () => host.querySelector<HTMLButtonElement>('button.query-lock-button')!
+    const resting = button().className.split(' '), content = button().innerHTML
+    const statement = { category: 'dmlUnscoped' as const, kind: 'UPDATE', startLine: 1, startColumn: 1, endLine: 1, endColumn: 9, batchNumber: 1, tempOnly: false, readOnlyAllowed: false, summary: 'UPDATE', readOnlyReason: 'UPDATE is blocked.' }
+    await act(async () => { queries.setReadOnlyBlocked(q.id, [statement], statement.readOnlyReason, true) })
+    expect(button().hasAttribute('data-blocked')).toBe(true)
+    // A toolbar button before and after: a status chip has a smaller icon and less padding.
+    expect(button().className.split(' ').filter(name => !resting.includes(name))).toEqual(['state-button-trigger'])
+    expect(resting.filter(name => !button().classList.contains(name))).toEqual([])
+    expect(button().innerHTML).toBe(content)
+    const sizes = /^(?:padding|margin|border-width|border|width|min-width|height|font-size|font-weight|gap)/
+    expect(stylesheetRules().filter(rule => /state-button-trigger|\[data-blocked\]/.test(rule.selector)).flatMap(rule => rule.declarations).filter(item => sizes.test(item.property) && item.property !== 'border-color')).toEqual([])
+  })
+
+  it('names the blocked statement at the caret, and its place among them, as Next moves on', async () => {
+    const { connections, documents, queries, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'SELECT 1;\nUPDATE t SET a = 1;\nDELETE t;', 'master', 'a')
+    documents.update(q.id, { readOnlyLock: true })
+    const statement = (kind: string, line: number) => ({
+      category: 'dmlUnscoped' as const, kind, startLine: line, startColumn: 1, endLine: line, endColumn: 9, batchNumber: 1, tempOnly: false, readOnlyAllowed: false,
+      summary: kind, readOnlyReason: `${kind} is not allowed in Read-Only mode.`
+    })
+    const revealed = vi.spyOn(documents, 'revealLine').mockReturnValue(true)
+    await mount(createElement(QueryBar, { tabId: q.id }))
+    const said = () => document.querySelector('.safety-readonly-popover-copy')!.textContent
+    const next = () => act(async () => { [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Next blocked statement')!.click() })
+    const statements = [statement('UPDATE', 2), statement('DELETE', 3)]
+    await act(async () => { queries.setReadOnlyBlocked(q.id, statements, statements[0].readOnlyReason, true) })
+    expect(said()).toContain('UPDATE is not allowed in Read-Only mode.Line 2, 1 of 2')
+    // Refusing the run put the caret on the first, so Next goes to the second, then round.
+    await next()
+    expect(said()).toContain('DELETE is not allowed in Read-Only mode.Line 3, 2 of 2')
+    await next()
+    expect(said()).toContain('UPDATE is not allowed in Read-Only mode.Line 2, 1 of 2')
+    expect(revealed.mock.calls.map(call => call[1])).toEqual([3, 2])
+    await act(async () => { queries.setReadOnlyBlocked(q.id, statements.slice(1), statements[1].readOnlyReason, true) })
+    expect(said()).toBe('Blocked in Read-Only modeDELETE is not allowed in Read-Only mode.')
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/\.safety-readonly-popover-copy small \{\s+font-size: var\(--varia-size-xs\);/)
+  })
+
+  it('keeps focus in the query through a press on a blank part of its bar, and moves it there from another group', async () => {
+    const { connections, documents, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q1 = documents.create('q1.sql', 'SELECT 1', 'master', 'a'), q2 = documents.create('q2.sql', 'SELECT 2', 'master', 'a')
+    documents.activate(q1.id)
+    const onActivate = vi.fn(() => documents.activate(q2.id)), focusSpy = vi.spyOn(documents, 'focusActive')
+    const { host } = await mount(createElement('div', null, createElement(QueryBar, { tabId: q1.id }), createElement(QueryBar, { tabId: q2.id, onActivate })))
+    const bars = host.querySelectorAll<HTMLElement>('[data-query-bar]')
+    const guard = keepFocusOnChrome(window)
+    cleanups.push(() => guard.dispose())
+    const press = async (element: Element) => {
+      const event = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+      await act(async () => { element.dispatchEvent(event) })
+      return event.defaultPrevented
+    }
+    expect(await press(bars[0].querySelector('.query-scope-text')!)).toBe(true)
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(await press(bars[1])).toBe(true)
+    expect(onActivate).toHaveBeenCalledOnce()
+    expect(documents.getSnapshot().activeId).toBe(q2.id)
+    // A list opens on its press, which must reach it.
+    expect(await press(bars[1].querySelector('select')!)).toBe(false)
+    // A button of another group's bar makes that query active as it is pressed, so the keyboard goes there with it.
+    for (const name of ['Execute', 'Read-Only Lock (Off)']) {
+      documents.activate(q1.id)
+      focusSpy.mockClear()
+      expect(await press(bars[1].querySelector(`button[aria-label="${name}"]`)!), name).toBe(true)
+      expect([documents.getSnapshot().activeId, focusSpy.mock.calls.length], name).toEqual([q2.id, 1])
+    }
+    focusSpy.mockClear()
+    await press(bars[1].querySelector('button[aria-label="Execute"]')!)
+    expect(focusSpy).not.toHaveBeenCalled()
+  })
+
+  it('moves the keyboard to another group\'s query as its output divider is pressed, and leaves it alone in the active one', async () => {
+    const { documents, workbench, mount } = fixture()
+    const q1 = documents.create('q1.sql', 'SELECT 1', 'master'), q2 = documents.create('q2.sql', 'SELECT 2', 'master')
+    documents.activate(q1.id)
+    const shown = { shown: true, visible: false, position: 'below', available: [] }
+    Object.assign(workbench, { output: { subscribe: () => () => {}, getSnapshot: () => 0, get: () => shown, split: () => undefined, mount: () => () => {} } })
+    const focusSpy = vi.spyOn(documents, 'focusActive')
+    const { host } = await mount(createElement(QuerySplit, { tabId: q2.id, visible: false, cross: false, activate: () => documents.activate(q2.id), children: null }))
+    const press = () => act(async () => { host.querySelector('.output-sash')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, isPrimary: true })) })
+    await press()
+    expect([documents.getSnapshot().activeId, focusSpy.mock.calls.length]).toEqual([q2.id, 1])
+    await press()
+    expect(focusSpy).toHaveBeenCalledOnce()
+  })
+
+  it('shows a quiet Cancel, without a time, until the prompt before a run is answered', async () => {
+    const { connections, documents, queries, costPrompts, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'SELECT 1', 'master', 'a')
+    const running = { queryId: 'run-1', connectionId: 'a', startedAt: 1 }
+    const snapshot = vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [q.id]: { running: { ...running, gated: true } } })
+    vi.spyOn(queries, 'isRunning').mockReturnValue(true)
+    const answer = new AbortController()
+    void costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'Warehouse', thresholdBytes: 2 ** 30, prices: true, tabId: q.id }, answer.signal)
+    const { host, rerender } = await mount(createElement(QueryBar, { tabId: q.id }))
+    const cancel = () => host.querySelector<HTMLButtonElement>('button[aria-label="Cancel"]')!
+    expect(cancel().dataset.waiting).toBe('')
+    expect(cancel().title).toContain('Waiting for cost confirmation')
+    expect(cancel().querySelector('.query-run-face .query-elapsed')).toBeNull()
+    // The same prompt beside a run that was sent leaves it running.
+    snapshot.mockReturnValue({ [q.id]: { running } })
+    await rerender(createElement(QueryBar, { tabId: q.id }))
+    expect(cancel().dataset.waiting).toBeUndefined()
+    expect(cancel().querySelector('.query-run-face .query-elapsed')).not.toBeNull()
+    answer.abort()
+  })
+
+  it('shows a time that only goes up, from when the query is sent, however long its safety check and dry run take', async () => {
+    vi.useFakeTimers()
+    try {
+      const { connections, documents, queries, api, workbench, mount } = fixture()
+      Object.assign(workbench, { bigQueryCostHygiene: new SnapshotStore(new Map()) })
+      connections.add({ ...connectionInfo('bq'), providerId: 'bigquery' }, connectionOptions)
+      const q = documents.create('q.sql', 'SELECT 1', 'sales', 'bq')
+      let checked!: (result: { allowed: true }) => void, estimated!: (run: boolean) => void
+      queries.setSafetyGate(() => new Promise(resolve => { checked = resolve }))
+      queries.setCostGate(() => new Promise(resolve => { estimated = resolve }))
+      const execute = vi.spyOn(api, 'execute').mockReturnValue(new Promise(() => {}))
+      const { host } = await mount(createElement(QueryBar, { tabId: q.id }))
+      const cancel = () => host.querySelector<HTMLButtonElement>('button[aria-label="Cancel"]')!
+      const time = () => cancel().querySelector('.query-run-face .query-elapsed')?.textContent
+      const pass = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+      await act(async () => { void queries.execute(q.id) })
+      for (const next of [() => checked({ allowed: true }), () => estimated(true)]) {
+        await pass(2_500)
+        expect([time(), cancel().dataset.waiting]).toEqual([undefined, ''])
+        expect(cancel().title).toContain('Checking the query')
+        expect(execute).not.toHaveBeenCalled()
+        await act(async () => { next(); await vi.advanceTimersByTimeAsync(0) })
+      }
+      expect(execute).toHaveBeenCalledOnce()
+      expect([time(), cancel().dataset.waiting]).toEqual(['0.0s', undefined])
+      await pass(1_400)
+      expect(time()).toBe('1.4s')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps keyboard focus across Execute ↔ Cancel morph, ticks elapsed time per tab, and rescues focus when disabled', async () => {
     vi.useFakeTimers()
     try {
@@ -239,7 +492,7 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
       expect(document.activeElement).toBe(primary1)
       // Tab 2 stays idle and un-morphed.
       expect(bars[1].querySelector<HTMLButtonElement>('button.query-bar-action')?.getAttribute('aria-label')).toBe('Execute')
-      expect(bars[1].querySelector('.query-elapsed')).toBeNull()
+      expect(bars[1].querySelector('.query-run-face .query-elapsed')).toBeNull()
 
       // Advance timers by 1.4s -> tab 1's elapsed timer ticks cleanly.
       await act(async () => { vi.advanceTimersByTime(1400) })
@@ -248,7 +501,7 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
       // Transition back to idle -> morphs back to Execute, keeping focus seamlessly.
       await act(async () => { publish({}) })
       expect(primary1.getAttribute('aria-label')).toBe('Execute')
-      expect(primary1.querySelector('.query-elapsed')).toBeNull()
+      expect(primary1.querySelector('.query-run-face .query-elapsed')).toBeNull()
       expect(document.activeElement).toBe(primary1)
 
       // Roving focus moves across Execute -> Parse -> Plan -> Client Statistics -> Query server -> Query database.
@@ -350,6 +603,33 @@ describe('refined 2-line DocumentTab', () => {
     }
   })
 
+  it('says a run that is not sent yet is checked or waits, never that it executes, in its mark, description, tooltip, Close and the overflow list', async () => {
+    const { connections, documents, queries, mount, costPrompts } = fixture()
+    connections.add(connectionInfo('prod'), connectionOptions)
+    const tab = documents.create('Daily.sql', 'SELECT 1', 'master', 'prod'), run = { queryId: 'run-1', connectionId: 'prod', startedAt: 1 }
+    const snapshot = vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { ...run, gated: true } } })
+    let listed: ReturnType<typeof useSqlTabMarks> = {}
+    const Listed = () => { listed = useSqlTabMarks(tab.id); return null }
+    const both = () => createElement(Fragment, null, createElement(DocumentTab, tabProps(tab.id)), createElement(Listed))
+    const view = await mount(both())
+    /** What the tab says of its run, whether its mark is the prompt's, and Close's tooltip. */
+    const said = () => {
+      const mark = view.host.querySelector('.tab-running')!, label = mark.getAttribute('aria-label')!
+      for (const text of [view.host.getAttribute('aria-description')!, view.host.title]) expect(text).toContain(label)
+      expect([listed.run, listed.waiting]).toEqual([label, mark.classList.contains('tab-prompt-waiting')])
+      return [label, mark.classList.contains('tab-prompt-waiting'), view.host.querySelector<HTMLElement>('.tab-close')!.title]
+    }
+    expect(said()).toEqual(['Checking the query', false, 'Close Daily.sql'])
+    let answer!: Promise<unknown>
+    await act(async () => { answer = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'c', thresholdBytes: 2 ** 33, prices: true, tabId: tab.id }) })
+    expect(said()).toEqual(['Waiting for cost confirmation', true, 'Close Daily.sql'])
+    await act(async () => { costPrompts.answer(costPrompts.shownFor(tab.id)!.id, { run: true }); await answer })
+    expect(said()).toEqual(['Checking the query', false, 'Close Daily.sql'])
+    snapshot.mockReturnValue({ [tab.id]: { running: run } })
+    await view.rerender(both())
+    expect(said()).toEqual(['Executing', false, 'Close Daily.sql (its query is executing)'])
+  })
+
   it('hoists document tabs above per-query bars with no workspace-level QueryBar or spacer (non-query tab Y-stability)', () => {
     const appSource = readFileSync('src/renderer/src/App.tsx', 'utf8')
     const editorAreaSource = readFileSync('src/renderer/src/editor-groups/EditorArea.tsx', 'utf8')
@@ -407,7 +687,7 @@ describe('QueryElapsed isolation and adaptive cadence', () => {
       queriesSnapSpy.mockReturnValue({})
       isRunningSpy.mockReturnValue(false)
       await rerender(createElement(QueryBar, { tabId: doc.id }))
-      expect(host.querySelector('.query-elapsed')).toBeNull()
+      expect(host.querySelector('.query-run-face .query-elapsed')).toBeNull()
       expect(vi.getTimerCount()).toBe(0)
       await act(async () => { vi.advanceTimersByTime(5_000) })
       expect(nowSpy).not.toHaveBeenCalled()

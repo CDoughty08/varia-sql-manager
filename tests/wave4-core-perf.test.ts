@@ -23,7 +23,7 @@ import { extractBigQueryRefreshScopes, IndexCompletionService } from '../src/ren
 import MenuLayer from '../src/renderer/src/menus/MenuLayer'
 import QueryBar from '../src/renderer/src/QueryBar'
 import QueryStatusBar from '../src/renderer/src/QueryStatusBar'
-import { EditorStatusService, type EditorStatusSnapshot } from '../src/renderer/src/services/editor-status'
+import { EditorStatusService, type EditorSelection } from '../src/renderer/src/services/editor-status'
 import { documentUri } from '../src/renderer/src/services/documents'
 import * as lexerMod from '../src/shared/googlesql/lexer'
 import {
@@ -661,13 +661,13 @@ describe('M31: QueryBar settle runs only when controls/disabled state change', (
     cleanups.push(f.dispose)
     f.connections.add(connectionInfo('server-a'), connectionOptions)
     const tab = f.documents.create('Q1.sql', 'SELECT 1\nSELECT 2', 'master', 'server-a')
-    class TestEditorStatus extends SnapshotStore<EditorStatusSnapshot> {
-      set(next: EditorStatusSnapshot) { this.publish(next) }
+    class TestSelections extends SnapshotStore<ReadonlyMap<string, EditorSelection>> {
+      set(lines?: { startLine: number; endLine: number }) { const uri = documentUri(tab.id); this.publish(new Map(lines ? [[uri, { uri, ...lines }]] : [])) }
     }
-    const status = new TestEditorStatus({ line: 1, column: 1, character: 1, eol: 'lf' })
+    const selections = new TestSelections(new Map())
     const view = mountIn(createElement(WorkbenchProvider, {
-      workbench: f as unknown as Workbench,
-      children: createElement(QueryBar, { tabId: tab.id, status: status as unknown as EditorStatusService })
+      workbench: { ...f, editorSelections: selections } as unknown as Workbench,
+      children: createElement(QueryBar, { tabId: tab.id })
     }))
     await act(async () => { for (let i = 0; i < 4; i++) await Promise.resolve() })
     const bar = view.host.querySelector('.query-bar') as HTMLElement
@@ -676,11 +676,11 @@ describe('M31: QueryBar settle runs only when controls/disabled state change', (
 
     // Updating editor selection changes QueryBar's scope pill text, NOT its controls or disabled state -> 0 sweeps.
     act(() => {
-      status.set({ line: 1, column: 1, character: 1, eol: 'lf', selection: { uri: documentUri(tab.id), startLine: 1, endLine: 1, length: 8 } })
+      selections.set({ startLine: 1, endLine: 1 })
     })
     expect(bar.querySelector('.query-scope')?.textContent).toBe('Line 1')
     act(() => {
-      status.set({ line: 2, column: 5, character: 5, eol: 'lf' })
+      selections.set()
     })
     expect(bar.querySelector('.query-scope')?.textContent).toBe('All')
     expect(qsaSpy).toHaveBeenCalledTimes(0)

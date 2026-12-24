@@ -14,14 +14,14 @@ const request: DisconnectPromptRequest = { targetId: 'target-a', name: 'Producti
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).reverse().forEach(clean => clean()); vi.restoreAllMocks() })
 
-async function mount() {
+async function mount(asked = request) {
   const service = new DisconnectPromptService(), host = document.createElement('div'), origin = document.createElement('button')
   document.body.append(origin, host)
   origin.focus()
   const root = createRoot(host)
   await act(async () => { root.render(createElement(DisconnectDialog, { service })) })
   let result!: ReturnType<DisconnectPromptService['request']>
-  await act(async () => { result = service.request(request) })
+  await act(async () => { result = service.request(asked) })
   cleanups.push(() => { act(() => { service.dispose(); root.unmount() }); origin.remove(); host.remove() })
   const dialog = () => document.querySelector<HTMLDivElement>('[role="dialog"]')!
   const button = (name: string) => [...dialog().querySelectorAll('button')].find(item => item.textContent === name)!
@@ -68,6 +68,12 @@ describe('disconnect dialog', () => {
     expect(text).toContain('Transactions are never committed automatically')
     expect(text).toContain('outcome unknown')
     expect(text).toContain('completed statements may already have taken effect')
+  })
+  it('says that a query which waits at a prompt is not sent yet, not that it runs', async () => {
+    const view = await mount({ ...request, tabs: [{ id: 'query-a', name: 'Deployment.sql', dirty: false, running: false, unsent: true }] }), text = view.dialog().textContent!
+    expect(text).toContain('Deployment.sql — not sent yet')
+    expect(text).toContain('nothing of them runs')
+    expect(text).not.toContain('running')
   })
   it.each(['Escape', 'Enter'])('focuses Cancel, cancels safely on %s and restores origin focus', async key => {
     const view = await mount()

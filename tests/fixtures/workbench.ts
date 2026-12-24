@@ -11,6 +11,7 @@ import { InputModeService, type InputModeName, type MonacoInputMode } from '../.
 import { KeybindingService } from '../../src/renderer/src/core/keybindings'
 import type { Timers } from '../../src/renderer/src/core/timers'
 import { ConnectionService } from '../../src/renderer/src/services/connections'
+import { EditorSelectionService } from '../../src/renderer/src/services/editor-status'
 import { ConnectionTargetService } from '../../src/renderer/src/services/connection-targets'
 import { StartupReconnectService } from '../../src/renderer/src/services/startup-reconnect'
 import { bindStartupReconnect } from '../../src/renderer/src/services/connection-startup'
@@ -500,6 +501,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const settings = new SettingsService(api, { ...defaultSettings, ...options.settings })
   settings.subscribe(() => documents.refreshOptions())
   const connectionTargets = new ConnectionTargetService(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService()
+  const editorSelections = new EditorSelectionService(callback => { callback() })
   const bookmarks = new BookmarkService(documents, events), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
   const editorGroups = new EditorGroupService(documents)
   // Monaco's command and keybinding registries, for the editor chords the bridge registers.
@@ -801,6 +803,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     unsavedReview,
     inputMode,
     tabRename,
+    editorSelections,
     editorGroups,
     connections,
     backend,
@@ -943,6 +946,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   /** Connects a server as the Connect dialog would. */
   const connect = (info: ConnectionInfo) => connections.add(info, connectionOptions)
   const dispose = () => {
+    editorSelections.dispose()
     unbindOutput()
     queryPlans.dispose()
     stopConnectionBindings()
@@ -1059,6 +1063,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
     startupReconnect,
     disconnectPrompts,
     disconnectCoordinator,
+    editorSelections,
     editorGroups,
     ssisDocuments,
     ssisEditorGroups,

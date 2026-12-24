@@ -22,6 +22,7 @@ export const part = {
   documentTabs: '[role="tablist"][aria-label="Query documents"]',
   statusBar: 'footer[aria-label="Status bar"]',
   queryStatus: '[role="status"][aria-label="Query status"]',
+  statusOnlineDot: '.status-dot.online',
   explorerToolbar: '[role="toolbar"][aria-label="Object Explorer toolbar"]',
   explorerFilterToolbar: '[role="toolbar"][aria-label="Object Explorer filter and view toolbar"]',
   /** The tree by role and name: it waits for nothing, so page code can look for a tree that is not there yet. */
@@ -452,6 +453,58 @@ export async function clickQueryPlanOption(scope, name, page = 'mainFrame' in sc
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await queryPlanOption(page, name).click()
 }
+/** The bar's width, the box of its Execute or Cancel button, where its other controls lie, and how far its two lists reach past the end of their box (0 or less: they fit). */
+export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
+  const box = element => element.getBoundingClientRect(), connection = bar.querySelector('[role="group"][aria-label="Connection"]')
+  const control = name => bar.querySelector(`button[aria-label="${name}"]`)
+  const run = ['Execute', 'Run Selection', 'Cancel'].map(control).find(Boolean)
+  // The Plan button is named for the plans it includes.
+  const plan = ['Plan', 'Actual Plan', 'Live Plan', 'Actual + Live'].map(control).find(Boolean)
+  return {
+    width: Math.round(box(bar).width),
+    run: [box(run).left, box(run).right].map(edge => Math.round(edge * 10) / 10),
+    lefts: [control('Parse'), plan, control('Include Client Statistics'), bar.querySelector('button[aria-label^="Read-Only Lock"]')].map(button => Math.round(box(button).left * 10) / 10),
+    past: Math.round(Math.max(...[...connection.querySelectorAll('select')].map(list => box(list).right)) - box(connection).right)
+  }
+})
+/** The chip that says the query's session has a transaction open. */
+export const queryTransactionChip = scope => queryBar(scope).getByRole('button', { name: /^Open transaction/ })
+/** The same chip in a window's status bar. */
+export const statusTransactionChip = page => statusBar(page).getByRole('button', { name: /^Open transaction/ })
+/** Whether the BigQuery estimate beside the active query's scope label shows its whole text. */
+export const queryEstimateWhole = page => queryBar(page).getByRole('status', { name: /^Estimate: / }).evaluate(chip =>
+  [chip, ...chip.querySelectorAll('*')].every(item => item.scrollWidth <= item.clientWidth || getComputedStyle(item).display === 'inline'))
+/** The bar widths from `from` to `to`, every 5px, at which `label` is cut as the BigQuery estimate. The bar is as it was afterwards. */
+export const queryEstimateCutWidths = (page, label, [from, to]) => queryBar(page).evaluate((bar, [label, from, to]) => {
+  const chip = bar.querySelector('[role="status"][aria-label^="Estimate: "]'), texts = document.createTreeWalker(chip, NodeFilter.SHOW_TEXT)
+  let text = texts.nextNode()
+  while (text && !text.data.trim()) text = texts.nextNode()
+  const { data } = text, style = bar.getAttribute('style'), cut = []
+  text.data = label
+  bar.style.flex = 'none'
+  for (let width = from; width <= to; width += 5) {
+    bar.style.width = `${width}px`
+    if ([chip, ...chip.querySelectorAll('*')].some(item => item.scrollWidth > item.clientWidth && getComputedStyle(item).display !== 'inline')) cut.push(width)
+  }
+  text.data = data
+  if (style === null) bar.removeAttribute('style')
+  else bar.setAttribute('style', style)
+  return cut
+}, [label, from, to])
+/** How the scope label shows in its room: `whole`, `cut`, or `gone` where the transaction chip has the room. */
+export const queryScopeFit = scope => queryScope(scope).evaluate(label => {
+  const box = label.getBoundingClientRect(), room = label.parentElement.getBoundingClientRect(), text = label.firstElementChild
+  return !box.width || box.bottom <= room.top + 1 ? 'gone' : text.scrollWidth > text.clientWidth || box.right > room.right + 1 ? 'cut' : 'whole'
+})
+/** Where the bar's buttons other than the transaction chip start, in whole pixels, in the order they are written. */
+export const queryBarButtonStarts = scope => queryBar(scope).evaluate(bar => [...bar.querySelectorAll('button:not([aria-label^="Open transaction"])')]
+  .filter(button => !button.closest('[aria-label="Connection"]')).map(button => Math.round(button.getBoundingClientRect().left)))
+/** The free pixels between the transaction chip and what follows it in the bar: under 0, the chip lies under it. */
+export const queryTransactionChipGap = scope => queryBar(scope).evaluate(bar => {
+  const chip = bar.querySelector('button[aria-label^="Open transaction"]').getBoundingClientRect()
+  const next = [...bar.querySelectorAll('button, [role="status"], select')].map(item => item.getBoundingClientRect()).filter(box => box.width > 1 && box.right > chip.right + 1)
+  return Math.round((Math.min(...next.map(box => box.left)) - chip.right) * 10) / 10
+})
 export const queryScope = scope => queryBar(scope).locator(part.queryScope)
 export const queryConnection = scope => queryBar(scope).getByRole('group', { name: 'Connection', exact: true })
 /** The active query's server and database lists in its query bar. */
@@ -473,6 +526,15 @@ export const blankIcons = page => page.evaluate(() => {
   return icons.length ? icons.filter(icon => ['none', 'normal', '""'].includes(getComputedStyle(icon, '::before').content)).length : -1
 })
 export const statusBar = page => page.getByRole('contentinfo', { name: 'Status bar', exact: true })
+/** A point of the status bar with no control under it. */
+export const blankStatusPoint = page => statusBar(page).evaluate(bar => {
+  const box = bar.getBoundingClientRect(), y = box.top + box.height / 2
+  for (let x = box.left + box.width / 2; x < box.right; x += 8) {
+    const hit = bar.ownerDocument.elementFromPoint(x, y)
+    if (hit && bar.contains(hit) && !hit.closest('button, a, input, select, [tabindex]')) return { x, y }
+  }
+  return null
+})
 /**
  * The status bar's backend segment once the backend is ready: Ready, with the runtime in its tooltip ('fake' for the
  * fake backend; by default the real one's .NET).
@@ -733,6 +795,12 @@ export function queryHintOptions(window) {
   }
 }
 export const editorFindWidget = scope => editorSurface(scope).locator('.find-widget')
+/** The sizes of the open Find box's buttons after its match count, and whether their centers differ by more than half a pixel. */
+export const editorFindButtons = scope => editorFindWidget(scope).evaluate(box => {
+  const buttons = ['find-previous-match', 'find-next-match', 'find-selection', 'widget-close'].map(name => box.querySelector(`.codicon-${name}`).getBoundingClientRect())
+  const centers = buttons.map(button => button.top + button.height / 2)
+  return { sizes: [...new Set(buttons.map(button => `${Math.round(button.width)}x${Math.round(button.height)}`))], uneven: Math.max(...centers) - Math.min(...centers) > 0.6 }
+})
 // Read rendered SQL even when Monaco has added inline decorations since the previous assertion.
 // Remove only hint nodes in a detached copy. Brackets and spaces in the source are significant.
 const sourceText = lines => lines.evaluate(view => {
@@ -1488,6 +1556,11 @@ export const queryPrompt = (target, title) =>
 export const queryCostPrompt = (target, title = 'Run this query?') => queryPrompt(target, title)
 /** A query's safety confirmation (`queryPrompt`). */
 export const querySafetyPrompt = (target, title = 'Confirm Production Execution') => queryPrompt(target, title)
+/** Whether the browser's own page-wide selection, which highlights labels, is there. Its text can be empty: the labels are `user-select: none`. */
+export const pageSelected = target => target.evaluate(() => {
+  const selection = getSelection(), around = selection.rangeCount ? selection.getRangeAt(0).commonAncestorContainer : undefined
+  return selection.type === 'Range' && !(around.nodeType === 1 ? around : around.parentElement)?.closest('.monaco-editor')
+})
 /** The accessible name of a query's BigQuery cost prompt (`queryCostPrompt`). */
 export const queryCostPromptName = prompt => prompt.evaluate(form => (form.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => form.ownerDocument.getElementById(id)?.textContent ?? '').join(' ').trim())
 /** A sheet over the page (Reset All, Import, a conflict): a dialog, or an alert dialog when it refuses. */

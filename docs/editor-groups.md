@@ -13,13 +13,30 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   Connected bars paint a `1 px` top hairline, soft leading wash and tinted connection-pill border from the connection's
   color (neutral when unset), and show the connection's friendly alias in the collapsed server box with full host
   details in the dropdown options and tooltip.
-- **Execute, Cancel and Plan menu.** While idle, the primary button reads **Execute** (paired with a muted **All** scope
-  pill) or, with text selected, **Run Selection** paired with a warning-tinted line-range pill (`Line N` / `Lines N–M`; a
-  click inside the selection clears it and places the caret). While that tab's query is running, the primary button
-  morphs in place into an error-tinted **Cancel** button with a live elapsed timer (`1.4s`), keeping keyboard focus across
-  the transition. One unified **Plan ▾** menu consolidates **Include Actual Plan**, **Include Live Plan**, and
-  **Display Estimated Plan** with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live Plan`, or
-  `Actual + Live`) (`QueryBar.tsx`).
+- **Execute, Cancel and Plan menu.** While idle, the primary button reads **Execute**, with **All** beside it as plain text.
+  With text selected it reads **Run Selection**, and a filled label gives the lines (`Line N` / `Lines N–M`); a click inside
+  the selection clears it and places the caret. The label is also filled for a previewed statement and for **Both dialects**.
+  Once the query is sent, the button becomes a red **Cancel** with a live timer (`1.4s`), in the same place and with the
+  keyboard focus it had. While Varia checks the query's safety or estimates its cost, and while a safety, Run Mode or cost
+  question waits, nothing runs yet: Cancel is neutral and shows no time, and the query's tab says **Checking the query**
+  or what it waits for instead of **Executing**. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live
+  Plan** and **Display Estimated Plan**, with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live
+  Plan`, or `Actual + Live`), and a choice from it returns focus to the query (`QueryBar.tsx`).
+- **Side by side.** Each bar says what its own Execute runs: a query you left with text selected still shows
+  **Run Selection** and its lines, and its Execute runs only those.
+- **Narrow query bars.** The bar keeps one row. The key hint on Execute and the words of **Parse**, **Client Statistics**
+  and **Read-Only** go first, while the room of the scope label shrinks; next an active plan's words. In a bar of 700 px or
+  less the scope label goes too, then the **Plan** label and the long words (**Run Selection** becomes **Run**, Cancel shows
+  only its time), and in the narrowest splits every button is an icon. Beside a BigQuery query's **Parameters** button the
+  scope label goes at 860 px, so the estimate keeps its price. Wherever the label may be missing, a ring around Execute
+  says that only the selection runs.
+- **Open transaction.** Its chip appears in the scope label's room, so no button moves when a transaction starts or ends:
+  the chip gives up its time first, and a label that does not fit whole beside it is left out. On a BigQuery query the
+  estimate is shortened before the chip is. In a bar too narrow for the label the chip comes after the buttons instead,
+  as a warning icon alone where there is little room, and only the server and database lists make way for it. On a BigQuery
+  query the estimate comes after the buttons there too, and shortens instead of the lists.
+- **Focus stays in the query.** Dividers, the query bar and the blank parts of the status bar leave the keyboard where it is.
+  In another group's bar, or on its output divider, a press makes that query active and moves the keyboard to it.
 - **Zoom.** Ctrl+wheel over the editor (Cmd+wheel also works on macOS) enlarges or shrinks the text in every editor tab
   for this session. The **View** menu's zoom commands resize the whole workbench.
 - **Query output.** Results, Messages, Execution plan and Client Statistics belong to the query. Two groups

@@ -1171,8 +1171,10 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     await act(async () => { checkbox.click() })
     expect(submitBtn.disabled).toBe(true)
 
-    const prodInput = dialog.querySelector<HTMLInputElement>('input[placeholder="varia-alpha.analytics.prod_orders"]')!
-    expect(prodInput).toBeTruthy()
+    const typedDestination = () => dialog.querySelector<HTMLInputElement>('.bq-truncate-prod-confirm input')!
+    const prodInput = typedDestination()
+    // Its label names the destination; shown in the empty field too, it would look typed already.
+    expect([prodInput.labels?.[0]?.textContent, prodInput.placeholder]).toEqual(['Type the qualified destination varia-alpha.analytics.prod_orders to confirm:', ''])
     // Bare table name is NOT enough on Production
     await act(async () => { setInputValue(prodInput, 'prod_orders') })
     expect(submitBtn.disabled).toBe(true)
@@ -1189,7 +1191,7 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     // Restore dataset, confirm again, then change project -> clears & disables OK
     await act(async () => { setInputValue(dsInput, 'analytics') })
     await act(async () => { checkbox.click() })
-    const prodInputAgain = dialog.querySelector<HTMLInputElement>('input[placeholder="varia-alpha.analytics.prod_orders"]')!
+    const prodInputAgain = typedDestination()
     await act(async () => { setInputValue(prodInputAgain, 'varia-alpha.analytics.prod_orders') })
     expect(submitBtn.disabled).toBe(false)
     await act(async () => { setInputValue(projInput, 'other-proj') })
@@ -1198,7 +1200,7 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     // Restore project, re-confirm qualified destination, and submit
     await act(async () => { setInputValue(projInput, 'varia-alpha') })
     await act(async () => { checkbox.click() })
-    const prodInputFinal = dialog.querySelector<HTMLInputElement>('input[placeholder="varia-alpha.analytics.prod_orders"]')!
+    const prodInputFinal = typedDestination()
     await act(async () => { setInputValue(prodInputFinal, 'varia-alpha.analytics.prod_orders') })
     expect(submitBtn.disabled).toBe(false)
 

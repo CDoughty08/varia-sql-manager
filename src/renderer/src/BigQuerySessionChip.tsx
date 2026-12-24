@@ -197,8 +197,9 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
         keyboard.current = event.detail === 0
         setOpen(true)
       }}>
-      <Icon name={fresh ? 'refresh' : 'history'} /><span className="bigquery-session-chip-label">{chip.label}</span>
-      {chip.count > 0 && <span className="bigquery-session-chip-count" aria-hidden="true">{chip.count}</span>}
+      {/* The count stands in the icon's place, so a session that begins or ends moves nothing after it in the bar. */}
+      {chip.count > 0 ? <span className="bigquery-session-chip-count" aria-hidden="true">{chip.count}</span> : <Icon name={fresh ? 'refresh' : 'history'} />}
+      <span className="bigquery-session-chip-label">{chip.label}</span>
     </button>
     {open && host && createPortal(
       <div ref={popover} id={popoverId} className="bigquery-session-popover" role="dialog" aria-label={fresh ? 'Fresh each run' : 'Tab session'}

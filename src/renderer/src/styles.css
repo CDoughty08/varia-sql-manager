@@ -559,6 +559,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-hover.workbench-hover.compact .hover-contents { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Monaco's ActionWidget (Quick Fix menu) measures item content width assuming content-box sizing. */
 .action-widget { box-sizing: content-box; }
+/* So do Monaco's icon buttons: 16 px and 3 px of padding around it, in the Find box and in a panel's title. */
+.monaco-editor .find-widget .button, .monaco-editor .monaco-action-bar .action-label { box-sizing: content-box; }
+/* Function help that opened below the line (function-help.ts) keeps its place, and a suggestion list on that side opens under it. */
+.editor-overflow-widgets .suggest-widget { margin-top: var(--function-help-room, 0); }
+/* Next SQL Issue's panel: Monaco heads it with the model's address, an internal id. Its tab names the query. */
+.monaco-editor .peekview-widget:has(> .marker-widget) .peekview-title .filename { display: none; }
+.monaco-editor .peekview-widget:has(> .marker-widget) .peekview-title .dirname:not(:empty) { margin-left: 0; font-size: inherit; }
 /* A bookmark in the indicator (glyph) margin: Edit › Bookmarks. */
 .monaco-editor .varia-bookmark { color: var(--varia-editorBookmark-foreground); }
 /* Keep labels in the text flow and hint controls in the editor overlay, beneath sticky scroll and Find. */
@@ -1386,7 +1393,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* A query's own bar: Execute (morphing to Cancel with live elapsed time while running), anchored Execution Scope pill,
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
    then the lists give up width, then a long environment label is cut short, and the pill never wraps. */
-.query-bar { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-bar); padding: 0 var(--varia-space-2); flex-shrink: 0; min-width: 0; overflow: hidden; container-type: inline-size; font-size: var(--varia-size-sm); background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-editorGroup-border); }
+.query-bar { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-bar); padding: 0 var(--varia-space-2); flex-shrink: 0; min-width: 0; overflow: hidden; container-type: inline-size; container-name: query-bar; font-size: var(--varia-size-sm); background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-editorGroup-border); }
 .query-size-warning-text { min-width: 0; overflow-wrap: anywhere; }
 .query-bar > * { position: relative; z-index: 1; }
 /* Connection-color hairline + soft leading wash for any preset or custom accent; neutral when unset. */
@@ -1394,15 +1401,37 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 :root[data-theme-type="light"] .query-bar[data-connection-accent]::before { opacity: 0.065; }
 .query-bar[data-connection-accent]::after { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; pointer-events: none; background: var(--query-bar-accent); opacity: 0.38; }
 :root[data-theme-type="light"] .query-bar[data-connection-accent]::after { opacity: 0.32; }
-.query-bar-actions { display: flex; align-items: center; flex-shrink: 0; gap: var(--varia-space-1); }
+/* Its narrowest is every control whole beside the scope label's room at its least, so the room gives way before the connection's names. */
+.query-bar-actions { display: flex; align-items: center; flex: 0 1000000 auto; gap: var(--varia-space-1); }
 .query-bar-action { flex-shrink: 0; }
-.query-bar-action.execute kbd { color: inherit; border-color: currentColor; }
-.query-bar-action.cancel { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-errorForeground); font-weight: 600; transition: none; }
+/* Execute and Cancel share one size: their widest faces lie unseen behind the shown one (RunButtonRoom). */
+.query-run { position: relative; display: inline-grid; justify-items: center; }
+/* It turns from one into the other under the pointer: a fade between their colors would make the words unreadable midway. */
+.query-bar-action.query-run:hover:not(:disabled) { transition: none; }
+.query-run-face, .query-run-room { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: var(--varia-space-1); white-space: nowrap; }
+.query-run-room { visibility: hidden; }
+/* Where the bar has no room for the scope label, a ring in the label's colors says only the selection runs. */
+.query-run[data-selection]::after { content: ''; position: absolute; inset: -1px; display: none; pointer-events: none; border: 2px solid var(--varia-warningForeground); border-radius: var(--varia-radius-sm); box-shadow: inset 0 0 0 1px var(--varia-banner-warningBackground); }
+.query-run-room[data-room="cancel"] { font-weight: 600; }
+.query-run-room [data-text]::before { content: attr(data-text); }
+.query-run kbd { color: inherit; border-color: currentColor; }
+.query-bar-action.cancel { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-errorForeground); font-weight: 600; }
 .query-bar-action.cancel:hover:not(:disabled) { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-banner-errorForeground); }
+/* Being checked or waiting at its own prompt, the run has sent nothing: no running color. */
+.query-bar-action.cancel[data-waiting], .query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: transparent; color: var(--varia-button-secondaryForeground); border-color: var(--varia-button-border); }
+.query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .query-elapsed { display: inline-flex; align-items: center; padding: 0 var(--varia-space-1); border: 1px solid currentColor; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; opacity: 0.9; }
 .query-scope { flex-shrink: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 18em; width: 18em; min-width: 18em; max-width: 18em; height: var(--ui-control-height); padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid transparent; line-height: var(--varia-line-xs); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); }
-.query-scope-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One room whatever it holds: up to 18em, which a short bar takes back before anything else. An open transaction's chip
+   appears at its end and the label keeps the rest, so the buttons after it never move. A label that does not fit beside the
+   chip wraps onto a row above it, which is clipped, so it is whole or gone in any font. The whole query is the resting state,
+   so only a selection, a statement or both panes draw a box. The resting label has no border at all, only its room:
+   forced colors paint a transparent one. */
+.query-scope-room { display: inline-grid; grid-template-columns: minmax(0, 18em); flex: 0 1 auto; min-width: 7em; font-size: var(--varia-size-xs); }
+.query-scope-face { container-type: inline-size; container-name: query-scope; display: flex; flex-wrap: wrap; align-items: center; align-content: flex-end; gap: var(--varia-space-1); min-width: 0; height: var(--varia-control); overflow-y: clip; }
+.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-grid; grid-template-columns: minmax(0, 1fr); align-items: center; flex: 1 1 auto; min-width: 0; height: var(--ui-control-height); padding: 1px; border-radius: var(--varia-radius-sm); line-height: var(--varia-line-xs); }
+.query-bar .query-scope:is([data-selection], [data-statement-preview], [data-cross-scope]) { padding: 0; border: 1px solid transparent; text-align: center; }
+.query-scope-text { min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .query-bar .query-scope[data-selection] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border-color: var(--varia-warningForeground); font-weight: 600; }
 .query-bar .query-scope[data-statement-preview] { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .query-bar .query-scope[data-cross-scope] { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-weight: 600; }
@@ -1426,12 +1455,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .plan-menu-item { width: 100%; display: flex; align-items: center; gap: var(--varia-space-2); padding: 6px var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-menu-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); text-align: left; }
 .plan-menu-item:hover:not(:disabled) { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
 .plan-menu-item:focus-visible { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
-.plan-menu-item[aria-checked="true"] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); font-weight: 500; transition: none; }
+/* What is on has its check mark; the fill is the pointer's and the keyboard's. */
+.plan-menu-item[aria-checked="true"] { font-weight: 500; }
 .plan-menu-item:disabled { color: var(--varia-disabledForeground); opacity: 0.6; cursor: default; }
 .plan-menu-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .plan-menu-title { white-space: nowrap; }
 .plan-menu-sub { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); font-weight: 400; white-space: nowrap; }
-.plan-menu-item:hover:not(:disabled) .plan-menu-sub, .plan-menu-item:focus-visible .plan-menu-sub, .plan-menu-item[aria-checked="true"] .plan-menu-sub { color: inherit; }
+.plan-menu-item:hover:not(:disabled) .plan-menu-sub, .plan-menu-item:focus-visible .plan-menu-sub { color: inherit; }
 .plan-menu-check { margin-left: auto; flex-shrink: 0; }
 .plan-menu-sep { height: 1px; background: var(--varia-menu-separatorBackground); margin: var(--varia-space-1) var(--varia-space-0); }
 .editor-group-new-query { color: var(--varia-descriptionForeground); }
@@ -1439,12 +1469,45 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .object-search-database-scope { display: flex; align-items: center; gap: var(--varia-space-1); margin: var(--varia-space-1) 0; min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .object-search-database-scope > .chip { min-width: 0; max-width: 100%; gap: var(--varia-space-1); }
 .object-search-database-scope > .chip > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@container (max-width: 700px) { .query-bar .query-scope { display: none; } }
+/* The chip gives up its time beside a label that says more than All, and in a short room. Execute's ring says that only the
+   selection runs, whether the label still fits beside the chip or not. The chip's margin makes its row as tall as the room. */
+.query-bar .query-txn-chip { margin-block: calc((var(--varia-control) - 20px) / 2); margin-inline-start: auto; }
+.query-bar .query-scope:is([data-selection], [data-statement-preview]) + .query-txn-chip .query-txn-chip-elapsed { display: none; }
+/* A short room, or one shared with the chip, spends its width on the range's last line: not on the space around it, nor on a
+   previewed statement's other words, which the label's tooltip has. */
+.query-bar .query-scope:is([data-selection], [data-statement-preview]):has(+ .query-txn-chip) .query-scope-text { padding: 0 var(--varia-space-1); }
+.query-bar .query-scope:has(+ .query-txn-chip) .query-scope-more { display: none; }
+@container query-scope (max-width: 15.5em) {
+  .query-bar .query-txn-chip-elapsed, .query-bar .query-scope-more { display: none; }
+  .query-bar .state-chip-trigger.query-txn-chip { padding: 0 var(--varia-space-1); }
+}
+@container query-scope (max-width: 10em) { .query-bar .query-scope-text { padding: 0 var(--varia-space-1); } }
+.query-bar:has(.query-txn-chip) .query-run[data-selection]::after { display: block; }
+/* Without that room the chip has only its own width, after every button, so it still moves none of them. A BigQuery estimate,
+   which gives way to it, comes after the buttons too, and in its group after the button for its hints. */
+@container query-bar (max-width: 700px) {
+  .query-bar :is(.bigquery-cost-chip, .bigquery-cost-group) { order: 1; }
+  .query-scope-room { grid-template-columns: auto; order: 2; flex: none; min-width: 0; }
+  .query-scope-face { container-type: normal; min-width: auto; }
+  .query-scope-room:not(:has(.query-txn-chip)), .query-bar .query-scope, .query-bar .query-txn-chip-elapsed { display: none; }
+  .query-run[data-selection]::after { display: block; }
+}
+/* The Parameters button takes that much more of a BigQuery bar: with it a wider bar has no room for the label either, or the
+   end of the price would be cut. */
+@container query-bar (max-width: 860px) {
+  .query-bar[data-bigquery]:has(.bigquery-params-chip) :is(.bigquery-cost-chip, .bigquery-cost-group) { order: 1; }
+  .query-bar[data-bigquery]:has(.bigquery-params-chip) .query-scope-room { grid-template-columns: auto; order: 2; flex: none; min-width: 0; }
+  .query-bar[data-bigquery]:has(.bigquery-params-chip) .query-scope-face { container-type: normal; min-width: auto; }
+  .query-bar[data-bigquery]:has(.bigquery-params-chip) :is(.query-scope-room:not(:has(.query-txn-chip)), .query-scope, .query-txn-chip-elapsed) { display: none; }
+  .query-bar[data-bigquery]:has(.bigquery-params-chip) .query-run[data-selection]::after { display: block; }
+}
 @container (max-width: 650px) { .query-bar .query-readonly-label { display: none; } }
 @container (max-width: 450px) { .query-bar .multi-swatch-stack { display: none; } }
 /* Reserve the target before sizing the optional estimate and execution scope, including in split groups. */
 .query-bar[data-bigquery] .query-bar-actions { flex-shrink: 1; min-width: 0; }
-.query-bar[data-bigquery] .query-scope { flex-shrink: 1; min-width: 0; }
+/* The estimate gives way to an open transaction's chip, never the chip to the estimate. */
+@container query-bar (width > 700px) { .query-bar[data-bigquery] .query-scope-room { flex-shrink: 1000000; } }
+.query-bar[data-bigquery] .query-scope-text { padding: 0 var(--varia-space-1); }
 .query-bar[data-bigquery] .query-connection { flex-shrink: 0; max-width: 40%; }
 .bigquery-cost-chip { display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 18em; }
 .query-connection { --query-connection-start: calc(var(--varia-space-2) + 1px); position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--varia-space-1); flex: 0 1 auto; min-width: 0; height: var(--varia-control); margin-left: auto; padding-inline-start: var(--query-connection-start); background: var(--varia-input-background); border-radius: var(--varia-radius-sm); }
@@ -1466,30 +1529,52 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-connection select.ui-field:not(:focus-visible) { outline: none; }
 .query-connection select.ui-field:focus-visible { position: relative; z-index: 1; }
 @container (max-width: 960px) {
-  .query-bar-action.execute kbd { display: none; }
+  .query-run kbd { display: none; }
   .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label, .query-bar-action.parse-button .query-bar-label, .query-bar-action.query-lock-button .query-bar-label { display: none; }
 }
-@container (max-width: 500px) {
-  .query-bar-label { display: none; }
-  .query-bar-action { padding: 0 2px; }
-  .query-bar-action.cancel { padding: 0 var(--varia-space-1); }
+/* A plan that is on has longer words, which a shorter bar drops for the scope label's room: the button keeps its color,
+   icon and tooltip. */
+@container (max-width: 780px) { .plan-menu-trigger[data-active] .query-bar-label { display: none; } }
+/* Below these the widest Execute face, a preset environment tag, an open transaction's chip and both lists no longer fit
+   beside the labels in every system's font. No rule asks whether a transaction is open: its start would move the buttons. */
+@container (max-width: 680px) { .plan-menu-trigger .query-bar-label { display: none; } }
+@container (max-width: 650px) {
+  .query-bar-action { padding: 0 var(--varia-space-1); }
   .query-connection { --query-connection-start: calc(var(--varia-space-1) + 1px); gap: var(--varia-space-0); }
   /* Reserve compact space for the environment label and both selectors. */
   .query-connection-icon { display: none; }
 }
-@container (max-width: 400px) {
-  .query-bar-actions { gap: 0; }
-  .query-bar-action { padding: 0; min-width: var(--varia-space-4); }
-  .query-bar-action .codicon { font-size: var(--varia-glyph-sm); }
+/* The chip gives up its own word before Execute does. Its nearest container can be the scope label's room, so its rules name the bar. */
+@container query-bar (max-width: 580px) { .query-bar .query-txn-chip > span:not(.codicon, .icon) { display: none; } }
+/* Two halves of a 1440px window still have the long labels. Below, Execute keeps its word in the room of the running time.
+   A BigQuery or multi-server bar has fewer buttons, so it has the room down to the next step. */
+@container (max-width: 560px) { .query-bar:not([data-bigquery], [data-multi-server]) [data-long] { display: none; } }
+/* A split's bar: the time and the divider go, and the buttons keep their size while the lists give up a little of theirs. */
+@container (max-width: 500px) {
+  .query-bar-label { display: none; }
+  .query-bar-actions { gap: var(--varia-space-0); }
+  .query-bar-action { padding: 0 2px; min-width: 24px; }
+  .query-bar-action.query-run { padding: 0 var(--varia-space-1); }
   .query-bar-sep, .query-elapsed { display: none; }
-  .query-connection { --query-connection-start: 0px; gap: 0; }
+}
+/* The connection's own spacing goes before its names. Its tag still clears the border. */
+@container (max-width: 420px) {
+  .query-connection { --query-connection-start: calc(var(--varia-space-0) + 1px); gap: 0; }
   .query-bar-environment .status-pill.small { padding: 0 var(--varia-space-0); }
   .query-connection-divider, .query-connection .connection-swatch { display: none; }
+}
+/* Out of room for that: the icon buttons narrow with the bar, from 24px down to 16px. Their size is the bar's alone, not what
+   the lists leave, which an open transaction's chip changes. */
+@container (max-width: 380px) {
+  .query-bar-actions { gap: 0; }
+  .query-bar-action { padding: 0; min-width: var(--varia-space-4); }
+  .query-bar-action:is(.parse-button, .actual-plan-toggle, .query-lock-button) { width: clamp(16px, calc(16px + (100cqw - 332px) / 6), 24px); }
+  .query-bar-action .codicon { font-size: var(--varia-glyph-sm); }
   /* In a three-way split the two lists can have less than 128px between them. Keep both arrows reachable. */
   .query-connection select.ui-field { min-width: min(64px, 50%); }
 }
 @container (max-width: 240px) {
-  .query-bar-action.cancel { padding: 0; }
+  .query-bar-action.query-run { padding: 0; }
   .query-bar-action .plan-menu-chevron { display: none; }
 }
 @container (min-width: 300px) {
@@ -1508,7 +1593,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .bigquery-session-chip[data-changed] { background: var(--varia-chip-activeBackground); border-color: var(--varia-chip-activeBorder); color: var(--varia-chip-activeForeground); }
 .bigquery-session-chip[data-fresh] { border-style: dashed; }
 .bigquery-session-chip[aria-expanded="true"] { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-.bigquery-session-chip-count { min-width: 15px; height: 15px; padding: 0 4px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 700; line-height: 15px; text-align: center; }
+.bigquery-session-chip-count { box-sizing: border-box; min-width: var(--varia-glyph-md); height: 15px; padding: 0 1px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 700; line-height: 15px; text-align: center; }
 .query-session-override { display: inline-flex; align-items: center; gap: 2px; flex: 0 1000 auto; min-width: 64px; max-width: 280px; height: calc(var(--varia-control) - 6px); margin-inline: var(--varia-space-1) 0; padding: 0 var(--varia-space-1); overflow: hidden; border: 1px solid var(--varia-chip-activeBorder); border-radius: var(--varia-radius-sm); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); font-size: var(--varia-size-sm); white-space: nowrap; }
 .query-session-override > .icon, .query-session-override > .codicon { flex-shrink: 0; color: var(--varia-chip-activeForeground); }
 .query-session-override bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1530,11 +1615,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .bigquery-session-mode > p { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .bigquery-session-mode-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .bigquery-session-foot { display: flex; justify-content: flex-end; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-menu-separatorBackground); }
-@container (max-width: 800px) {
-  .bigquery-params-chip-label, .bigquery-session-chip-label { display: none; }
-}
+@container (max-width: 800px) { .bigquery-session-chip-label { display: none; } }
+/* Both words beside the scope label's room would cut the estimate. */
+@container query-bar (max-width: 1100px) { .bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label { display: none; } }
 @container (max-width: 560px) {
-  .query-bar .query-txn-chip-elapsed { display: none; }
   .query-bar[data-bigquery] .query-connection :is(select.ui-field, .query-session-override) { min-width: var(--varia-control); }
 }
 @container (max-width: 400px) {
@@ -1544,21 +1628,30 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .state-chip-trigger.query-txn-chip:hover { filter: brightness(1.06); }
 .state-chip-trigger.query-txn-chip[aria-expanded="true"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .state-chip-trigger.query-txn-chip[data-state="uncommittable"], .state-chip-trigger.query-txn-chip[data-state="uncommittable"][aria-expanded="true"] { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); border-color: var(--varia-notificationsError-border); }
-.state-chip-trigger.query-txn-chip.query-txn-status-chip { height: 18px; padding: 0 var(--varia-space-1); margin-right: var(--varia-space-2); }
-.state-chip-popover.query-txn-popover { min-width: 260px; max-width: min(360px, calc(100vw - 16px)); }
+.state-chip-trigger.query-txn-chip.query-txn-status-chip { height: 18px; padding: 0 var(--varia-space-1); }
+.query-status-segments > .query-txn-status-chip { margin-right: var(--varia-space-2); }
+/* Wide enough for Commit, Commit All, Roll Back and Copy ROLLBACK on one row. */
+.state-chip-popover.query-txn-popover { min-width: 260px; max-width: min(400px, calc(100vw - 16px)); }
 .query-txn-header { display: flex; align-items: center; gap: var(--varia-space-2); font-weight: 600; }
 .query-txn-details { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; font-size: var(--varia-size-xs); }
 .query-txn-details dt { color: var(--varia-descriptionForeground); }
 .query-txn-details dd { margin: 0; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.query-txn-busy { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.query-txn-error { font-size: var(--varia-size-xs); color: var(--varia-errorForeground); overflow-wrap: anywhere; }
+/* It wraps in the width the rest takes: a long error does not widen the popover and move its buttons. */
+.query-txn-error { width: 0; min-width: 100%; font-size: var(--varia-size-xs); color: var(--varia-errorForeground); overflow-wrap: anywhere; }
 .query-txn-note { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 .query-txn-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
+.query-txn-actions [data-busy] { position: relative; }
+.query-txn-actions [data-busy] .query-txn-action-label { opacity: 0; }
+.query-txn-actions [data-busy] .codicon { position: absolute; inset: 0; margin: auto; width: 1em; height: 1em; }
+/* "Copied" keeps the button's width. */
+.query-txn-copy { display: inline-grid; align-content: center; gap: 0; }
+.query-txn-copy::after { content: attr(data-room); height: 0; overflow: hidden; visibility: hidden; }
 @media (forced-colors: active) {
   .state-chip-trigger.query-txn-chip { border-color: CanvasText; }
   .state-chip-trigger.query-txn-chip[data-state="uncommittable"] { border-width: 2px; }
   .bigquery-session-chip, .bigquery-session-popover, .query-session-override { border-color: CanvasText; }
   .bigquery-session-chip[data-changed], .query-session-override { border-width: 2px; }
+  .bigquery-session-chip[data-changed] { padding: 0 calc(var(--varia-space-2) - 1px); }
   .bigquery-session-chip-count { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
 /* The editor's slot clips like a dock shell (.workbench): a scrolled slot puts the editor's first lines under the query bar. */
@@ -2883,6 +2976,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 
 /* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart; a connection color replaces it. */
 .status-bar { position: relative; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; height: var(--varia-status); overflow: hidden; background: var(--varia-statusBar-background); color: var(--varia-statusBar-foreground); border-top: 1px solid var(--varia-statusBar-border); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; padding: 0 13px; }
+/* Monaco names the footer of its error hovers a status bar too: it keeps Monaco's own look. */
+.hover-row.status-bar { display: block; height: auto; padding: 0; border-top: 0; background: none; }
 .status-bar[data-state="executing"] { background: var(--varia-statusBar-executingBackground); color: var(--varia-statusBar-executingForeground); }
 .status-bar[data-state="disconnected"] { background: var(--varia-statusBar-disconnectedBackground); color: var(--varia-statusBar-disconnectedForeground); }
 .status-bar[data-state="error"] { background: var(--varia-statusBar-errorBackground); color: var(--varia-statusBar-errorForeground); }
@@ -2895,10 +2990,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-bar > :not(.status-scripting) { flex-shrink: 0; white-space: nowrap; }
 /* The active query's facts, after the backend's state: its run, then server, login (SPID) and database, time and rows. */
 .status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 1; min-width: 0; overflow: hidden; margin-left: 16px; }
-.status-bar > .backend-status.compact + .query-status { margin-left: 6px; gap: 0; }
-.query-status .query-status-segments { margin-left: 0; }
+.status-bar > .backend-status.compact + .query-status { margin-left: 6px; gap: var(--varia-space-2); }
+.query-status .query-status-segments { margin-left: 0; overflow: hidden; }
 /* The editor's facts are short and keep their size: the query's facts give way (and ellipsize) first. */
 .status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; margin: 0 var(--varia-space-2); }
+/* It starts at the left like the window's own, so a transaction's chip after the facts moves none of them. */
 .status-bar.query-popout-footer > .query-status { margin-left: 0; margin-right: auto; }
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
 .status-bar.query-popout-footer > .editor-status { margin-right: 0; }
@@ -2945,6 +3041,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .intellisense-popover-source-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .intellisense-popover-muted { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
 .intellisense-popover-note { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.intellisense-popover-issue[data-tone="error"] { color: var(--varia-errorForeground); }
+.intellisense-popover-issue[data-tone="warning"] { color: var(--varia-warningForeground); }
 .intellisense-popover-source-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: none; }
 .intellisense-popover-pill { display: inline-flex; align-items: center; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; line-height: var(--varia-line-xs); white-space: nowrap; flex: none; }
 .intellisense-popover-pill[data-tone="success"] { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
@@ -14058,7 +14156,8 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: CanvasText;
-    border-width: 2px;
+    /* A second line inside the border, so the button keeps its width. */
+    box-shadow: inset 0 0 0 1px CanvasText;
   }
   .query-bar-action.query-lock-button:focus-visible {
     outline-color: currentColor;
@@ -14079,6 +14178,10 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .safety-readonly-popover-copy small {
   color: var(--varia-descriptionForeground);
   overflow-wrap: anywhere;
+}
+.safety-readonly-popover-copy small {
+  font-size: var(--varia-size-xs);
+  font-variant-numeric: tabular-nums;
 }
 .safety-readonly-popover-actions {
   display: flex;
@@ -14956,14 +15059,16 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .format-profile-widget-scopes { display: flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
 .format-profile-widget-scope-caption { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); margin-right: var(--varia-space-1); }
 .format-profile-widget-scope-btn { height: 20px; padding: 0 7px; font-size: var(--varia-size-xs); }
-.format-profile-widget-list { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; padding: var(--varia-space-1); gap: 2px; outline: none; }
+.format-profile-widget-list { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; padding: var(--varia-space-1); gap: 2px; }
+/* The picker's border and the chosen row show the focus. Monaco outlines every focused tabindex element in its editor. */
+.monaco-editor .format-profile-widget .format-profile-widget-list:focus { outline: none; }
 .format-profile-widget-item { display: flex; flex: none; flex-direction: column; gap: 2px; padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); cursor: pointer; }
 .format-profile-widget-item:hover { background: var(--varia-list-hoverBackground); }
 .format-profile-widget-item.is-selected { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
 .format-profile-widget-item.is-selected .format-profile-widget-item-desc { color: var(--varia-list-activeSelectionForeground); opacity: 0.9; }
 .format-profile-widget-item-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .format-profile-widget-item-name { overflow-wrap: anywhere; font-size: var(--varia-size-sm); font-weight: 600; }
-.format-profile-widget-item-desc { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.format-profile-widget-item-desc { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .format-profile-widget-badge { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-xs); padding: 0 6px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); white-space: nowrap; }
 .format-profile-widget-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .format-profile-widget-hint { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
