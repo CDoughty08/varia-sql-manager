@@ -540,6 +540,25 @@ describe('Object Explorer row styles', () => {
       expect([drawn(['.oe-dot']), drawn(['.oe-dot', '[data-state="error"]'])].map(([background, , border]) => [background, border]), place).toEqual([['HighlightText', 'HighlightText'], ['Highlight', 'HighlightText']])
     }
   })
+  it('draw a selected row\'s name and second line in the selection\'s color when it is dimmed too, in the tree and pinned', () => {
+    // The dimmed rules' own :not() that hold for a row: those naming none of its selectors.
+    const dimmed = rules.flatMap(rule => [...rule.selector.matchAll(/\.explorer-row\.dimmed(:not\([^)]*\))/g)].map(match => match[1]))
+    expect(dimmed.length).toBeGreaterThan(0)
+    const holding = (row: string[]) => [...row, ...new Set(dimmed.filter(not => !selectorParts(not.slice(5, -1)).some(inner => row.includes(inner))))]
+    const treeRow = ['.explorer-row', '.dimmed', '.server'], pinnedRow = ['.explorer-pinned-server', ...treeRow]
+    const places = { row: ['.explorer-tree', treeRow, '[aria-selected="true"]', ':focus'], pinned: ['.explorer-tree-frame', pinnedRow, '[data-selected]', ':focus-within'] } as const
+    for (const [place, [frame, row, selected, focus]] of Object.entries(places)) {
+      const color = (part: string, forced: boolean, state: string[], frameState: string[] = []) => computed([part], forced, [[frame, ...frameState], holding([...row, ...state])]).get('color')
+      for (const part of ['.oe-label', '.oe-sublabel']) {
+        expect([color(part, false, []), color(part, true, [])], `${place} ${part}`).toEqual(['var(--varia-disabledForeground)', 'GrayText'])
+        for (const frameState of [[], [focus]]) {
+          // The name takes the row's own color; the second line keeps its color, HighlightText under forced colors.
+          expect(color(part, false, [selected], frameState) ?? 'inherit', `${place} ${part} selected ${frameState}`).toBe(part === '.oe-label' ? 'inherit' : 'var(--varia-objectExplorer-sublabelForeground)')
+          expect(color(part, true, [selected], frameState) ?? 'inherit', `${place} ${part} selected ${frameState}, forced colors`).toBe(part === '.oe-label' ? 'inherit' : 'HighlightText')
+        }
+      }
+    }
+  })
   it('keep a login\'s name whole up to 65 % of its row while its static chips give way first (M5)', () => {
     expect(declared('.explorer-row.static-chips', '--oe-label-share')).toEqual(['65cqw'])
     expect(declared('.explorer-row.has-chips > .oe-label', 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most))))'])

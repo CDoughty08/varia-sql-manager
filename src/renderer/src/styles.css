@@ -526,7 +526,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.system-folder .oe-label { color: var(--varia-objectExplorer-sublabelForeground); }
 .explorer-row.system-folder .oe-icon.folder { opacity: 0.72; }
 .explorer-row.server .oe-label { font-weight: 600; }
-.explorer-row.dimmed:not([aria-selected="true"]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"]) .oe-sublabel { color: var(--varia-disabledForeground); }
+.explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-sublabel { color: var(--varia-disabledForeground); }
 /* Column rows prioritize column names ahead of SQL type sublabels so names stay legible before types truncate. */
 .explorer-row.column .oe-label { flex: 0 1 auto; width: auto; max-width: max-content; min-width: 0; }
 .explorer-row.column .oe-sublabel { flex: 1 1000 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
@@ -1225,7 +1225,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-row[aria-selected="true"] .oe-dot[data-state="error"], .explorer-row[aria-selected="true"] .oe-dot[data-state="lost"] { border-color: HighlightText; background: Highlight; }
   .explorer-row[aria-selected="true"] .oe-count, .explorer-row[aria-selected="true"] .oe-active { color: HighlightText; }
   /* Offline, inaccessible and disabled rows stay dimmed, as disabled menu items are. */
-  .explorer-row.dimmed:not([aria-selected="true"]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"]) .oe-sublabel { color: GrayText; }
+  .explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"], [data-selected]) .oe-sublabel { color: GrayText; }
   .oe-icon-muted { opacity: 1; }
   .oe-icon-muted .oe-icon { color: GrayText; }
   .oe-multi-bar { background: Canvas; color: CanvasText; }
