@@ -4664,8 +4664,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .object-search-pane-status > .object-search-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* With the searched server's name: the name gives way before the counts wrap. */
 .object-search-pane-status > .object-search-summary:has(> .object-search-scope-server) { display: flex; white-space: pre; }
-.object-search-scope-server { flex: 0 1000 auto; min-width: 5em; overflow: hidden; text-overflow: ellipsis; }
-.object-search-scope-summary { flex: 0 1 auto; min-width: 0; white-space: pre-wrap; }
+.object-search-scope-server { flex: 0 1 auto; min-width: 5em; overflow: hidden; text-overflow: ellipsis; }
+.object-search-scope-summary { flex: none; max-width: calc(100% - 5em); white-space: pre-wrap; }
 .object-search-pane-status:has(> .object-search-summary:empty):not(:has(button)) { display: none; }
 .object-search-popover-button { flex: none; color: var(--varia-objectExplorer-actionForeground); }
 .object-search-popover-button[data-active], .object-search-type-button[data-active], .object-search-type-button[aria-expanded="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }

@@ -23,9 +23,14 @@ describe('server names in narrow places', () => {
     expect(parts.start + parts.end).toBe('serveur-\u{1F600}-\u{1F600}23456')
     expect(parts.end).toBe('\u{1F600}-\u{1F600}23456')
   })
+  const declared = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && selectorParts(rule.selector).includes(selector))
+    .flatMap(rule => rule.declarations.filter(declaration => declaration.property === property).map(declaration => declaration.value))
+  it('gives way before the counts beside it wrap, in Object Explorer\'s search summary', () => {
+    expect(declared('.object-search-scope-server', 'flex')).toEqual(['0 1 auto'])
+    // Any shrink of its own would wrap the counts by a fraction of a pixel.
+    expect(declared('.object-search-scope-summary', 'flex')).toEqual(['none'])
+  })
   it('lets the start give way first, and the end only when it alone is wider than the room', () => {
-    const declared = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && selectorParts(rule.selector).includes(selector))
-      .flatMap(rule => rule.declarations.filter(declaration => declaration.property === property).map(declaration => declaration.value))
     expect(declared('.middle-ellipsis > span', 'text-overflow')).toEqual(['ellipsis'])
     expect(declared('.middle-ellipsis > span:first-child', 'flex')).toEqual(['0 1 auto'])
     expect(declared('.middle-ellipsis > span:last-child', 'flex')).toEqual(['none'])

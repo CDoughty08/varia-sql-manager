@@ -5,6 +5,7 @@ import type { ObjectSearchHit } from '../src/shared/explorer/search'
 import type { ScriptingOptions } from '../src/shared/scripting/options'
 import { PeekService } from '../src/renderer/src/explorer/PeekService'
 import { detailsDrag, detailsKey, scriptable, searchDetailsLimits, SearchDetailsService } from '../src/renderer/src/search/SearchDetailsService'
+import { stylesheetRules } from './fixtures/css-rules'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { peekSpecs } from '../src/shared/explorer/peek'
@@ -270,6 +271,9 @@ describe('Search Objects details pane', () => {
     expect(matchedLine(module.replaceAll('42', '41'), hit, true)).toBeUndefined()
   })
 
+  it('sets the pane in the UI\'s text size: the document area around it has none of its own', () => {
+    expect(stylesheetRules().find(rule => rule.selector === '.search-details' && !rule.at.length)?.declarations).toContainEqual({ property: 'font', value: 'var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui)' })
+  })
   it('lists a hit\'s type and place before anything is read', () => {
     // In the header a long parent gives way, so the column that was searched for stays; a table has nothing to give way for.
     expect(hitNameEnds(column)).toEqual({ start: 'dbo.Orders.', end: 'Id' })
