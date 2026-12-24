@@ -3824,10 +3824,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-jobs-pinned { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-pinned > button { padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
 .message-job-line { display: flex; align-items: center; gap: var(--varia-space-2); }
-/* SQL Server Agent's Job Activity Monitor (AG-3): the SSIS Operations document's layout, with Agent's banner, a bulk bar, the
+/* SQL Server Agent's Job Activity Monitor (AG-3): the SSIS Operations document's layout, with a bulk bar, the
    expanded job's last run under the grid and the bulk verbs' result lines. */
 .agent-jobs { display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; height: 100%; min-height: 360px; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
-.agent-banner { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--varia-space-2); }
 .agent-tile { display: block; min-width: 0; padding: 0; border: none; border-radius: var(--varia-radius-lg); background: none; color: inherit; text-align: left; }
 .agent-tile:hover:not(:disabled) .tile { border-color: var(--varia-chip-activeBorder); }
@@ -6629,16 +6628,23 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-last-run-preview-meta { flex: none; white-space: nowrap; }
 .agent-last-run-copy { padding: 0 var(--varia-space-1); border-color: var(--varia-button-border); font-size: var(--varia-size-xs); }
 .agent-last-run-message { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: var(--varia-space-2); color: var(--varia-input-foreground); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-/* In a short window the last run gives its room to an open form first, down to its head; then the form shrinks: its head and footer
-   stay and its body scrolls, never to less than one field. The list keeps its own minimum, and past all three the monitor scrolls. */
+/* In a short window the last run and an earlier action's results give their room to an open form first, down to their heads; then the form
+   shrinks: its head and footer stay and its body scrolls, never to less than one field, or the search and one schedule to pick. The list keeps a few rows, and past all of them the monitor scrolls. */
+.agent-jobs:has(> .agent-bulk-form) > .agent-jobs-grid { min-height: 140px; }
 .agent-jobs:has(> .agent-bulk-form) > .agent-last-run { flex: 0 1000 auto; min-height: 44px; }
+.agent-jobs:has(> .agent-bulk-form) > .agent-bulk:not(.agent-bulk-form) { display: flex; flex-direction: column; flex: 0 1000 auto; min-height: 40px; overflow: hidden; }
+.agent-jobs:has(> .agent-bulk-form) > .agent-bulk:not(.agent-bulk-form) > .agent-bulk-head { flex: none; }
+.agent-jobs:has(> .agent-bulk-form) > .agent-bulk:not(.agent-bulk-form) > .agent-bulk-lines { flex: 0 1 auto; min-height: 0; }
 .agent-bulk-form { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 136px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); overflow: hidden; }
+.agent-bulk-form[data-bulk-form="attachSchedule"] { min-height: 180px; }
 .agent-bulk-form > .agent-bulk-head { flex: none; }
 .agent-bulk-form > .agent-bulk-form-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .agent-bulk-form-footer { padding: var(--varia-space-2) var(--varia-space-3); border-top-color: var(--varia-panel-border); }
 .agent-bulk-form .agent-bulk-head { border-bottom: 1px solid var(--varia-panel-border); padding: var(--varia-space-2) var(--varia-space-3); }
 .agent-bulk-form .agent-bulk-form-body { padding: var(--varia-space-2) var(--varia-space-3); gap: var(--varia-space-2); }
 .agent-bulk-form .property-field { grid-template-columns: 160px minmax(0, 1fr); }
+/* Beside a tall picker the label stands by its search box, in view however little of the picker shows. */
+.agent-bulk-form[data-bulk-form="attachSchedule"] .property-field-label { align-self: start; align-items: center; min-height: var(--varia-control); margin-top: calc(var(--varia-space-2) + 1px); }
 .agent-bulk-owner-input { max-width: 360px; }
 .agent-bulk-category-select { max-width: 360px; }
 /* Change category may name every job the list holds: the preview scrolls under its sticky header. */

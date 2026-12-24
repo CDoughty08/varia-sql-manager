@@ -137,7 +137,7 @@ Still to verify in AG-0 on the owner's test instance (its Agent may be stopped b
 which Agent reads raise 15281 with Agent XPs off (expected of `sp_help_job` through `sp_get_composite_job_info`'s
 `xp_sqlagent_*` calls, but AG-0 found it does not; `sp_help_jobactivity` and `sp_help_jobhistory @mode = N'FULL'` contain no `xp_sqlagent` call, and
 the sysadmin path reads `sysjobhistory` directly, so history is expected to stay readable; the Log File Viewer's running state comes from `agent.jobs`, which AG-0 found does not fail (every job reads Idle),
-so its banner comes from Agent's state (the service probe and `Agent XPs`), and if a history read also raises 15281 its view ends with `AGENT_DISABLED` and is
+so its warning chip comes from Agent's state (the service probe and `Agent XPs`), and if a history read also raises 15281 its view ends with `AGENT_DISABLED` and is
 restarted by the Log File Viewer's refresh of both handles, below);
 whether `sp_get_sqlagent_properties` returns values to a SQLAgentUserRole login (msdb grants that role EXECUTE and the
 procedure has no sysadmin check, but it reads through `xp_instance_regread`, which may refuse non-sysadmin callers; until
@@ -346,7 +346,7 @@ SQL Server Agent                (agent node: "Stopped" sublabel and chip when st
   a `tests/live-schema.test.ts` case accepting an `AGENT_DISABLED` tick error cover it. It joins `LiveErrors.IsTerminal`: a non-terminal error backs off (up to the
   larger of `backoffMs` and the interval) and `LiveService.Refresh` never shortens a backing-off probe's delay, whereas a
   terminally stopped probe is restarted by a refresh with its failures reset. So the failing probe stops and the view shows
-  the banner. Every view that can stop this way has an XPs signal it holds itself, so recovery needs nothing else to be open,
+  the chip. Every view that can stop this way has an XPs signal it holds itself, so recovery needs nothing else to be open,
   and every subscription but possibly the Log File Viewer's history one keeps a running signal probe, so it never ends by
   `AllStopped()`: Job Activity Monitor has `agent.jobs.service`; the
   Log File Viewer holds, beside its `agent.history` view, an `agent.jobs` view of `agent.jobs.list` and
@@ -359,7 +359,7 @@ SQL Server Agent                (agent node: "Stopped" sublabel and chip when st
   send one `live.update` with `refresh: true`, once per stop, which restarts the stopped probes; the Log File Viewer calls `refresh()` on both its handles,
   and a history view that ended with `AGENT_DISABLED` (if AG-0 finds history raises 15281; a view's probes must come from
   its own source, so `agent.jobs.service` cannot join it) restarts through `refresh()`'s re-subscribe path for a
-  retryable end, and while ended it shows the warning banner, not the generic ended error (renderer vitest); for Object Explorer that is
+  retryable end, and while ended it shows the warning chip, not the generic ended error (renderer vitest); for Object Explorer that is
   `ExplorerStatusService`, so the role-path `explorer.agent` probe (`sp_help_job`, terminal on 15281 where a read raises it; AG-0 found `sp_help_job` itself does not, so the role path also reads `Agent XPs`) and the running-jobs
   chips come back by themselves alongside `AgentStateSource`'s re-list. A C# offline LiveService check asserts that after
   an `AGENT_DISABLED` stop a refresh makes the probe due at once; renderer vitests cover each view: Job Activity Monitor
@@ -410,16 +410,16 @@ SQL Server Agent                (agent node: "Stopped" sublabel and chip when st
   and Dismiss, and the mock's `running-status-stopped` scene shows the texts. In the Log File
   Viewer, while Agent XPs is off (from Agent's state; AG-0 found `agent.jobs` then reads every job Idle rather than
   reporting `AGENT_DISABLED`): with the service Stopped, step rows after the last job outcome row
-  group as Unknown (no job outcome) and the banner is the Agent-stopped one (Start where allowed); with the service
+  group as Unknown (no job outcome) and the header chip is the Agent-stopped one (Start where allowed); with the service
   Running or unknown the running state cannot be read, so those rows show as "In progress or unknown (Agent XPs off)".
-  A renderer vitest and the grouping table tests cover both, with history readable, the banner, and recovery on the
-  next XPs-1 sample. Job Activity Monitor and the Log File Viewer show it as a warning banner, never the error state, worded by
-  `agent.jobs.service`'s service state: Stopped is the "Agent stopped" banner, offering Start (sysadmin on Windows, not a
+  A renderer vitest and the grouping table tests cover both, with history readable, the header chip, and recovery on the
+  next XPs-1 sample. Job Activity Monitor and the Log File Viewer show it as a warning chip in the header, never the error state, worded by
+  `agent.jobs.service`'s service state: Stopped is the "Agent stopped" chip, whose popover offers Start (sysadmin on Windows, not a
   failover cluster instance, startup type not Disabled), with Status pills "Agent stopped"; Running offers no Start, only
   the `sp_configure` / `mssql-conf` sentence, with Status pills "Unknown (Agent XPs off)"; unknown (the usual case for
   User and Reader logins) says "SQL Server Agent is stopped or the Agent XPs option is 0", offers no Start, with Status
   pills "Unknown"; a C# offline check covers `LiveErrors.Classify(15281)` and `LiveErrors.IsTerminal("AGENT_DISABLED")`,
-  renderer fixtures assert the banner text, button and Status pills for `AGENT_DISABLED` with the service Stopped,
+  renderer fixtures assert the chip, its text, button and Status pills for `AGENT_DISABLED` with the service Stopped,
   Running and unknown, and a renderer
   vitest feeds Job Activity Monitor an `AGENT_DISABLED` sample. The node's explanation names `sp_configure` on Windows and `mssql-conf` on Linux. The XPs value is
   live, not cached: `explorer.agentService` also reads `Agent XPs` from `sys.configurations`, so after Start turns it on the
@@ -734,12 +734,12 @@ node's menu and the palette.
   Status reads by service state (see Object Explorer's Agent XPs bullet). Once `agent.jobs.list` stops: with the service
   Stopped, the Running and Between retries tiles and the Running chip read 0, their row tones clear and no elapsed time
   shows; with the service Running or unknown they read "—" (unknown), elapsed time stops and the renderer clears the
-  running and between-retries row tones too (the backend's tones are stale once the probe stopped); in every case the live
-  indicator reads "Agent unavailable", not Live; Failed and Disabled counts stay (from msdb). The `AGENT_DISABLED`
-  renderer fixtures assert tiles, chip counts, row tones and the indicator. With the service Stopped, Next Run is marked as not
-  current (Agent refreshes `sysjobschedules` about every 20 minutes and not while stopped), and a warning banner offers
-  Start Agent… to sysadmin on a Windows server that is not a failover cluster instance; never an error banner. When the
-  service's startup type is Disabled (`sys.dm_server_services.startup_type`), the banner says so and offers no Start
+  running and between-retries row tones too (the backend's tones are stale once the probe stopped); in every case a chip
+  ("Agent stopped", "Agent XPs off" or "Agent unavailable") takes the live indicator's place; Failed and Disabled counts stay (from msdb). The `AGENT_DISABLED`
+  renderer fixtures assert tiles, chip counts, row tones and the header chip. With the service Stopped, Next Run is marked as not
+  current (Agent refreshes `sysjobschedules` about every 20 minutes and not while stopped), and the header chip's popover offers
+  Start Agent… to sysadmin on a Windows server that is not a failover cluster instance; never an error. When the
+  service's startup type is Disabled (`sys.dm_server_services.startup_type`), the popover says so and offers no Start
   (xp_servicecontrol cannot start a disabled service). What `sp_help_job` returns while stopped is verified in AG-0.
 - Rendered through `LiveGrid` (the same grid components as Results), with view chips (All, Running, Failed, Disabled), the
   filter box, column value filters (in backend memory over the sample, as Activity's), row actions and multi-select (Start,

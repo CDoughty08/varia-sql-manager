@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { keptAgentText } from '../../../shared/agent/kept'
+import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
@@ -35,13 +36,24 @@ export default function DocumentState({ progress, unread, unreadLabel = 'Reload 
   </>
 }
 
+interface NoticeAction {
+  readonly label: string
+  readonly icon?: IconId
+  readonly title?: string
+  readonly disabled?: boolean
+  readonly run: () => void
+}
 /** What a document waits for, as a chip in its header whose popover says it in full: nothing below the header moves. */
-export function NoticeChip({ label, about, text, action }: { readonly label: string; readonly about: string; readonly text: string; readonly action?: { readonly label: string; readonly run: () => void } }) {
+export function NoticeChip({ label, about, text, action }: { readonly label: string; readonly about: string; readonly text: string; readonly action?: NoticeAction }) {
   const [open, setOpen] = useState(false)
   return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={text}
     popoverAriaLabel={about} autoFocusOnKeyboard
     triggerContent={<><Icon name="warning" /><span>{label}</span></>}>
-    <div className="agent-suspend-pop-head"><Icon name="warning" className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{text}</p></div>
-    {action && <div className="agent-suspend-pop-actions"><button type="button" onClick={() => { setOpen(false); action.run() }}>{action.label}</button></div>}
+    {dismiss => <>
+      <div className="agent-suspend-pop-head"><Icon name="warning" className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{text}</p></div>
+      {action && <div className="agent-suspend-pop-actions"><button type="button" disabled={action.disabled} title={action.title} onClick={() => { dismiss(); action.run() }}>
+        {action.icon && <Icon name={action.icon} />}{action.label}
+      </button></div>}
+    </>}
   </StateChipPopover>
 }

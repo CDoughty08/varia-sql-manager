@@ -20,7 +20,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { stampOf } from '../src/renderer/src/agent/AgentJobStatusService'
-import { activeFilters, bulkLine, jobActivityArgs, jobActivityText, listProblems, pillNote, selectionRows } from '../src/renderer/src/agent/JobActivityService'
+import { activeFilters, bulkLine, jobActivityArgs, jobActivityText, listProblems, selectionRows } from '../src/renderer/src/agent/JobActivityService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -79,6 +79,7 @@ describe("agent.jobs' shared rules", () => {
     expect(agentAvailability({ agentXps: 0, serviceState: 4 })).toBe('xpsOff')
     expect(agentAvailability({ agentXps: 0 })).toBe('unknown')
     expect(agentBanner('running', undefined, true, false)).toBeUndefined()
+    expect((['stopped', 'xpsOff', 'unknown'] as const).map(state => agentBanner(state, undefined, false, false)?.label)).toEqual(['Agent stopped', 'Agent XPs off', 'Agent unavailable'])
     expect(agentBanner('stopped', { agentXps: 0, serviceState: 1, startupType: 4 }, true, false)).toMatchObject({ start: false, text: expect.stringContaining('Disabled') })
     expect(agentBanner('xpsOff', undefined, false, true)?.text).toContain('mssql-conf')
     // Only the job list has a Next Run column to explain.
@@ -128,10 +129,6 @@ describe("agent.jobs' shared rules", () => {
     expect(listProblems(probe({ code: 'TIMEOUT', message: 'Timed out.' }))).toEqual({ failure: { code: 'TIMEOUT', message: 'Timed out.' }, stale: true })
     expect(listProblems(probe({ code: 'AGENT_DISABLED', message: 'XPs off.' }))).toEqual({ stale: true })
     expect(listProblems(probe(undefined, 'fresh'))).toEqual({ stale: false })
-    // The pill says why the rows are not current.
-    expect(pillNote('running', { code: 'PERMISSION_DENIED', message: 'denied', denied: true })).toBe('No access')
-    expect(pillNote('stopped', undefined)).toBe('Agent unavailable')
-    expect(pillNote('running', undefined)).toBeUndefined()
   })
   it('follows a started job: Starting… until it runs or a newer run ends, then its outcome; unknown when it never shows', () => {
     const start: WatchedJob = { before: 20261115023000, idleSamples: 0, seenRunning: false }
@@ -279,7 +276,7 @@ describe('Job Activity Monitor', () => {
     handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.service', costMs: 1, effectiveIntervalMs: 10_000, status: [{ id: 'agentXps', value: 1 }, { id: 'serviceState', value: 1 }] }] })
     expect(jobActivity.shownAvailability(id)).toBe('stopped')
     connections.markLostBefore(2)
-    // Lost, the last reading is no news: the banner, note, tiles and pill wait for a live one.
+    // Lost, the last reading is no news: the header, note and tiles wait for a live one.
     expect(jobActivity.availability(id)).toBe('stopped')
     expect(jobActivity.shownAvailability(id)).toBe('pending')
     jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
@@ -644,7 +641,7 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     const off = monitor()
     const id = off.jobActivity.open('c1')
     off.handle().deliver(stopped as never)
-    // Varia off Windows: the verb is greyed with the client rule's reason, so the banner shows Start disabled with it.
+    // Varia off Windows: the verb is greyed with the client rule's reason, so the chip's popover shows Start disabled with it.
     const greyed = off.jobActivity.startAgentTarget(id)!
     expect(greyed.reason).toBe('Starting and stopping SQL Server Agent needs Varia on Windows.')
     expect(off.commands.isEnabled('explorer.startAgent', greyed.args)).toBe(false)
@@ -665,7 +662,7 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     expect(await fixture.commands.execute('explorer.startAgent', start.args, 'toolbar')).toBe(true)
     expect(fixture.dialogs.current).toMatchObject({ dialog: 'startAgent', connectionId: 'c1', target: { kind: 'agent' } })
   })
-  it('follows the Agent node only while the banner offers Start', () => {
+  it('follows the Agent node only while the header offers Start', () => {
     const fixture = workbenchFixture({ windowsClient: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -676,7 +673,7 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     expect(fixture.jobActivity.startAgentOffered(id)).toBe(false)
     handle.deliver({ ...stopped, seq: 2 } as never)
     expect(fixture.jobActivity.startAgentOffered(id)).toBe(true)
-    // Disabled: the banner says so and offers no Start.
+    // Disabled: the chip says so and offers no Start.
     handle.deliver({ ...stopped, seq: 3, samples: [{ ...stopped.samples[0], status: [{ id: 'agentXps', value: 1 }, { id: 'serviceState', value: 1 }, { id: 'startupType', value: 4 }] }] } as never)
     expect(fixture.jobActivity.startAgentOffered(id)).toBe(false)
   })
@@ -752,7 +749,7 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     expect(commands.isEnabled('agent.openJob', { tabId: id })).toBe(false)
   })
   it("opens View History from the row menu on the rows a right-click selected, greyed as the bar's button is", async () => {
-    const { jobActivity, commands, logViewer } = monitor()
+    const fixture = monitor(), { jobActivity, commands, logViewer } = fixture
     const id = jobActivity.open('c1')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     jobActivity.attachGrid(id, grid as unknown as LiveGrid)
@@ -772,10 +769,20 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     expect(await commands.execute('agent.viewHistory', { target: { kind: 'jobActivity', tabId: id }, tabId: id }, 'menu')).toBe(true)
     await vi.waitFor(() => expect(opened).toHaveBeenCalled())
     expect(opened.mock.calls.at(-1)![1]).toEqual({ jobs: [backup] })
-    // More than the cap: its rows are not all read, so View History is greyed with the bar's reason.
-    grid.select(Array.from({ length: agentLimits.startJobs + 1 }, (_, at) => row(`00000000-0000-0000-0000-${String(at).padStart(12, '0')}`, `Job ${at}`)))
-    expect(commands.isEnabled('agent.viewHistory', { tabId: id })).toBe(false)
-    expect(commands.unavailableReason('agent.viewHistory', { tabId: id })).toBe(bulkUnavailable(agentLimits.startJobs + 1))
+    // More than the viewer checks one by one: greyed with the reason, and the palette opens every job.
+    const many = (count: number) => Array.from({ length: count }, (_, at) => row(`00000000-0000-0000-0000-${String(at).padStart(12, '0')}`, `Job ${at}`))
+    grid.select(many(agentLimits.historyJobs))
+    expect(commands.isEnabled('agent.viewHistory', { tabId: id })).toBe(true)
+    for (const count of [agentLimits.historyJobs + 1, agentLimits.startJobs + 1]) {
+      grid.select(many(count))
+      expect(commands.isEnabled('agent.viewHistory', { tabId: id })).toBe(false)
+      expect(commands.unavailableReason('agent.viewHistory', { tabId: id })).toBe('Select at most 64 jobs to view their history.')
+      fixture.documents.activate(id)
+      opened.mockClear()
+      expect(await commands.execute('agent.viewHistory', undefined, 'palette')).toBe(true)
+      await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+      expect(opened.mock.calls.at(-1)![1]).toEqual({})
+    }
   })
   it("lets the monitor's own service reading win for Start, and reads again at once when a start of Agent ends on its connection", () => {
     const fixture = workbenchFixture({ windowsClient: true })
@@ -871,10 +878,10 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(menuItems[4]!.disabled).toBe(true)
     expect(menuItems[5]!.disabled).toBe(true)
     expect(menuItems[6]!.disabled).toBe(true)
-    // Over the cap View History says why it is greyed.
+    // With more jobs than the viewer checks, View History says why it is greyed.
     expect(menuItems[3]!.disabled).toBe(false)
-    await act(async () => { grid.select(Array.from({ length: agentLimits.startJobs + 1 }, (_, at) => row(`00000000-0000-0000-0000-${String(at).padStart(12, '0')}`, `Job ${at}`))); await settled() })
-    expect([menuItems[3]!.disabled, menuItems[3]!.title]).toEqual([true, bulkUnavailable(agentLimits.startJobs + 1)])
+    await act(async () => { grid.select(Array.from({ length: agentLimits.historyJobs + 1 }, (_, at) => row(`00000000-0000-0000-0000-${String(at).padStart(12, '0')}`, `Job ${at}`))); await settled() })
+    expect([menuItems[3]!.disabled, menuItems[3]!.title]).toEqual([true, 'Select at most 64 jobs to view their history.'])
     await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
     await act(async () => { moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.body.querySelector('[role="menu"][aria-label="More actions"]')).toBeNull()
@@ -1120,6 +1127,74 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(host.querySelector('[role="region"][aria-label="Step message preview"]')!.textContent).toContain('Backup step 1 message.')
   })
 
+  it('says in the header that Agent stopped or the jobs were not read again, moving nothing below it', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.jobActivity.open('c1')
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.jobs')!
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+    const workbench = { ...fixture, explorerStatus: { subscribe: () => () => {} } } as unknown as Workbench
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(JobActivityMonitor, { documentId: id }) })); await settled() })
+    const sample = (seq: number, agentXps: number, serviceState: number, startupType = 2) => act(async () => {
+      handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.service', costMs: 1, effectiveIntervalMs: 10_000, status: [{ id: 'agentXps', value: agentXps }, { id: 'serviceState', value: serviceState }, { id: 'startupType', value: startupType }] }] })
+      await settled()
+    })
+    const failing = { state: 'failing' as const, intervalMs: 5000, effectiveIntervalMs: 5000, error: { probe: 'agent.jobs.list' as const, message: 'Lock request time out period exceeded.', code: 'SQL_ERROR' as const, retryInMs: 0, terminal: false } }
+    const read = async (probe: object) => act(async () => { handle.set({ probes: { 'agent.jobs.list': probe } } as never); await settled() })
+    const chips = () => [...host.querySelectorAll<HTMLButtonElement>('.document-header .state-chip-trigger')], pill = () => host.querySelector('.document-header .live-pill')
+    const said = () => host.querySelector('.document-header [role="status"]')!.textContent
+    /** What stands from the header down to the list. */
+    const above = () => { const parts = [...host.querySelector('.agent-jobs')!.children].map(part => part.className); return parts.slice(0, parts.indexOf('agent-jobs-grid') + 1) }
+    const popover = (name: string) => document.querySelector(`.state-chip-popover[aria-label="${name}"]`)
+    await sample(1, 1, 4)
+    const before = above()
+    expect(before).toEqual(['agent-tiles', 'agent-jobs-toolbar', 'agent-jobs-grid'])
+    expect([chips(), said()]).toEqual([[], ''])
+    expect(pill()).not.toBeNull()
+
+    // Stopped: a chip in place of the interval, whose popover says it in full and offers the Agent node's Start.
+    await sample(2, 0, 1)
+    expect(above()).toEqual(before)
+    expect(chips().map(chip => chip.textContent)).toEqual(['Agent stopped'])
+    expect(pill()).toBeNull()
+    expect(said()).toContain('SQL Server Agent is not running')
+    await act(async () => chips()[0]!.click())
+    const start = popover('SQL Server Agent')!.querySelector('button')!
+    expect(popover('SQL Server Agent')!.textContent).toContain('Next Run is not current')
+    expect([start.textContent, start.disabled]).toEqual(['Start Agent…', false])
+    const run = vi.spyOn(fixture.commands, 'execute').mockResolvedValue(true)
+    start.focus()
+    await act(async () => start.click())
+    expect(run).toHaveBeenCalledWith('explorer.startAgent', expect.objectContaining({ target: expect.objectContaining({ kind: 'explorer' }) }), 'toolbar')
+    expect(popover('SQL Server Agent')).toBeNull()
+    expect(document.activeElement).toBe(chips()[0])
+    // A Disabled service has no Start to offer.
+    await sample(3, 0, 1, 4)
+    await act(async () => chips()[0]!.click())
+    expect(popover('SQL Server Agent')!.querySelector('button')).toBeNull()
+    await sample(4, 1, 4)
+    expect([chips(), popover('SQL Server Agent')]).toEqual([[], null])
+
+    // A first read that failed shows where the jobs would be; once jobs were read, a failed one leaves them in place.
+    const area = () => host.querySelector('.agent-jobs-grid')!
+    await read(failing)
+    expect(area().querySelector('.inline-error')?.textContent).toContain('Lock request time out')
+    expect(chips()).toEqual([])
+    handle.tables.set('agent.jobs.list:0', { descriptor: { columns: [], rowsAvailable: 3, truncated: false } } as never)
+    await read({ ...failing })
+    expect(area().querySelector('.inline-error')).toBeNull()
+    expect(above()).toEqual(before)
+    expect(chips().map(chip => chip.textContent)).toEqual(['Jobs not read'])
+    await act(async () => chips()[0]!.click())
+    const asked = handle.refreshes
+    expect(popover('Jobs')!.textContent).toContain('Lock request time out')
+    await act(async () => popover('Jobs')!.querySelector('button')!.click())
+    expect(handle.refreshes).toBe(asked + 1)
+  })
   it('keeps Between retries mutually exclusive with view tiles, coalesces Clear filters, and prevents blur-commit on Clear filters', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
     cleanups.push(() => fixture.dispose())

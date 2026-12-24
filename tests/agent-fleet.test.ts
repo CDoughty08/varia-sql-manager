@@ -677,6 +677,19 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
       await commands.execute('agent.viewHistory', args, 'menu')
       expect(openLog).toHaveBeenCalledWith('prod', { jobs: [live.jobId] })
 
+      // As many of one server's jobs as the viewer checks one by one; with more the menu says why, and the palette opens every job.
+      const several = (count: number) => Array.from({ length: count }, (_, at) => ({ ...job('test', `Job ${at}`, 1), jobId: `00000000-0000-4000-9000-${String(at).padStart(12, '0')}`, rowKey: `test|${at}` }))
+      fleetJobActivity.setSelection(several(agentLimits.historyJobs))
+      expect(fleetJobActivity.getSnapshot().selectedRows).toHaveLength(agentLimits.historyJobs)
+      expect(commands.isEnabled('agent.viewHistory', args)).toBe(true)
+      fleetJobActivity.setSelection(several(agentLimits.historyJobs + 1))
+      expect(commands.isEnabled('agent.viewHistory', args)).toBe(false)
+      expect(commands.unavailableReason('agent.viewHistory', args)).toBe('Select at most 64 jobs to view their history.')
+      documents.activate(tabId)
+      await commands.execute('agent.viewHistory', undefined, 'palette')
+      expect(openLog).toHaveBeenLastCalledWith('test', {})
+      fleetJobActivity.setSelection([live])
+
       // Production is asked about first, and Cancel sends nothing.
       api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
       await commands.execute('agent.disableJobs', args, 'menu')

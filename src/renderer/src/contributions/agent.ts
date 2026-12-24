@@ -37,27 +37,29 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
   const openHistory = (connectionId: string, where: LogViewerOpen) => {
     try { logViewer.open(connectionId, where) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'The Log File Viewer could not open.') }
   }
-  /** Which jobs View History checks: a job node's, else Job Activity Monitor's selection (its tab given or active), else all. */
+  /** The jobs picked in a monitor, or every job when none is picked or the palette is run with more than the viewer checks one by one. */
+  const pickedJobs = (ids: readonly string[]): LogViewerOpen => ids.length && ids.length <= agentLimits.historyJobs ? { jobs: ids } : {}
+  /** Which jobs View History checks: a job node's, else the jobs picked in the monitor (its tab given or active), else all. */
   const historyWhere = async (args?: CommandArgs): Promise<LogViewerOpen> => {
     const node = explorerNodeOf(args)
     if (node) return node.kind === 'agentJob' ? { jobName: node.label } : {}
     const monitor = monitorOf(args)
     const fleet = node || monitor ? undefined : fleetOf(args)
     const group = fleet && fleetJobActivity.selectedServer()
-    if (group) return { jobs: group.jobs.map(job => job.jobId) }
+    if (group) return pickedJobs(group.jobs.map(job => job.jobId))
     // The rows a click just before selected (a right-click on another job) are read first.
     const selected = monitor ? await jobActivity.settledSelection(monitor) : []
-    return selected.length ? { jobs: selected.map(job => job.id) } : {}
+    return pickedJobs(selected.map(job => job.id))
   }
-  /** From Job Activity Monitor's own bar and row menu (which name its tab), View History needs its selection: one job up to the bulk
-   *  cap (the over-cap rows are not all read). The palette keeps opening every job when none is selected. */
+  /** From a monitor's own bar and row menu (which name its tab), View History needs its selection: one job up to as many as the viewer
+   *  checks. The palette keeps opening every job when none is selected. */
   const historyUnavailable = (args?: CommandArgs): string | undefined => {
     if (explorerNodeOf(args) || !args?.tabId) return undefined
     const id = monitorOf(args), fleet = id ? undefined : fleetOf(args)
     if (!id && !fleet) return undefined
     const count = id ? jobActivity.selectedCount(id) : fleet!.selectedRows.length
     if (fleet && count > 0 && !fleetJobActivity.selectedServer()) return 'Select jobs from one server to view their history.'
-    return count === 0 ? 'Select one or more jobs to view their history.' : count > agentLimits.startJobs ? bulkUnavailable(count) : undefined
+    return count === 0 ? 'Select one or more jobs to view their history.' : count > agentLimits.historyJobs ? `Select at most ${agentLimits.historyJobs} jobs to view their history.` : undefined
   }
   const fleetFormUnavailable = (verb: AgentBulkFormVerb): string | undefined => {
     const count = fleetJobActivity.getSnapshot().selectedRows.length

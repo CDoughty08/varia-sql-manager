@@ -332,6 +332,27 @@ try {
   await expect(bulkBar()).toContainText('Select a job')
   console.log('More jobs than fit passed: a longer name widens its column, the picked job stays in view over a form, and the list goes back once it closes.')
 
+  step = 'agent stopped'
+  // Agent stopping and running again is said by a chip in the header, so the jobs stay under the pointer; its popover offers Start Agent….
+  const sayAgent = async (serviceState, chips) => {
+    await writeFile(resolve(control, 'explorer-status.json'), JSON.stringify({ agent: [serviceState === 4 ? 1 : 0, serviceState, 2] }))
+    await documentHeader(frame()).getByRole('button', { name: 'Refresh', exact: true }).click()
+    await expect(documentHeader(frame()).getByRole('button', { name: 'Agent stopped', exact: true })).toHaveCount(chips, { timeout: 20000 })
+  }
+  const stoppedPlaces = await placesDuring(grid(), async () => {
+    await sayAgent(1, 1)
+    await documentHeader(frame()).getByRole('button', { name: 'Agent stopped', exact: true }).click()
+    const said = page.getByRole('dialog', { name: 'SQL Server Agent', exact: true })
+    await expect(said).toContainText('SQL Server Agent is not running')
+    await expect(said.getByRole('button', { name: 'Start Agent…', exact: true })).toBeVisible()
+    await page.screenshot({ path: 'artifacts/agent-jobs-stopped.png' })
+    await page.keyboard.press('Escape')
+    await sayAgent(4, 0)
+  })
+  expect(stoppedPlaces, 'the list stays in place as Agent stops and runs again').toHaveLength(1)
+  await rm(resolve(control, 'explorer-status.json'))
+  console.log('Agent stopped passed: a chip in the header says so and offers Start Agent…, and the job list never moves.')
+
   step = 'row menu'
   // AG-10: a right-click on a job opens the list's own menu (agent.jobs.context through MenuService), not Query Output's; its Refresh,
   // like F5 in the list, reads the list again through live.update.
@@ -804,9 +825,20 @@ try {
   await expect(shortButton).toBeInViewport({ ratio: 1 })
   const [formBox, buttonBox] = [await shortForm.boundingBox(), await shortButton.boundingBox()]
   expect(buttonBox.y + buttonBox.height, 'the Change button is inside its form').toBeLessThanOrEqual(formBox.y + formBox.height + 0.5)
-  // With the last run open too, that panel gives its room to the form: each form's field and buttons are in view at the smallest window.
+  // At the smallest window the results of an earlier action give their room to the form, so there is a schedule to pick; then the last run does.
   await page.keyboard.press('Escape')
   await resizeContent(app, page, 1024, 700)
+  await chooseJamMoreAction(page, frame(), 'Enable')
+  const openResults = frame().getByRole('region', { name: 'Enable Jobs', exact: true })
+  await expect(openResults).toContainText('2 done')
+  await chooseJamMoreAction(page, frame(), 'Attach Schedule…')
+  const besideResults = frame().getByRole('region', { name: 'Attach a schedule to 2 jobs', exact: true })
+  const firstSchedule = form => form.getByRole('list', { name: 'Shared schedules', exact: true }).getByRole('button').first()
+  await expect(firstSchedule(besideResults), 'a whole schedule shows beside the results').toBeInViewport({ ratio: 1 })
+  await expect(besideResults.getByText('Shared schedule', { exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(openResults.getByRole('button', { name: 'Close', exact: true })).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Escape')
+  await openResults.getByRole('button', { name: 'Close', exact: true }).click()
   await jobCell('Nightly').click()
   const lastRunToggle = bulkBar().getByRole('button', { name: 'Last run', exact: true })
   await lastRunToggle.click()
@@ -821,13 +853,14 @@ try {
     await chooseJamMoreAction(page, frame(), action)
     const form = frame().getByRole('region', { name: title, exact: true })
     await expect(form.getByRole(role, { name: field, exact: true }), `${action} shows its field beside the last run`).toBeInViewport({ ratio: 1 })
+    if (field === 'Search shared schedules') await expect(firstSchedule(form), 'a whole schedule shows beside the last run').toBeInViewport({ ratio: 1 })
     await expect(form.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 })
     await expect(openRun.getByRole('button', { name: 'Hide the last run', exact: true })).toBeInViewport({ ratio: 1 })
     await page.keyboard.press('Escape')
     await expect(form).toHaveCount(0)
     await expect.poll(runHeight, { message: 'the last run has its height back' }).toBe(wholeRun)
   }
-  console.log('Short window passed: a bulk form keeps its field and buttons in view, also with the last run open.')
+  console.log('Short window passed: a bulk form keeps its field and buttons in view, also with an earlier action's results or the last run open.')
 
   if (failures.length) throw new Error('Page errors: ' + failures.join(' | '))
   console.log('Job Activity Monitor suite passed.')

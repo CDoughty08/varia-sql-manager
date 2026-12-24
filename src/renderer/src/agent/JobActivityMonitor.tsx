@@ -1,6 +1,6 @@
 import SsisExecutionLink from './SsisExecutionLink'
-// Job Activity Monitor (AG-3, docs/sql-server-agent.md): the header (where, the live pill and Refresh), Agent's banner while it
-// cannot run jobs, slim 52px clickable KPI tiles, the single grouped toolbar (FilterBox, Clear filters, Start, Stop, Enable / Disable ▾,
+// Job Activity Monitor (AG-3, docs/sql-server-agent.md): the header (where, the live pill and Refresh, and a chip while
+// Agent cannot run jobs or the jobs cannot be read again), slim 52px clickable KPI tiles, the single grouped toolbar (FilterBox, Clear filters, Start, Stop, Enable / Disable ▾,
 // More actions ▾, then at its right end the selection count, the Suspended chip and Last run), the live grid of jobs, the split Last Run drawer with inline
 // step message preview, and bulk forms / result lines. JobActivityService keeps every state; this only draws it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
@@ -34,7 +34,8 @@ import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
-import { activeFilters, listProblems, pillNote, type ExpandedJob, type JobActivityService } from './JobActivityService'
+import { NoticeChip } from './DocumentState'
+import { activeFilters, listProblems, type ExpandedJob, type JobActivityService } from './JobActivityService'
 import JobBulkForm from './JobBulkForms'
 import { bulkIcon, foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
 import { SuspendJobsDialog, SuspendSnapshotChip } from './SuspendSnapshotChip'
@@ -339,12 +340,12 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
 
 /** A Job Activity Monitor document. */
 type StartAgentWorkbench = Pick<ReturnType<typeof useWorkbench>, 'explorer' | 'explorerStatus' | 'longRuns' | 'dialogs' | 'commands' | 'jobActivity'>
-/** Start Agent's state in a monitor's banner, as a string that changes only when the button would (AG-10). */
+/** Start Agent's state on a monitor's Agent stopped chip, as a string that changes only when the button would (AG-10). */
 function startAgentKey(workbench: StartAgentWorkbench, documentId: string): string {
   const start = workbench.jobActivity.startAgentTarget(documentId)
   return start ? `${workbench.commands.isEnabled('explorer.startAgent', start.args)}|${start.reason ?? ''}|${!!workbench.dialogs.current}` : ''
 }
-/** Followed only while the banner offers Start (`offered`): otherwise the tree's and the status's publishes cost nothing here. */
+/** Followed only while the chip offers Start (`offered`): otherwise the tree's and the status's publishes cost nothing here. */
 function useStartAgentButton(workbench: StartAgentWorkbench, documentId: string, offered: boolean): string {
   const subscribe = useCallback((listener: () => void) => {
     if (!offered) return () => {}
@@ -371,7 +372,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const [drafting, setDrafting] = useState(false)
   const [clearSeq, setClearSeq] = useState(0)
   const { ref: toolbar, fold } = useToolbarFold(toolbarWidths)
-  // Start in the Agent-stopped banner (AG-10) follows the Agent node's service verb and its rules (a Linux server, Varia off Windows, a cluster).
+  // Start Agent on the Agent stopped chip (AG-10) follows the Agent node's service verb and its rules (a Linux server, Varia off Windows, a cluster).
   // A start, stop or restart beginning or ending, a status sample or a dialog opening changes it without changing the monitor's own
   // state: the monitor redraws when the button's enabled state or reason changes, not on every tree or status publish.
   const offered = service.startAgentOffered(documentId)
@@ -385,7 +386,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const lastRun = handle.table(agentJobsProbe, 1)
   const rows = table?.descriptor.rowsAvailable
   const end = service.ended(documentId)
-  // Tiles and the Status note keep the last reading while lost (it is what the grid shows); the banner and pill wait.
+  // Tiles and the Status note keep the last reading while lost (it is what the grid shows); the header waits.
   const availability = service.availability(documentId), shown = service.shownAvailability(documentId)
   const start = offered ? service.startAgentTarget(documentId) : undefined
   const canStart = !!start && workbench.commands.isEnabled('explorer.startAgent', start.args)
@@ -395,6 +396,8 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const problems = listProblems(probe)
   const waiting = service.lastRunWaiting(documentId)
   const failure = !end ? problems.failure : undefined
+  // With no jobs to keep in place, the failed read is what the list's area shows; after that it is a chip in the header.
+  const listError = rows === undefined ? failure : undefined, failureChip = listError ? undefined : failure
   const unavailable = probe?.state === 'unavailable' ? probe.note ?? 'Job Activity Monitor is not available on this server.' : undefined
   const stale = !end && problems.stale ? { since: probe?.lastSampleAt ?? Date.now() } : undefined
   const filtersOn = activeFilters(state)
@@ -416,10 +419,9 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   }
   const verbs = [{ command: 'agent.refreshJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
   const pillProbe = live.probes[agentJobsProbe] ? agentJobsProbe : agentServiceProbe
-  // While Agent cannot run jobs the pill says so in place of the interval: the list's rows are msdb's last reading.
-  const note = pillNote(shown, end)
-  const pill = note ? <span className="live-pill" data-state="paused"><Icon name={end?.denied ? 'lock' : 'warning'} /><span>{note}</span></span>
-    : <LivePill {...probePillStatus(live, pillProbe, listSpec.intervalMs.default)} />
+  // While Agent cannot run jobs its chip stands in place of the interval: the list's rows are msdb's last reading.
+  const pill = end?.denied ? <span className="live-pill" data-state="paused"><Icon name="lock" /><span>No access</span></span>
+    : banner ? undefined : <LivePill {...probePillStatus(live, pillProbe, listSpec.intervalMs.default)} />
   const enableMenuItems: JobMenuItem[] = [
     {
       id: 'enable', label: agentBulkTitles.enable.button, icon: bulkIcon('enable'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.enable.dialog,
@@ -476,18 +478,22 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   ]
   return <DocumentFrame id={`agent-jobs-${documentId}`} title={jobActivityTitle} subtitle="SQL Server Agent"
     crumbs={[{ label: state.label }, { label: 'SQL Server Agent' }]}
-    state={pill}
+    state={<>
+      {pill}
+      {/* They come and go while people pick jobs, so they are in the header: the tiles, the toolbar and the list keep their place. */}
+      {banner && <NoticeChip label={banner.label} about="SQL Server Agent" text={banner.text} action={banner.start && start ? {
+        label: 'Start Agent…', icon: 'play', disabled: !canStart, title: startWhy ?? 'Start SQL Server Agent',
+        run: () => void workbench.commands.execute('explorer.startAgent', start.args, 'toolbar')
+      } : undefined} />}
+      {failureChip && <NoticeChip label="Jobs not read" about="Jobs" text={failureChip.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
+      <span className="visually-hidden" role="status">{[banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
+    </>}
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-agent-jobs': documentId }}>
     <div className="agent-jobs">
-      {banner && <div className="agent-banner" role="status"><Icon name="warning" /><span>{banner.text}</span>
-        {banner.start && start && <button type="button" className="agent-banner-start" disabled={!canStart} title={startWhy ?? 'Start SQL Server Agent'}
-          onClick={() => void workbench.commands.execute('explorer.startAgent', start.args, 'toolbar')}><Icon name="play" />Start Agent…</button>}
-      </div>}
       {end ? <div className="agent-jobs-ended">
         {end.denied ? <div role="status"><EmptyState icon="lock" title="No access to SQL Server Agent" detail={end.message} /></div>
           : <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
       </div> : <>
-        {failure && <InlineError role="status" message={failure.message} code={failure.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
         <div className="agent-tiles" role="group" aria-label="Job counts">
           {agentJobTiles.map(tile => {
             const raw = tileValue(tile, state.counts?.[tile.series], availability)
@@ -525,6 +531,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           if (onRow) void workbench.commands.execute('agent.openJob', { tabId: documentId }, 'toolbar')
         }}>
           {unavailable ? <EmptyState icon="agent-activity" title="Job Activity Monitor is not available" detail={unavailable} />
+            : listError ? <InlineError role="status" message={listError.message} code={listError.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
             : <>
               <LiveGridPane pickedRows live={handle} probe={agentJobsProbe} label="Jobs" toneLabel={toneLabel} filters={filters} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)}
                 onFunnelOpener={open => { openFunnel.current = open; setFunnelReady(!!open) }} />

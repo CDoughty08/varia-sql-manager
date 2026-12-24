@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { agentLimits } from '../src/shared/agent/catalog'
-import { agentJobsProbe, bulkUnavailable } from '../src/shared/agent/jobs'
+import { agentJobsProbe } from '../src/shared/agent/jobs'
 import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import { createSeveralText } from '../src/shared/agent/create-several'
@@ -133,13 +133,13 @@ describe('Agent current run navigation', () => {
     await pick(1)
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
     const item = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More actions"] [role="menuitem"]')].find(entry => entry.textContent === 'View History')!
-    for (const picked of [1, agentLimits.startJobs, count]) {
+    for (const picked of [1, agentLimits.historyJobs, agentLimits.historyJobs + 1, count]) {
       await pick(picked)
       const offered = commands.isEnabled('agent.viewHistory', { tabId: documentId })
-      expect(offered, `${picked} jobs`).toBe(picked < count)
+      expect(offered, `${picked} jobs`).toBe(picked <= agentLimits.historyJobs)
       expect([item().disabled, item().title], `${picked} jobs`).toEqual([!offered, offered ? 'Open the Log File Viewer with the selected jobs checked' : commands.unavailableReason('agent.viewHistory', { tabId: documentId })])
     }
-    expect(item().title).toBe(bulkUnavailable(count))
+    expect(item().title).toBe('Select at most 64 jobs to view their history.')
   })
 
   it('keeps exactly the picked Fleet job when the list is built again over rows that changed while its tab was hidden', async () => {

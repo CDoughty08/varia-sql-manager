@@ -44,14 +44,15 @@ export async function captureAp3(outDir, profile, { launchMainApp, connectFakeSe
     await lastRun.getByRole('button', { name: 'Hide the last run', exact: true }).click()
     await expect(lastRun).toHaveCount(0)
 
-    // 4. JAM: Agent Stopped banner (with Start Agent…).
+    // 4. JAM: Agent stopped, a chip whose popover has Start Agent….
     await writeFile(resolve(control, 'explorer-status.json'), JSON.stringify({ agent: [0, 1, 2] }))
-    await expect(frame.getByRole('status').filter({ hasText: 'SQL Server Agent is not running' })).toBeVisible({ timeout: 20000 })
-    await expect(frame.getByRole('button', { name: 'Start Agent…', exact: true })).toBeVisible()
+    await frame.getByRole('button', { name: 'Agent stopped', exact: true }).click({ timeout: 20000 })
+    await expect(page.getByRole('dialog', { name: 'SQL Server Agent', exact: true }).getByRole('button', { name: 'Start Agent…', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
     await captureMatrix(app, page, outDir, '04-jam-agent-stopped')
     await rm(resolve(control, 'explorer-status.json'), { force: true })
     await frame.getByRole('button', { name: 'Refresh', exact: true }).click()
-    await expect(frame.getByRole('status').filter({ hasText: 'SQL Server Agent is not running' })).toHaveCount(0)
+    await expect(frame.getByRole('button', { name: 'Agent stopped', exact: true })).toHaveCount(0)
     await expect(statusBar(page)).not.toContainText('SQL Server Agent stopped')
 
     // 5. Agent Overview: Needs attention + Passing.

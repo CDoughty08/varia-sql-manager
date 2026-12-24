@@ -116,7 +116,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.
   **Stop** on the results for other actions sends no more. A login msdb
   refuses sees "No access to SQL Server Agent" with the roles that grant it; Change Owner… and Attach Schedule… (AG-3b)
-  open a form under the list, where the results then show, for the jobs selected then, so the list keeps its place; it moves up only to keep the picked job in view above the form, and back once the form closes. In a short window an open Last run drawer gives its room to the form, down to its header, until the form closes. Change owner reads New Job's describe for the logins (a login
+  open a form under the list, where the results then show, for the jobs selected then, so the list keeps its place; it moves up only to keep the picked job in view above the form, and back once the form closes. In a short window an open Last run drawer and the results of an earlier action give their room to the form, down to their headers, until the form closes, and Attach Schedule always shows at least one schedule to pick. Change owner reads New Job's describe for the logins (a login
   that is not sysadmin is told msdb lets only sysadmin change an owner, and Change stays off) and sends one `changeJobOwner`
   per job: AG-2's identity guard, then `sp_update_job @owner_login_name` as a parameter (`AgentSql.ChangeOwner`, under the
   write lint); a job the list already shows with that owner gets "Already owned by …" and no request. Attach schedule reads
@@ -125,9 +125,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and that job's `version_number` guard and the one job attach (AG-6c's save; `sp_attach_schedule` leaves the schedule's
   version and date as they are, so every job's request passes the same guard); a job sysadmin's links show already on the
   schedule gets "Already uses this schedule" and no request, and one the read did not list fails its line unsent. Each
-  result is its own line, a refusal fails only that job, and Stop and Escape (which closes a form) work as for Start; Agent stopped or Agent XPs off is a banner,
-  a note below the list says Status is msdb's last reading, and the list refreshes once Agent runs again. The Agent-stopped
-  banner has **Start Agent…**, which runs the Agent node's Start (`explorer.startAgent`, with its confirmation and rules: greyed
+  result is its own line, a refusal fails only that job, and Stop and Escape (which closes a form) work as for Start; **Agent stopped**, **Agent XPs off** and **Agent unavailable** are a chip in the header, in place of the live interval, whose popover says what it means,
+  a note below the list says Status is msdb's last reading, and the list refreshes once Agent runs again. A **Jobs not read** chip (with Retry) stands over the jobs read before when a later
+  read fails; only a first read that failed shows in the list's place. None of them moves the list. The **Agent stopped**
+  popover has **Start Agent…**, which runs the Agent node's Start (`explorer.startAgent`, with its confirmation and rules: greyed
   with the reason where the node's would be, or while a dialog is open; the monitor's own `agent.jobs.service` reading, which
   carries the cluster fact too, stands in for one the tree has not sampled). Double-click, Enter or Open on the selected job
   opens its job document, and F5 in it refreshes the list (Refresh Jobs). View › Job Activity Monitor opens it too, on the active
@@ -569,7 +570,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   Object reads the proxy's id; Rename from the tree finds it by name). Each batch has an exact-shape lint
   (`AgentSql.LintProxySave`, `CredentialSql.Lint`).
 - **Log File Viewer** (`agent.history`, docs/live.md). Job › View History, the Agent node's and the Jobs folder's View
-  History, Job Activity Monitor's View History (the selected jobs) and the palette's SQL Server Agent: View History open one
+  History, Job Activity Monitor's View History (the selected jobs, at most `historyJobs`) and the palette's SQL Server Agent: View History open one
   document per connection ("Log File Viewer - server"), focused if open with its sources replaced. Its header offers a collapsible **Sources** toggle (with focus rescue on collapse), a **Recycle** menu (**Agent log…** and **SQL Server log…**, always there; one that does not apply is greyed and says why), `Refresh`, `Delete History…`, and the `Live` pill. In a narrow document these show as icons and the path gives way, so the title stays whole. Every list's Message column takes the width the others leave (`fillColumn` in `GridView.ts`), unless you size it. A persisted resizable **Select logs** rail includes inline source search (`Filter jobs & logs…`), grouped **Jobs** and **Agent Error Logs** counts, and a compact retention footer, listing every
   job the login may see, with All jobs; at most `historyJobs` may be checked unless all are. The runs grid (newest first) reads
   `sp_help_jobhistory` with `@mode = N'FULL'`, which every Agent role may call, for each checked job by its id (a multi-server job, which msdb answers by id with its target servers, from the every-job read) or for all, with
@@ -601,7 +602,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   in one transaction, checked by its own exact-shape lint (`AgentSql.LintHistoryDelete`), and reports msdb's messages. Below
   sysadmin and SQLAgentOperatorRole it is offered only with EXECUTE on `sp_purge_jobhistory`, and msdb lets such a login delete only
   its own jobs' history; msdb's 14392 is `PERMISSION_DENIED` and Agent XPs off `AGENT_STOPPED`. While Agent cannot run jobs, a chip in the header (**Agent stopped**, **Agent XPs off**)
-  says why, as Job Activity Monitor's banner does but without **Start Agent…**; with Agent stopped it says that no new job history is written.
+  says why, as Job Activity Monitor's chip does but without **Start Agent…**; with Agent stopped it says that no new job history is written.
 - **SQL Server & Agent error logs** (`server.errorLog`, `agent.errorLog`, `agent.errorLogs`). The Log File Viewer
   offers a **Log sources** checkboxes rail (`SQL Server`, `SQL Server Agent`, `Job History`) sharing the window and message
   text filters. When both SQL Server and Agent error logs are checked, their rows merge newest first by date into one error

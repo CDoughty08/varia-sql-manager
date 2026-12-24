@@ -7,6 +7,7 @@ import { commandTitle, type SettingsValues } from '../../../shared/settings/cata
 import { nextFrame } from '../core/frame'
 import type { CommandArgs, CommandId } from '../core/types'
 import { useCommandsEnabled, useCommandsToggled, useKeybindingsRevision } from '../core/useCommand'
+import { observeResize } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
@@ -82,9 +83,8 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
     const shown = path.current
     if (!shown) return
     placeAfterPath(shown)
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => placeAfterPath(shown)) : undefined
-    observer?.observe(shown)
-    return () => observer?.disconnect()
+    const watch = observeResize(shown, () => placeAfterPath(shown))
+    return () => watch.dispose()
   }, [steps])
   return <header className="document-header">
     <div className="document-heading">

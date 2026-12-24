@@ -181,7 +181,7 @@ export interface JobActivityEnd { readonly code?: string; readonly message: stri
 
 export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
   readonly starts?: AgentJobStarts
-  /** The Agent node's service verbs (AG-10): Start in the Agent-stopped banner runs explorer.startAgent on this node. */
+  /** The Agent node's service verbs (AG-10): Start Agent on the Agent stopped chip runs explorer.startAgent on this node. */
   readonly explorer?: Pick<ExplorerService, 'agentMenuNode'>
   /** The long-run registry: a start, stop or restart of Agent ending on a monitor's connection reads it again at once (AG-10). */
   readonly longRuns?: AgentLongRunSource
@@ -230,12 +230,6 @@ export function listProblems(probe: LiveProbeSnapshot | undefined): { readonly f
   const list = !!error && !error.tables
   const failure = list && error.code !== 'AGENT_DISABLED' && (probe.state === 'failing' || probe.state === 'stale') ? { code: error.code, message: error.message } : undefined
   return { ...failure ? { failure } : {}, stale: probe?.state === 'stale' || (probe?.state === 'failing' && list), ...error?.tables?.includes(1) ? { lastRun: error.message } : {} }
-}
-
-/** What the header's pill says in place of the interval while the rows are not current: no access, or Agent unusable. */
-export function pillNote(availability: AgentAvailability, end: JobActivityEnd | undefined): string | undefined {
-  if (end?.denied) return 'No access'
-  return availability === 'stopped' || availability === 'xpsOff' || availability === 'unknown' ? 'Agent unavailable' : undefined
 }
 
 /** A result line's words for one job's verb. */
@@ -324,16 +318,16 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (error && !error.tables?.length) return { text: error.code === 'AGENT_DISABLED' ? 'The last run is read once SQL Server Agent can run jobs again.' : `The last run could not be read: ${error.message}`, failed: true }
     return { text: 'Reading the last run…', failed: false }
   }
-  /** What the banner and pill show: a lost connection's last service reading is no news, so they wait (pending) for a live one. */
+  /** What the header shows of Agent's state: a lost connection's last service reading is no news, so they wait (pending) for a live one. */
   shownAvailability(id: string): AgentAvailability { return this.live(id) ? this.availability(id) : 'pending' }
-  /** Whether the Agent-stopped banner offers Start (Agent stopped, its service not Disabled): only then does the monitor follow the
+  /** Whether the header's Agent stopped chip offers Start (Agent stopped, its service not Disabled): only then does the monitor follow the
    *  Agent node's verb, so the tree's and the status's publishes cost a running monitor nothing. */
   startAgentOffered(id: string): boolean {
     const state = this.get(id)
     return !!state && agentBanner(this.shownAvailability(id), state.service, true, state.linux)?.start === true
   }
   /**
-   * What Start Agent in the Agent-stopped banner runs (AG-10): explorer.startAgent on the connection's Agent node (the tree's row, or the
+   * What Start Agent on the Agent stopped chip runs (AG-10): explorer.startAgent on the connection's Agent node (the tree's row, or the
    * object with the same facts), with the monitor's own service reading where the tree has none, and why the verb is greyed (Varia off
    * Windows, a Linux server, Managed Instance, a cluster, a start or stop already running, a Disabled service); undefined without a server.
    */

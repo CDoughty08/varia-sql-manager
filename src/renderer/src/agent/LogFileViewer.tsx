@@ -943,7 +943,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
     state={<>
       <LivePill {...pill} />
       {/* They come and go while people read, so they are in the header: the filters and lists keep their place. */}
-      {banner && <NoticeChip label={availability === 'stopped' ? 'Agent stopped' : availability === 'xpsOff' ? 'Agent XPs off' : 'Agent unavailable'} about="SQL Server Agent" text={banner.text} />}
+      {banner && <NoticeChip label={banner.label} about="SQL Server Agent" text={banner.text} />}
       {failureChip && <NoticeChip label="History not read" about="Job history" text={failureChip.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
       <span className="visually-hidden" role="status">{[banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
     </>}
