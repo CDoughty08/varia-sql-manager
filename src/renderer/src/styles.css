@@ -408,8 +408,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .explorer-freshness ~ .explorer-servers .explorer-servers-state { position: absolute; clip-path: inset(50%); }
 }
 /* A live notice stays whole, before the listing's age, which shows beside it only when all of it fits: the reversed wrap puts
-   what does not on a line that the fixed height hides. The name asks for no room of its own there, so it never sends the age away. */
-.explorer-footer:has(> .explorer-live) { flex-wrap: wrap-reverse; align-content: flex-end; }
+   what does not on a line that the fixed height hides, a gap below the padding. The name asks for no room of its own there, so it never sends the age away. */
+.explorer-footer:has(> .explorer-live) { flex-wrap: wrap-reverse; align-content: flex-end; row-gap: var(--varia-space-2); }
 .explorer-footer:has(> .explorer-live) .explorer-freshness { flex-basis: min-content; }
 .explorer-footer:has(> .explorer-live) .explorer-freshness-scope { flex: 1 1 0; width: 0; max-width: max-content; }
 @container (width < 300px) {
