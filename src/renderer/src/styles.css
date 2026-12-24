@@ -45,7 +45,7 @@ button:where(.connect-swatch-btn, .tab-studio-swatch, .ssis-gantt-bar):focus-vis
 button:where(.primary, .qs-btn-primary, .bq-profile-run-btn, .intellisense-popover-primary, .live-grid-new-rows, .ssis-inline-pill.is-accent, .help-sample-controls > [aria-pressed="true"], .help-ssis-inline-toggle > [aria-pressed="true"]):focus-visible { outline-offset: 2px; }
 /* The text color shows on the button's fill, whether that is the canvas or the selection color. */
 @media (forced-colors: active) { button:focus-visible { outline-color: currentColor; } }
-button:disabled { opacity: .4; cursor: default; }
+button:disabled, .dialog-footer button[aria-disabled="true"] { opacity: .4; cursor: default; }
 button.primary { color: var(--varia-button-foreground); background: var(--varia-button-background); font-weight: 600; }
 /* The plain hover rule would otherwise give a primary button the secondary hover text colour. */
 button.primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
@@ -3406,7 +3406,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .object-dialog-script-list { position: absolute; top: calc(100% + 2px); left: 0; z-index: 1; min-width: 240px; margin: 0; padding: 4px 0; list-style: none; background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .object-dialog-script-list > li { padding: 4px 12px; white-space: nowrap; cursor: default; }
 .object-dialog-script-list > li[aria-selected="true"] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); }
-.object-dialog-message { display: flex; align-items: flex-start; gap: 6px; margin: 8px var(--varia-space-4) 0; padding: 6px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); overflow-wrap: anywhere; user-select: text; }
+.object-dialog-message { display: flex; align-items: flex-start; gap: 6px; margin: var(--varia-space-1) var(--varia-space-4) var(--varia-space-2); padding: 6px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); overflow-wrap: anywhere; user-select: text; }
 .object-dialog-message.info { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 .object-dialog-page { flex: 1; min-height: 0; overflow: auto; padding: 4px var(--varia-space-4) 10px; }
 /* A page's captions sit flush with the grid or fields below them. */
@@ -3446,6 +3446,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .new-login-sql { display: flex; flex-direction: column; gap: 6px; padding-left: 20px; }
 .new-login-sql > .checkbox-label, .new-login-sql > .field-note, .new-login-hints { margin-left: 168px; }
 .new-login-sql .property-row { grid-template-columns: 156px minmax(0, 1fr); }
+/* The field a message below the page is about, which also has the focus. */
+.new-login-page :is(input, select)[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
+@media (forced-colors: active) { .new-login-page :is(input, select)[aria-invalid="true"]:not(:focus) { outline: 2px dashed CanvasText; outline-offset: -2px; } }
 /* A greyed field's label greys with it, as the option checkboxes do. */
 :is(.new-login-page, .create-catalog-dialog) .property-row:has(input:disabled) > label:not(.checkbox-label) { color: var(--varia-disabledForeground); }
 @media (forced-colors: active) { :is(.new-login-page, .create-catalog-dialog) .property-row:has(input:disabled) > label:not(.checkbox-label) { color: GrayText; } }
@@ -3539,13 +3542,23 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .attach-database-grid tr[data-selected] > td { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 /* While the grid has focus its selected row (which Remove acts on) takes the active selection, as a focused list's does. */
 .attach-database-grid:focus-within tr[data-selected] > td { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.attach-database-grid .attach-col-file { width: 19%; }
+.attach-database-grid .attach-col-name { width: 14%; }
+.attach-database-grid .attach-col-as { width: 12%; }
+.attach-database-grid .attach-col-owner { width: 13%; }
 .attach-database-grid .attach-col-path { width: 34%; }
-.attach-database-grid .attach-col-status { width: 12%; }
+.attach-database-grid .attach-col-note { width: 12%; }
 .attach-database-grid .attach-col-type { width: 10%; }
+/* Status fits "In progress" with its icon at any width, and Message takes what the names leave: a server's error is a sentence or two. */
+.attach-database-grid .attach-col-status, .object-dialog-delete-object .object-dialog-col-status { width: calc(11ch + var(--varia-space-6) * 1.5); }
+.object-dialog-delete-object .object-dialog-col-name { width: 24%; }
+.object-dialog-delete-object :is(.object-dialog-col-type, .object-dialog-col-owner) { width: 14%; }
 /* Inside the grids, so it outranks the modal's select height and Owner lines up with Attach As. */
 .attach-database-grid .attach-database-cell { box-sizing: border-box; width: 100%; min-width: 0; height: var(--varia-row); font-size: var(--varia-size-xs); }
 .attach-database-path { display: flex; gap: var(--varia-space-0); min-width: 0; }
 .attach-database-path > .attach-database-cell { flex: 1; }
+/* These inputs scroll to their end, the file name; with an ellipsis Chromium paints nothing of a value scrolled so. */
+.attach-database-path > .attach-database-cell { text-overflow: clip; }
 .attach-database-cell[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
 /* A path keeps its file name: only the folder gives way (a fraction of a pixel taken from the name would cut it with an ellipsis), unless the name alone is too long. */
 .attach-path { display: flex; min-width: 0; }
@@ -3578,9 +3591,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .object-dialog-state .object-dialog-col-session { width: 12%; }
 .object-dialog-state .object-dialog-col-count { width: 16%; }
 /* D3b: Detach Database's grid has two check columns, then the files that stay on the server. */
-.object-dialog-detach .object-dialog-col-name { width: 22%; }
-.object-dialog-detach .object-dialog-col-check { width: 14%; }
-.object-dialog-detach .object-dialog-col-status { width: 16%; }
+.object-dialog-detach .object-dialog-col-name { width: 20%; }
+.object-dialog-detach .object-dialog-col-check { width: 13%; }
+.object-dialog-detach .object-dialog-col-status { width: 22%; }
 .object-dialog-detach .object-dialog-col-file { width: 26%; }
 .object-dialog-detach .object-dialog-col-type { width: 20%; }
 .object-dialog-files-caption { padding: 10px 0 4px; }
@@ -4594,6 +4607,9 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .new-database-cell.new-database-name { min-width: 16ch; }
 .new-database-cell.new-database-file-name { min-width: 20ch; }
 .new-database-browse > .new-database-path { min-width: 24ch; }
+/* A select also holds its arrow: File Type takes its longest choice, and Filegroup, whose names are free, room for PRIMARY. */
+.new-database-cell.new-database-type { min-width: max-content; }
+.new-database-cell.new-database-filegroup { min-width: 14ch; }
 /* Forced colours drop the selection's fill, the only sign of the row Remove takes. */
 @media (forced-colors: active) { .object-dialog-grid tr[data-selected] { outline: 2px solid Highlight; outline-offset: -2px; } }
 .new-database-muted { color: var(--varia-descriptionForeground); }

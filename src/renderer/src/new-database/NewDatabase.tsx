@@ -151,11 +151,11 @@ function GeneralSection({ state, editable, problems, service }: SectionProps) {
             <td><input className="new-database-cell new-database-name" type="text" maxLength={128} spellCheck={false} aria-label={`Logical Name of ${label}`} value={row.name} title={row.name || undefined} disabled={!editable}
               aria-invalid={cellError(index, 'name')} onChange={event => service.setFile(state.id, row.key, { name: event.target.value })} /></td>
             <td data-wrap="never">{primary ? fileTypeLabel.rows
-              : <select className="new-database-cell" aria-label={`File Type of ${label}`} value={row.type} disabled={!editable} onChange={event => service.setFile(state.id, row.key, { type: event.target.value as NewFileType })}>
+              : <select className="new-database-cell new-database-type" aria-label={`File Type of ${label}`} value={row.type} disabled={!editable} onChange={event => service.setFile(state.id, row.key, { type: event.target.value as NewFileType })}>
                 {fileTypesFor(state, row).map(type => <option key={type} value={type}>{fileTypeLabel[type]}</option>)}
               </select>}</td>
             <td>{row.type === 'log' ? notApplicable : primary ? primaryFilegroup
-              : <select className="new-database-cell" aria-label={`Filegroup of ${label}`} value={row.filegroup ?? ''} disabled={!editable} aria-invalid={cellError(index, 'filegroup')}
+              : <select className="new-database-cell new-database-filegroup" aria-label={`Filegroup of ${label}`} value={row.filegroup ?? ''} disabled={!editable} aria-invalid={cellError(index, 'filegroup')}
                 onChange={event => service.setFile(state.id, row.key, { filegroup: event.target.value })}>
                 {row.filegroup === undefined && <option value="">&nbsp;</option>}
                 {filegroupsFor(state, row.type).map(group => <option key={group.key} value={group.name}>{displayText(group.name) || '(unnamed)'}</option>)}

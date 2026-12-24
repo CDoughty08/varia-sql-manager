@@ -172,6 +172,15 @@ progress bar under a running step.
 In a modal dialog, the Script button scripts to a new query window; its arrow lists Script Action to New Query Window, Script Action to File, Script Action to Clipboard. Script never runs anything.
 OK runs the action; Cancel reads Stop while it runs, and Stop cancels the statement in SQL Server.
 
+A dialog's messages (an error, a refusal, a notice) and a run's steps show under the page, so none of them moves its fields. When OK or
+Script finds something to correct, the dialog opens the page it is on and, in New Login and Login Properties, focuses and marks the field.
+
+When the server disconnects, the page stays readable and locked. New Login and Attach Databases then offer **Reconnect**: once the
+server is connected again, from the dialog or by itself, the dialog moves to the new connection, reads the server's lists again and
+goes on with what was entered, except passwords (`resume` in `dialogs/definitions.ts`). Reconnect waits, saying so, until a lost SQL
+backend has restarted. The other dialogs are about an object that may have changed meanwhile, so they offer Close and say to
+reconnect and open them again. An action that was running when the server went says that its outcome is unknown, also after a reconnect.
+
 Delete Object for a database also offers "Delete backup and restore history information for databases" (checked,
 greyed for a snapshot) and "Close existing connections" (unchecked), as SSMS does. OK in the dialog is the only
 confirmation. OK names the database the dialog read (its database_id and create_date): a database renamed, dropped
@@ -347,7 +356,9 @@ times), `sys.dm_os_file_exists` and `sys.dm_os_enumerate_fixed_drives`; SQL Serv
 nothing, so that listing (and a check) carries the `legacyEmpty` notice. The path is a parameter of constant
 statements, and the type filter runs in SQL before `TOP`, so a folder full of other files still lists its backups. A
 missing folder, a file, or a path that is not a full path on that server is `PATH_NOT_FOUND`. Azure SQL Database and
-Managed Instance are refused before connecting (`NOT_SUPPORTED`). Main's deadline for a listing is 15 s. Listings take
+Managed Instance are refused before connecting (`NOT_SUPPORTED`). A folder where Files of type leaves nothing to list says so and
+names All Files ("No *.mdf files here. Choose All Files to see everything."); with All Files it says the folder is empty, or that the
+server's account cannot list it. Main's deadline for a listing is 15 s. Listings take
 a gate of their own, one per server, so one stuck on an unreachable share never delays a dialog's describe.
 
 The picker's titles, Files of type entries and field names (Select the file, Select the folder, Selected path, Files of
@@ -685,7 +696,8 @@ Restore Database is a document tab ("Restore Database - <database>") with SSMS's
 (General, Files, Options), the Select backup devices and Backup Timeline sub-dialogs, and a Script
 drawer. The Databases folder's Restore Database… (R) and a user database's Tasks › Restore › Database… (D) open it, on
 SQL Server itself (not Azure SQL Database or Managed Instance); from a database, that database is the source. Its header
-verbs are Refresh and Restore, and Stop while it runs (catalogue commands, so the palette offers them too).
+verbs are Refresh and Restore, and Stop while it runs (catalogue commands, so the palette offers them too). Restore first reads the
+server again: the sections stay as they are, locked, and only a restore that runs turns them into one-line summaries.
 
 Its reads are `actions.describe` with `restoreDatabase`, the server as its target and a `restore` member, one of
 `history`, `devices`, `historyFiles`, `mediaFiles`:

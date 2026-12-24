@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type Ref } from 'react'
+import { useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type Ref } from 'react'
 import { dialogSpecs, scriptActionTitles, type DialogPageSpec, type ModalDialogId, type PageId } from '../../../shared/actions/catalog.ts'
 import type { ActionStep } from '../../../shared/actions/schema.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { scriptDestinations, type ScriptDestination } from '../../../shared/scripting/catalog.ts'
+import type { CommandArgs } from '../core/types'
+import { useCommandEnabled } from '../core/useCommand'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import StepList from '../kit/StepList'
@@ -10,7 +12,7 @@ import DialogFooter from '../kit/DialogFooter'
 import { trapFocus } from '../trap-focus'
 import { definitionOf } from './definitions'
 import { dialogEnter } from './dialog-keys'
-import type { DialogPhase, OpenObjectDialog } from './ObjectDialogService'
+import { dialogMessages, type DialogPhase, type OpenObjectDialog } from './ObjectDialogService'
 import AttachDatabasePage from './pages/AttachDatabasePage'
 import DatabaseStatePage from './pages/DatabaseStatePage'
 import DeleteObjectPage from './pages/DeleteObjectPage'
@@ -96,8 +98,8 @@ export function scriptAvailable(phase: DialogPhase, usable: boolean): boolean {
 
 /**
  * SSMS's object dialog frame: "Select a page" with the Connection and Progress boxes on the left (a row of tabs above
- * them in a dialog under 720 px), the Script button and a message bar above the page, the run's steps when the dialog's
- * spec asks for them, and OK and Cancel (Stop while it runs) below, with why OK cannot run yet beside them. A dialog that stays
+ * them in a dialog under 720 px), the Script button above the page, the run's steps when the dialog's spec asks for them and
+ * a message bar under it, where neither moves the page's fields, and OK and Cancel (Stop while it runs) below, with why OK cannot run yet beside them. A dialog that stays
  * open after its run (Take Offline, Bring Online) then shows only Close, focused. Escape cancels; Enter is OK except on
  * buttons and lists. Closing returns focus to the tree row it was opened for.
  */
@@ -171,6 +173,8 @@ export function pageForKey(pages: readonly DialogPageSpec[], current: PageId, ke
   return next >= 0 && next < pages.length && next !== index ? pages[next].id : undefined
 }
 export const pageTabId = (page: PageId) => `object-dialog-tab-${page}`
+/** The message under the page, which an invalid field names as its error. */
+export const dialogMessageId = 'object-dialog-message'
 export const pagePanelId = (page: PageId) => `object-dialog-panel-${page}`
 
 /**
@@ -190,7 +194,7 @@ export function PageList({ pages, current, tabs, rendered, onPage, onKeyDown, na
     : <nav ref={navRef} className="object-dialog-pages" aria-label="Select a page" onKeyDown={onKeyDown}><div className="object-dialog-caption">Select a page</div>{buttons}</nav>
 }
 
-/** A run's steps under the message bar, for dialogs whose spec asks for them (`DialogSpec.steps`), each by its title (a
+/** A run's steps above the message bar, for dialogs whose spec asks for them (`DialogSpec.steps`), each by its title (a
  *  failed step's SQL Server text is in the message bar). A long list scrolls, and a new step scrolls it to the end, where the run is. */
 export function StepsPanel({ steps }: { readonly steps: readonly ActionStep[] }) {
   const panel = useRef<HTMLElement>(null)
@@ -203,13 +207,14 @@ export function StepsPanel({ steps }: { readonly steps: readonly ActionStep[] })
 }
 
 function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): void }) {
-  const { dialogs } = useWorkbench()
+  const { backend, commands, dialogs } = useWorkbench()
+  const { state: backendState } = useServiceSnapshot(backend)
   const spec = dialogSpecs[open.dialog]
   const pages = shownPages(spec.pages, open.model ? definitionOf(open.dialog).hiddenPages?.(open.model) ?? [] : [])
   const components: Partial<Record<PageId, ComponentType<PageProps>>> = dialogPages[open.dialog]
   const executing = open.phase === 'executing', busy = executing || open.phase === 'loading' || open.phase === 'scripting' || open.phase === 'confirming'
   const succeeded = open.phase === 'succeeded', blocked = dialogs.blockedReason(open)
-  const closeButton = useRef<HTMLButtonElement>(null), stopButton = useRef<HTMLButtonElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null), reconnectButton = useRef<HTMLButtonElement>(null), stopButton = useRef<HTMLButtonElement>(null)
   // A run that succeeded leaves Close as the one button, focused, as SSMS's progress dialogs do.
   useEffect(() => { if (succeeded) closeButton.current?.focus() }, [succeeded])
   const usable = !!open.model && open.phase !== 'loadFailed' && open.phase !== 'disconnected'
@@ -257,6 +262,33 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
     const password = open.error?.code === 'PASSWORD_POLICY' ? form.current?.querySelector<HTMLInputElement>('.object-dialog-page:not([hidden]) input[type="password"]:not(:disabled)') : null
     if (password) { password.focus(); password.select() } else form.current?.focus()
   }, [busy, open.error])
+  // The page a problem is on opens (ObjectDialogService.showProblem) and the field to correct takes focus. Without one, focus stays
+  // unless the page that had it is hidden now.
+  useEffect(() => {
+    if (!open.error || busy) return
+    const field = open.problemField ? document.getElementById(open.problemField) as HTMLInputElement | null : null
+    if (field && !field.matches(':disabled')) { field.focus(); return }
+    const active = document.activeElement
+    if (!active || active === document.body || active.closest('[hidden]')) form.current?.focus()
+  }, [open.error])
+  // A lost server greys the page, and the field that had focus with it: the dialog's next step takes it.
+  const lost = open.phase === 'disconnected', resumable = lost && dialogs.canResume
+  const [reconnecting, setReconnecting] = useState(false)
+  useEffect(() => { if (lost) (resumable ? reconnectButton : closeButton).current?.focus() }, [lost])
+  const reconnectArgs = useMemo((): CommandArgs => ({
+    target: { kind: 'explorer', node: { id: 0, kind: 'server', connectionId: open.connectionId, ref: { type: 'object', object: { kind: 'server' } }, label: open.server, lost: true } }
+  }), [open.connectionId, open.server])
+  const canReconnect = useCommandEnabled('connection.reconnect', reconnectArgs)
+  // The command is off until a lost backend has restarted, and for a server Object Explorer no longer lists.
+  const waiting = resumable && !canReconnect ? backendState.status === 'ready' ? dialogMessages.cannotReconnect : dialogMessages.waitingForBackend : undefined
+  const reconnect = () => {
+    if (reconnecting || !canReconnect) return
+    setReconnecting(true)
+    dialogs.reconnectFailed(open.connectionId, undefined)
+    void commands.execute('connection.reconnect', reconnectArgs, 'api')
+      .then(ran => { if (!ran) dialogs.reconnectFailed(open.connectionId, commands.getSnapshot().error || dialogMessages.cannotReconnect) })
+      .finally(() => setReconnecting(false))
+  }
   const pageKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const next = pageForKey(pages, open.page, event.key, tabs)
     if (!next) return
@@ -272,14 +304,14 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
       const enter = dialogEnter(event.target as Element)
       if (enter === 'native') return
       event.preventDefault()
-      if (enter === 'ok') void dialogs.ok()
+      if (enter === 'ok') { if (resumable) reconnect(); else void dialogs.ok() }
     }
   }
   const title = open.title
   const progress = progressText[open.phase]
   const mounted = framePages(pages, open.page, visited)
   return <div className="modal-backdrop"><form ref={form} className={'connection-modal object-dialog' + (spec.size === 'large' ? ' large' : '') + (tabs ? ' narrow' : '')} role="dialog" aria-modal="true" aria-labelledby="object-dialog-title" noValidate tabIndex={-1}
-    onSubmit={event => { event.preventDefault(); void dialogs.ok() }} onKeyDown={keyDown}>
+    onSubmit={event => { event.preventDefault(); if (resumable) reconnect(); else void dialogs.ok() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="object-dialog-title">{title}</h2>
       <button type="button" className="icon-button" aria-label={'Close ' + title} disabled={executing} onClick={close}><Icon name="close" /></button></div>
     <div className="object-dialog-body">
@@ -296,22 +328,24 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
       </div>
       <div className="object-dialog-main">
         {!definitionOf(open.dialog).noScript && <div className="object-dialog-toolbar"><ScriptButton disabled={!scriptAvailable(open.phase, usable)} onScript={destination => void dialogs.script(destination)} /></div>}
-        {open.error && <div className={'object-dialog-message' + (open.phase === 'stopped' ? ' info' : '')} role={open.phase === 'stopped' ? 'status' : 'alert'}>
-          <Icon name={open.phase === 'stopped' ? 'info' : 'error'} /><span>{open.error.message}</span></div>}
-        {executing && open.refusal && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.refusal}</span></div>}
-        {!open.error && readOnly && <div className="object-dialog-message info" role="status"><Icon name="lock" /><span>{readOnly}</span></div>}
-        {!open.error && open.notice && <div className="object-dialog-message info" role="status"><Icon name="info" /><span>{open.notice}</span></div>}
-        {spec.steps && open.steps && <StepsPanel steps={open.steps} />}
         {mounted.map(({ page, shown }) => {
           const Page = components[page.id]
           return <div key={page.id} className="object-dialog-page" hidden={!shown} {...tabs ? { role: 'tabpanel', id: pagePanelId(page.id), 'aria-labelledby': pageTabId(page.id) } : {}}>
             {Page && <Page open={open} editable={usable && !busy && !readOnly} />}</div>
         })}
+        {/* Under the page: a message that comes or goes leaves every field where it was. */}
+        {spec.steps && open.steps && <StepsPanel steps={open.steps} />}
+        {open.error && <div id={dialogMessageId} className={'object-dialog-message' + (open.phase === 'stopped' ? ' info' : '')} role={open.phase === 'stopped' ? 'status' : 'alert'}>
+          <Icon name={open.phase === 'stopped' ? 'info' : 'error'} /><span>{open.error.message}</span></div>}
+        {lost && open.reconnectError && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.reconnectError}</span></div>}
+        {executing && open.refusal && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.refusal}</span></div>}
+        {!open.error && readOnly && <div className="object-dialog-message info" role="status"><Icon name="lock" /><span>{readOnly}</span></div>}
+        {!open.error && open.notice && <div className="object-dialog-message info" role="status"><Icon name="info" /><span>{open.notice}</span></div>}
       </div>
     </div>
     <DialogFooter
-      status={<span className="object-dialog-blocked" id="object-dialog-blocked">{!busy && blocked}</span>}
-      trailing={<DialogButtons phase={open.phase} busy={busy} blocked={blocked} closeRef={closeButton} stopRef={stopButton} onClose={close} onStop={() => dialogs.stop()} okLabel={okLabel} readOnly={!!readOnly} />}
+      status={<span className="object-dialog-blocked" id="object-dialog-blocked">{waiting ?? (!busy && blocked)}</span>}
+      trailing={<DialogButtons phase={open.phase} busy={busy} blocked={blocked} closeRef={closeButton} reconnect={resumable ? { run: reconnect, running: reconnecting, waiting: !!waiting, ref: reconnectButton } : undefined} stopRef={stopButton} onClose={close} onStop={() => dialogs.stop()} okLabel={okLabel} readOnly={!!readOnly} />}
     />
   </form></div>
 }
@@ -324,23 +358,29 @@ interface DialogButtonsProps {
   readonly okLabel?: string
   /** The login may only look: Close is the one button. */
   readonly readOnly?: boolean
+  /** A lost server the dialog waits for: Reconnect, then Close. */
+  readonly reconnect?: { readonly running: boolean; readonly waiting: boolean; readonly ref: Ref<HTMLButtonElement>; run(): void }
   readonly closeRef: Ref<HTMLButtonElement>
   readonly stopRef: Ref<HTMLButtonElement>
   onClose(): void
   onStop(): void
 }
 /**
- * OK and Cancel, Stop while a run executes, or only Close once a dialog that stays open has succeeded. Stop and Cancel are
+ * OK and Cancel, Stop while a run executes, Reconnect and Close while the dialog waits for a lost server, or only Close once a dialog that stays open has succeeded. Stop and Cancel are
  * different elements (their keys): focus the run moved to Stop then drops as Stop goes, and the run's end puts it back on the
  * password the server's policy refused, or on the dialog, instead of staying on a reused button that now says Cancel.
  */
-export function DialogButtons({ phase, busy, blocked, okLabel = 'OK', readOnly, closeRef, stopRef, onClose, onStop }: DialogButtonsProps) {
+export function DialogButtons({ phase, busy, blocked, okLabel = 'OK', readOnly, reconnect, closeRef, stopRef, onClose, onStop }: DialogButtonsProps) {
   if (phase === 'succeeded' || (readOnly && phase !== 'executing')) return <button key="close" ref={closeRef} className="primary" type="button" onClick={onClose}>Close</button>
+  if (reconnect) return <>
+    <button key="reconnect" ref={reconnect.ref} className="primary" type="button" aria-disabled={reconnect.running || reconnect.waiting || undefined} aria-describedby={reconnect.waiting ? 'object-dialog-blocked' : undefined} onClick={reconnect.run}>{reconnect.running ? 'Reconnecting…' : 'Reconnect'}</button>
+    <button key="cancel" type="button" onClick={onClose}>Close</button>
+  </>
   return <>
     <button key="ok" className="primary" type="submit" aria-describedby={blocked && !busy ? 'object-dialog-blocked' : undefined}
       disabled={busy || !!blocked || phase === 'loadFailed' || phase === 'disconnected'}>{okLabel}</button>
     {phase === 'executing'
       ? <button key="stop" ref={stopRef} type="button" onClick={onStop}>Stop</button>
-      : <button key="cancel" type="button" onClick={onClose}>{phase === 'disconnected' ? 'Close' : 'Cancel'}</button>}
+      : <button key="cancel" ref={phase === 'disconnected' ? closeRef : undefined} type="button" onClick={onClose}>{phase === 'disconnected' ? 'Close' : 'Cancel'}</button>}
   </>
 }

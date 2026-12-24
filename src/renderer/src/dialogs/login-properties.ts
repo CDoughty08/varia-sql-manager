@@ -8,7 +8,7 @@ import {
   type LoginFacts, type LoginLockFacts, type LoginMappedUser, type LoginMappingChange, type LoginPropertiesFacts, type NewLoginAuth, type NewLoginModel
 } from '../../../shared/actions/logins.ts'
 import { displayText, type ObjectRef } from '../../../shared/explorer/refs.ts'
-import { emptySecrets, mappable, mappedUser, signingAuth, type MappingDraft, type NewLoginDraft, type SecretState } from './new-login'
+import { emptySecrets, mappable, mappedUser, placedProblem, signingAuth, type MappingDraft, type NewLoginDraft, type SecretState } from './new-login'
 import { initialSecurables, permissionChoices } from './securables'
 import { securablesMessages } from '../../../shared/actions/securables.ts'
 
@@ -213,7 +213,10 @@ export function loginPropertiesProblem(model: LoginPropertiesModel, draft: Login
 export function loginPropertiesRequest(target: ObjectRef, model: LoginPropertiesModel, draft: LoginPropertiesDraft, secrets: SecretState = emptySecrets) {
   const changes = loginPropertiesChanges(model, draft, secrets)
   const problem = loginPropertiesProblem(model, draft, secrets, changes)
-  if (problem) return { problem }
+  if (problem) {
+    const unread = loginMappingUnread(model, draft)
+    return unread !== undefined && problem === loginPropertiesMessages.readAgain(displayText(unread)) ? { problem, page: 'userMapping' as const } : placedProblem(problem)
+  }
   if (loginPropertiesStatements(changes) === 0) return undefined
   return { action: 'loginProperties', target, loginIdentity: { sid: model.login.sid, created: model.login.created }, loginChanges: changes } as const
 }

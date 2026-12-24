@@ -48,8 +48,8 @@ export default function DeleteObjectPage({ open, editable }: PageProps) {
   ] : []
   return <div className="object-dialog-delete">
     <div className="object-dialog-caption" id="delete-object-grid">Object to be deleted</div>
-    <table className="object-dialog-grid" role="grid" aria-labelledby="delete-object-grid">
-      <thead><tr><th scope="col">Object Name</th><th scope="col">Object Type</th><th scope="col">Owner</th><th scope="col">Status</th><th scope="col">Message</th></tr></thead>
+    <table className="object-dialog-grid object-dialog-delete-object" role="grid" aria-labelledby="delete-object-grid">
+      <thead><tr><th scope="col" className="object-dialog-col-name">Object Name</th><th scope="col" className="object-dialog-col-type">Object Type</th><th scope="col" className="object-dialog-col-owner">Owner</th><th scope="col" className="object-dialog-col-status">Status</th><th scope="col">Message</th></tr></thead>
       <tbody>{model
         ? <tr><td><bdi>{displayText(model.name)}</bdi></td><td>{model.type}</td><td><bdi>{model.owner ? displayText(model.owner) : ''}</bdi></td><td>{status}</td><td className="object-dialog-cell-message">{message}</td></tr>
         : <tr><td><bdi>{open.label}</bdi></td><td /><td /><td>{open.phase === 'loading' ? 'Loading…' : status}</td><td /></tr>}</tbody>

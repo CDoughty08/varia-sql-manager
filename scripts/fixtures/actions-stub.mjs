@@ -130,6 +130,8 @@ export const tablePropertiesScript = (name, token) => `USE [AppData]\r\nGO\r\nSE
 /** Installs the stub; pass it to `application.evaluate` with `actionsStubData()`. Runs in main, so it is self-contained. */
 export function installActionsStub({ ipcMain }, { statics, serverFiles }) {
   const stub = globalThis.variaStub = { calls: [], cancels: [], tables: ['Orders', 'Lines'], databases: ['AppData', 'Archive'], blocked: new Map(), catalog: false, managed: false, offline: false, holding: false, renameSessions: 0,
+    // The backend generation its connections belong to: raise it with a `varia:backend-state` that says the backend is ready again.
+    generation: 1,
     // SQL Server Agent (AG-2): one job with two steps, and the service's state as the Service Control Manager reports it.
     jobs: [{ name: 'Nightly', jobId: 'a1b2c3d4-0000-4000-8000-000000000001', created: '2026-01-02T03:04:05', enabled: true, steps: ['Extract', 'Load'] }], agentState: 'running',
     // SQL Server Agent Properties (AG-8a): msdb's settings and two jobs' history.
@@ -700,7 +702,7 @@ GO
       case 'system.health': return ok({ protocolVersion: 2, runtime: 'stub', platform: process.platform, smoVersion: 'stub', sqlClientVersion: 'stub', sqliteVersion: '3.0.0' })
       case 'connections.connect': {
         const principalId = params.authentication.startsWith('entra') ? 'entra:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222' : 'sid:01020304'
-        return ok({ id: crypto.randomUUID(), server: params.server, database: params.database || 'master', serverVersion: '16.00.4135', productVersion: '16.0.4135.4', login: 'sa', engineEdition: 3, generation: 1,
+        return ok({ id: crypto.randomUUID(), server: params.server, database: params.database || 'master', serverVersion: '16.00.4135', productVersion: '16.0.4135.4', login: 'sa', engineEdition: 3, generation: stub.generation,
           targetId: context?.targetId ?? crypto.randomUUID(), principalId, authentication: { principal: { provider: 'sqlserver', authentication: params.authentication, id: principalId } } })
       }
       case 'connections.disconnect': return ok({ disconnected: true })

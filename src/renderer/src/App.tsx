@@ -531,10 +531,12 @@ export default function App() {
           return
         }
         if (result.status === 'cancelled') return
-        if (result.status === 'failed') { setExplorerError(result.failure.error); return }
+        // An object dialog waiting for this server covers Object Explorer, so it shows the failure itself.
+        if (result.status === 'failed') { if (!workbench.dialogs.reconnectFailed(id, result.failure.error)) setExplorerError(result.failure.error); return }
         if (result.status === 'connected') {
           setExplorerError(result.warning ?? '')
-          if (input === windows.inputRevision) {
+          // An open object dialog goes on where it was, and keeps the focus.
+          if (input === windows.inputRevision && !workbench.dialogs.current) {
             selectConnectionRoot(result.connectionId)
             focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true }), { preserveUserInput: true })
           }

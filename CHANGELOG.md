@@ -138,7 +138,14 @@
 
 #### Object dialogs and designers
 
-<!-- ui-fixes:dialogs -->
+- **New Login takes you to the problem:** when OK finds something to correct, the page it is on opens and the field is focused and marked.
+- **A lost connection no longer costs you a form:** New Login and Attach Databases offer Reconnect and then go on with what you entered, except passwords. Other object dialogs say how to continue.
+- **Dialog messages no longer move the form:** errors and notices show under the page instead of pushing its fields down.
+- **Attach Databases shows its file paths:** Current File Path no longer looks empty when a path is longer than its box.
+- **Whole status words and readable errors:** Attach, Detach and Delete show "In progress" in full and give the message column more room.
+- **Restore keeps your place:** pressing Restore, and Cancel when it asks, leaves the page where you had scrolled it.
+- **A clearer empty folder in the server file picker:** it says when no file of the chosen type is there and points to All Files.
+- **Readable choices in New Database:** File Type and Filegroup show their whole value for the files you add.
 
 <!-- ui-fixes:diffs -->
 

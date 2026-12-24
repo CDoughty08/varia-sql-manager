@@ -89,7 +89,8 @@ only when a summary line stops being true.
     for the routes first (`usesNetworkRoutes`, `NetworkProxy.ensure`).
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
-    replies; Script writes `<password>`.
+    replies; Script writes `<password>`. A lost connection clears the slot and the fields: a dialog that resumes on the
+    new connection keeps the rest of its draft and asks for the password again.
   - **Local Query Execution History** ([query-history.md](query-history.md)). Main owns a dedicated 32-byte key in
     `query-history-key.json` (`src/main/query-history-key.ts`, atomic, `0600`, reusing `SecretCipher`'s fail-closed
     availability checks without sharing `search-index-key.ts`'s quarantine/reset lifecycle, and honoring

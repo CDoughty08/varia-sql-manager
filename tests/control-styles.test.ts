@@ -492,6 +492,17 @@ describe('forced colors', () => {
     expect(having('.query-tab.active', 'forced-color-adjust', 'none')).toBe(false)
   })
 
+  it('shows the values of the object dialogs\' and documents\' grids: paths scrolled to their end, statuses and choices whole', () => {
+    // An input scrolled to its end paints nothing with an ellipsis, which every input has.
+    expect(value('input', 'text-overflow')).toBe('ellipsis')
+    expect(value('.attach-database-path > .attach-database-cell', 'text-overflow')).toBe('clip')
+    // One rule sizes Status for its longest word, in Attach Databases and Delete Object; Detach's holds Take Offline's chip.
+    const status = base.filter(rule => rule.selector.includes('.attach-col-status') && rule.selector.includes('.object-dialog-delete-object')).flatMap(rule => rule.declarations)
+    expect(status.map(({ property, value }) => `${property} ${value}`)).toEqual(['width calc(11ch + var(--varia-space-6) * 1.5)'])
+    expect(value('.object-dialog-detach .object-dialog-col-status', 'width')).toBe(value('.object-dialog-state .object-dialog-col-status', 'width'))
+    expect([value('.new-database-cell.new-database-type', 'min-width'), value('.new-database-cell.new-database-filegroup', 'min-width')]).toEqual(['max-content', '14ch'])
+  })
+
   it('draws the deadlock graph in the system colors alone', () => {
     // The canvas reads its system colors from this element.
     expect(having('.live-chart-system', 'outline-color', 'Highlight')).toBe(true)

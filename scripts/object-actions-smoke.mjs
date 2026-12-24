@@ -991,6 +991,8 @@ try {
   await expect.poll(() => attachFileNameShown(detailsGrid('Sales').getByRole('row').nth(1).getByRole('cell').first())).toBe(true)
   await expect.poll(() => attachFileNameShown(detailsGrid('Sales').getByRole('row').nth(3).getByRole('cell').first())).toBe(true)
   await expect.poll(() => inputShowsEnd(attachDialog().getByLabel('Current File Path for ' + stubServerFiles.dataFolder + 'Sales_log.ldf', { exact: true }))).toBe(true)
+  // Chromium paints nothing of an input scrolled to its end under an ellipsis.
+  expect(await attachDialog().getByLabel('Current File Path for ' + stubServerFiles.dataFolder + 'Sales_log.ldf', { exact: true }).evaluate(input => getComputedStyle(input).textOverflow)).toBe('clip')
   // Owner lines up with Attach As: both take the row height.
   const cellHeights = await Promise.all(['Attach As for ', 'Owner for '].map(async label => (await attachDialog().getByLabel(label + salesMdf, { exact: true }).boundingBox())?.height))
   expect(cellHeights[0]).toBeGreaterThan(0)
@@ -1037,6 +1039,10 @@ try {
   await expect(databaseRow(0).getByRole('cell').nth(4)).toHaveText('Rolled Back')
   await expect(databaseRow(1).getByRole('cell').nth(4)).toHaveText('Error')
   await expect(databaseRow(1).getByRole('cell').nth(5)).toHaveText(/^Msg 5120: Unable to open the physical file/)
+  // Message is the widest column, so an error stays a few lines, and Status fits its longest words.
+  const columnWidths = await databaseRow(1).getByRole('cell').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().width))
+  expect(Math.max(...columnWidths), `Message is the widest of ${columnWidths}`).toBe(columnWidths[5])
+  expect(await databaseRow(0).getByRole('cell').nth(4).evaluate(cell => cell.scrollWidth <= cell.clientWidth)).toBe(true)
   // The whole Rolled Back explanation is shown (it wraps), not only a tooltip.
   await expect(databaseRow(0).getByRole('cell').nth(5)).toHaveText('The attach succeeded but was rolled back because another database failed to attach.')
   expect(await databaseRow(0).getByRole('cell').nth(5).evaluate(cell => cell.scrollWidth <= cell.clientWidth && cell.scrollHeight <= cell.clientHeight)).toBe(true)
@@ -1192,10 +1198,14 @@ try {
   const restoreRuns = async () => (await stubCalls('actions.execute')).filter(call => call.action === 'restore')
   const stubCancels = () => application.evaluate(() => globalThis.variaStub.cancels.length)
   await restoreSection('Options').getByRole('checkbox', { name: 'Close existing connections to destination database', exact: true }).check()
+  const restoreScroll = () => restoreSection('Options').evaluate(section => { let column = section; while (column && column.scrollTop === 0) column = column.parentElement; return column?.scrollTop ?? 0 })
+  const scrolled = await restoreScroll()
+  expect(scrolled, 'Options is below the fold').toBeGreaterThan(0)
   await restoreVerb('Restore').click()
   const runConfirm = runFrame.getByRole('alertdialog', { name: 'Restore Database', exact: true })
   await expect(runConfirm).toContainText('Closing existing connections ends 1 session in AppData, and rolls back any open transaction.')
   await expect(runConfirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  expect(await restoreScroll(), 'the page stays where it was while Restore checks and asks').toBe(scrolled)
   // Danger first, the safe default last and drawn as the default whether or not focus shows (its ring is a box shadow).
   expect(await runConfirm.getByRole('button').allTextContents()).toEqual(['Restore', 'Cancel'])
   expect(await runConfirm.getByRole('button', { name: 'Cancel', exact: true }).evaluate(button => getComputedStyle(button).boxShadow)).not.toBe('none')
@@ -1336,6 +1346,15 @@ try {
   // Their labels grey with them, as the option checkboxes' do.
   const labelColor = locator => locator.evaluate(input => getComputedStyle(input.labels[0]).color)
   expect(await labelColor(passwordField(loginDialog(), 'Password')), 'a disabled password row\'s label is dimmed').not.toBe(await labelColor(loginDialog().getByRole('textbox', { name: 'Login name', exact: true })))
+  // OK without a name, from another page: General opens at Login name, and the message moves nothing in the form.
+  const loginName = () => loginDialog().getByRole('textbox', { name: 'Login name', exact: true })
+  const nameBox = await loginName().boundingBox()
+  await loginDialog().getByRole('button', { name: 'Status', exact: true }).click()
+  await loginDialog().getByRole('button', { name: 'OK', exact: true }).click()
+  await expect(loginDialog().getByRole('alert')).toBeVisible()
+  await expect(loginName()).toBeFocused()
+  await expect(loginName()).toHaveAttribute('aria-invalid', 'true')
+  expect(await loginName().boundingBox()).toEqual(nameBox)
   await loginDialog().getByRole('radio', { name: 'SQL Server authentication', exact: true }).check()
   await expect(loginDialog().getByLabel('Password', { exact: true }), 'only the Password field is named Password').toHaveCount(1)
   await loginDialog().getByRole('textbox', { name: 'Login name', exact: true }).fill('app_reader')
@@ -2434,7 +2453,8 @@ try {
   console.log('Object action checks: an offline database\'s Delete Object warns that its files stay, and deleting it leaves a toast for its query window and an orphaned Properties document with Close.')
 
   // 6. A database: SSMS's two options (backup history checked, Close existing connections not), the sessions using it and
-  // how many hold a transaction that closing them rolls back, then a lost server leaves only Close. The right-click can
+  // how many hold a transaction that closing them rolls back, then a lost server leaves only Close, while New Login reconnects and
+  // goes on. The right-click can
   // scroll AppData into view first. Chromium sends that scroll's event with a later frame, which must not close the menu:
   // on a Windows run it did, and the forced click on Delete selected the row under the closed menu instead.
   await openExplorerMenu(page, ...appData)
@@ -2477,11 +2497,42 @@ try {
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('varia:backend-state', {
     status: 'restarting', generation: 1, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 }, retryInMs: 60000
   }))
-  await expect(dialog().getByRole('alert')).toHaveText('The server was disconnected.')
+  await expect(dialog().getByRole('alert')).toHaveText('The server was disconnected. Close this dialog, reconnect, and open it again.')
   await expect(dialog().getByRole('button', { name: 'OK', exact: true })).toBeDisabled()
   await dialog().getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog()).toHaveCount(0)
-  console.log('Object action checks: a database\'s Delete Object offers SSMS\'s options with their defaults, and a lost server leaves only Close.')
+  // The backend is back: New Login on the reconnected server, then lost and reconnected from the dialog, which keeps the entries but
+  // not the password.
+  const backendReadyAgain = generation => application.evaluate(({ BrowserWindow }, value) => {
+    globalThis.variaStub.generation = value
+    BrowserWindow.getAllWindows()[0].webContents.send('varia:backend-state', { status: 'ready', generation: value, pid: 1, runtime: 'stub', platform: process.platform })
+  }, generation)
+  await backendReadyAgain(2)
+  await chooseExplorerMenuItem(page, ['server-a'], 'Reconnect…')
+  await expandExplorerPath(page, 'server-a', 'Security')
+  await chooseExplorerMenuItem(page, ['server-a', 'Security'], ['New', 'Login…'])
+  await expect(objectDialogProgress(loginDialog())).toHaveText('Ready')
+  await loginDialog().getByRole('radio', { name: 'SQL Server authentication', exact: true }).check()
+  await loginName().fill('kept_reader')
+  await passwordField(loginDialog(), 'Password').fill(typed)
+  const keptBox = await loginName().boundingBox()
+  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('varia:backend-state', {
+    status: 'restarting', generation: 2, lost: { generation: 2, reason: 'crash', connections: 1, queries: 0 }, retryInMs: 60000
+  }))
+  const reconnect = loginDialog().getByRole('button', { name: 'Reconnect', exact: true })
+  await expect(reconnect).toBeFocused()
+  await expect(reconnect).toHaveAttribute('aria-disabled', 'true')
+  expect(await loginName().boundingBox(), 'the message moves nothing in the form').toEqual(keptBox)
+  await backendReadyAgain(3)
+  await expect(reconnect).not.toHaveAttribute('aria-disabled', 'true')
+  await page.keyboard.press('Enter')
+  await expect(objectDialogProgress(loginDialog())).toHaveText('Ready')
+  await expect(loginName()).toHaveValue('kept_reader')
+  await expect(loginName()).toBeEnabled()
+  await expect(passwordField(loginDialog(), 'Password')).toHaveValue('')
+  await loginDialog().getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(loginDialog()).toHaveCount(0)
+  console.log('Object action checks: a database\'s Delete Object offers SSMS\'s options with their defaults, and a lost server leaves only Close, or Reconnect in New Login.')
 
   expect(failures).toEqual([])
   console.log('Object action checks passed: menus, Select Top for views, inline Rename (a database\'s with its prompt), the Delete Object dialog with Script and errors, Database Properties, a login\'s Disable, Enable, Rename and Delete, database options, and a lost server.')

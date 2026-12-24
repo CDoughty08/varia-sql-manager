@@ -3,13 +3,14 @@
 // confirmation and is well formed (`SecretState`).
 import { actionLimits } from '../../../shared/actions/catalog.ts'
 import {
-  credentialAuths, defaultsAuths, loginLimits, newLoginAuthOffered, newLoginAuths, newLoginMessages, newLoginPolicyEngines, newLoginProblem, newLoginStatements, publicRole, tooManyStatementsMessage,
+  credentialAuths, defaultsAuths, loginLimits, loginMessages, loginPropertiesMessages, newLoginAuthOffered, newLoginAuths, newLoginMessages, newLoginPolicyEngines, newLoginProblem, newLoginStatements, publicRole, tooManyStatementsMessage,
   userMappingMessages, type LoginStatusChoice, type NewLoginAuth, type NewLoginGeneral, type NewLoginModel, type UserMappingChoice
 } from '../../../shared/actions/logins.ts'
 import type { CreateLoginRequest } from '../../../shared/actions/schema.ts'
 import { securablesMessages } from '../../../shared/actions/securables.ts'
 import type { ObjectRef } from '../../../shared/explorer/refs.ts'
 import type { ExplorerMenuNode } from '../menus/targets'
+import type { DialogProblem } from './definitions'
 import { permissionChoices, type SecurablesDraft } from './securables'
 
 /** What the dialog knows of its password fields: never their values. */
@@ -202,19 +203,40 @@ export function newLoginTarget(node: ExplorerMenuNode): ObjectRef | undefined {
   return onServer && (node.engine === 'box' || node.engine === 'managedInstance') ? { kind: 'server' } : undefined
 }
 
+const general = (field?: string) => ({ page: 'general', field }) as const
+/** Where each problem of New Login and Login Properties is corrected, by its message; one about the whole request has no place. */
+const problemPlaces: ReadonlyMap<string, Omit<DialogProblem, 'problem'>> = new Map<string, Omit<DialogProblem, 'problem'>>([
+  ...[newLoginMessages.nameRequired, newLoginMessages.sqlBackslash, newLoginMessages.windowsName].map(message => [message, general('new-login-name')] as const),
+  ...[newLoginMessages.tooLong, newLoginMessages.broken, newLoginMessages.blankWithoutPolicy, newLoginMessages.passwordRequired, loginPropertiesMessages.unlockNeedsPassword]
+    .map(message => [message, general('new-login-password')] as const),
+  ...[newLoginMessages.credential, newLoginMessages.credentialTwice, newLoginMessages.credentialsLimit, newLoginMessages.credentialsEntra].map(message => [message, general('new-login-credentials')] as const),
+  [newLoginMessages.mismatch, general('new-login-confirm')],
+  [loginPropertiesMessages.lockedOldPassword, general('login-old-password')],
+  [newLoginMessages.certificate, general('new-login-certificate')],
+  [newLoginMessages.asymmetricKey, general('new-login-asymmetricKey')],
+  [newLoginMessages.defaultDatabase, general('new-login-database')],
+  [newLoginMessages.defaultLanguage, general('new-login-language')],
+  [newLoginMessages.authNotOffered, general()],
+  [loginMessages.ownStatus, { page: 'status' }],
+  [loginMessages.windowsGroupDisable, { page: 'status' }],
+  [userMappingMessages.mappingsLimit, { page: 'userMapping' }],
+  [securablesMessages.permissionsLimit(loginLimits.permissions), { page: 'securables' }]
+])
+export const placedProblem = (problem: string): DialogProblem => ({ problem, ...problemPlaces.get(problem) })
+
 /** The request OK and Script send, without secrets (only OK attaches the password), or the problem the page shows. Server roles
  *  go in the describe's order, those it no longer lists left out; mappings as userMappings builds them, within loginLimits.mappings
  *  and actionLimits.statements; Securables' permissions (only when there are some) as permissionChoices builds them. */
-export function newLoginRequest(target: ObjectRef, model: NewLoginModel, draft: NewLoginDraft, secrets: SecretState = emptySecrets): Omit<CreateLoginRequest, 'connectionId' | 'requestId'> | { readonly problem: string } {
+export function newLoginRequest(target: ObjectRef, model: NewLoginModel, draft: NewLoginDraft, secrets: SecretState = emptySecrets): Omit<CreateLoginRequest, 'connectionId' | 'requestId'> | DialogProblem {
   const login = newLoginGeneral(draft, model.server)
   const problem = newLoginProblem(login, { empty: secrets.password === 'empty', matches: secrets.matches, wellFormed: secrets.wellFormed, tooLong: secrets.tooLong }, model)
-  if (problem) return { problem }
+  if (problem) return placedProblem(problem)
   const chosen = new Set(draft.serverRoles)
   const serverRoles = model.serverRoles.filter(role => role.name !== publicRole && chosen.has(role.name)).map(role => role.name)
   const mappings = userMappings(model, draft), status = { connect: draft.connect, enabled: draft.enabled }
-  if (mappings.length > loginLimits.mappings) return { problem: userMappingMessages.mappingsLimit }
+  if (mappings.length > loginLimits.mappings) return placedProblem(userMappingMessages.mappingsLimit)
   const permissions = permissionChoices(model, draft)
-  if (permissions.length > loginLimits.permissions) return { problem: securablesMessages.permissionsLimit(loginLimits.permissions) }
+  if (permissions.length > loginLimits.permissions) return placedProblem(securablesMessages.permissionsLimit(loginLimits.permissions))
   if (newLoginStatements({ login, serverRoles, status, mappings, permissions }) > actionLimits.statements) return { problem: tooManyStatementsMessage(actionLimits.statements) }
   return { action: 'createLogin', target, login, serverRoles, mappings, status, ...(permissions.length ? { permissions } : {}) }
 }

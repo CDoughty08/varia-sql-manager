@@ -66,7 +66,7 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
     <div className="object-dialog-caption" id={`${id}-databases`}>Databases to attach:</div>
     <div className="attach-database-table">
       <table onCopy={copyRow} className="object-dialog-grid attach-database-grid" aria-labelledby={`${id}-databases`}>
-        <colgroup><col className="attach-col-path" /><col /><col /><col /><col className="attach-col-status" /><col /></colgroup>
+        <colgroup><col className="attach-col-file" /><col className="attach-col-name" /><col className="attach-col-as" /><col className="attach-col-owner" /><col className="attach-col-status" /><col /></colgroup>
         <thead><tr><th scope="col">MDF File Location</th><th scope="col">Database Name</th><th scope="col">Attach As</th><th scope="col">Owner</th><th scope="col">Status</th><th scope="col">Message</th></tr></thead>
         <tbody>
           {draft.rows.map((row, index) => {
@@ -102,7 +102,7 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
       <div className="object-dialog-caption" id={`${id}-files`}>"<bdi>{displayText(selected.name || selected.databaseName)}</bdi>" database details:</div>
       <div className="attach-database-table">
         <table onCopy={copyRow} className="object-dialog-grid attach-database-grid" aria-labelledby={`${id}-files`}>
-          <colgroup><col /><col className="attach-col-type" /><col className="attach-col-path" /><col className="attach-col-status" /></colgroup>
+          <colgroup><col /><col className="attach-col-type" /><col className="attach-col-path" /><col className="attach-col-note" /></colgroup>
           <thead><tr><th scope="col">Original File Name</th><th scope="col">File Type</th><th scope="col">Current File Path</th><th scope="col">Message</th></tr></thead>
           <tbody>{selected.files.map((item, index) => <tr key={`${selected.key}-${index}`} data-selected={index === draft.selectedFile || undefined} onFocusCapture={() => selectAttachFile(host, index)} onMouseDown={() => selectAttachFile(host, index)}>
             <td title={item.original}><PathText path={item.original} /></td>

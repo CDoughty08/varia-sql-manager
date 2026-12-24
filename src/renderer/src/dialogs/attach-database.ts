@@ -51,6 +51,11 @@ export const attachMessages = {
 
 export const initialAttachDraft = (): AttachDraft => ({ rows: [], nextKey: 1 })
 
+/** The draft after a lost connection: an Add… or path check it cut short is over, and that path waits for its check again. */
+export const resumeAttach = (draft: AttachDraft): AttachDraft => ({
+  ...draft, adding: false, rows: draft.rows.map(row => ({ ...row, files: row.files.map(file => file.checking ? { ...file, checking: undefined, unchecked: true } : file) }))
+})
+
 const nameProblem = (name: string) => name.length === 0 || name.length > 128 || name.includes('\u0000') ? attachMessages.name : undefined
 
 /**

@@ -21,10 +21,10 @@ export interface ServerFilePick {
   readonly mustExist?: boolean
 }
 
-/** One folder's listing: loading (`slow` once it has taken 300 ms), listed (with optional in-place `refreshing` during a Files of type reload), or failed. */
+/** One folder's listing: loading (`slow` once it has taken 300 ms), listed (`filtered` by Files of type; with optional in-place `refreshing` during a Files of type reload), or failed. */
 export type FolderListing =
   | { readonly status: 'loading'; readonly slow: boolean }
-  | { readonly status: 'ready'; readonly entries: readonly ServerFileEntry[]; readonly truncated: boolean; readonly notice?: ServerFilesListing['notice']; readonly refreshing?: 'pending' | 'slow' }
+  | { readonly status: 'ready'; readonly entries: readonly ServerFileEntry[]; readonly truncated: boolean; readonly notice?: ServerFilesListing['notice']; readonly filtered?: true; readonly refreshing?: 'pending' | 'slow' }
   | { readonly status: 'failed'; readonly error: ActionError }
 
 export interface OpenServerFilePicker {
@@ -72,6 +72,8 @@ export type PickerRow =
 
 export const pickerMessages = {
   empty: 'This folder is empty, or the server\'s account cannot list it.',
+  /** Files of type leaves files out, and the listing does not say whether there were any. */
+  filtered: (purpose: ServerFilePurpose) => `No ${serverFilePurposeSpecs[purpose].extensions.map(extension => '*' + extension).join(' or ')} files here. Choose All Files to see everything.`,
   /** Locate Folder lists folders only, so a folder of files shows nothing. */
   noFolders: 'This folder has no subfolders, or the server\'s account cannot list it.',
   legacyEmpty: 'SQL Server 2016 lists folders only to members of sysadmin. Type the path instead.',
@@ -115,7 +117,7 @@ export function pickerRows(open: Pick<OpenServerFilePicker, 'separator' | 'roots
       rows.push({ type: 'item', path: child, name: entry.name, label: entry.name, level, directory: entry.directory, entry, expanded: entry.directory && open.expanded.has(folderKey(child, separator)), listing: entry.directory ? open.listings.get(folderKey(child, separator)) : undefined })
       if (entry.directory) add(child, level + 1)
     }
-    if (listing.entries.length === 0) rows.push({ type: 'note', key: path + '\u0000empty', level, text: listing.notice === 'legacyEmpty' ? pickerMessages.legacyEmpty : open.purpose === 'folder' ? pickerMessages.noFolders : pickerMessages.empty, tone: 'info' })
+    if (listing.entries.length === 0) rows.push({ type: 'note', key: path + '\u0000empty', level, text: listing.notice === 'legacyEmpty' ? pickerMessages.legacyEmpty : open.purpose === 'folder' ? pickerMessages.noFolders : listing.filtered ? pickerMessages.filtered(open.purpose) : pickerMessages.empty, tone: 'info' })
     else if (listing.truncated) rows.push({ type: 'note', key: path + '\u0000truncated', level, text: pickerMessages.truncated, tone: 'info' })
   }
   for (const root of open.roots ?? []) {
@@ -466,7 +468,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
       this.timers.delete(timer)
       if (this.loads.get(key) === promise) this.loadRequests.delete(key)
       const listing: FolderListing = 'error' in result ? { status: 'failed', error: result.error }
-        : { status: 'ready', entries: result.listing.entries, truncated: result.listing.truncated, ...(result.listing.notice ? { notice: result.listing.notice } : {}) }
+        : { status: 'ready', entries: result.listing.entries, truncated: result.listing.truncated, ...(result.listing.notice ? { notice: result.listing.notice } : {}), ...(allFiles || open.purpose === 'folder' ? {} : { filtered: true as const }) }
       const state = this.current
       // An answer for a picker that closed, or for the filter before Files of type changed, is dropped.
       if (state?.id !== open.id || this.loads.get(key) !== promise || state.allFiles !== allFiles) return listing

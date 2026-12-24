@@ -1,4 +1,4 @@
-import { actionLimits, dialogSpecs, dialogTitle, isCreateAction, isKindDialogAction, isModalDialog, isServerAction, objectActionSpecs, unknownOutcomeMessage, type ModalDialogId, type PageId } from '../../../shared/actions/catalog.ts'
+import { actionLimits, dialogSpecs, dialogTitle, isCreateAction, isKindDialogAction, isModalDialog, isServerAction, objectActionSpecs, unknownOutcomeMessage, type ModalDialogId, type ObjectActionSpec, type PageId } from '../../../shared/actions/catalog.ts'
 import { noScriptNotice } from '../../../shared/actions/database.ts'
 import { checkNamesText, loginDatabaseRolesDescribe, loginLimits, newLoginMessages, windowsLoginName, windowsPrincipalDescribe, type LoginDatabaseRoles, type NewLoginModel, type WindowsPrincipal } from '../../../shared/actions/logins.ts'
 import { actionPrompts, promptTabFacts } from '../../../shared/actions/prompts.ts'
@@ -19,10 +19,11 @@ import type { ExplorerMenuNode } from '../menus/targets'
 import { deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
 import { scriptFileName, scriptObjectLabel } from '../scripting/ScriptingService'
 import type { LiveConnection } from '../services/connections'
+import { isLiveConnection } from '../services/connection-availability'
 import type { ServerFilePick } from '../server-files/ServerFilePickerService'
 import { filePathsText } from './database-gone'
-import { definitionOf, type BuiltRequest, type DialogConfirmation, type DialogContext, type DialogDraft, type DialogEffects, type DialogModel } from './definitions'
-import { emptySecrets, mappable, type SecretState } from './new-login'
+import { definitionOf, type BuiltRequest, type DialogConfirmation, type DialogContext, type DialogDraft, type DialogEffects, type DialogModel, type DialogProblem } from './definitions'
+import { emptySecrets, mappable, type NewLoginDraft, type SecretState } from './new-login'
 
 /**
  * loading → ready, or loadFailed; OK → (confirming →) executing → closed (`succeeded` for a dialog that stays open on its
@@ -34,6 +35,8 @@ export interface OpenObjectDialog {
   readonly id: number
   readonly dialog: ModalDialogId
   readonly connectionId: string
+  /** The server it was opened on, which a new connection to it keeps: a dialog that resumes follows it (definition.resume). */
+  readonly targetId?: string
   /** The tree node it was opened for, which focus returns to. */
   readonly nodeId: number
   /** It was opened on a folder (Databases › Attach…): the folder is its listing, and `target` is the folder's server. */
@@ -51,6 +54,10 @@ export interface OpenObjectDialog {
   readonly model?: DialogModel
   readonly draft?: DialogDraft
   readonly error?: ActionError
+  /** The id of the field `error` is about, when it is the draft's own problem: the field takes focus and is marked. */
+  readonly problemField?: string
+  /** Why the last Reconnect did not work, beside `error`, which keeps what the lost connection means for the dialog. */
+  readonly reconnectError?: string
   readonly steps?: readonly ActionStep[]
   /** An info line for the message bar (a script delivered, informational messages). */
   readonly notice?: string
@@ -128,7 +135,13 @@ export interface ObjectDialogServiceOptions {
 export type SecretField = 'password' | 'confirm' | 'oldPassword'
 
 export const dialogMessages = {
-  disconnected: 'The server was disconnected.',
+  /** A dialog on an object, which may change while its server is away, starts again; one that resumes keeps what was typed. */
+  disconnected: 'The server was disconnected. Close this dialog, reconnect, and open it again.',
+  resumable: (secrets: boolean) => `The server was disconnected. Reconnect to continue: what you entered is kept${secrets ? ', except passwords' : ''}.`,
+  waitingForBackend: 'Waiting for the SQL backend to restart…',
+  cannotReconnect: 'This server cannot be reconnected from here. Close this dialog and connect again.',
+  resumed: 'Reconnected. What you entered was kept.',
+  resumedSecrets: 'Reconnected. What you entered was kept, except the password: enter it again.',
   /** Stop, when the backend could not confirm in time that SQL Server ended the statement. */
   stopped: 'The action was stopped, but SQL Server did not confirm it in time, so whether it completed is unknown. Refresh Object Explorer to check.',
   busy: 'Wait for the action to finish, or stop it first.'
@@ -163,6 +176,8 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   private readonly secrets = new Map<SecretField, string>()
   /** The error showProblem put up, so an edit that resolves it can take it down. */
   private problem?: ActionError
+  /** The lost connection took a typed password with it, which the resumed dialog asks for again. */
+  private secretsLost = false
   /** The tree node the open dialog was opened for, which a hand-off (Unlock's Set a new password…) opens the next dialog on. */
   private node?: ExplorerMenuNode
   private startBinding?: ReturnType<typeof agentBinding>
@@ -194,7 +209,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     if (!target || !connection) throw new Error('Connect to the server first.')
     const label = folder ? connection.server : scriptObjectLabel(target)
     const open: OpenObjectDialog = {
-      id: ++this.dialogs, dialog, connectionId: node.connectionId, nodeId: node.id, ...folder ? { folder: true } : {}, target, label, title: dialogTitle(dialog, label), server: connection.server,
+      id: ++this.dialogs, dialog, connectionId: node.connectionId, ...connection.targetId ? { targetId: connection.targetId } : {}, nodeId: node.id, ...folder ? { folder: true } : {}, target, label, title: dialogTitle(dialog, label), server: connection.server,
       ...(connection.login ? { login: connection.login } : {}), page: dialogSpecs[dialog].pages[0].id, phase: 'loading', ...(definition.secrets ? { secretState: emptySecrets } : {})
     }
     this.secrets.clear()
@@ -378,9 +393,10 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     this.extra.add(requestId)
     const result = await this.call(() => this.options.api.describeObject({ connectionId: open.connectionId, requestId, dialog: request.dialog ?? open.dialog, target: open.target,
       ...request.attach ? { attach: request.attach } : {}, ...request.files ? { files: request.files } : {} }))
-    this.extra.delete(requestId)
+    // A disconnect cancelled it: its answer is about the lost connection, even once the dialog has resumed on another.
+    const wanted = this.extra.delete(requestId)
     const current = this.current
-    return !this.disposed && current?.id === open.id && current.phase !== 'disconnected' ? result : undefined
+    return wanted && !this.disposed && current?.id === open.id && current.phase !== 'disconnected' ? result : undefined
   }
   /** For tests: whether the secret slot holds a value, which only an open dialog's password fields put there. */
   get holdsSecrets(): boolean { return this.secrets.size > 0 }
@@ -395,7 +411,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const built = definition.request(open.target, open.model, open.draft, open.secretState ?? emptySecrets)
     // As SSMS says when nothing changed in a properties dialog.
     if (!built) { this.update(open, { error: undefined, notice: noScriptNotice }); return }
-    if ('problem' in built) { this.showProblem(open, built.problem); return }
+    if ('problem' in built) { this.showProblem(open, built); return }
     const requestId = this.begin(open)
     this.update(open, { phase: 'scripting', error: undefined, notice: undefined })
     const result = await this.call(() => this.options.api.scriptObjectAction({ ...built, connectionId: open.connectionId, requestId } as ActionRequest))
@@ -416,6 +432,8 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   async ok(): Promise<void> {
     const open = this.current
     if (!open || open.phase === 'executing' || open.phase === 'scripting' || open.phase === 'loading' || open.phase === 'confirming') return
+    // Closing would lose what was typed: Reconnect is the way on, and Close the way out.
+    if (open.phase === 'disconnected' && this.resumes(open)) return
     if (open.phase === 'disconnected' || open.phase === 'loadFailed' || open.phase === 'succeeded' || !open.model || !open.draft) { this.close(); return }
     const definition = definitionOf(open.dialog)
     // A read-only dialog (definition.readOnly) has only Close.
@@ -427,7 +445,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     if (!built) { this.close(); return }
     // A draft's own problem (Attach: a data file not found) shows in the message bar; a definition's other reasons (Take Offline:
     // sessions still connected) keep OK disabled with the reason beside it, so Enter does nothing either.
-    if ('problem' in built) { this.showProblem(open, built.problem); return }
+    if ('problem' in built) { this.showProblem(open, built); return }
     if (this.blockedReason(open)) return
     const context = this.context(open)
     const confirmation = definition.confirm?.(open.model, built, context)
@@ -615,19 +633,27 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     this.clearListeners()
   }
 
-  private async describe(open: OpenObjectDialog): Promise<void> {
-    // `open` is the dialog as it was when the read began: with a model only for Check Again.
+  private async describe(open: OpenObjectDialog, resumed = false): Promise<void> {
+    // `open` is the dialog as it was when the read began: with a model only for Check Again and after a reconnect.
     const requestId = this.begin(open)
     const result = await this.call(() => this.options.api.describeObject({ connectionId: open.connectionId, requestId, dialog: open.dialog, target: open.target }))
     if (!this.end(open, requestId)) return
     const failure = !result.ok ? error('SQL_ERROR', result.error) : result.value.error
     const definition = definitionOf(open.dialog)
     const model = result.ok ? definition.modelOf(result.value) : undefined
+    const kept = open.draft && resumed && definition.resume ? definition.resume(open.draft) : open.draft
+    // A resumed dialog keeps the draft over the facts it had: OK's own checks run on the server.
+    if (resumed && open.model && (failure || !model)) { this.update(open, { phase: 'failed', draft: kept, error: failure ?? error('NOT_FOUND', 'The object could not be read.') }); return }
     if (failure || !model) { this.update(open, { phase: 'loadFailed', error: failure ?? error('NOT_FOUND', 'The object could not be read.') }); return }
     // Check Again keeps what the user chose; a hand-off's patch goes over the first draft.
     const patch = this.patch?.dialog === open.id ? this.patch.value : undefined
     this.patch = undefined
-    this.update(open, { phase: 'ready', model, draft: open.draft ?? { ...definition.initialDraft(model, open.target), ...patch } as DialogDraft })
+    this.update(open, { phase: resumed && open.error ? 'failed' : 'ready', model, draft: kept ?? { ...definition.initialDraft(model, open.target), ...patch } as DialogDraft })
+    if (resumed && kept) {
+      if (!open.error) this.update(open, { notice: this.secretsLost ? dialogMessages.resumedSecrets : dialogMessages.resumed })
+      const selected = (kept as Partial<NewLoginDraft>).mappingDatabase
+      if (selected !== undefined) this.loadDatabaseRoles(selected)
+    }
     if (open.dialog === 'deleteObject' && open.target.kind === 'database') this.nameTabTransactions(open, (model as DeleteTarget).transactionTabs ?? [])
     if ((definition.runOnOpen === true || (typeof definition.runOnOpen === 'function' && definition.runOnOpen(model))) && !open.model) await this.ok()
     if (open.dialog === 'deleteObject' && open.target.kind === 'login') {
@@ -692,22 +718,25 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   }
   /** Whether the answer still matters: its dialog is open and not disconnected. */
   private end(open: OpenObjectDialog, requestId: string): boolean {
-    if (this.request?.id === requestId) this.request = undefined
+    // A request a disconnect cancelled is no longer this one, even once the dialog has resumed.
+    const wanted = this.request?.id === requestId
+    if (wanted) this.request = undefined
     const current = this.current
-    return !this.disposed && current?.id === open.id && current.phase !== 'disconnected'
+    return wanted && !this.disposed && current?.id === open.id && current.phase !== 'disconnected'
   }
   private update(open: OpenObjectDialog, patch: Partial<OpenObjectDialog>): void {
     const current = this.current
     if (this.disposed || current?.id !== open.id) return
-    const next = { ...current, ...patch } as OpenObjectDialog & Record<string, unknown>
-    for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
+    const next = { ...current, ...'error' in patch ? { problemField: undefined } : {}, ...patch } as OpenObjectDialog & Record<string, unknown>
+    for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key]
     this.publish({ open: next })
   }
-  /** A problem OK or Script found in the draft: shown until an edit resolves it (recheckProblem) or the next OK or Script. */
-  private showProblem(open: OpenObjectDialog, message: string): void {
-    const shown = error('NOT_SUPPORTED', message)
+  /** A problem OK or Script found in the draft: its page opens at the field to correct, and it shows until an edit resolves it (recheckProblem)
+   *  or the next OK or Script. */
+  private showProblem(open: OpenObjectDialog, { problem, page, field }: DialogProblem): void {
+    const shown = error('NOT_SUPPORTED', problem)
     this.problem = shown
-    this.update(open, { error: shown })
+    this.update(open, { error: shown, notice: undefined, ...page ? { page } : {}, ...field ? { problemField: field } : {} })
   }
   /** After an edit: a problem the draft showed goes once the draft no longer has it (a server's error stays until the next OK). */
   private recheckProblem(): void {
@@ -720,7 +749,9 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   }
   /** Reloads the folder the object is listed in, or the folder the dialog opened on, selecting `select` once it is listed. */
   private refreshListing(open: OpenObjectDialog, select?: ExplorerNodeRef): void {
-    const folder = open.folder ? open.nodeId : this.options.explorer.listingFolderOf(open.nodeId)
+    // A dialog that resumed is on a new connection, whose folder is a new node.
+    const spec = (objectActionSpecs as Readonly<Record<string, ObjectActionSpec | undefined>>)[dialogSpecs[open.dialog].action], kind = open.folder ? spec?.folder : undefined
+    const folder = open.folder ? (kind && this.options.explorer.folderNode?.(open.connectionId, { kind: 'server' }, kind)) ?? open.nodeId : this.options.explorer.listingFolderOf(open.nodeId)
     if (folder === undefined) return
     if (select) this.options.explorer.reconcile(folder, { select })
     else this.options.explorer.reconcile(folder)
@@ -751,17 +782,55 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const node = this.options.explorer.folderNode?.(open.connectionId, owner, folder)
     if (node !== undefined) this.options.explorer.reconcile(node)
   }
-  /** A server that disconnects leaves only Close; its request is cancelled. */
+  /** The open dialog waits for its lost server, and Reconnect brings it back. */
+  get canResume(): boolean { return this.current?.phase === 'disconnected' && this.resumes(this.current) }
+  /** A Reconnect that failed says so in the dialog that waits for that connection (undefined clears it); false when none does. */
+  reconnectFailed(connectionId: string, message: string | undefined): boolean {
+    const open = this.current
+    if (!open || !this.canResume || open.connectionId !== connectionId) return false
+    this.update(open, { reconnectError: message })
+    return true
+  }
+  /** Whether a lost connection leaves the dialog waiting for its server, with what was typed. */
+  private resumes(open: OpenObjectDialog): boolean { return !!open.targetId && !!definitionOf(open.dialog).resume }
+  /** Connect found that the server it reconnected is one Varia knew under another target. */
+  coalesceTarget(from: string, to: string): void {
+    const open = this.current
+    if (open?.targetId !== from) return
+    this.update(open, { targetId: to })
+    this.connectionsChanged()
+  }
+  /** The server is connected again: the dialog moves to the new connection and reads the server's lists again, keeping the draft. */
+  private resume(open: OpenObjectDialog, connection: LiveConnection): void {
+    // Whether an action the disconnect interrupted completed is still unknown, so that message stays.
+    const unknown = open.error?.message === unknownOutcomeMessage ? open.error : undefined
+    this.update(open, { connectionId: connection.id, server: connection.server, login: connection.login || undefined, phase: 'loading', error: unknown, reconnectError: undefined, notice: undefined, steps: undefined, databaseRoles: undefined, checkNames: undefined })
+    const current = this.current
+    if (current) void this.describe(current, true).catch(onUnexpectedError)
+  }
+  /** A server that disconnects cancels the dialog's request and leaves Close, with Reconnect where the dialog resumes. */
   private connectionsChanged(): void {
     const open = this.current
+    if (open?.phase === 'disconnected' && this.resumes(open)) {
+      const connection = this.options.connections.getSnapshot().find(item => item.targetId === open.targetId && isLiveConnection(item))
+      if (connection) this.resume(open, connection)
+      return
+    }
     if (!open || open.phase === 'disconnected' || (this.startBinding ? this.startBinding.current()
       : this.options.connections.getSnapshot().some(item => item.id === open.connectionId && !item.lost && (!item.lifecycle || item.lifecycle.state === 'connected')))) return
     if (this.request?.dialog === open.id) { this.cancel([this.request.id]); this.request = undefined }
     this.cancelLookup()
+    const secrets = !!definitionOf(open.dialog).secrets
+    this.secretsLost = this.secrets.size > 0
     this.secrets.clear()
     this.cancelExtra()
-    // An action that was running may or may not have finished.
-    this.update(open, { phase: 'disconnected', error: error('CONNECTION_LOST', open.phase === 'executing' ? unknownOutcomeMessage : dialogMessages.disconnected) })
+    // An action that was running, or whose answer was the lost backend's, may or may not have finished.
+    const unknown = open.phase === 'executing' || open.error?.message === unknownOutcomeMessage
+    this.update(open, {
+      phase: 'disconnected', notice: undefined, error: error('CONNECTION_LOST', unknown ? unknownOutcomeMessage : this.resumes(open) ? dialogMessages.resumable(secrets) : dialogMessages.disconnected),
+      // The fields empty with the slot, so none shows a password OK would not send.
+      ...open.secretState ? { secretState: emptySecrets, secretEpoch: (open.secretEpoch ?? 0) + 1 } : {}
+    })
   }
   private cancel(ids: readonly string[]): void {
     for (let start = 0; start < ids.length; start += actionLimits.cancelIds) {

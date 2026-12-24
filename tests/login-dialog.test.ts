@@ -4,13 +4,14 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loginLimits, newLoginMessages, type NewLoginModel } from '../src/shared/actions/logins'
+import { unknownOutcomeMessage } from '../src/shared/actions/catalog'
+import { loginLimits, loginPropertiesMessages, newLoginMessages, type NewLoginModel } from '../src/shared/actions/logins'
 import type { ActionDescribeResult, ActionExecuteResult, ActionScriptResult } from '../src/shared/actions/schema'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
 import type { ObjectRef } from '../src/shared/explorer/refs'
 import { newLoginDefinition } from '../src/renderer/src/dialogs/definitions'
-import { emptySecrets, initialNewLoginDraft, newLoginEnabled, newLoginHints, newLoginRequest, newLoginTarget, passwordFieldLength, type NewLoginDraft, type SecretState } from '../src/renderer/src/dialogs/new-login'
-import { ObjectDialogService } from '../src/renderer/src/dialogs/ObjectDialogService'
+import { emptySecrets, initialNewLoginDraft, newLoginEnabled, newLoginHints, newLoginRequest, newLoginTarget, passwordFieldLength, placedProblem, type NewLoginDraft, type SecretState } from '../src/renderer/src/dialogs/new-login'
+import { dialogMessages, ObjectDialogService } from '../src/renderer/src/dialogs/ObjectDialogService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { ConnectionService } from '../src/renderer/src/services/connections'
 import { deferred } from './fixtures/documents'
@@ -271,6 +272,71 @@ describe('New Login in the object dialog service', () => {
     dialogs.setSecret('confirm', secret + 'y')
     dialogs.setSecret('confirm', secret)
     expect(dialogs.current?.error?.code).toBe('PASSWORD_POLICY')
+  })
+  it('opens the page a problem is on and names the field to correct, until an edit resolves it', async () => {
+    const { dialogs, open } = setup()
+    await open()
+    dialogs.setSecret('password', secret)
+    dialogs.setSecret('confirm', secret + 'x')
+    dialogs.setPage('userMapping')
+    await dialogs.ok()
+    expect(dialogs.current).toMatchObject({ page: 'general', problemField: 'new-login-confirm', error: { message: newLoginMessages.mismatch } })
+    dialogs.setSecret('confirm', secret)
+    expect(dialogs.current?.problemField).toBeUndefined()
+    // Script finds the same problems; another problem moves the mark.
+    dialogs.updateDraft({ name: '' })
+    dialogs.setPage('status')
+    await dialogs.script('newQuery')
+    expect(dialogs.current).toMatchObject({ page: 'general', problemField: 'new-login-name' })
+    expect(placedProblem(newLoginMessages.certificate)).toEqual({ problem: newLoginMessages.certificate, page: 'general', field: 'new-login-certificate' })
+    expect(placedProblem(newLoginMessages.credential)).toMatchObject({ page: 'general', field: 'new-login-credentials' })
+    // Every field a problem names is one the pages draw.
+    const drawn = readFileSync('src/renderer/src/dialogs/pages/NewLoginPages.tsx', 'utf8')
+    for (const message of [newLoginMessages.nameRequired, newLoginMessages.passwordRequired, newLoginMessages.mismatch, newLoginMessages.credential, newLoginMessages.defaultDatabase, newLoginMessages.defaultLanguage, loginPropertiesMessages.lockedOldPassword]) expect(drawn, message).toContain(`id="${placedProblem(message).field}"`)
+  })
+  it('goes on with what was typed once its server is connected again, except the password', async () => {
+    const { dialogs, api, connections, open, settle } = setup()
+    await open()
+    dialogs.updateDraft({ name: 'app_reader', mappings: [] })
+    dialogs.setSecret('password', secret)
+    dialogs.setSecret('confirm', secret)
+    connections.markLostBefore(2)
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', error: { message: dialogMessages.resumable(true) }, secretState: emptySecrets, secretEpoch: 1, draft: { name: 'app_reader' } })
+    expect(dialogs.holdsSecrets).toBe(false)
+    expect(dialogs.canResume).toBe(true)
+    // Enter neither closes the dialog, which would lose the entries, nor sends anything.
+    await dialogs.ok()
+    expect(dialogs.current?.phase).toBe('disconnected')
+    expect(dialogs.reconnectFailed('another', 'Refused.')).toBe(false)
+    expect(dialogs.reconnectFailed('server-a', 'Refused.')).toBe(true)
+    expect(dialogs.current?.reconnectError).toBe('Refused.')
+    connections.replace('server-a', { ...connectionInfo('server-b'), login: 'sa', generation: 2 }, connectionOptions)
+    await settle()
+    expect(api.describeObject.mock.calls.at(-1)![0]).toMatchObject({ connectionId: 'server-b', dialog: 'newLogin' })
+    expect(dialogs.current).toMatchObject({ phase: 'ready', connectionId: 'server-b', notice: dialogMessages.resumedSecrets, draft: { auth: 'sql', name: 'app_reader' } })
+    expect(dialogs.current?.reconnectError).toBeUndefined()
+    dialogs.setSecret('password', secret)
+    dialogs.setSecret('confirm', secret)
+    api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await dialogs.ok()
+    expect(api.executeObjectAction.mock.calls.at(-1)![0]).toMatchObject({ connectionId: 'server-b', login: { name: 'app_reader' } })
+  })
+  it('keeps the unknown outcome of a run the lost server cut short, through the reconnect', async () => {
+    const { dialogs, connections, open, settle, execute } = setup()
+    await open()
+    dialogs.setSecret('password', secret)
+    dialogs.setSecret('confirm', secret)
+    const ok = dialogs.ok()
+    await settle()
+    connections.markLostBefore(2)
+    expect(dialogs.current).toMatchObject({ phase: 'disconnected', error: { message: unknownOutcomeMessage } })
+    connections.replace('server-a', { ...connectionInfo('server-b'), generation: 2 }, connectionOptions)
+    await settle()
+    expect(dialogs.current).toMatchObject({ phase: 'failed', error: { message: unknownOutcomeMessage }, draft: { name: 'app' } })
+    // The old run's answer no longer counts.
+    execute.resolve({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await ok
+    expect(dialogs.current).toMatchObject({ phase: 'failed', connectionId: 'server-b' })
   })
   it('reloads Logins and selects the login when a failure or Stop left it created', async () => {
     const { dialogs, execute, explorer, settle, open } = setup()

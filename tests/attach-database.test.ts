@@ -6,7 +6,7 @@ import { actionDescribeSchema, actionRequestSchema, actionTargetProblems, attach
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
 import type { ObjectRef } from '../src/shared/explorer/refs'
 import {
-  addAttachDatabase, attachBlocked, attachMessages, attachRequest, attachRowStates, browseAttachFile, checkAttachFile, initialAttachDraft, removeAttachDatabase, removeAttachFile, setAttachFilePath,
+  addAttachDatabase, attachBlocked, attachMessages, attachRequest, attachRowStates, browseAttachFile, checkAttachFile, initialAttachDraft, resumeAttach, removeAttachDatabase, removeAttachFile, setAttachFilePath,
   setAttachName, setAttachOwner, type AttachDraft, type AttachHost, type AttachRow
 } from '../src/renderer/src/dialogs/attach-database'
 import { attachDatabaseDefinition } from '../src/renderer/src/dialogs/definitions'
@@ -245,6 +245,12 @@ describe('Attach Databases dialog', () => {
   }
   const folder: ExplorerMenuNode = { id: 5, connectionId: 'server-a', ref: { type: 'folder', owner: server, folder: 'databases' }, kind: 'folder', folder: 'databases', label: 'Databases', lost: false }
 
+  it('goes on after a reconnect with its rows, and asks again about a path whose check was cut short', () => {
+    const row = { key: '1', files: [{ original: 'a', current: 'a', type: 'data', checking: true }, { original: 'b', current: 'b', type: 'log', found: true }] }
+    const resumed = resumeAttach({ rows: [row], adding: true } as unknown as AttachDraft)
+    expect(resumed.adding).toBe(false)
+    expect(resumed.rows[0].files).toEqual([{ original: 'a', current: 'a', type: 'data', checking: undefined, unchecked: true }, row.files[1]])
+  })
   it('opens on the Databases folder with the server as its target, and nowhere else', async () => {
     const { dialogs, api, settle } = setup()
     expect(() => dialogs.open('attachDatabase', { ...folder, ref: { type: 'folder', owner: server, folder: 'tables' }, folder: 'tables' })).toThrow()

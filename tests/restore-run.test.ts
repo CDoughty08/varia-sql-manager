@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { validateRequest } from '../src/main/validation'
 import { restoreStepTitles, type BackupSetRow, type RestoreModel, type RestoreServerFacts } from '../src/shared/actions/restore'
@@ -6,6 +8,9 @@ import type { RestoreRequest } from '../src/shared/actions/restore-schema'
 import type { ActionDescribeResult, ActionExecuteResult, ActionProgress, ActionScriptResult } from '../src/shared/actions/schema'
 import type { ApiResult } from '../src/shared/contracts'
 import { longRunMessages } from '../src/shared/long-runs'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import RestoreDatabase from '../src/renderer/src/restore/RestoreDatabase'
 import { restoreServiceMessages } from '../src/renderer/src/restore/RestoreService'
 import { closesConnections, draftProblems, sameDatabase } from '../src/renderer/src/restore/model'
 import { confirmLines, confirmTabNames, outcomeOf, overallPercent, plannedSteps, restoredText, runSteps, sectionSummaries, setWhere, stopQuestion } from '../src/renderer/src/restore/run'
@@ -64,6 +69,24 @@ async function opened(options: { readonly facts?: () => RestoreServerFacts | und
   const keys = () => { const values = fixture.context.getState(); return { runnable: values.restoreRunnable, running: values.restoreRunning, refreshable: values.restoreRefreshable, active: values.activeDocumentIsRestore } }
   return { ...fixture, id, state, sent, pending, progress, keys, reconcile }
 }
+
+describe('Restore Database\'s page while it checks', () => {
+  it('keeps its fields on screen, locked, and shows the summaries only once the restore runs', async () => {
+    const fixture = await opened()
+    const markup = () => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RestoreDatabase, { documentId: fixture.id }) }))
+    const before = markup()
+    expect(before).not.toContain('inert')
+    const held = deferred<ApiResult<ActionDescribeResult>>()
+    fixture.api.describeObject.mockImplementation(() => held.promise)
+    void fixture.restore.run(fixture.id)
+    await settled()
+    expect(fixture.state().run?.phase).toBe('checking')
+    const checking = markup()
+    expect(checking).not.toContain('restore-summary')
+    expect(checking.match(/ inert=""/g)).toHaveLength(3)
+    expect(checking.match(/<input/g)).toHaveLength(before.match(/<input/g)!.length)
+  })
+})
 
 describe('Restore Database\'s run, pure', () => {
   const request = (patch: Partial<RestoreRequest['restore']> = {}, identity = true): RestoreRequest => ({

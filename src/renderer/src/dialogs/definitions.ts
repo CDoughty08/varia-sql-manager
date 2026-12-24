@@ -20,7 +20,7 @@ import { displayText, type ExplorerNodeRef, type ObjectRef } from '../../../shar
 import type { LongRunKind } from '../../../shared/long-runs.ts'
 import { clipUnits } from '../actions/ObjectActionService'
 import type { ExplorerMenuNode } from '../menus/targets'
-import { attachBlocked, attachRequest, initialAttachDraft, type AttachDraft } from './attach-database'
+import { attachBlocked, attachRequest, initialAttachDraft, resumeAttach, type AttachDraft } from './attach-database'
 import { afterDatabaseFailure, databaseConfirm, databaseRequest, initialDatabaseDraft, type DatabaseDraft, type DatabaseRequest } from './database-properties'
 import {
   initialLoginPropertiesDraft, loginPropertiesFocus, loginPropertiesModelOf, loginPropertiesReadAgain, loginPropertiesRequest, withDatabaseRoles, type LoginPropertiesDraft, type LoginPropertiesModel
@@ -33,7 +33,9 @@ import type { AgentPropertiesDraft, AgentPropertiesModel } from '../../../shared
 /** A request without its ids. */
 export type BuiltRequest = Omit<ActionRequest, 'connectionId' | 'requestId'>
 /** What a definition builds: the request, nothing to do, or a problem the dialog shows. */
-export type DialogRequest = BuiltRequest | undefined | { readonly problem: string }
+export type DialogRequest = BuiltRequest | undefined | DialogProblem
+/** Why the draft cannot be sent, and where to correct it: the page that has the field, and the field's element id. */
+export interface DialogProblem { readonly problem: string; readonly page?: PageId; readonly field?: string }
 /** What a dialog's success may do to the rest of the workbench. */
 export interface DialogEffects {
   /** Reloads the folder the object is listed in, or the folder the dialog opened on (a Databases folder also refreshes the
@@ -129,6 +131,11 @@ export interface ObjectDialogDefinition<Model, Draft> {
   readonly changedFolders?: (model: Model, steps: readonly ActionStep[]) => ChangedFolders | undefined
   /** Whether the dialog reads its model again after steps completed before a failure or Stop (ObjectDialogService.reload). */
   readonly reloadsAfterPartial?: (target: ObjectRef) => boolean
+  /**
+   * The dialog holds typed work on the server itself, so it survives a lost connection: it offers Reconnect, and once its server is back it
+   * reads the server again and goes on with the draft this returns. A dialog without it, whose object may have changed meanwhile, offers Close.
+   */
+  readonly resume?: (draft: Draft) => Draft
   /** Why nothing in the dialog may change (SQL Server Agent Properties on Managed Instance), or undefined: every field is disabled, the reason
    *  is in the message bar, and Close (primary, focused) replaces OK and Cancel; the pages stay navigable and Script has nothing to script. */
   readonly readOnly?: (model: Model) => string | undefined
@@ -259,6 +266,7 @@ export const newLoginDefinition: ObjectDialogDefinition<NewLoginModel, NewLoginD
   request: newLoginRequest,
   secrets: draft => draft.auth === 'sql',
   longRun: 'newLogin',
+  resume: draft => draft,
   fileName: draft => (draft.name || 'Login') + '.sql',
   afterSuccess: revealLogin,
   afterPartial: revealLogin
@@ -274,6 +282,7 @@ export const attachDatabaseDefinition: ObjectDialogDefinition<AttachServerFacts,
   request: (_target, _model, draft) => attachRequest(draft),
   blocked: (_model, draft) => attachBlocked(draft),
   longRun: 'attach',
+  resume: resumeAttach,
   // The Databases folder lists the attached databases; the first is selected, as a new database is.
   afterSuccess: (effects, request) => {
     const first = isAttach(request) ? request.databases[0]?.name : undefined

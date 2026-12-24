@@ -201,7 +201,7 @@ describe('ServerFilePickerService', () => {
     await service.ok()
     expect(await folder).toBe('D:\\Backups\\Nightly\\')
   })
-  it('says why a folder shows nothing: empty, or SQL Server 2016 listing only for sysadmin', async () => {
+  it('says why a folder shows nothing: none of the type listed, empty, or SQL Server 2016 listing only for sysadmin', async () => {
     const { service, settle } = setup({ legacy: true })
     void service.pick({ connectionId: 'server-a', purpose: 'backup' })
     await settle()
@@ -211,7 +211,13 @@ describe('ServerFilePickerService', () => {
     const plain = setup()
     void plain.service.pick({ connectionId: 'server-a', purpose: 'backup', initialPath: 'D:\\Empty\\' })
     await plain.settle()
+    expect(notes(pickerRows(plain.service.current!))).toEqual(['No *.bak or *.trn files here. Choose All Files to see everything.'])
+    // With every file listed there is nothing left to show, and until that listing arrives the old one keeps its words.
+    plain.service.setAllFiles(true)
+    expect(notes(pickerRows(plain.service.current!))).not.toContain(pickerMessages.empty)
+    await plain.settle()
     expect(notes(pickerRows(plain.service.current!))).toEqual(['This folder is empty, or the server\'s account cannot list it.'])
+    expect([pickerMessages.filtered('database'), pickerMessages.filtered('log')]).toEqual(['No *.mdf files here. Choose All Files to see everything.', 'No *.ldf files here. Choose All Files to see everything.'])
   })
   it('marks a listing slow after 300 ms, cancels what runs on Cancel, and leaves only Cancel when the server disconnects', async () => {
     vi.useFakeTimers()

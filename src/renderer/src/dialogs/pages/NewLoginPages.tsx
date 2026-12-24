@@ -14,7 +14,7 @@ import {
   addCredential, credentialAddProblem, credentialProvider, newLoginEnabled, newLoginHints, newLoginKindNotes, offeredAuths, passwordFieldLength, removeCredential, renameLogin,
   type NewLoginDraft
 } from '../new-login'
-import type { PageProps } from '../ObjectDialog'
+import { dialogMessageId, type PageProps } from '../ObjectDialog'
 import SubDialog from '../SubDialog'
 
 function useLogin(open: PageProps['open']) {
@@ -35,6 +35,9 @@ export function LoginBlockedNote({ open }: Pick<PageProps, 'open'>) {
   return blocked ? <ul className="object-dialog-warnings" aria-label="Notes"><li><Icon name="warning" /><span>{blocked}</span></li></ul> : null
 }
 
+/** Marks the field the dialog's message is about (ObjectDialogService.showProblem), which the message then describes. */
+const invalid = (open: PageProps['open'], id: string) => open.problemField === id ? { 'aria-invalid': true, 'aria-errormessage': dialogMessageId } as const : {}
+
 /** The kind radios: on New Login the kinds the server offers, on Login Properties the login's own kind checked among them, all read-only. */
 function AuthRadios({ auths, checked, onChoose, describedBy }: { auths: readonly NewLoginAuth[]; checked: NewLoginAuth; onChoose?(auth: NewLoginAuth): void; describedBy?: string }) {
   return <div className="new-login-auth" role="radiogroup" aria-label="Authentication" aria-describedby={describedBy}>
@@ -45,12 +48,12 @@ function AuthRadios({ auths, checked, onChoose, describedBy }: { auths: readonly
 
 /** Mapped to certificate's and Mapped to asymmetric key's lists (master's), each enabled for its kind. Login Properties shows the
  *  login's own certificate or key, read-only. */
-function SigningRows({ model, draft, editable }: { model: NewLoginModel; draft: NewLoginDraft; editable: boolean }) {
+function SigningRows({ open, model, draft, editable }: { open: PageProps['open']; model: NewLoginModel; draft: NewLoginDraft; editable: boolean }) {
   const { dialogs } = useWorkbench()
   const row = (kind: 'certificate' | 'asymmetricKey', label: string, names: readonly string[]) => {
     const value = draft[kind], on = draft.auth === kind, listed = names.includes(value)
     return <div className="property-row"><label htmlFor={`new-login-${kind}`}>{label}</label>
-      <select id={`new-login-${kind}`} value={value} disabled={!on || !editable} onChange={event => dialogs.updateDraft({ [kind]: event.target.value })}>
+      <select id={`new-login-${kind}`} {...invalid(open, `new-login-${kind}`)} value={value} disabled={!on || !editable} onChange={event => dialogs.updateDraft({ [kind]: event.target.value })}>
         {!listed && <option value={value}>{displayText(value)}</option>}
         {names.map(name => <option key={name} value={name}>{displayText(name)}</option>)}
       </select></div>
@@ -103,7 +106,7 @@ function CredentialRows({ model, draft, enabled, editable }: { model: NewLoginMo
       </div></div>
     <div className="new-login-credentials">
       <span className="new-login-caption" id="new-login-credentials-label">Mapped Credentials</span>
-      <table onCopy={copyRow} className="new-login-credentials-grid" role="grid" aria-labelledby="new-login-credentials-label" aria-rowcount={draft.credentials.length + 1} tabIndex={0}
+      <table id="new-login-credentials" onCopy={copyRow} className="new-login-credentials-grid" role="grid" aria-labelledby="new-login-credentials-label" aria-rowcount={draft.credentials.length + 1} tabIndex={0}
         aria-activedescendant={current === undefined ? undefined : `new-login-credential-${draft.credentials.indexOf(current)}`} onKeyDown={keyDown}>
         <thead><tr role="row"><th role="columnheader">Credential</th><th role="columnheader">Provider</th></tr></thead>
         <tbody>
@@ -172,19 +175,21 @@ export function NewLoginGeneralPage({ open, editable }: PageProps) {
   if (open.dialog === 'loginProperties') return <LoginPropertiesGeneral open={open} editable={editable} />
   const enabled = newLoginEnabled(draft, model.server), sql = draft.auth === 'sql', secrets = open.secretState, hints = newLoginHints(draft, model.server)
   const matched = sql && secrets?.password === 'set' && secrets.matches, notes = newLoginKindNotes(model, draft)
+  // A remount empties the password fields once a lost connection has cleared the secret slot.
+  const epoch = open.secretEpoch ?? 0
   return <div className="new-login-page">
     <fieldset className="property-grid new-login-fields" disabled={!editable}>
       <div className="property-row"><label htmlFor="new-login-name">Login name</label>
         <div className="new-login-inline">
-          <input id="new-login-name" type="text" autoComplete="off" spellCheck={false} maxLength={actionLimits.newName} value={draft.name} onChange={event => dialogs.updateDraft(renameLogin(draft, event.target.value))} />
+          <input id="new-login-name" {...invalid(open, 'new-login-name')} type="text" autoComplete="off" spellCheck={false} maxLength={actionLimits.newName} value={draft.name} onChange={event => dialogs.updateDraft(renameLogin(draft, event.target.value))} />
           <button type="button" disabled={!enabled.search} onClick={() => setSearching(true)}>Search…</button>
         </div></div>
       <AuthRadios auths={offeredAuths(model.server)} checked={draft.auth} onChoose={auth => dialogs.updateDraft({ auth })} describedBy={notes.length ? 'new-login-kind-notes' : undefined} />
       <div className="new-login-sql">
         <div className="property-row"><label htmlFor="new-login-password">Password</label>
-          <PasswordField id="new-login-password" maxLength={passwordFieldLength} disabled={!enabled.password} onValue={value => dialogs.setSecret('password', value)} /></div>
+          <PasswordField key={`password-${epoch}`} id="new-login-password" {...invalid(open, 'new-login-password')} maxLength={passwordFieldLength} disabled={!enabled.password} onValue={value => dialogs.setSecret('password', value)} /></div>
         <div className="property-row"><label htmlFor="new-login-confirm">Confirm password</label>
-          <PasswordField id="new-login-confirm" maxLength={passwordFieldLength} disabled={!enabled.password} aria-describedby={matched ? 'new-login-match' : undefined}
+          <PasswordField key={`confirm-${epoch}`} id="new-login-confirm" {...invalid(open, 'new-login-confirm')} maxLength={passwordFieldLength} disabled={!enabled.password} aria-describedby={matched ? 'new-login-match' : undefined}
             onValue={value => dialogs.setSecret('confirm', value)} /></div>
         {matched && <p className="field-note new-login-match" id="new-login-match"><Icon name="pass" />{newLoginMessages.passwordsMatch}</p>}
         {enabled.policy && <>
@@ -201,15 +206,15 @@ export function NewLoginGeneralPage({ open, editable }: PageProps) {
           {hints.map(hint => <li key={hint}><Icon name={hint === newLoginMessages.policyServer ? 'workspace-trusted' : hint === newLoginMessages.policyManagedInstance ? 'info' : 'lock'} /><span>{hint}</span></li>)}
         </ul>}
       </div>
-      {offeredAuths(model.server).includes('certificate') && <SigningRows model={model} draft={draft} editable={editable} />}
+      {offeredAuths(model.server).includes('certificate') && <SigningRows open={open} model={model} draft={draft} editable={editable} />}
       <div id="new-login-kind-notes"><KindNotes notes={notes} /></div>
       <CredentialRows model={model} draft={draft} enabled={enabled} editable={editable} />
       <div className="property-row"><label htmlFor="new-login-database">Default database</label>
-        <select id="new-login-database" value={draft.defaultDatabase} disabled={!enabled.defaults} onChange={event => dialogs.updateDraft({ defaultDatabase: event.target.value })}>
+        <select id="new-login-database" {...invalid(open, 'new-login-database')} value={draft.defaultDatabase} disabled={!enabled.defaults} onChange={event => dialogs.updateDraft({ defaultDatabase: event.target.value })}>
           {model.databases.map(database => <option key={database.name} value={database.name}>{displayText(database.name)}</option>)}
         </select></div>
       <div className="property-row"><label htmlFor="new-login-language">Default language</label>
-        <select id="new-login-language" value={draft.defaultLanguage ?? ''} disabled={!enabled.defaults} onChange={event => dialogs.updateDraft({ defaultLanguage: event.target.value || undefined })}>
+        <select id="new-login-language" {...invalid(open, 'new-login-language')} value={draft.defaultLanguage ?? ''} disabled={!enabled.defaults} onChange={event => dialogs.updateDraft({ defaultLanguage: event.target.value || undefined })}>
           <option value="">{'<default>'}</option>
           {model.languages.map(language => <option key={language.name} value={language.name}>{language.alias && language.alias !== language.name ? `${language.name} – ${language.alias}` : language.name}</option>)}
         </select></div>
@@ -255,15 +260,15 @@ function LoginPropertiesGeneral({ open, editable }: PageProps) {
       {kind && <p className="field-note new-login-kind" id="login-properties-kind">{kind}</p>}
       <div className="new-login-sql">
         <div className="property-row"><label htmlFor="new-login-password">Password</label>
-          <PasswordField key={`password-${epoch}`} id="new-login-password" maxLength={passwordFieldLength} disabled={!enabled.password} aria-describedby={sql ? 'login-properties-keep' : undefined} onValue={value => dialogs.setSecret('password', value)} /></div>
+          <PasswordField key={`password-${epoch}`} id="new-login-password" {...invalid(open, 'new-login-password')} maxLength={passwordFieldLength} disabled={!enabled.password} aria-describedby={sql ? 'login-properties-keep' : undefined} onValue={value => dialogs.setSecret('password', value)} /></div>
         <div className="property-row"><label htmlFor="new-login-confirm">Confirm password</label>
-          <PasswordField key={`confirm-${epoch}`} id="new-login-confirm" maxLength={passwordFieldLength} disabled={!enabled.password} aria-describedby={matched ? 'new-login-match' : undefined}
+          <PasswordField key={`confirm-${epoch}`} id="new-login-confirm" {...invalid(open, 'new-login-confirm')} maxLength={passwordFieldLength} disabled={!enabled.password} aria-describedby={matched ? 'new-login-match' : undefined}
             onValue={value => dialogs.setSecret('confirm', value)} /></div>
         {matched && <p className="field-note new-login-match" id="new-login-match"><Icon name="pass" />{newLoginMessages.passwordsMatch}</p>}
         <label className="checkbox-label"><input type="checkbox" checked={sql && draft.specifyOld} disabled={!sql}
           onChange={event => dialogs.updateDraft({ specifyOld: event.target.checked })} /><span>Specify old password</span></label>
         <div className="property-row"><label htmlFor="login-old-password">Old password</label>
-          <PasswordField key={`old-${epoch}`} id="login-old-password" maxLength={passwordFieldLength} disabled={!enabled.oldPassword} onValue={value => dialogs.setSecret('oldPassword', value)} /></div>
+          <PasswordField key={`old-${epoch}`} id="login-old-password" {...invalid(open, 'login-old-password')} maxLength={passwordFieldLength} disabled={!enabled.oldPassword} onValue={value => dialogs.setSecret('oldPassword', value)} /></div>
         <label className="checkbox-label"><input type="checkbox" checked={enabled.checkPolicy && draft.checkPolicy} disabled={!enabled.checkPolicy}
           onChange={event => dialogs.updateDraft({ checkPolicy: event.target.checked })} /><span>Enforce password policy</span></label>
         <label className="checkbox-label"><input type="checkbox" checked={enabled.checkExpiration && draft.checkExpiration} disabled={!enabled.checkExpiration}
@@ -274,15 +279,15 @@ function LoginPropertiesGeneral({ open, editable }: PageProps) {
           {hints.map((hint, index) => <li key={hint} id={index === 0 ? 'login-properties-keep' : undefined}><Icon name={hint === loginPropertiesMessages.unlockNeedsPassword ? 'unlock' : 'lock'} /><span>{hint}</span></li>)}
         </ul>}
       </div>
-      {(auth === 'certificate' || auth === 'asymmetricKey' || offeredAuths(model.server).includes('certificate')) && <SigningRows model={model} draft={draft} editable={false} />}
+      {(auth === 'certificate' || auth === 'asymmetricKey' || offeredAuths(model.server).includes('certificate')) && <SigningRows open={open} model={model} draft={draft} editable={false} />}
       <CredentialRows model={model} draft={draft} enabled={{ mapCredential: enabled.mapCredential, credential: enabled.credential }} editable={editable && !blocked} />
       <div className="property-row"><label htmlFor="new-login-database">Default database</label>
-        <select id="new-login-database" value={draft.defaultDatabase} onChange={event => dialogs.updateDraft({ defaultDatabase: event.target.value })}>
+        <select id="new-login-database" {...invalid(open, 'new-login-database')} value={draft.defaultDatabase} onChange={event => dialogs.updateDraft({ defaultDatabase: event.target.value })}>
           {!model.databases.some(database => database.name === draft.defaultDatabase) && <option value={draft.defaultDatabase}>{displayText(draft.defaultDatabase)}</option>}
           {model.databases.map(database => <option key={database.name} value={database.name}>{displayText(database.name)}</option>)}
         </select></div>
       <div className="property-row"><label htmlFor="new-login-language">Default language</label>
-        <select id="new-login-language" value={draft.defaultLanguage ?? ''} onChange={event => dialogs.updateDraft({ defaultLanguage: event.target.value || undefined })}>
+        <select id="new-login-language" {...invalid(open, 'new-login-language')} value={draft.defaultLanguage ?? ''} onChange={event => dialogs.updateDraft({ defaultLanguage: event.target.value || undefined })}>
           {draft.defaultLanguage === undefined && <option value="" disabled>{''}</option>}
           {model.languages.map(language => <option key={language.name} value={language.name}>{language.alias && language.alias !== language.name ? `${language.name} – ${language.alias}` : language.name}</option>)}
         </select></div>
