@@ -401,7 +401,7 @@ try {
   // The limits are on the frames' total CPU time, in plain blocks: the slowest of a dozen frames varies twofold from run to
   // run, and time by the clock grows on a busy runner. On a quiet, a busy, a two-core and a half-speed machine, healthy runs
   // took 1.8 to 3.9 with native scrolling and 2.1 to 7 with virtual (mostly 4 to 5.7); one forced layout for each row drawn
-  // takes 16 and 20 at the least.
+  // takes 14 and 20 at the least.
   for (const [cap, limit] of [[undefined, 6], [50_000, 9]]) {
     let block = await plainBlock(), plain, drawn
     await page.evaluate(value => window.__variaGrid.setScrollCap(value), cap)
