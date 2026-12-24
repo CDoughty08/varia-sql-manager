@@ -1,7 +1,7 @@
 // Unified Calm Pro modal host & Inspector Router for all PR 3C-1 Control Flow & Data Flow native editors.
 // Hosted in a resizable/maximizable OS DialogWindow (`ssisEditor`) with automatic in-page fallback (z-index 800,
 // below ExpressionEditorModal 900 and MenuService 30000).
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
@@ -144,6 +144,13 @@ export default function SsisEditorModal({
     ;(firstInput ?? dialogEl).focus()
   }, [dialogEl, targetKey, showPropertyGrid])
 
+  // After the field's own handler. Drawing the editor again before it would put the old text back and lose the first character.
+  const noteEdit = (event: FormEvent) => {
+    const field = event.target as HTMLInputElement | null
+    if (field?.type === 'search' || field?.dataset?.ssisNonDirty === 'true') return
+    setDirty(true)
+  }
+
   const forceClose = () => {
     setDirty(false)
     setPendingAction(null)
@@ -221,16 +228,8 @@ export default function SsisEditorModal({
       aria-modal="true"
       aria-labelledby="ssis-editor-modal-title"
       tabIndex={-1}
-      onInputCapture={event => {
-        const targetEl = event.target as HTMLInputElement | null
-        if (targetEl?.type === 'search' || targetEl?.dataset?.ssisNonDirty === 'true') return
-        setDirty(true)
-      }}
-      onChangeCapture={event => {
-        const targetEl = event.target as HTMLInputElement | null
-        if (targetEl?.type === 'search' || targetEl?.dataset?.ssisNonDirty === 'true') return
-        setDirty(true)
-      }}
+      onInput={noteEdit}
+      onChange={noteEdit}
       onKeyDown={event => {
         trapFocus(event)
         if (event.defaultPrevented) return
@@ -288,6 +287,7 @@ export default function SsisEditorModal({
         key={`${targetKey}:grid`}
         mode="executable"
         executable={target.executable}
+        connections={connections}
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}

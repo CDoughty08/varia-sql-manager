@@ -114,7 +114,7 @@ vi.mock('pixi.js', () => {
     Text,
     TextStyle,
     Texture,
-    CanvasTextMetrics: { measureText: (value: string) => ({ width: value.length * 7 }) },
+    CanvasTextMetrics: { measureText: (value: string, style: TextStyle) => ({ width: value.length * 7, fontProperties: { ascent: style.fontSize } }) },
     TexturePool: { clear: vi.fn() }
   }
 })
@@ -669,6 +669,271 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     rehydrateEngine.dispose()
     expect((rehydrateEngine as unknown as { world?: unknown }).world).toBeUndefined()
 
+    raf.mockRestore()
+  })
+
+  it('keeps a fitted diagram fitted when the canvas is resized, until the user pans', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    root.setPointerCapture = () => {}
+    root.releasePointerCapture = () => {}
+    root.hasPointerCapture = () => false
+    let width = 1400
+    Object.defineProperty(root, 'clientWidth', { get: () => width })
+    Object.defineProperty(root, 'clientHeight', { value: 800 })
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: 800, width, height: 800, x: 0, y: 0, toJSON() {} })
+    const scene = buildControlFlowScene([makeTask('t1', 'Alpha'), makeTask('t2', 'Beta')], [], {
+      nodes: { 'Package\\Alpha': { x: 100, y: 100, width: 228, height: 64 }, 'Package\\Beta': { x: 520, y: 100, width: 228, height: 64 } }, annotations: []
+    })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+      onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    const resized = (next: number) => { width = next; (engine as unknown as { host: { resize(): void } }).host.resize() }
+    resized(1400)
+    const visible = () => {
+      const camera = engine.getCamera()
+      return camera.x + scene.bounds.x * camera.scale >= 0 && camera.x + (scene.bounds.x + scene.bounds.width) * camera.scale <= width
+    }
+    expect(engine.getCamera().fit).toMatchObject({ width: 1400, height: 800 })
+    resized(500)
+    expect(visible()).toBe(true)
+    expect(engine.getCamera().scale).toBeLessThan(1)
+    // A view that remounts starts from this camera and goes on being fitted.
+    expect(engine.getCamera().fit).toMatchObject({ width: 500 })
+
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, button: 1, clientX: 20, clientY: 20 }))
+    root.dispatchEvent(new PointerEvent('pointermove', { pointerId: 3, buttons: 4, clientX: 60, clientY: 20 }))
+    root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 3, button: 1, clientX: 60, clientY: 20 }))
+    const panned = engine.getCamera()
+    expect(panned.fit).toBeUndefined()
+    resized(900)
+    expect(engine.getCamera()).toEqual(panned)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  it.each(['Control Flow', 'Data Flow'])('fits a %s you come back to after the pane changed size', async kind => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    let width = 1400
+    Object.defineProperty(root, 'clientWidth', { get: () => width })
+    Object.defineProperty(root, 'clientHeight', { value: 800 })
+    const place = (x: number) => ({ x, y: 100, width: 228, height: 64 }), dataFlow = kind === 'Data Flow'
+    const control = (gap: number) => buildControlFlowScene([makeTask('t1', 'Alpha'), makeTask('t2', 'Beta')], [], { nodes: { 'Package\\Alpha': place(100), 'Package\\Beta': place(100 + gap) }, annotations: [] })
+    const data = (gap: number) => {
+      const parts = [makeDfComp('1', 'Src', 'Source', 'OleDbSource'), makeDfComp('2', 'Dst', 'Destination', 'OleDbDestination')]
+      return buildDataFlowScene(parts, [], { nodes: { [parts[0]!.refId]: place(100), [parts[1]!.refId]: place(100 + gap) }, annotations: [] })
+    }
+    const mount = async (camera?: ReturnType<SsisCanvasEngine['getCamera']>) => {
+      const flow = { scene: data(420), selectedComponents: new Set<string>(), selectedPaths: new Set<string>(), onSelectComponents() {}, onSelectPath() {} }
+      const engine = new SsisCanvasEngine({
+        root, scene: control(420), colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+        onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {},
+        ...(dataFlow ? { dataFlow: flow as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']> } : {})
+      })
+      if (camera) engine.setCamera(camera)
+      await Promise.resolve()
+      return engine
+    }
+    const engine = await mount()
+    const resized = (next: number) => { width = next; (engine as unknown as { host: { resize(): void } }).host.resize() }
+    const show = (gap: number) => dataFlow ? engine.updateDataFlow(data(gap), new Set(), new Set(), null, null, 'select') : engine.update(control(gap), new Set(), new Set(), 'select')
+    resized(1400)
+    const fitted = engine.getCamera()
+    expect(fitted.fit).toMatchObject({ width: 1400 })
+    show(1_900)
+    engine.zoomToFit()
+    resized(500)
+    engine.setCamera(fitted)
+    show(420)
+    const back = engine.getCamera()
+    expect(back.fit).toMatchObject({ width: 500 })
+    expect(back.x + 100 * back.scale).toBeGreaterThanOrEqual(0)
+    expect(back.x + (520 + 228) * back.scale).toBeLessThanOrEqual(500)
+
+    // The diagram that is shown already, with a camera from before the resize, needs no update to be fitted.
+    engine.setCamera(fitted)
+    expect(engine.getCamera()).toEqual(back)
+    engine.dispose()
+
+    // Nor does a canvas that opens with that camera.
+    const reopened = await mount(fitted)
+    expect(reopened.isReady()).toBe(true)
+    expect(reopened.getCamera()).toEqual(back)
+    reopened.dispose()
+    raf.mockRestore()
+  })
+
+  it.each(['Control Flow', 'Data Flow'])('shows an empty %s at 100% whatever its size, and leaves the zoom alone once it has its first item', async kind => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    let width = 700
+    Object.defineProperty(root, 'clientWidth', { get: () => width })
+    Object.defineProperty(root, 'clientHeight', { value: 420 })
+    const none = { nodes: {}, annotations: [] }, note = { id: 'n1', text: 'Note', x: 900, y: 700, width: 300, height: 80 }
+    const flow = kind === 'Data Flow' ? { scene: buildDataFlowScene([], [], none), selectedComponents: new Set<string>(), selectedPaths: new Set<string>(), onSelectComponents() {}, onSelectPath() {} } : undefined
+    const engine = new SsisCanvasEngine({
+      root, scene: buildControlFlowScene([], [], none), colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+      onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {},
+      ...(flow ? { dataFlow: flow as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']> } : {})
+    })
+    await Promise.resolve()
+    const resized = (next: number) => { width = next; (engine as unknown as { host: { resize(): void } }).host.resize(); return engine.getCamera().scale }
+    const show = (executables: Parameters<typeof buildControlFlowScene>[0], components: Parameters<typeof buildDataFlowScene>[0], layout: Parameters<typeof buildControlFlowScene>[2]) => flow
+      ? engine.updateDataFlow(buildDataFlowScene(components, [], layout), new Set(), new Set(), null, null, 'select')
+      : engine.update(buildControlFlowScene(executables, [], layout), new Set(), new Set(), 'select')
+    expect([resized(700), resized(460), resized(290)]).toEqual([1, 1, 1])
+    engine.zoomToFit()
+    expect([resized(200), resized(290)]).toEqual([1, 1])
+    show([makeTask('t1', 'Alpha')], [makeDfComp('1', 'Src', 'Source', 'OleDbSource')], none)
+    expect([engine.getCamera().scale, resized(200)]).toEqual([1, 1])
+    // Annotations alone are content to fit.
+    show([], [], { nodes: {}, annotations: [note, { ...note, id: 'n2', x: 0, y: 0 }] })
+    engine.zoomToFit()
+    expect(engine.getCamera().scale).toBeLessThan(1)
+    expect(engine.getCamera().fit).toBeDefined()
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  it('lets go of the port a connector was dragged from, and brings lost content back on Reset Zoom', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    root.setPointerCapture = () => {}
+    root.releasePointerCapture = () => {}
+    root.hasPointerCapture = () => false
+    Object.defineProperty(root, 'clientWidth', { value: 900 })
+    Object.defineProperty(root, 'clientHeight', { value: 600 })
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 900, bottom: 600, width: 900, height: 600, x: 0, y: 0, toJSON() {} })
+    const scene = buildControlFlowScene([makeTask('t1', 'Alpha')], [], { nodes: { 'Package\\Alpha': { x: 100, y: 100, width: 228, height: 64 } }, annotations: [] })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {},
+      onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    ;(engine as unknown as { host: { resize(): void } }).host.resize()
+    const port = scene.nodeById.get('t1')!.outputPort
+    const lit = () => (engine as unknown as { hoveredPort: unknown }).hoveredPort
+    const pointer = (type: string, x: number, y: number, buttons: number) => root.dispatchEvent(new PointerEvent(type, { pointerId: 4, button: 0, buttons, clientX: x, clientY: y }))
+    const dragConnector = () => {
+      pointer('pointermove', port.x, port.y, 0)
+      expect(lit()).toEqual({ nodeId: 't1', port: 'out' })
+      pointer('pointerdown', port.x, port.y, 1)
+      pointer('pointermove', 600, 400, 1)
+    }
+    dragConnector()
+    expect(engine.cancelInteraction()).toBe(true)
+    expect(lit()).toBeNull()
+    dragConnector()
+    pointer('pointerup', 600, 400, 0)
+    expect(lit()).toBeNull()
+
+    engine.setCamera({ x: -3_000, y: -3_000, scale: 0.5 })
+    engine.resetZoom()
+    const camera = engine.getCamera()
+    expect(camera.scale).toBe(1)
+    expect(100 + camera.x).toBeGreaterThan(0)
+    expect(100 + camera.y).toBeGreaterThan(0)
+    expect(164 + camera.y).toBeLessThan(600)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  it('centres a container header on its toggle, and fits clear of the minimap', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 900 })
+    Object.defineProperty(root, 'clientHeight', { value: 600 })
+    const child = makeTask('t1', 'Inside', 'ExecuteSql', 'Package\\Batch'), batch = { ...makeContainer('s1', 'Batch', [child]), propertyExpressions: [{ name: 'Description', expression: '"x"' }] }
+    let minimap: { width: number; height: number } | undefined
+    const box = { x: 100, y: 100, width: 900, height: 560 }, inside = { x: 140, y: 170, width: 228, height: 64 }
+    const placed = (collapsed: boolean) => buildControlFlowScene([batch], [], { nodes: { [batch.refId]: { ...box, collapsed }, [child.refId]: inside }, annotations: [] })
+    const engine = new SsisCanvasEngine({
+      root, scene: placed(false), colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', minimapSize: () => minimap, onSelectNodes() {},
+      onSelectConstraint() {}, onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    const labels = vi.spyOn(engine as unknown as { labelTop(middle: number, style: { fontSize: number }): number }, 'labelTop')
+    for (const collapsed of [false, true]) {
+      const scene = placed(collapsed), toggle = scene.nodeById.get('s1')!.collapseButtonRect!
+      engine.update(scene, new Set(), new Set(), 'select')
+      labels.mockClear()
+      ;(engine as unknown as { draw(): void }).draw()
+      // The title and the expression badge, and the number of tasks once the container is collapsed.
+      expect(labels.mock.calls.map(([middle]) => middle)).toEqual(Array(collapsed ? 3 : 2).fill(toggle.y + toggle.height / 2))
+      for (const [index, [middle, style]] of labels.mock.calls.entries()) expect(labels.mock.results[index]!.value + style.fontSize - style.fontSize * 0.7 / 2).toBeCloseTo(middle)
+    }
+
+    engine.update(placed(false), new Set(), new Set(), 'select')
+    const right = () => { engine.zoomToFit(); const camera = engine.getCamera(); return camera.x + 1000 * camera.scale }
+    const bottom = () => { const camera = engine.getCamera(); return camera.y + 660 * camera.scale }
+    expect(right() > 900 - 200 && bottom() > 600 - 160).toBe(true)
+    minimap = { width: 200, height: 160 }
+    expect(right() > 900 - 200 && bottom() > 600 - 160).toBe(false)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  it('never fades a selected component or path while a column is traced', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1400 })
+    Object.defineProperty(root, 'clientHeight', { value: 800 })
+    const [src, mid, end] = [makeDfComp('1', 'Src', 'Source', 'OleDbSource'), makeDfComp('2', 'Mid', 'Transform', 'Sort'), makeDfComp('3', 'End', 'Transform', 'Sort')]
+    const path = (id: string, from: typeof src, to: typeof src) => ({ id, refId: id, name: id, sourceComponentId: from.id, targetComponentId: to.id, isErrorOutput: false, carriedLineageIds: [] }) as unknown as Parameters<typeof buildDataFlowScene>[1][number]
+    const paths = [path('p1', src, mid), path('p2', mid, end)]
+    const scene = buildDataFlowScene([src, mid, end], paths, { nodes: Object.fromEntries([src, mid, end].map((comp, index) => [comp.refId, { x: 60 + index * 420, y: 100, width: 228, height: 90 }])), annotations: [] })
+    const trace = { highlightedComponentIds: ['1'], highlightedPathIds: [], highlightedLineageIds: ['10'] } as unknown as SsisColumnTraceDto
+    const engine = new SsisCanvasEngine({
+      root, scene: buildControlFlowScene([], [], { nodes: {}, annotations: [] }), colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select',
+      dataFlow: { scene, selectedComponents: new Set(['2']), selectedPaths: new Set(['p2']), activeLineage: trace, selectedLineageId: '10', onSelectComponents() {}, onSelectPath() {} } as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']>,
+      onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    type Draw = (item: { readonly id: string }, selected: boolean, lit: boolean, dimmed: boolean) => void
+    const drawing = engine as unknown as { draw(): void; drawDataFlowCard: Draw; drawDataFlowPath: Draw }
+    const cards = vi.spyOn(drawing, 'drawDataFlowCard'), lines = vi.spyOn(drawing, 'drawDataFlowPath')
+    drawing.draw()
+    const faded = (calls: readonly Parameters<Draw>[]) => Object.fromEntries(calls.map(([item, , , dimmed]) => [item.id, dimmed]))
+    expect(faded(cards.mock.calls)).toEqual({ 1: false, 2: false, 3: true })
+    expect(faded(lines.mock.calls)).toEqual({ p1: true, p2: false })
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  it('clears the selection on a right-click on the background, and keeps it on a selected item', () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1400, bottom: 800, width: 1400, height: 800, x: 0, y: 0, toJSON() {} })
+    const rightClick = (x: number, y: number) => root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 9, button: 2, clientX: x, clientY: y }))
+    const scene = buildControlFlowScene([makeTask('t1', 'Alpha')], [], { nodes: { 'Package\\Alpha': { x: 100, y: 100, width: 228, height: 64 } }, annotations: [] })
+    const onSelectNodes = vi.fn(), onSelectConstraint = vi.fn(), onSelectComponents = vi.fn(), onSelectPath = vi.fn()
+    const common = {
+      root, scene, colors, selectedConstraints: new Set<string>(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select' as const, onSelectNodes, onSelectConstraint,
+      onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    }
+    const control = new SsisCanvasEngine({ ...common, selectedNodes: new Set(['t1']) })
+    rightClick(140, 120)
+    expect(onSelectNodes).not.toHaveBeenCalled()
+    rightClick(900, 600)
+    expect(onSelectNodes).toHaveBeenCalledExactlyOnceWith(new Set())
+    expect(onSelectConstraint).toHaveBeenCalledExactlyOnceWith(null)
+    control.dispose()
+
+    const dfScene = buildDataFlowScene([makeDfComp('1', 'Src', 'Source', 'OleDbSource')], [], { nodes: { 'Package\\DFT\\Src': { x: 100, y: 100, width: 228, height: 90 } }, annotations: [] })
+    const flow = new SsisCanvasEngine({
+      ...common, selectedNodes: new Set(),
+      dataFlow: { scene: dfScene, selectedComponents: new Set(['1']), selectedPaths: new Set(), onSelectComponents, onSelectPath } as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']>
+    })
+    const placed = dfScene.componentById.get('1')!
+    rightClick(placed.x + 60, placed.y + 12)
+    expect(onSelectComponents).not.toHaveBeenCalled()
+    rightClick(1200, 700)
+    expect(onSelectComponents).toHaveBeenCalledExactlyOnceWith(new Set())
+    expect(onSelectPath).toHaveBeenCalledExactlyOnceWith(null)
+    flow.dispose()
     raf.mockRestore()
   })
 })

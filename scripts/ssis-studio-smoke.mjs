@@ -34,8 +34,11 @@ import {
   ssisPaneMenuButton,
   ssisPaneTab,
   ssisTreeFit,
+  toolbarEdges,
   toolbarReach,
-  toolbarAction
+  toolbarAction,
+  toolboxRowFaults,
+  widestGap
 } from './fixtures/ui.mjs'
 
 // Full end-to-end SSIS Studio Electron smoke suite against the real .NET 11 Varia.Backend,
@@ -821,6 +824,20 @@ try {
   })
   expect(secretContained).toBe(true)
   await secretCancelBtn.click()
+  // However narrow its pane, the bar holds what it shows and More actions, until it wraps and shows everything.
+  const paramsBar = page.getByRole('toolbar', { name: 'Project Parameters toolbar' })
+  const barsFitAt = async (pane, bars, width) => {
+    await pane.evaluate((node, limit) => { node.style.flex = 'none'; node.style.width = limit + 'px' }, width)
+    for (const bar of bars) await expect.poll(() => toolbarReach(bar), { message: `${await bar.getAttribute('aria-label')} at ${width} px` }).toEqual({ overflow: 0, covered: [] })
+  }
+  const freePane = pane => pane.evaluate(node => { node.style.removeProperty('flex'); node.style.removeProperty('width') })
+  const paramsPane = page.getByRole('region', { name: /^Project Parameters — / })
+  for (const width of [640, 639, 420]) {
+    await barsFitAt(paramsPane, [paramsBar], width)
+    await expect(paramsBar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
+  }
+  for (const width of [419, 243]) await barsFitAt(paramsPane, [paramsBar], width)
+  await freePane(paramsPane)
 
   // Verify default right-dock Properties pane, Project.params Protection Level pill, and .dtproj edit/save/reload.
   const dismissNotifications = async targetPage => {
@@ -869,27 +886,48 @@ try {
   await expect(varsGrid).toBeVisible()
   await expect(varsGrid.getByLabel('Variable name BatchDate')).toHaveValue('BatchDate')
   await expect(varsGrid.getByLabel('Variable name RowThreshold')).toHaveValue('RowThreshold')
-  // Add Variable and Reload are only in More actions at the default window size, where the whole bar fits. In a narrower
-  // pane the bar may scroll, but never under or over More actions.
+  // The whole bar fits and Add Variable, the pane's main action, is always in it.
   const varsBar = page.getByRole('toolbar', { name: 'Package Variables toolbar' })
   for (const width of [1440, 1200]) {
     await resizeContent(application, page, width, 900)
-    const reach = async () => {
-      const { overflow, covered } = await toolbarReach(varsBar)
-      return width === 1440 ? { width, overflow, covered } : { width, covered: covered.filter(name => name !== 'Saved') }
-    }
-    await expect.poll(reach, { timeout: 15_000 }).toEqual(width === 1440 ? { width, overflow: 0, covered: [] } : { width, covered: [] })
-    await varsBar.getByRole('button', { name: 'More actions', exact: true }).click()
-    await expect(page.getByRole('menu', { name: 'More actions', exact: true }).getByRole('menuitem', { name: /^Add Variable/ })).toBeVisible()
-    await page.keyboard.press('Escape')
+    await expect.poll(async () => ({ width, ...await toolbarReach(varsBar) }), { timeout: 15_000 }).toEqual({ width, overflow: 0, covered: [] })
+    await expect(varsBar.getByRole('button', { name: 'Add Variable', exact: true })).toBeInViewport({ ratio: 1 })
   }
   await resizeContent(application, page, 1600, 1000)
-  // The pane says what it is for as long as that leaves Save in view.
+  // Properties took the width the window got back; the editor needs it for the widths below.
+  await nativeLayout('layout.reset')
+  await salesCard.getByRole('button', { name: 'Variables', exact: true }).click()
+  await expect(varsGrid).toBeVisible()
+  await expect.poll(async () => (await ssisPane(page, 'editor').boundingBox()).width).toBeGreaterThan(800)
+  // With Overview in front the pane names its package; with the package in front it says what it is, for as long as that
+  // leaves Save in view. The rest of the bar stays where it is.
   const varsPane = page.getByRole('region', { name: /^Package Variables — / })
-  for (const [width, titled] of [[660, true], [610, true], [500, false]]) {
+  const varsBarAt = async (width, { title, name }) => {
     await varsPane.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
-    await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: titled })
-    if (titled) await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
+    await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: title })
+    await expect(varsBar.getByText('LoadSales.dtsx', { exact: true }), `package name at ${width} px`).toBeVisible({ visible: name })
+    await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
+    return toolbarEdges(varsBar)
+  }
+  // The narrowest pane with the title, the name and the label of the scope list, where the bar is fullest.
+  await varsBarAt(960, { title: true, name: true })
+  const overviewVarsBar = [], varsBarWidths = [930, 830, 800, 700, 660, 640]
+  for (const width of varsBarWidths) overviewVarsBar.push(await varsBarAt(width, { title: false, name: true }))
+  // Down to the width of a pane docked at the side, a short name stands there whole.
+  for (const width of [540, 482, 332]) {
+    await varsBarAt(width, { title: false, name: true })
+    // The dock itself may be narrower than the other widths and cut the pane off.
+    if (width === 332) expect((await toolbarReach(varsBar)).covered, `out of reach in the Variables toolbar at ${width} px`).toEqual([])
+    if (width !== 482) expect(await varsBar.getByText('LoadSales.dtsx', { exact: true }).evaluate(node => node.scrollWidth - node.clientWidth), `cut from the package name at ${width} px`).toBe(0)
+  }
+  await varsPane.evaluate(node => { node.style.width = '830px' })
+  // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
+  await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
+  // Narrower than its columns need, the grid scrolls instead of cutting a date or the text of a button.
+  await varsPane.evaluate(node => { node.style.width = '540px' })
+  await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBeGreaterThan(200)
+  for (const [name, text] of [['value', varsGrid.getByLabel('Value for BatchDate', { exact: true })], ['button', varsGrid.getByRole('button', { name: 'Edit expression for User::BatchDate' }).getByText('Add Expression', { exact: true })]]) {
+    expect(await text.evaluate(node => node.scrollWidth - node.clientWidth), `cut from the ${name} of BatchDate`).toBeLessThanOrEqual(0)
   }
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
@@ -940,6 +978,10 @@ try {
     return !!box && box.width > 100 && box.height > 100
   }, { timeout: 20_000 }).toBe(true)
 
+  for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: true, name: false }), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
+  for (const width of [540, 332]) await varsBarAt(width, { title: false, name: false })
+  await varsPane.evaluate(node => { node.style.removeProperty('width') })
+
   // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas + interactive Column Lineage trace.
   const designTabs = page.getByRole('tablist', { name: 'Package design surfaces' })
   await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
@@ -954,7 +996,48 @@ try {
   await expect(activeTrace).toContainText('Dst FactSales')
   // Verify Schema Propagation / Refresh Metadata surface & Diagnostics inspector tab on Data Flow.
   const dfToolbar = page.getByRole('toolbar', { name: 'Data Flow designer toolbar' })
-  await expect(dfToolbar.getByRole('button', { name: 'Refresh Metadata', exact: true })).toBeVisible()
+  await expect(dfToolbar.locator('button').filter({ hasText: 'Refresh Metadata' })).toBeEnabled()
+  // The same in the narrowest half of a split editor, for the bar of the traced column over the canvas too.
+  const dfPane = dfToolbar.locator('..'), lineageBar = dfPane.getByRole('status').filter({ hasText: 'GrossAmount' })
+  for (const width of [440, 340, 243, 208]) {
+    await barsFitAt(dfPane, [dfToolbar], width)
+    await expect.poll(() => toolbarReach(lineageBar), { message: `Lineage bar at ${width} px` }).toEqual({ overflow: 0, covered: [] })
+  }
+  await expect(dfToolbar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
+  await freePane(dfPane)
+  // The first edit moves nothing on the bar and folds nothing away, whether or not everything fits.
+  const dfToolbox = page.getByRole('complementary', { name: 'SSIS Data Flow Toolbox', exact: true }), saveDataFlow = dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true })
+  const edgesAt = async () => {
+    const edges = []
+    for (const width of [560, 640, 720]) {
+      await barsFitAt(dfPane, [dfToolbar], width)
+      edges.push(await toolbarEdges(dfToolbar))
+    }
+    return edges
+  }
+  await expect(saveDataFlow).toBeDisabled()
+  const cleanEdges = await edgesAt()
+  await dfToolbox.locator('[data-ssis-df-toolbox-kind="Sort"]').dblclick()
+  await expect(saveDataFlow).toBeEnabled()
+  await expect.poll(edgesAt, { message: 'Data Flow toolbar with unsaved changes' }).toEqual(cleanEdges)
+  await clickToolbarAction(dfToolbar, 'Undo Data Flow')
+  await expect(saveDataFlow).toBeDisabled()
+  const rowsFitAt = async (toolbox, width) => {
+    await toolbox.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+    await expect.poll(() => toolboxRowFaults(toolbox), { message: `${await toolbox.getAttribute('aria-label')} at ${width} px` }).toEqual([])
+  }
+  const dfToolboxWidth = await dfToolbox.evaluate(node => node.style.width)
+  for (const width of [220, 199, 160]) await rowsFitAt(dfToolbox, width)
+  await dfToolbox.evaluate((node, width) => { node.style.width = width }, dfToolboxWidth)
+  await freePane(dfPane)
+  const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
+  const trayBar = connTray.getByRole('button', { name: /^(?:Collapse|Expand) Connection Managers Tray$/ }).locator('../..')
+  for (const width of [340, 243, 208]) await barsFitAt(designerBar.locator('..'), designerBars, width)
+  for (const width of [600, 440, 340, 243]) {
+    await barsFitAt(designerBar.locator('..'), [designerBar], width)
+    await expect.poll(() => toolbarReach(trayBar), { message: `Connection tray at ${width} px` }).toEqual({ overflow: 0, covered: [] })
+  }
+  await freePane(designerBar.locator('..'))
   // At the right dock's narrowest both tabs fit, with room for a count on Diagnostics, so choosing one never scrolls the strip.
   expect(await lineageInspector.evaluate(panel => {
     const strip = panel.querySelector('[role="tablist"]')
@@ -981,13 +1064,59 @@ try {
     await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark', { timeout: 10_000 })
   }
+  // The Data Flow designer ends where its canvas pane does, with Save still on its toolbar.
+  await expect.poll(async () => {
+    const [bar, save, pane] = await Promise.all([dfToolbar.boundingBox(), dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true }).boundingBox(), propsRightTab.boundingBox()])
+    return !!bar && !!save && !!pane && bar.x + bar.width <= pane.x + 1 && save.x + save.width <= bar.x + bar.width
+  }).toBe(true)
   await propsRightTab.click()
   await expect(propsPane).toBeVisible()
   await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('Load Sales Data (Data Flow Task)')
+  // Properties comes back when the Data Flow is left, having been in front when it was entered.
+  await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
+  await expect(propsPane).toBeVisible()
+  await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
+  await expect(lineageInspector).toBeVisible()
+  await designTabs.getByRole('tab', { name: /Event Handlers/ }).click()
+  await expect(propsPane).toBeVisible()
+  // The Event Handlers bar keeps its lists and its main action in view, before and after there is a handler.
+  const handlerBar = page.getByRole('toolbar', { name: 'Event handler scope' }), handlerPane = handlerBar.locator('..')
+  // Without the Toolbox the window has room for the widest of them.
+  const toggleToolbox = designerBar.getByRole('button', { name: 'Toggle SSIS Toolbox', exact: true })
+  await toggleToolbox.click()
+  await expect(toggleToolbox).toHaveAttribute('aria-pressed', 'false')
+  const handlerWidths = [640, 639, 605, 490, 415, 400, 399, 243, 208]
+  await handlerBar.getByRole('combobox', { name: 'Event handler type', exact: true }).selectOption('OnVariableValueChanged')
+  // So does the card in place of a canvas, with everything on it.
+  const handlerCard = handlerPane.getByRole('heading', { name: /^No OnVariableValueChanged handler on / }).locator('..')
+  const cardFaults = async () => handlerCard.evaluate((card, pane) => {
+    const inside = (inner, outer) => inner.left >= outer.left && inner.right <= outer.right + 0.5
+    const room = pane.getBoundingClientRect(), box = card.getBoundingClientRect()
+    return [...inside(box, room) ? [] : ['card'], ...[...card.children].filter(child => !inside(child.getBoundingClientRect(), box) || child.scrollWidth > child.clientWidth + 1).map(child => child.tagName)]
+  }, await handlerPane.elementHandle())
+  for (const width of handlerWidths) {
+    await barsFitAt(handlerPane, [handlerBar], width)
+    await expect(handlerBar.getByRole('button', { name: 'Create Handler', exact: true })).toBeInViewport({ ratio: 1 })
+    await expect.poll(cardFaults, { message: `Event Handlers card at ${width} px` }).toEqual([])
+  }
+  await expect(handlerCard.getByRole('button', { name: 'Create OnVariableValueChanged Event Handler', exact: true })).toBeVisible()
+  await handlerBar.getByRole('button', { name: 'Create Handler', exact: true }).click()
+  await expect(handlerBar.getByText('0 tasks', { exact: true })).toBeVisible()
+  for (const width of handlerWidths) await barsFitAt(handlerPane, [handlerBar], width)
+  await clickToolbarAction(handlerBar, 'Delete Handler')
+  await expect(handlerBar.getByRole('button', { name: 'Create Handler', exact: true })).toBeVisible()
+  await freePane(handlerPane)
+  await toggleToolbox.click()
+  await expect(toggleToolbox).toHaveAttribute('aria-pressed', 'true')
+  await handlerBar.getByRole('combobox', { name: 'Event handler type', exact: true }).selectOption('OnError')
+  for (let undo = 0; undo < 2; undo++) await clickToolbarAction(designerBar, 'Undo')
+  await expect(designerBar.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
+  await expect(lineageInspector).toBeVisible()
   await lineageRightTab.click()
   await expect(lineageInspector).toBeVisible()
   // Toggle Column Lineage off via the Data Flow toolbar button so only Properties remains in the right dock.
-  await dfToolbar.getByRole('button', { name: 'Toggle Column Lineage Panel', exact: true }).click()
+  await clickToolbarAction(dfToolbar, 'Toggle Column Lineage Panel')
   await expect(lineageRightTab).toBeHidden()
   await expect(propsPane).toBeVisible()
   console.log('SSIS Studio smoke [5/12]: PixiJS Control Flow, Data Flow, shared Properties | Column Lineage right dock & Schema Propagation verified.')
@@ -1053,6 +1182,21 @@ try {
   await expect(selectionBar).toContainText('Renamed Smoke SQL')
   await expect(cfCanvasHost).toBeFocused()
 
+  // However narrow the canvas, the bar has no hole where the task's kind did not fit.
+  const cfPane = cfToolbar.locator('..')
+  // The narrowest bar with the names of the tabs, where it is fullest. Its pane may reach under the next one here, so only the bar's own room counts.
+  await cfPane.evaluate(node => { node.style.flex = 'none'; node.style.width = '760px' })
+  await expect.poll(async () => ({ names: await designTabs.getByText('Event Handlers', { exact: true }).evaluate(name => name.getBoundingClientRect().width > 1), overflow: (await toolbarReach(cfToolbar)).overflow }), { message: 'Designer toolbar at 760 px' }).toEqual({ names: true, overflow: 0 })
+  for (const width of [720, 700, 680, 660, 640, 620]) {
+    await barsFitAt(cfPane, [cfToolbar], width)
+    await expect.poll(async () => await widestGap(selectionBar) <= 12 && (await toolbarReach(selectionBar)).overflow <= 0, { message: `Selection bar at ${width} px` }).toBe(true)
+  }
+  const cfToolboxWidth = await toolbox.evaluate(node => node.style.width)
+  for (const width of [220, 199, 160]) await rowsFitAt(toolbox, width)
+  await toolbox.evaluate((node, width) => { node.style.width = width }, cfToolboxWidth)
+  await freePane(cfPane)
+  await expect.poll(async () => { const box = await cfCanvasHost.boundingBox(); return !!box && Math.abs(box.width - cfBoxAfterSelect.width) <= 1 }).toBe(true)
+
   // Deselect via Escape, verify 0px shift, then double-click directly on the unselected node to open its editor cleanly.
   await page.keyboard.press('Escape')
   await expect(selectionBar).toBeHidden()
@@ -1066,6 +1210,10 @@ try {
   await expect(execSqlDialog).toBeVisible()
   // Verify resizable/maximizable OS window titlebar controls, aligned form controls, and Monaco T-SQL field.
   await expect(execSqlWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
+  // The window buttons fill the title bar, not only its text line.
+  const editorClose = await execSqlDialog.getByRole('button', { name: 'Close Editor', exact: true }).boundingBox()
+  expect(editorClose.y).toBeLessThanOrEqual(1)
+  expect(editorClose.height).toBeGreaterThanOrEqual(32)
   await expect(execSqlDialog.getByLabel('Execute SQL Task Name', { exact: true })).toHaveValue('Renamed Smoke SQL')
   await expect(execSqlDialog.getByLabel('Connection Manager', { exact: true })).toBeVisible()
   await expect(execSqlDialog.getByLabel('SQL Source Type', { exact: true })).toBeVisible()
@@ -1083,7 +1231,14 @@ try {
     await execSqlWin.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-modal-grid-dark.png') })
   }
   await modalGridDialog.getByRole('button', { name: 'Native View', exact: true }).click()
-  await clickToClose(execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }))
+  // The first key typed into the editor stays.
+  const taskName = execSqlDialog.getByLabel('Execute SQL Task Name', { exact: true })
+  await taskName.focus()
+  await execSqlWin.keyboard.press('End')
+  await execSqlWin.keyboard.type('X')
+  await expect(taskName).toHaveValue('Renamed Smoke SQLX')
+  await execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await clickToClose(execSqlWin.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(execSqlWin, /Execute SQL Task/)
 
   // Verify Multi-Select batch edit (Ctrl+A selects all tasks) as a single undoable snapshot.
@@ -1795,6 +1950,22 @@ try {
   await expect(splitMenu12).toBeVisible()
   await splitMenu12.getByRole('menuitem', { name: 'Split Right', exact: true }).click()
   await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+  // In half a window every designer keeps Save, the Toolbox button and More actions in view instead of scrolling them away.
+  for (const name of [/LoadSales.*designer toolbar/, /RefreshOps.*designer toolbar/]) {
+    const toolbar = page.getByRole('toolbar', { name }).first()
+    for (const button of [/^Save/, 'Toggle SSIS Toolbox', 'More actions']) {
+      await expect.poll(async () => {
+        const [bar, box] = await Promise.all([toolbar.boundingBox(), toolbar.getByRole('button', { name: button }).first().boundingBox()])
+        return Boolean(bar && box && box.x >= bar.x && box.x + box.width <= bar.x + bar.width + 0.5)
+      }, { message: `${name} keeps ${button} in view` }).toBe(true)
+    }
+  }
+  // Neither those bars nor the run bars under them run past their edge or cover More actions.
+  for (const name of [/designer toolbar/, 'Local SSIS execution controls']) {
+    const bars = page.getByRole('toolbar', { name }).filter({ visible: true })
+    await expect(bars).toHaveCount(2)
+    for (const bar of await bars.all()) await expect.poll(() => toolbarReach(bar), { message: `${name} in half a window` }).toEqual({ overflow: 0, covered: [] })
+  }
   // Switch back to Finance Prod's LoadSales.dtsx locally in the renderer so ssisActiveWorkspaceIndex saves as 0 (not Main's stale last-opened solution).
   await loadSalesTab12.click()
   await expect(loadSalesTab12).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })

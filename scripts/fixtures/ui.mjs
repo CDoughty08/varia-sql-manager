@@ -164,7 +164,7 @@ export const part = {
   explorerSearchFilters: '.object-search-pane .object-search-pane-filters',
   /** The pane's footer: the selection's listing and its freshness, then the connected servers. */
   explorerFooter: `${sqlScope} .explorer-footer`,
-  ssisExplorerHeader: `${ssisScope} .explorer-header`,
+  ssisExplorerHeader: `${ssisScope} .ssis-explorer > .explorer-header`,
   ssisExplorerFooter: `${ssisScope} .explorer-footer`,
   explorerFreshness: '.explorer-freshness',
   explorerFreshnessScope: '.explorer-freshness-scope',
@@ -897,14 +897,39 @@ export const ssisTreeFit = (tree, width) => tree.evaluate((el, limit) => {
   if (limit) for (const property of ['flex', 'height', 'width']) pane.style.removeProperty(property)
   return fit
 }, width)
-/** What keeps a toolbar's visible buttons from being clicked at their centre, by name, and the pixels it scrolls sideways. */
+/** What keeps a toolbar's visible buttons from being clicked at their centre, by name, and the pixels it scrolls sideways or takes of its end padding. */
 export const toolbarReach = toolbar => toolbar.evaluate(bar => ({
-  overflow: bar.scrollWidth - bar.clientWidth,
+  overflow: Math.max(bar.scrollWidth - bar.clientWidth, (() => {
+    const style = getComputedStyle(bar)
+    const ends = parent => [...parent.children].flatMap(child => {
+      const { display, position } = getComputedStyle(child)
+      return display === 'contents' ? ends(child) : display === 'none' || position === 'absolute' || position === 'fixed' ? [] : child.getBoundingClientRect().right
+    })
+    return Math.ceil(Math.max(...ends(bar)) - bar.getBoundingClientRect().right + parseFloat(style.borderRightWidth) + parseFloat(style.paddingRight) - 0.5)
+  })()),
   covered: [...bar.querySelectorAll('button')].filter(button => button.checkVisibility()).filter(button => {
     const box = button.getBoundingClientRect()
     return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
   }).map(button => button.getAttribute('aria-label') ?? button.textContent)
 }))
+/** The rows of an SSIS Toolbox that reach past it or into the row below, by their text. */
+export const toolboxRowFaults = toolbox => toolbox.evaluate(pane => {
+  const { right } = pane.getBoundingClientRect()
+  const rows = [...pane.querySelectorAll('.ssis-toolbox-header, .ssis-toolbox-cat, .ssis-toolbox-subhead, .ssis-toolbox-item, .ssis-toolbox-ext-note')].filter(row => row.checkVisibility())
+  const bottom = row => Math.max(...[row, ...row.querySelectorAll('*')].map(inner => inner.getBoundingClientRect().bottom))
+  const isPast = row => [row, ...row.querySelectorAll('*')].some(inner => { const box = inner.getBoundingClientRect(); return box.width > 1 && box.right > right + 0.5 && !inner.closest('.ssis-toolbox-name, .ssis-toolbox-desc') })
+  return rows.filter((row, index) => isPast(row) || (rows[index + 1] && bottom(row) > rows[index + 1].getBoundingClientRect().top + 0.5)).map(row => row.textContent)
+})
+/** Where a toolbar's visible controls start and end, and which those are. */
+export const toolbarEdges = toolbar => toolbar.evaluate(bar => [...bar.querySelectorAll('button, select')].filter(control => control.checkVisibility()).map(control => {
+  const box = control.getBoundingClientRect()
+  return [control.getAttribute('aria-label') ?? control.textContent, Math.round(box.left), Math.round(box.right)]
+}))
+/** The widest gap between two things shown side by side in a toolbar. */
+export const widestGap = toolbar => toolbar.evaluate(bar => {
+  const boxes = [...bar.children].map(item => item.getBoundingClientRect()).filter(box => box.width)
+  return Math.max(0, ...boxes.slice(1).map((box, index) => Math.round(box.left - boxes[index].right)))
+})
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))

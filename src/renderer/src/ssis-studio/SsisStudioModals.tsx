@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
+import type { SsisEvaluateExpressionInput } from '../../../shared/ssis-studio/expressions'
 import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { isBackdropPress } from '../kit/backdrop'
@@ -14,6 +15,7 @@ import ExpressionEditorModal from './ExpressionEditorModal'
 import ImportSsisdbModal from './ImportSsisdbModal'
 import NewProjectModal from './NewProjectModal'
 import PackageNameModal from './PackageNameModal'
+import { liveSourceKeyForPackage } from './properties/properties-store'
 import PluginManagerModal from './PluginManagerModal'
 import RemoteExtensionEditorModal from './RemoteExtensionEditorModal'
 import RemoteHostsModal from './RemoteHostsModal'
@@ -85,7 +87,7 @@ export function WinFormsOverlayPortal({
  * Blueprint Updates, Remote Hosts, Plugins, Remote Extension Editor, and Remote WinForms).
  */
 export default function SsisStudioModals({ liveConnections }: SsisStudioModalsProps) {
-  const { ssisStudio, workspace: workbenchWorkspace, operations, longRuns } = useWorkbench()
+  const { ssisStudio, ssisDocuments, workspace: workbenchWorkspace, operations, longRuns } = useWorkbench()
   const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const busy = useServiceSelector(ssisStudio, s => s.busy)
@@ -118,6 +120,11 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     readonly request: SsisExpressionEditorRequest
     readonly resolve: (result: SsisExpressionEditorResult) => void
   } | null>(null)
+  const loadExpressionScope = useCallback((request: SsisExpressionEditorRequest) => {
+    const open = request.packageId ? ssisDocuments?.properties.liveSource(liveSourceKeyForPackage(request.packageId)) : undefined
+    return ssisStudio.getExpressionScope(request, open?.scopeItems?.(request.scopeId))
+  }, [ssisStudio, ssisDocuments])
+  const evaluateExpression = useCallback((input: SsisEvaluateExpressionInput) => ssisStudio.evaluateExpression(input), [ssisStudio])
   const exprModalStateRef = useRef(exprModalState)
   exprModalStateRef.current = exprModalState
 
@@ -281,7 +288,8 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     })()}
     {exprModalState && <ExpressionEditorModal
       request={exprModalState.request}
-      evaluate={input => ssisStudio.evaluateExpression(input)}
+      loadScope={loadExpressionScope}
+      evaluate={evaluateExpression}
       onApply={nextExpression => {
         const current = exprModalState
         setExprModalState(null)
