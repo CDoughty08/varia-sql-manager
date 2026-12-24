@@ -815,7 +815,7 @@ try {
   })
   expect(secretContained).toBe(true)
   await secretCancelBtn.click()
-  // However narrow its pane, the bar holds what it shows and More actions; the narrowest one wraps.
+  // However narrow its pane, the bar holds what it shows and More actions, until it wraps and shows everything.
   const paramsBar = page.getByRole('toolbar', { name: 'Project Parameters toolbar' })
   const barsFitAt = async (pane, bars, width) => {
     await pane.evaluate((node, limit) => { node.style.flex = 'none'; node.style.width = limit + 'px' }, width)
@@ -823,8 +823,11 @@ try {
   }
   const freePane = pane => pane.evaluate(node => { node.style.removeProperty('flex'); node.style.removeProperty('width') })
   const paramsPane = page.getByRole('region', { name: /^Project Parameters — / })
-  for (const width of [640, 639, 420, 419, 243]) await barsFitAt(paramsPane, [paramsBar], width)
-  await expect(paramsBar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
+  for (const width of [640, 639, 420]) {
+    await barsFitAt(paramsPane, [paramsBar], width)
+    await expect(paramsBar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
+  }
+  for (const width of [419, 243]) await barsFitAt(paramsPane, [paramsBar], width)
   await freePane(paramsPane)
 
   // Verify default right-dock Properties pane, Project.params Protection Level pill, and .dtproj edit/save/reload.
