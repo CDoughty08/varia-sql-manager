@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type Ref } from 'react'
 import { dialogSpecs, scriptActionTitles, type DialogPageSpec, type ModalDialogId, type PageId } from '../../../shared/actions/catalog.ts'
-import type { ActionStep } from '../../../shared/actions/schema.ts'
+import type { ActionStep, ActionStepStatus } from '../../../shared/actions/schema.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { scriptDestinations, type ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import type { CommandArgs } from '../core/types'
 import { useCommandEnabled } from '../core/useCommand'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import StepList from '../kit/StepList'
+import StepList, { stepIcons } from '../kit/StepList'
 import DialogFooter from '../kit/DialogFooter'
 import { trapFocus } from '../trap-focus'
 import { definitionOf } from './definitions'
@@ -194,12 +194,20 @@ export function PageList({ pages, current, tabs, rendered, onPage, onKeyDown, na
     : <nav ref={navRef} className="object-dialog-pages" aria-label="Select a page" onKeyDown={onKeyDown}><div className="object-dialog-caption">Select a page</div>{buttons}</nav>
 }
 
-/** A run's steps above the message bar, for dialogs whose spec asks for them (`DialogSpec.steps`), each by its title (a
- *  failed step's SQL Server text is in the message bar). A long list scrolls, and a new step scrolls it to the end, where the run is. */
-export function StepsPanel({ steps }: { readonly steps: readonly ActionStep[] }) {
+type ShownStep = Omit<ActionStep, 'status'> & { readonly status: 'pending' | ActionStepStatus }
+/** The steps the panel shows: a run's own once it answered, before that those it plans, each still to come. */
+export const shownSteps = (open: Pick<OpenObjectDialog, 'phase' | 'steps' | 'planned'>): readonly ShownStep[] =>
+  open.steps ?? (open.phase === 'executing' ? open.planned?.map(step => ({ ...step, status: 'pending' as const })) : undefined) ?? []
+/** A run's steps above the message bar, for dialogs whose spec asks for them (`DialogSpec.steps`), each by its title (a failed
+ *  step's SQL Server text is in the message bar): listed as the run starts, then as the reply says each ended. A run of one step
+ *  has no list, as the page and the message bar already say how it went. A long list scrolls, to the step that failed or was stopped. */
+export function StepsPanel({ steps }: { readonly steps: readonly ShownStep[] }) {
   const panel = useRef<HTMLElement>(null)
-  useEffect(() => { if (panel.current) panel.current.scrollTop = panel.current.scrollHeight }, [steps.length])
-  if (!steps.length) return null
+  useEffect(() => {
+    const box = panel.current, ended = box?.querySelector<HTMLElement>('li:is([data-status="failed"], [data-status="cancelled"])')
+    if (box) box.scrollTop = ended ? box.scrollTop + ended.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom : 0
+  }, [steps])
+  if (steps.length < 2) return null
   return <section ref={panel} className="object-dialog-steps" aria-labelledby="object-dialog-steps">
     <div className="object-dialog-caption" id="object-dialog-steps">Steps</div>
     <StepList labelledBy="object-dialog-steps" steps={steps.map(step => ({ state: step.status, text: step.detail ? `${step.title}: ${step.detail}` : step.title }))} />
@@ -213,6 +221,7 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
   const pages = shownPages(spec.pages, open.model ? definitionOf(open.dialog).hiddenPages?.(open.model) ?? [] : [])
   const components: Partial<Record<PageId, ComponentType<PageProps>>> = dialogPages[open.dialog]
   const executing = open.phase === 'executing', busy = executing || open.phase === 'loading' || open.phase === 'scripting' || open.phase === 'confirming'
+  const steps = useMemo(() => shownSteps(open), [open.phase, open.steps, open.planned])
   const succeeded = open.phase === 'succeeded', blocked = dialogs.blockedReason(open)
   const closeButton = useRef<HTMLButtonElement>(null), reconnectButton = useRef<HTMLButtonElement>(null), stopButton = useRef<HTMLButtonElement>(null)
   // A run that succeeded leaves Close as the one button, focused, as SSMS's progress dialogs do.
@@ -334,9 +343,9 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
             {Page && <Page open={open} editable={usable && !busy && !readOnly} />}</div>
         })}
         {/* Under the page: a message that comes or goes leaves every field where it was. */}
-        {spec.steps && open.steps && <StepsPanel steps={open.steps} />}
-        {open.error && <div id={dialogMessageId} className={'object-dialog-message' + (open.phase === 'stopped' ? ' info' : '')} role={open.phase === 'stopped' ? 'status' : 'alert'}>
-          <Icon name={open.phase === 'stopped' ? 'info' : 'error'} /><span>{open.error.message}</span></div>}
+        {spec.steps && <StepsPanel steps={steps} />}
+        {open.error && <div id={dialogMessageId} className={'object-dialog-message' + (open.phase === 'stopped' ? ' stopped' : '')} role={open.phase === 'stopped' ? 'status' : 'alert'}>
+          <Icon name={open.phase === 'stopped' ? stepIcons.cancelled : 'error'} /><span>{open.error.message}</span></div>}
         {lost && open.reconnectError && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.reconnectError}</span></div>}
         {executing && open.refusal && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.refusal}</span></div>}
         {!open.error && readOnly && <div className="object-dialog-message info" role="status"><Icon name="lock" /><span>{readOnly}</span></div>}

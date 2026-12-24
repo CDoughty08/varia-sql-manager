@@ -25,7 +25,7 @@ export function databaseStateStatus(open: Pick<OpenObjectDialog, 'phase' | 'mode
     case 'executing': return { tone: 'running', label: 'In progress' }
     case 'succeeded': return { tone: 'success', label: 'Success' }
     case 'failed': case 'loadFailed': case 'disconnected': return { tone: 'critical', label: 'Error' }
-    case 'stopped': return { tone: 'neutral', label: 'Stopped' }
+    case 'stopped': return { tone: 'warning', label: 'Stopped' }
     default: return blocked ? { tone: 'warning', label: 'Not ready' } : { tone: 'neutral', label: 'Ready' }
   }
 }

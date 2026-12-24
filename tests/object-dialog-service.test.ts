@@ -387,6 +387,28 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
     expect(dialogs.current).toMatchObject({ phase: 'succeeded' })
     expect(dialogs.current?.notice).toBeUndefined()
   })
+  it('lists the steps OK will run as the run starts, and takes the notice down with the next edit', async () => {
+    const { dialogs, api, execute, settle } = setup()
+    api.describeObject.mockResolvedValueOnce(row({ name: 'AppData', type: 'Database', isSnapshot: false }))
+    dialogs.open('deleteObject', node(databaseRef))
+    await settle()
+    await dialogs.script('clipboard')
+    expect(dialogs.current?.notice).toBe('Script copied to the clipboard.')
+    // The same value again is no edit.
+    dialogs.updateDraft({ closeConnections: false })
+    expect(dialogs.current?.notice).toBeDefined()
+    dialogs.updateDraft({ closeConnections: true })
+    expect(dialogs.current?.notice).toBeUndefined()
+    const planned = ['Close existing connections', 'Drop the database', 'Delete backup and restore history']
+    // Open connections are asked about first where the definition asks; either way the plan is there while it runs.
+    const run = dialogs.ok()
+    await settle()
+    expect(dialogs.current).toMatchObject({ phase: 'executing', planned: planned.map(title => ({ title })) })
+    expect(dialogs.current?.steps).toBeUndefined()
+    execute.resolve({ ok: true, value: { steps: planned.map((title, index) => ({ status: index ? 'skipped' : 'failed', title })), messages: [], elapsedMs: 1, error: { code: 'SQL_ERROR', message: 'No.', retryable: true } } })
+    await run
+    expect(dialogs.current?.steps?.map(step => step.title)).toEqual(planned)
+  })
   it('stays disconnected if the connection drops while deliverScript is pending (both resolve and reject)', async () => {
     const first = setup()
     first.dialogs.open('deleteObject', node(ordersRef))

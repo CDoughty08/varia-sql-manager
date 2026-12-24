@@ -903,7 +903,7 @@ export interface DialogSpec {
    *  its own commands) decides where the dialog opens. */
   readonly action: CatalogAction
   readonly pages: readonly DialogPageSpec[]
-  /** A modal dialog whose run has several steps lists them under its message bar once the run reports them. */
+  /** A modal dialog lists its run's steps under its page from the start of the run, when there are several. */
   readonly steps?: true
 }
 const page = (id: PageId, title: string, options: { readonly icon?: IconId; readonly keepMounted?: true } = {}): DialogPageSpec =>
@@ -940,7 +940,7 @@ const dialogSpecData = {
   // Learn's Detach Database dialog: "Databases to detach" (Database Name, Drop Connections, Update Statistics, Status, Message).
   // Keep Full-Text Catalogs applies only to databases upgraded from SQL Server 2005, which Varia does not reach, so it is left out.
   detachDatabase: { title: 'Detach Database', surface: 'modal', titleFormat: 'withName', size: 'compact', action: 'detach', pages: [page('general', 'General')], steps: true },
-  // Varia's own dialog (D4d); its run lists the transaction's steps when it fails or is stopped.
+  // Varia's own dialog (D4d); its run lists the transaction's steps.
   unlockLogin: { title: 'Unlock Login', surface: 'modal', titleFormat: 'withName', size: 'compact', action: 'unlock', pages: [page('general', 'General')], steps: true },
   // SSMS's "Login Properties - name" (D2c): New Login's pages on an existing login, modal for the same reasons. Its steps run one
   // by one, as SSMS's do, and list what completed when one fails.

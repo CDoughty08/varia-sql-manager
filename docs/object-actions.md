@@ -165,7 +165,9 @@ column headers when copying the results is on. With text selected in a field, Ct
 A modal dialog with more than one page lists them beside the page (SSMS's "Select a page"); where the dialog is narrower
 than 720 px (a viewport under 768 CSS px, as when zoomed in: the window is at least 1024 px wide) the list becomes a row of tabs above the page (a `tablist` named "Select a page", arrow keys, Home and End). A
 page marked kept mounted stays in the page once visited, hidden while another shows, so what it holds (a running list,
-a typed value) survives switching away. A dialog with a steps panel shows its plan as a list of steps, scrolling in at most 40 % of the column
+a typed value) survives switching away. A dialog with a steps panel lists the steps OK will run as the run starts, each pending; the
+reply then says in place how each ended (`plannedSteps` in `dialogs/definitions.ts`). A run of one step has no list, as the page and the
+message bar say how it went. The list scrolls in at most 40 % of the column
 (`kit/StepList.tsx`, Create Catalog's too), each pending, running, done, failed, cancelled, skipped or rolled back, with an optional
 progress bar under a running step.
 
@@ -174,6 +176,7 @@ OK runs the action; Cancel reads Stop while it runs, and Stop cancels the statem
 
 A dialog's messages (an error, a refusal, a notice) and a run's steps show under the page, so none of them moves its fields. When OK or
 Script finds something to correct, the dialog opens the page it is on and, in New Login and Login Properties, focuses and marks the field.
+A notice goes with the next edit. A run you stop is shown with a stop icon in the warning color, never as an error, here and in the documents.
 
 When the server disconnects, the page stays readable and locked. New Login and Attach Databases then offer **Reconnect**: once the
 server is connected again, from the dialog or by itself, the dialog moves to the new connection, reads the server's lists again and
@@ -228,7 +231,7 @@ VIEW SERVER STATE the Message says the sessions are unknown, and OK runs.
 the box is cleared the Status is Not ready and OK is disabled, with the reason beside it; Check Again counts them again.
 Checked, OK runs `SET OFFLINE WITH ROLLBACK IMMEDIATE` (about 3 s even on an idle database, probed). Either way the run
 can wait for locks, so Stop (focused once OK starts the run) cancels it in SQL Server and the database stays online; the
-row then asks to Check Again. A success keeps the dialog open on its steps with Close focused and Script greyed, as
+row then asks to Check Again. A success keeps the dialog open with Close focused and Script greyed, as
 SSMS's progress dialog does.
 
 Tasks › Bring Online opens Bring Database Online - <name> and runs `SET ONLINE` at once, with nothing to confirm; Stop
@@ -286,7 +289,7 @@ left so. SSMS's script leaves `@skipchecks` out when Update Statistics is cleare
 (the procedure's default); Varia's Script Action writes `'true'`, with a comment saying why, so the script does what the
 dialog does.
 
-A success keeps the dialog open on its steps with Close focused. The reply lists the files left on the server (`filesKept`),
+A success keeps the dialog open with Close focused. The reply lists the files left on the server (`filesKept`),
 the Databases folder is listed again, so the node goes, the database's Database Properties documents on that connection
 turn orphan ("This database no longer exists on <server>." with only Close), and a toast says "<name> was detached. Its
 files stay on the server.", counts the query windows that were using it, and offers Copy paths. The connection forgets

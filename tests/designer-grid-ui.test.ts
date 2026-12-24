@@ -95,6 +95,21 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     expect(state().rows.map(r => r.name)).toEqual(['Id', 'Title'])
   })
 
+  it('shows a stopped save as a status with the stop icon, and only a failed one as an error', async () => {
+    const { fixture, id } = await mountDesigner(['Id'])
+    const save = async (code: 'CANCELLED' | 'SQL_ERROR') => {
+      fixture.api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code, message: 'No.', retryable: true } } })
+      await act(async () => { const saving = fixture.designers.save(id); fixture.designers.answerName(id, 'Orders'); await saving })
+    }
+    await save('CANCELLED')
+    const bar = host.querySelector('.table-designer-bar.warning')!
+    expect(bar.getAttribute('role')).toBe('status')
+    expect(bar.querySelector('.codicon-stop-circle')).not.toBeNull()
+    expect(host.querySelector('.table-designer-bar.error')).toBeNull()
+    await save('SQL_ERROR')
+    expect(host.querySelector('.table-designer-bar.error')?.getAttribute('role')).toBe('alert')
+  })
+
   it('renders .designer-grid-head sticky inside .designer-grid-body so headers align with scrolled rows (M21)', async () => {
     await mountDesigner(['Id', 'Name'])
     const body = host.querySelector('.designer-grid-body')

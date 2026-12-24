@@ -141,6 +141,12 @@
 - **New Login takes you to the problem:** when OK finds something to correct, the page it is on opens and the field is focused and marked.
 - **A lost connection no longer costs you a form:** New Login and Attach Databases offer Reconnect and then go on with what you entered, except passwords. Other object dialogs say how to continue.
 - **Dialog messages no longer move the form:** errors and notices show under the page instead of pushing its fields down.
+- **Dialogs list their steps from the start:** New Login, Login Properties, Delete, Detach, Unlock and SQL Server Agent runs with several steps show what they will do as they begin, then how each step ended.
+- **Stop never looks like an error:** what you stopped has one stop icon in the warning color in object dialogs, New Database, properties, Table Designer and Restore.
+- **Notices leave when they no longer apply:** a dialog's notice, such as "There is no action to be scripted", goes with your next edit and uses the color of information.
+- **Restore Files and Filegroups opens without an error:** it asks you to check a file in a neutral line, and checking the first one no longer moves the list.
+- **Clearer actions in New Login:** Search, Add and Remove on General are framed buttons, and the names of lists you cannot use are dimmed.
+- **Tidier Table Designer and New Database:** the column grid no longer shows part of a second outline, and New Database lists its steps in the size of the text around them.
 - **Attach Databases shows its file paths:** Current File Path no longer looks empty when a path is longer than its box.
 - **Whole status words and readable errors:** Attach, Detach and Delete show "In progress" in full and give the message column more room.
 - **Restore keeps your place:** pressing Restore, and Cancel when it asks, leaves the page where you had scrolled it.

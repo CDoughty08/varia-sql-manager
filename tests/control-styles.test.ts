@@ -32,6 +32,28 @@ describe('shared control styles', () => {
     expect(own.filter(({ selector, declarations }) => selector !== 'textarea.property-input' && declarations.some(({ property }) => property === 'height')).map(({ selector }) => selector)).toEqual([])
   })
 
+  it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
+    expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
+    expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')
+  })
+  it('shows what the person stopped in the warning color, and information in the color of information', () => {
+    for (const selector of ['.step-list li[data-status="cancelled"] > .codicon', '.inline-error[data-tone="warning"] > .codicon', '.attach-database-status[data-status="Stopped"] > [data-icon]', '.restore-run-stopped, .restore-run-unknown'])
+      expect(value(selector, 'color'), selector).toBe('var(--varia-warningForeground)')
+    for (const selector of ['.object-dialog-message.stopped', '.table-designer-bar.warning']) expect(value(selector, 'background'), selector).toBe('var(--varia-banner-warningBackground)')
+    expect(value('.object-dialog-message.info', 'background')).toBe('var(--varia-statusPill-infoBackground)')
+    expect(value('.object-dialog-message.info', 'color')).toBe('var(--varia-statusPill-infoForeground)')
+  })
+  it('draws the Table Designer grid\'s own ring only while it has no active cell, whose outline shows whole', () => {
+    expect(value('.designer-grid:focus-visible:not(:has([data-active]))', 'outline')).toBe('2px solid var(--varia-focusBorder)')
+    expect(value('.designer-grid:focus-visible', 'outline')).toBeUndefined()
+  })
+  it('frames New Login\'s Search, Add and Remove like the same buttons on its other pages', () => {
+    expect(value('.securables-actions button, .new-login-inline button', 'border-color')).toBe('var(--varia-button-border)')
+  })
+  it('keeps the place of the line that asks for a file to restore once one is checked', () => {
+    expect(value('.restore-files-hint[data-answered]', 'visibility')).toBe('hidden')
+    expect(value('.restore-files-hint[data-answered]', 'display')).toBeUndefined()
+  })
   it('frames a tab\'s rename box once, inside the strip that would cut a ring around it', () => {
     expect([value('.tab-rename', 'border-color'), value('.tab-rename:focus-visible', 'outline'), value('.editor-groups .dv-tab:has(.tab-rename)::after', 'display')]).toEqual(['var(--varia-focusBorder)', 'none', 'none'])
     const forced = rules.find(({ selector, at }) => selector === '.tab-rename:focus-visible' && at.some(rule => rule.includes('forced-colors')))

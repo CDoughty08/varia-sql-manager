@@ -282,7 +282,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toContain('\nlabel.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }')
     expect(css.match(/[^\n]*\.checkbox-label:has\((?:> )?input:disabled\)[^\n]*/g)).toHaveLength(2)
     // The label of a field that cannot change is greyed with it, under forced colors too.
-    const label = '\n(?:@media \\(forced-colors: active\\) \\{ )?:is\\(\\.new-login-page, \\.create-catalog-dialog\\) \\.property-row:has\\(input:disabled\\) > label:not\\(\\.checkbox-label\\) \\{ color: '
+    const label = '\n(?:@media \\(forced-colors: active\\) \\{ )?:is\\(\\.new-login-page, \\.create-catalog-dialog\\) \\.property-row:has\\(:is\\(input, select\\):disabled\\) > label:not\\(\\.checkbox-label\\) \\{ color: '
     expect(css).toMatch(new RegExp(`${label}var\\(--varia-disabledForeground\\); \\}`))
     expect(css).toMatch(new RegExp(`${label}GrayText; \\}`))
   })

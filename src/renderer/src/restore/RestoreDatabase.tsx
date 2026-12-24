@@ -254,7 +254,7 @@ function StopConfirm({ state, run, service }: { readonly state: RestoreState; re
 }
 
 const outcomeTones: Readonly<Record<RunOutcome, StatusTone>> = { done: 'success', failed: 'critical', stopped: 'warning', unknown: 'warning' }
-const outcomeIcons: Readonly<Record<RunOutcome, IconId>> = { done: 'pass', failed: 'error', stopped: 'debug-stop', unknown: 'warning' }
+const outcomeIcons: Readonly<Record<RunOutcome, IconId>> = { done: 'pass', failed: 'error', stopped: 'stop-circle', unknown: 'warning' }
 
 /**
  * The Run panel at the top of the document once Restore runs (spec 9.1): the restore's title, elapsed time and overall
@@ -297,7 +297,7 @@ function RunPanel({ state, run, service }: { readonly state: RestoreState; reado
     {outcome === 'failed' && run.error && <InlineError message={run.error.message} code={run.error.code} role="alert" context={`${restoreModeTitles[state.mode]} on ${state.server}`} note={left} actions={again} />}
     {/* A Stop is the user's own, and an unknown outcome no failure: a status in the warning tone, not an error. */}
     {(outcome === 'stopped' || outcome === 'unknown') && run.error && <div className="restore-run-outcome restore-run-warning">
-      <Icon name="warning" />
+      <Icon name={outcomeIcons[outcome]} />
       <div className="restore-run-outcome-body">
         <p role="status">{run.error.message}{left && <span className="inline-error-note">{left}</span>}</p>
         {again.length > 0 && <div className="inline-error-actions">{again.map(action => <button key={action.label} type="button" onClick={action.run}>{action.label}</button>)}</div>}

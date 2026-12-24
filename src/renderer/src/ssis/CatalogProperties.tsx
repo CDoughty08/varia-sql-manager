@@ -151,7 +151,7 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const unread = !model && state.phase !== 'loading'
   const banner = <>
     {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
-    {report && !unread && <InlineError {...report} role={report.code === 'CANCELLED' ? 'status' : 'alert'} actions={recovery} />}
+    {report && !unread && <InlineError {...report} role={report.code === 'CANCELLED' ? 'status' : 'alert'} tone={report.code === 'CANCELLED' ? 'warning' : 'error'} actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
     {readOnly && <p className="document-status"><Icon name="lock" />{readOnly}</p>}
     {notConnected && (!unread || report) && <p className="document-status" role="status"><Icon name="lock" />{notConnected}</p>}

@@ -346,7 +346,7 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   const stopped = state.error?.code === 'CANCELLED'
   const banner = <>
     {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
-    {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} context={`New Database on ${state.server}`}
+    {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`New Database on ${state.server}`}
       actions={state.phase === 'loadFailed' ? [{ label: 'Retry', run: () => newDatabase.retry(state.id) }] : state.phase === 'ready' ? [{ label: 'Dismiss', run: () => newDatabase.dismissError(state.id) }] : []} />}
     {state.model && !state.model.canCreate && <p className="document-status"><Icon name="lock" />You do not have permission to create a database on this server.</p>}
     {state.steps && state.steps.length > 0 && <StepList labelledBy={`${state.id}-new-steps`} steps={state.steps.map(step => ({ state: step.status, text: step.message ?? step.title }))} />}

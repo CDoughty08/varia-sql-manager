@@ -22,6 +22,7 @@ import type { LiveConnection } from '../services/connections'
 import { isLiveConnection } from '../services/connection-availability'
 import type { ServerFilePick } from '../server-files/ServerFilePickerService'
 import { filePathsText } from './database-gone'
+import type { PlannedStep } from './planned-steps'
 import { definitionOf, type BuiltRequest, type DialogConfirmation, type DialogContext, type DialogDraft, type DialogEffects, type DialogModel, type DialogProblem } from './definitions'
 import { emptySecrets, mappable, type NewLoginDraft, type SecretState } from './new-login'
 
@@ -59,6 +60,8 @@ export interface OpenObjectDialog {
   /** Why the last Reconnect did not work, beside `error`, which keeps what the lost connection means for the dialog. */
   readonly reconnectError?: string
   readonly steps?: readonly ActionStep[]
+  /** The steps the run in progress takes, until its reply's `steps` replace them (definition.plannedSteps). */
+  readonly planned?: readonly PlannedStep[]
   /** An info line for the message bar (a script delivered, informational messages). */
   readonly notice?: string
   /** Delete Object on a database: Varia's query tabs whose session holds an open transaction there (A7), named as `promptTabFacts` bounds them. */
@@ -146,6 +149,8 @@ export const dialogMessages = {
   stopped: 'The action was stopped, but SQL Server did not confirm it in time, so whether it completed is unknown. Refresh Object Explorer to check.',
   busy: 'Wait for the action to finish, or stop it first.'
 } as const
+/** Draft members that say which row a page shows, which is no edit. */
+const selectionKeys: ReadonlySet<string> = new Set(['selected', 'selectedFile', 'securable', 'mappingDatabase'])
 const error = (code: ActionError['code'], message: string): ActionError => ({ code, message, retryable: true })
 
 /**
@@ -227,7 +232,10 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   updateDraft(patch: Partial<DialogDraft> | ((draft: DialogDraft) => Partial<DialogDraft>)): void {
     const open = this.current
     if (!open?.draft || open.phase === 'executing' || open.phase === 'disconnected' || open.phase === 'succeeded') return
-    this.update(open, { draft: { ...open.draft, ...typeof patch === 'function' ? patch(open.draft) : patch } as DialogDraft })
+    const draft = open.draft as unknown as Readonly<Record<string, unknown>>, changes = (typeof patch === 'function' ? patch(open.draft) : patch) as Readonly<Record<string, unknown>>
+    // What the notice said was about the draft before this edit (a script with nothing in it, the entries a reconnection kept).
+    const edited = Object.keys(changes).some(key => !selectionKeys.has(key) && changes[key] !== draft[key])
+    this.update(open, { draft: { ...draft, ...changes } as unknown as DialogDraft, ...edited ? { notice: undefined } : {} })
     this.recheckProblem()
   }
   /** Why OK cannot run now with the dialog's draft (its definition's `blocked`: Attach's missing data file, Take Offline's
@@ -249,6 +257,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     if (!open?.secretState || open.phase === 'executing' || open.phase === 'disconnected') return
     if (value) this.secrets.set(field, value)
     else this.secrets.delete(field)
+    if (open.notice !== undefined) this.update(open, { notice: undefined })
     const password = this.secrets.get('password') ?? ''
     const secretState: SecretState = {
       password: password ? 'set' : 'empty', matches: password === (this.secrets.get('confirm') ?? ''), wellFormed: wellFormed(password), tooLong: password.length > loginLimits.password
@@ -459,7 +468,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
       if (confirmation === 'openConnections') built = definition.withConfirmation?.(built, confirmation) ?? built
     }
     const requestId = this.begin(open)
-    this.update(open, { phase: 'executing', error: undefined, notice: undefined, steps: undefined })
+    this.update(open, { phase: 'executing', error: undefined, notice: undefined, steps: undefined, planned: definition.plannedSteps?.(built, open.model) })
     const sent: BuiltRequest = built, draft = open.draft
     // A long run (Attach, New Login): closing the window, disconnecting its server and Restart are refused until it ends, and
     // the dialog, which covers the command banner, says so.
@@ -533,7 +542,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const open = this.current
     if (!open?.model || (open.phase !== 'ready' && open.phase !== 'failed' && open.phase !== 'stopped') || definitionOf(open.dialog).readOnly?.(open.model)) return
     const requestId = this.begin(open)
-    this.update(open, { phase: 'executing', error: undefined, notice: undefined, steps: undefined, inline: undefined })
+    this.update(open, { phase: 'executing', error: undefined, notice: undefined, steps: undefined, planned: undefined, inline: undefined })
     const result = await this.call(() => this.options.api.executeObjectAction({ ...request, connectionId: open.connectionId, requestId } as ActionRequest))
     if (!this.end(open, requestId)) return
     const value = result.ok ? result.value : undefined

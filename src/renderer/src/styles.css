@@ -3410,7 +3410,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .object-dialog-script-list > li { padding: 4px 12px; white-space: nowrap; cursor: default; }
 .object-dialog-script-list > li[aria-selected="true"] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); }
 .object-dialog-message { display: flex; align-items: flex-start; gap: 6px; margin: var(--varia-space-1) var(--varia-space-4) var(--varia-space-2); padding: 6px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); overflow-wrap: anywhere; user-select: text; }
-.object-dialog-message.info { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
+.object-dialog-message.info { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
+.object-dialog-message.stopped { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 .object-dialog-page { flex: 1; min-height: 0; overflow: auto; padding: 4px var(--varia-space-4) 10px; }
 /* A page's captions sit flush with the grid or fields below them. */
 .object-dialog-page .object-dialog-caption { padding-inline: 0; }
@@ -3453,8 +3454,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .new-login-page :is(input, select)[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
 @media (forced-colors: active) { .new-login-page :is(input, select)[aria-invalid="true"]:not(:focus) { outline: 2px dashed CanvasText; outline-offset: -2px; } }
 /* A greyed field's label greys with it, as the option checkboxes do. */
-:is(.new-login-page, .create-catalog-dialog) .property-row:has(input:disabled) > label:not(.checkbox-label) { color: var(--varia-disabledForeground); }
-@media (forced-colors: active) { :is(.new-login-page, .create-catalog-dialog) .property-row:has(input:disabled) > label:not(.checkbox-label) { color: GrayText; } }
+:is(.new-login-page, .create-catalog-dialog) .property-row:has(:is(input, select):disabled) > label:not(.checkbox-label) { color: var(--varia-disabledForeground); }
+@media (forced-colors: active) { :is(.new-login-page, .create-catalog-dialog) .property-row:has(:is(input, select):disabled) > label:not(.checkbox-label) { color: GrayText; } }
 /* Login Properties' Login name cannot change: it reads as text in a frame, not as a field to type in. */
 .new-login-page input[readonly] { background: transparent; border-color: var(--varia-dialog-separatorBackground); color: var(--varia-dialog-labelForeground); cursor: default; }
 @media (forced-colors: active) { .new-login-page input[readonly] { border-color: GrayText; } }
@@ -3529,8 +3530,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .securables-permissions .user-mapping-head, .securables-permissions .user-mapping-row { grid-template-columns: minmax(170px, 2fr) minmax(90px, 1fr) 64px 84px 60px; }
 .securables-box { justify-content: center; }
 .securables-actions { display: flex; justify-content: flex-end; gap: 8px; }
-/* Framed like the dialogs' other action rows, so they read as buttons beside the bordered grid. */
-.securables-actions button { border-color: var(--varia-button-border); }
+/* Framed like the dialogs' other action rows, so they read as buttons beside the bordered grid and fields. */
+.securables-actions button, .new-login-inline button { border-color: var(--varia-button-border); }
 .securables-tabs { border: 1px solid var(--varia-panel-border); border-bottom: 0; }
 .securables-panel { display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
 .securables-effective { margin: 0; padding: 6px 10px; max-height: 200px; overflow: auto; list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); }
@@ -3572,6 +3573,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .attach-database-status[data-status="In progress"] > [data-icon] { color: var(--varia-focusBorder); }
 .attach-database-status[data-status="Success"] > [data-icon] { color: var(--varia-successForeground); }
 .attach-database-status[data-status="Error"] > [data-icon] { color: var(--varia-errorForeground); }
+.attach-database-status[data-status="Stopped"] > [data-icon] { color: var(--varia-warningForeground); }
 .attach-database-grid:focus-within tr[data-selected] > .attach-database-status > [data-icon] { color: inherit; }
 @media (forced-colors: active) {
   .attach-database-grid tr[data-selected] > td { forced-color-adjust: none; background: Highlight; color: HighlightText; }
@@ -3627,7 +3629,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .create-catalog-dialog .property-section { display: flex; flex-direction: column; gap: 6px; }
 .create-catalog-caption { font-size: var(--varia-size-xs); color: var(--varia-settings-headerForeground); }
 /* StepList (kit/StepList.tsx): a run's steps, each with its icon, text, meta, and a progress bar under a running step. */
-.step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .step-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; column-gap: 6px; row-gap: 2px; overflow-wrap: anywhere; user-select: text; }
 .step-list .codicon, .step-list .icon { margin-top: 1px; }
 .step-list-meta { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
@@ -3636,6 +3638,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .step-list li[data-status="running"] > .codicon { color: var(--varia-focusBorder); }
 .step-list li[data-status="done"] > .codicon { color: var(--varia-successForeground); }
 .step-list li[data-status="failed"] > .codicon { color: var(--varia-errorForeground); }
+.step-list li[data-status="cancelled"] > .codicon { color: var(--varia-warningForeground); }
 .step-list-spinner { animation: oe-spin var(--varia-motion-spin) steps(30) infinite; }
 :root.varia-reduced-motion .step-list-spinner { animation: none; }
 .step-list-progress { grid-column: 2 / -1; height: var(--varia-progress); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); overflow: hidden; }
@@ -3745,6 +3748,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .table-designer-toolbar .icon-button[aria-pressed="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
 .table-designer-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: var(--varia-size-sm); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border-bottom: 1px solid var(--varia-editorWidget-border); overflow-wrap: anywhere; }
 .table-designer-bar.error { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
+.table-designer-bar.warning { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 .table-designer-bar > span:not(.codicon) { flex: 1; min-width: 0; }
 .table-designer-main { flex: 1; min-height: 0; display: flex; }
 .table-designer-content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -3766,7 +3770,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .table-designer-warning { margin: 0; font-size: var(--varia-size-sm); color: var(--varia-editorWidget-foreground); }
 .connection-modal.sub-dialog:has(.table-designer-script) { width: min(720px, calc(100vw - 48px)); }
 .designer-grid { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: var(--varia-size-sm); background: var(--varia-resultsGrid-background); color: var(--varia-resultsGrid-foreground); outline: none; }
-.designer-grid:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+/* Its active cell shows where the focus is; the grid's own ring, which the header and rows would cover in part, is for a grid without one. */
+.designer-grid:focus-visible:not(:has([data-active])) { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .designer-grid-head { position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: 22px minmax(120px, 2fr) minmax(110px, 1.4fr) 84px; min-width: 336px; background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .designer-grid-head > span { padding: 3px 6px; border-right: 1px solid var(--varia-resultsGrid-gridlines); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .designer-grid-body { flex: 1; min-height: 0; overflow: auto; }
@@ -3833,6 +3838,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 }
 .inline-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
 .inline-error > .codicon { flex: none; color: var(--varia-errorForeground); }
+.inline-error[data-tone="warning"] > .codicon { color: var(--varia-warningForeground); }
 .inline-error-body { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-1); min-width: 0; }
 .inline-error-message { margin: 0; user-select: text; }
 .inline-error-note { display: block; margin-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
@@ -4547,6 +4553,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .restore-run-outcome { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; overflow-wrap: anywhere; }
 .restore-run > .inline-error { padding: 0; }
 .restore-summary { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); overflow-wrap: anywhere; }
+/* The place of the "nothing checked" line stays when a check box answers it, so nothing in the document moves under the pointer. */
+.restore-files-hint[data-answered] { visibility: hidden; }
 .restore-problems { list-style: none; margin: 0 0 var(--varia-space-2); padding: 0; font-size: var(--varia-size-xs); color: var(--varia-errorForeground); }
 .restore-problems li { display: flex; align-items: center; gap: var(--varia-space-1); }
 .restore-source-choice { margin-bottom: var(--varia-space-2); }

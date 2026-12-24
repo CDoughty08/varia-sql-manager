@@ -1460,8 +1460,8 @@ export async function expectChoiceAlignment(choice) {
   expect(offset, 'control and capital letters share a vertical center').toBeLessThanOrEqual(0.5)
 }
 /**
- * For layout checks: puts a Steps panel of `count` done steps, marked up as StepsPanel draws one, above the dialog's page
- * (no modal dialog has steps yet), and returns a function that removes it. Remove it before the dialog renders again.
+ * For layout checks: puts a Steps panel of `count` done steps, marked up as StepsPanel draws one, in the dialog's column
+ * as a long run lists them, and returns a function that removes it. Remove it before the dialog renders again.
  */
 export async function addObjectDialogSteps(dialog, count) {
   await dialog.evaluate((form, [steps, selectors]) => {
