@@ -286,6 +286,18 @@ describe('forced colors', () => {
     expect(having('.ssis-tree-row.is-selected', '--ssis-row-background', 'Highlight')).toBe(true)
   })
 
+  it('leaves the focus ring of a selected SSIS tree row and those of the buttons over it whole', () => {
+    const ring = forced.find(({ selector }) => selector.includes('.ssis-tree-row.is-selected') && selector.includes(':focus-visible'))?.declarations
+    const px = (property: string) => Number(/-?\d+/.exec(ring?.find(item => item.property === property)?.value ?? '')?.[0])
+    const inner = `${-px('outline-offset')}px`
+    expect([px('outline'), inner]).toEqual([2, '3px'])
+    for (const side of ['top', 'bottom']) expect(having('.ssis-tree-row.is-selected .ssis-tree-acts', side, inner), side).toBe(true)
+    // The minimum height every button shares would win over the height, and the button would stick out of its row.
+    const height = Number.parseInt(value('.ssis-tree-row', 'height')!)
+    expect(Number.parseInt(value('.ssis-tree-badges .icon-button', 'height')!)).toBeLessThanOrEqual(height)
+    expect(value('.ssis-tree-badges .icon-button', 'min-height')).toBe('0')
+  })
+
   it('draws the focus ring of a control filled with the selection color in the color of its text', () => {
     const rings = ['.explorer-toolbar .icon-button[aria-pressed="true"]', '.chip.options-monaco-preview-toggle[aria-expanded="true"]', '.chip[aria-pressed="true"]', '.document-verb[aria-pressed="true"]',
       '.segmented-option[aria-checked="true"]', '.tab-style-card.is-active', '.query-bar-action.query-lock-button', '.plan-tools .plan-missing-index-chip']

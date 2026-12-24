@@ -7170,7 +7170,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-tree-badges { position: relative; align-self: stretch; display: inline-flex; align-items: center; gap: 3px; margin-left: auto; flex: none; }
 /* Lies over the end of the name, beside the badges: no width at rest, and no badge moves when it appears. Inset by the row's outline, which it would cover. */
 .ssis-tree-acts { position: absolute; top: 1px; bottom: 1px; right: 100%; display: inline-flex; align-items: center; gap: 2px; padding: 0 3px 0 4px; visibility: hidden; background: linear-gradient(var(--ssis-row-background, transparent), var(--ssis-row-background, transparent)), var(--varia-sideBar-background); }
-.ssis-tree-acts > .icon-button { width: 20px; height: 20px; padding: 0; flex: none; }
+/* The shared minimum height is taller than a row, whose neighbors would then cut or carry the button's ring. */
+.ssis-tree-badges .icon-button { width: 20px; height: 20px; min-height: 0; padding: 0; flex: none; }
 /* The one action that is also a badge keeps its width while hidden, so turning it on or off moves nothing in the row. */
 .ssis-sol-favorite:not(.is-starred) { visibility: hidden; }
 .ssis-tree-row:is(:hover, :focus-within, .is-selected) :is(.ssis-tree-acts, .ssis-sol-favorite) { visibility: visible; }
@@ -13782,12 +13783,6 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .ssis-sol-untrusted-act {
   color: var(--varia-warningForeground);
 }
-.ssis-sol-root-badges > .ssis-sol-root-act {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  flex: none;
-}
 
 .ssis-status-solution {
   display: inline-flex;
@@ -15196,6 +15191,8 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
   .connection-list-row.selected .connect-live-dot { outline-color: HighlightText; }
   /* The buttons over the end of a row's name cover it in the row's fill. */
   .ssis-tree-row.is-selected { --ssis-row-background: Highlight; }
+  /* Clear of the row's ring too, which is thicker and further in here. */
+  .ssis-tree-row.is-selected .ssis-tree-acts { top: 3px; bottom: 3px; }
   :is(.column-filter-item, .column-filter-action).active { outline-color: HighlightText; }
   /* Transparent borders are painted too: only the open tab keeps its bar. */
   :is(.connection-tabs > button, .inspector-tab, .deadlock-inspector-tabs > [role="tab"], .agent-job-diff-tab):not([aria-selected="true"]), :is(.ssis-script-bottom-tab, .ssis-lineage-tab, .ssis-ed-tab, .ssis-rhosts-tab):not(.is-active) { border-bottom-color: Canvas; }
