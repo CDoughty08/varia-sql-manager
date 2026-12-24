@@ -786,6 +786,8 @@ try {
   await selectOpenDocument(page, firstTab)
   await page.keyboard.press('Control+Shift+PageUp')
   await expect.poll(pair).toEqual([firstTab, secondTab])
+  // One group above the other: side by side in a small window, a tab fills its strip and leaves no empty part.
+  const splitDown = async () => { await page.keyboard.press('Control+k'); await page.keyboard.press('Control+\\') }
   // The empty part of a strip takes a drop too, after its last tab, and so do the count's blank place and the buttons
   // beside it: in the tab's own strip and in another group's.
   const middleOf = async locator => { const box = await locator.boundingBox(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 } }
@@ -800,7 +802,7 @@ try {
     await expect.poll(pair).toEqual([secondTab, firstTab])
     await expect.poll(() => activeDocumentName(page)).toBe(firstTab)
     await textbox().focus()
-    await page.keyboard.press('Control+\\')
+    await splitDown()
     await expect(editorGroups(page)).toHaveCount(2)
     await dropOnSpace(secondTab, editorGroups(page).nth(1))
     await expect(editorGroups(page)).toHaveCount(1)
@@ -809,7 +811,7 @@ try {
   // Beside a pinned row a tab still lands last in its own row, where the line is, whichever row the pointer is beside.
   const besidePinned = async (name, space, after, order) => {
     await textbox().focus()
-    await page.keyboard.press('Control+\\')
+    await splitDown()
     await expect(editorGroups(page)).toHaveCount(2)
     const point = await space(editorGroups(page).first())
     await drag(documentTab(page, name), point, async () => expect(await tabDropCaret(page).evaluate(tab => tab.textContent)).toContain(after))
