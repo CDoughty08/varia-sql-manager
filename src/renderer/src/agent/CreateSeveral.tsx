@@ -157,7 +157,8 @@ function Rows({ state, service, several, context, checks }: TableProps) {
   useLayoutEffect(() => {
     const scroller = scroll.current, cell = corner.current
     if (!scroller || !cell) return
-    const keepClear = () => { const { width, height } = cell.getBoundingClientRect(); scroller.style.scrollPadding = `${Math.ceil(height)}px ${Math.ceil(width)}px 0 0` }
+    // A pixel more than they take, since scrolling rounds to whole ones.
+    const keepClear = () => { const { width, height } = cell.getBoundingClientRect(); scroller.style.scrollPadding = `${Math.ceil(height) + 1}px ${Math.ceil(width) + 1}px 0 0` }
     keepClear()
     const observer = observeResize(cell, keepClear)
     return () => observer.dispose()
