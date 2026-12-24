@@ -13977,14 +13977,15 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 /* Query Store Dashboard (QOL-18) — Calm Pro zero-shift layout */
 .qs-root { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: hidden; }
 .qs-plan-bar .scroll-strip-content, .qs-chart-header .scroll-strip-content { justify-content: space-between; }
-.qs-toolbar-group { display: flex; flex: 1 0 auto; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); }
+.qs-toolbar-group { display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); }
 .qs-control { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); flex-shrink: 0; }
 .qs-control select, .qs-compare-picker select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .qs-control-label { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-search-form { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
 .qs-search-field { width: 200px; }
-/* Long names give their room back to the controls before the strip scrolls: the badge asks for 13em at most and grows to its whole text when the row has the space. */
-.qs-db-badge { display: inline-flex; flex: 1 0 auto; width: calc-size(max-content, min(size, 13em)); max-width: max-content; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
+/* Long names give way to the filters. The limit follows the document's width alone (105em is what the longest row, Tracked
+   Queries, needs beside the badge), so choosing a view never moves the View list. */
+.qs-db-badge { display: inline-flex; flex: none; max-width: max(13em, 100cqi - 105em); align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
 .qs-db-badge > span { min-width: calc-size(max-content, min(size, 5em)); max-width: 20em; overflow: hidden; text-overflow: ellipsis; }
 .qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }

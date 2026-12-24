@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { expandExplorerPath, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { backendReady, closeDocumentButton, connectDialogWindow, documentTabs, planCanvas, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { resizeContent } from './fixtures/window-resize.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'query-store-profile-'))
@@ -20,11 +21,13 @@ const launchOptions = { args: ['.'], env, chromiumSandbox: process.getuid?.() !=
 let app
 let page
 const failures = []
+// Long enough that the toolbar has to shorten it.
+const server = 'qs-smoke-sql.reporting.example.com'
 const watchdog = setTimeout(() => { console.error('Query Store smoke suite exceeded its time limit.'); app?.process()?.kill(); process.exit(1) }, 180_000)
 
 const calls = async method => parseCalls(await readFile(join(control, 'calls.jsonl'), 'utf8').catch(() => '')).filter(call => call.method === method)
 
-async function connect(server) {
+async function connect() {
   await toolbarButton(page, 'Connect').click()
   const { window: connectWin, dialog: connectDialog } = await connectDialogWindow(app)
   await connectDialog.getByLabel('Server Name', { exact: true }).fill(server)
@@ -42,12 +45,12 @@ try {
   page.on('pageerror', error => failures.push(error.message))
   await expect(backendReady(page, 'fake')).toBeVisible({ timeout: 30000 })
 
-  await connect('qs-smoke-sql')
-  await expandExplorerPath(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store')
+  await connect()
+  await expandExplorerPath(page, server, 'Databases', 'AppData', 'Query Store')
   await expect(explorerTree(page)).toHaveAttribute('aria-busy', 'false')
 
   // 1. Verify Query Store folder status badge and all 5 sub-items in Object Explorer.
-  const qsFolder = await revealExplorerRow(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store')
+  const qsFolder = await revealExplorerRow(page, server, 'Databases', 'AppData', 'Query Store')
   await expect(qsFolder).toHaveAccessibleName(/Query Store.*Enabled/)
   for (const label of [
     'Regressed Queries',
@@ -56,14 +59,14 @@ try {
     'Queries With Forced Plans',
     'Query Store Overview'
   ]) {
-    await expect(await revealExplorerRow(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store', label)).toBeVisible()
+    await expect(await revealExplorerRow(page, server, 'Databases', 'AppData', 'Query Store', label)).toBeVisible()
   }
 
   // 2. Open Query Store Dashboard by double-clicking Regressed Queries.
-  const regressedNode = await revealExplorerRow(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store', 'Regressed Queries')
+  const regressedNode = await revealExplorerRow(page, server, 'Databases', 'AppData', 'Query Store', 'Regressed Queries')
   await regressedNode.dblclick()
 
-  const qsTab = documentTabs(page).getByRole('tab', { name: 'AppData · qs-smoke-sql - Query Store', exact: true })
+  const qsTab = documentTabs(page).getByRole('tab', { name: `AppData · ${server} - Query Store`, exact: true })
   await expect(qsTab).toBeVisible()
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
 
@@ -118,6 +121,21 @@ try {
   await expect(cmpTab).toHaveCount(0)
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
 
+  // The filters a view adds take no room from the server's name, so the View list stays where it was just used.
+  const viewList = controls.getByLabel('Query Store view', { exact: true })
+  const source = controls.getByTitle(`${server} / AppData`, { exact: true })
+  for (const width of [1280, 1600]) {
+    await resizeContent(app, page, width, 960)
+    const offsets = []
+    for (const [view, last] of [['overview', viewList], ['regressed', controls.getByLabel('Statistic', { exact: true })], ['tracked', controls.getByRole('button', { name: 'Find', exact: true })]]) {
+      await viewList.selectOption(view)
+      await expect(last).toBeVisible()
+      // From the name's start: the arrows of a row that scrolls are not part of this.
+      offsets.push(await source.evaluate((badge, select) => Math.round(select.getBoundingClientRect().left - badge.getBoundingClientRect().left), await viewList.elementHandle()))
+    }
+    expect(offsets, `View list at ${width} px`).toEqual(offsets.map(() => offsets[0]))
+  }
+
   // Exercise the same overflow affordance with mixed filters and actions at the minimum window size.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
   await controls.getByLabel('Query Store view', { exact: true }).selectOption('tracked')
@@ -138,7 +156,7 @@ try {
   await expect(planActions.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
 
   // 6. Close tab and reopen Query Store Dashboard from the Command Palette (F1).
-  await closeDocumentButton(page, 'AppData · qs-smoke-sql - Query Store').click()
+  await closeDocumentButton(page, `AppData · ${server} - Query Store`).click()
   await expect(qsTab).toHaveCount(0)
 
   await page.keyboard.press('F1')
