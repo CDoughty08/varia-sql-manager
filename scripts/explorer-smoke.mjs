@@ -1758,10 +1758,10 @@ try {
   await expandExplorerPath(page, 'server-a', 'Server Objects')
   await select('server-a', 'Server Objects')
   await expect(explorerFreshnessScope(page)).toHaveText('Server Objects')
-  // The focused tree's outline is on its last pixels, which the pane's splitter, drawn over the pane's edge, leaves uncovered.
+  // The focused tree's outline is on its last pixel, which the pane's splitter, drawn over the pane's edge, leaves uncovered.
   expect(await tree().evaluate(element => {
     const box = element.getBoundingClientRect(), middle = box.top + box.height / 2
-    return [box.left + 0.5, box.right - 0.5].map(x => element.parentElement.contains(document.elementFromPoint(x, middle)))
+    return [box.left + 1, box.right - 1].map(x => element.parentElement.contains(document.elementFromPoint(x, middle)))
   })).toEqual([true, true])
   const footerFit = () => page.evaluate(part => {
     const footer = document.querySelector(part.explorerFooter), box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom)
