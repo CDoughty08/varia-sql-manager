@@ -1415,8 +1415,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-run kbd { display: none; }
   .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label, .query-bar-action.parse-button .query-bar-label, .query-bar-action.query-lock-button .query-bar-label { display: none; }
 }
-/* Below this the widest Execute face, a preset environment tag and both lists no longer fit beside the labels. */
-@container (max-width: 580px) {
+/* Below this the widest Execute face, a preset environment tag and both lists no longer fit beside the labels in every system's font. */
+@container (max-width: 650px) {
   .query-bar-label { display: none; }
   .query-bar-action { padding: 0 2px; }
   .query-bar-action.query-run { padding: 0 var(--varia-space-1); }

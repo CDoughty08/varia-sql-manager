@@ -393,7 +393,7 @@ describe('query bar', () => {
     expect([value('.query-bar .query-scope', 'grid-template-columns'), value('.query-bar .query-scope', 'min-width'), value('.query-bar-actions', 'flex')]).toEqual(['minmax(0, calc(18em - 2px))', '7em', '0 1000000 auto'])
     // Only a narrower run draws a pill; at rest it is plain text, not a disabled button.
     expect(value('.query-bar .query-scope', 'background')).toBeUndefined()
-    expect(value('.query-bar-label', 'display', ['@container (max-width: 580px)'])).toBe('none')
+    expect(value('.query-bar-label', 'display', ['@container (max-width: 650px)'])).toBe('none')
     expect(value('.query-run kbd', 'display', ['@container (max-width: 960px)'])).toBe('none')
     expect(value('.query-bar .query-scope', 'display', ['@container (max-width: 700px)'])).toBe('none')
     expect(value('.query-bar-sep, .query-elapsed', 'display', ['@container (max-width: 400px)'])).toBe('none')
