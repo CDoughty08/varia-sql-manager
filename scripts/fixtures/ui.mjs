@@ -147,6 +147,13 @@ export const part = {
   explorerEnd: '.oe-end',
   /** A row's live status chips (ExplorerStatusService), hidden from screen readers: the row's name says them. */
   explorerChips: '.oe-chips',
+  /** An object under a server's Pinned folder, and a row whose chips come from its listing (a login's). */
+  explorerPinnedItem: '.oe-pinned-item',
+  explorerStaticChips: '.static-chips',
+  /** The Rename box, with the schema before its input. */
+  explorerRename: '.explorer-rename',
+  /** A name in two parts, of which the first gives way. */
+  middleEllipsis: '.middle-ellipsis',
   explorerCount: '.oe-count',
   /** A server's connection dot; data-state says online, error or lost (the row's name and tooltip say it in words). */
   explorerDot: '.oe-dot',
@@ -1269,6 +1276,8 @@ export const waitingChips = row => row.locator(`${part.explorerChips}[data-waiti
 export const staleBadge = scope => scope.locator(part.staleBadge)
 /** The inline Rename box (F2) in a row. */
 export const renameBox = page => explorerTree(page).getByRole('textbox', { name: /^Rename / })
+/** Right-clicks the schema before the Rename box's input. */
+export const openRenameSchemaMenu = (page, schema) => explorerTree(page).locator(part.explorerRename).getByText(schema, { exact: true }).click({ button: 'right' })
 
 // Dialogs
 

@@ -391,10 +391,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  */
 .explorer-footer { position: relative; flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-footer:has(> .explorer-live) { flex-wrap: wrap-reverse; align-content: flex-end; }
-.explorer-freshness { display: flex; flex-wrap: wrap-reverse; align-content: flex-end; align-items: center; column-gap: var(--varia-space-1); flex: 1 1 min-content; height: 20px; min-width: 0; overflow: hidden; }
+.explorer-freshness { display: flex; flex-wrap: wrap-reverse; align-content: flex-end; align-items: center; column-gap: var(--varia-space-1); flex: 1 1 max-content; height: 20px; min-width: 0; overflow: hidden; }
 .explorer-freshness-scope { display: flex; gap: var(--varia-space-1); flex: 1 1 4em; width: 4em; max-width: max-content; min-width: 0; height: 20px; line-height: 20px; }
 .explorer-freshness-scope > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.explorer-freshness .stale-badge { flex-shrink: 0; }
+.explorer-footer:has(> .explorer-live) .explorer-freshness { flex-basis: min-content; }
+/* The line's height, so it keeps its place when the name wraps away. */
+.explorer-freshness .stale-badge { flex-shrink: 0; height: 20px; }
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 /* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */
 .explorer-live { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
@@ -510,7 +512,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.column .oe-sublabel { flex: 1 1000 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .oe-pk-badge { display: inline-flex; align-items: center; flex: none; height: 15px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-size: var(--varia-size-xs); line-height: 1; font-weight: 600; }
 /* A login's static chips (M5): its name stays whole up to 65 % of the row, and the chips give way first (the end's shrink
-   factor dwarfs the label's), each ending in an ellipsis; only a name longer than the room left after them shrinks. */
+   factor dwarfs the label's), each losing its word and then its glyph; only a name longer than the room left after them shrinks. */
 .explorer-row.static-chips .oe-label { flex: 0 1 auto; width: auto; max-width: 65cqw; min-width: 0; }
 .explorer-row.static-chips .oe-end { flex-shrink: 1000; }
 /* The sublabel takes only the space the label leaves (basis 0), so a label that fits never ellipsizes for its sublabel. */
@@ -543,22 +545,40 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* The active query's server: a small accent glyph, on every row state (the dot says the connection, the weight a server). */
 .oe-active { flex: none; display: grid; place-items: center; color: var(--varia-objectExplorer-activeConnectionForeground); }
 .oe-active > .codicon { font-size: var(--varia-glyph-sm); }
-/* Live status chips (ExplorerStatusService), before the environment tag: the first part of the row's end to give way, each
-   chip's word ending in an ellipsis before its number; the row's accessible name and tooltip say them all. */
+/* Live status chips (ExplorerStatusService), before the environment tag: the first part of the row's end to give way; the
+   row's accessible name and tooltip say them all. */
 .oe-chips { display: flex; flex: 0 1000 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
-.oe-end > .oe-chips { flex: 1 1 24px; max-width: max-content; }
-.oe-chips > .status-pill { flex: 0 1 auto; min-width: 0; }
+.oe-chips > .status-pill { flex: none; }
+/* On a one-line row a chip shows its word whole, or only its glyph and count (--oe-chip-least) where the end has no room for
+   the word; a chip after the first then wraps away. While
+   the end measures what it needs, 100% is nothing, and the chip then asks for its whole word. */
+.oe-end > .oe-chips {
+  --oe-chip-pad: 6px; --oe-chip-glyph: calc(2 * var(--oe-chip-pad) + var(--varia-glyph-sm)); --oe-chip-count: calc(var(--oe-chip-glyph) + var(--varia-space-1) + var(--oe-chip-digits, 0) * 1ch + 1px);
+  flex: 1 1 var(--oe-chip-glyph); flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; height: 18px; max-width: max-content;
+  font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.oe-end > .oe-chips:has(> .status-pill:first-child > .status-pill-value) { flex-basis: var(--oe-chip-count); }
+.oe-end > .oe-chips > .status-pill { --oe-chip-least: var(--oe-chip-glyph); padding: 0 var(--oe-chip-pad); max-width: calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size)); }
+.oe-end > .oe-chips > .status-pill:has(> .status-pill-value) { --oe-chip-least: var(--oe-chip-count); }
+.oe-end > .oe-chips > .status-pill > :is(.codicon, .icon) { flex: none; }
+/* The word's gap goes with it. */
+.oe-end > .oe-chips > .status-pill > .status-pill-label { margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; }
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
    jobs) shows; the row's name and tooltip still say them all. */
 @container explorer-row (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
-/* A pinned row also holds its pin button, so in a narrow pane its chips keep their words and leave out the glyph. */
-@container explorer-row (18em < width <= 24em) { .oe-pinned-item .oe-chips > .status-pill > :is(.codicon, .icon) { display: none; } }
+/* A pinned row also holds its pin button, so in a narrow pane a chip leaves out its glyph beside its word: out of the flow, the
+   glyph shows only in a chip as narrow as one without its word, and the word only in a wider one. */
+@container explorer-row (18em < width <= 24em) {
+  .oe-pinned-item .oe-chips > .status-pill { position: relative; justify-content: flex-end; }
+  .oe-pinned-item .oe-chips > .status-pill > :is(.codicon, .icon) { position: absolute; inset-inline-start: var(--oe-chip-pad); overflow: hidden; width: clamp(0px, (var(--oe-chip-least) + 0.5px - 100%) * 9999, var(--varia-glyph-sm)); }
+  .oe-pinned-item .oe-chips > .status-pill > .status-pill-label { max-width: clamp(0px, (100% + 2 * var(--oe-chip-pad) - var(--oe-chip-least) - 0.5px) * 9999, 100vw); }
+}
 /* In the narrowest pane a chip is its glyph, with its count when it has one: a letter or two of its word says nothing. A
    server's chip has a line with only the address on it, so it keeps its word for as long as that fits. */
 @container explorer-row (width <= 18em) {
-  .oe-end > .oe-chips { flex-basis: 18px; }
-  .oe-end > .oe-chips > .status-pill:has(> :is(.codicon, .icon, .status-pill-value)) { min-width: 18px; padding: 0 3px; justify-content: center; }
-  .oe-end > .oe-chips > .status-pill:has(> :is(.codicon, .icon, .status-pill-value)) > .status-pill-label { display: none; }
+  .oe-end > .oe-chips { --oe-chip-pad: 3px; }
+  .oe-end > .oe-chips > .status-pill { justify-content: center; }
+  .oe-end > .oe-chips > .status-pill > .status-pill-label { display: none; }
 }
 /* Chips whose view waits for a live slot are its last read's: faded and outlined, so a stale Running never reads as current. */
 .oe-chips.waiting > .status-pill { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
@@ -1763,12 +1783,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .rg-cs.busy > .codicon { background: Highlight; forced-color-adjust: none; }
   .rg[data-held] .rg-cs, .rg[data-held] .rg-cf { color: GrayText; opacity: 1; }
 }
-/* Text cut in its middle (MiddleEllipsis): the start gives way, the end stays and is itself cut only when it cannot fit beside
-   an ellipsis. */
+/* Text cut in its middle (MiddleEllipsis): where it does not fit, the start gives way, down to an ellipsis, and only then the end.
+   The start's shrink factor dwarfs the end's, so rounding leaves the end whole until then. */
 .middle-ellipsis { display: flex; min-width: 0; white-space: pre; }
 .middle-ellipsis > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.middle-ellipsis > span:first-child { flex: 0 1 auto; }
-.middle-ellipsis > span:last-child { flex: none; max-width: calc(100% - 1.25em); }
+.middle-ellipsis > span:first-child { flex: 0 1000000 auto; min-width: calc-size(max-content, min(size, 1.25em)); }
+.middle-ellipsis > span:last-child { flex: 0 1 auto; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A window's query-prompt live region (promptStatusOf) is the body's last child: placed at its static position, below the
    app, it would make the page 1px taller than the window and scroll it. */
@@ -3255,10 +3275,11 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* The box starts its border and padding before the label's place, so the name keeps its spot and size; the schema, which
    stays, is muted in front of what can be edited. An input ignores the line height, so its text shares the baseline of a
    line like the label's (::before, which is there without a schema too). */
-.explorer-rename { min-width: 120px; flex: 1 1 auto; display: flex; align-items: baseline; height: 20px; margin-inline-start: -5px; padding: 0 4px; overflow: hidden; line-height: 18px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
+.explorer-rename { min-width: 0; flex: 1 1 auto; display: flex; align-items: baseline; height: 20px; margin-inline-start: -5px; padding: 0 4px; overflow: hidden; line-height: 18px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
 .explorer-rename::before { content: '\200b'; width: 0; }
 .explorer-rename > bdi { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--varia-descriptionForeground); }
-.explorer-rename > input { flex: 1 0 80px; width: 80px; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: inherit; font: inherit; }
+/* Short of room, the typed name gives way before the schema, down to a few letters, so the name stays where it was. */
+.explorer-rename > input { flex: 1 1000 80px; width: 80px; min-width: min(40px, 100%); padding: 0; border: 0; outline: none; background: transparent; color: inherit; font: inherit; }
 .connection-modal.object-dialog { width: min(820px, calc(100vw - 48px)); height: min(560px, calc(100vh - 48px)); max-height: none; }
 .connection-modal.object-dialog:focus, .connection-modal.connect-dialog:focus { outline: none; }
 .object-dialog-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); }

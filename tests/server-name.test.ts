@@ -18,6 +18,11 @@ describe('server names in narrow places', () => {
     expect(nameEnds('PROD-SQLCLUSTER-EU-WEST-01')).toEqual({ start: 'PROD-SQLCLUSTER-EU', end: '-WEST-01' })
     expect(nameEnds('PROD-SQLCLUSTER-EU-WEST-02\\REPORTING,1433')).toEqual({ start: 'PROD-SQLCLUSTER-EU', end: '-WEST-02\\REPORTING,1433' })
     expect(nameEnds('sql-prod-01')).toEqual({ start: 'sql-prod-01', end: '' })
+    // A short host leaves enough before the cut to give way, and an instance or port is never what a short host costs.
+    expect(nameEnds('SQLPROD01\\SALES')).toEqual({ start: 'SQLP', end: 'ROD01\\SALES' })
+    expect(nameEnds('10.20.30.40,1433')).toEqual({ start: '10.2', end: '0.30.40,1433' })
+    expect(nameEnds('SQL01\\REPORTING')).toEqual({ start: 'SQL0', end: '1\\REPORTING' })
+    expect(nameEnds('SQL\\REPORTING_2025')).toEqual({ start: 'SQL', end: '\\REPORTING_2025' })
     // Cut between characters, never inside one.
     const parts = nameEnds('serveur-\u{1F600}-\u{1F600}23456')
     expect(parts.start + parts.end).toBe('serveur-\u{1F600}-\u{1F600}23456')
@@ -31,10 +36,11 @@ describe('server names in narrow places', () => {
     // Any shrink of its own would wrap the counts by a fraction of a pixel.
     expect(declared('.object-search-scope-summary', 'flex')).toEqual(['none'])
   })
-  it('lets the start give way first, and the end only when it alone is wider than the room', () => {
+  it('cuts nothing that fits, and lets the start give way to its ellipsis before the end does', () => {
     expect(declared('.middle-ellipsis > span', 'text-overflow')).toEqual(['ellipsis'])
-    expect(declared('.middle-ellipsis > span:first-child', 'flex')).toEqual(['0 1 auto'])
-    expect(declared('.middle-ellipsis > span:last-child', 'flex')).toEqual(['none'])
-    expect(declared('.middle-ellipsis > span:last-child', 'max-width')).toEqual(['calc(100% - 1.25em)'])
+    expect(declared('.middle-ellipsis > span:first-child', 'flex')).toEqual(['0 1000000 auto'])
+    expect(declared('.middle-ellipsis > span:first-child', 'min-width')).toEqual(['calc-size(max-content, min(size, 1.25em))'])
+    expect(declared('.middle-ellipsis > span:last-child', 'flex')).toEqual(['0 1 auto'])
+    expect(declared('.middle-ellipsis > span:last-child', 'max-width')).toEqual([])
   })
 })

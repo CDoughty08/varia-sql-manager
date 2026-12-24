@@ -254,6 +254,51 @@ try {
   }, part)
   expect(words.cut).toEqual([])
   expect(Math.min(words.whole, words.gone), JSON.stringify(words)).toBeGreaterThan(0)
+  // So has the chip of a one-line row: a database's, pinned or not, and a login's, whose name keeps more of the row.
+  for (const kind of ['', part.explorerPinnedItem, part.explorerStaticChips]) {
+    const swept = await appData.evaluate((row, { part, kind }) => {
+      const pill = row.querySelector(part.statusPill), label = pill.querySelector(part.statusPillLabel), value = pill.querySelector(part.statusPillValue), glyph = pill.firstElementChild
+      const end = row.querySelector(part.explorerEnd), name = row.querySelector(part.explorerLabel), text = name.textContent, before = row.style.width
+      const range = row.ownerDocument.createRange(), seen = { whole: 0, gone: 0, cut: [] }
+      const added = kind && !row.matches(kind) ? kind.slice(1) : undefined
+      range.selectNodeContents(label)
+      if (added) row.classList.add(added)
+      name.textContent = 'Customer_Orders_Archive_2009'
+      for (let width = 190; width <= 480; width += 3) {
+        row.style.width = `${width}px`
+        const box = pill.getBoundingClientRect(), outer = end.getBoundingClientRect(), inside = element => { const { left, right } = element.getBoundingClientRect(); return left >= box.left - 0.5 && right <= box.right + 0.5 }
+        // The word's box holds the gap before it, which its text is indented by.
+        const words = range.getBoundingClientRect(), shown = label.getBoundingClientRect(), fits = inside(value) && box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5
+        // Without room for the glyph and the count the whole chip wraps out of the row's end.
+        if (box.top >= outer.bottom - 0.5 || box.bottom <= outer.top + 0.5) continue
+        if (fits && shown.width <= parseFloat(getComputedStyle(label).textIndent) + 1 && glyph.getBoundingClientRect().width > 0) seen.gone++
+        else if (fits && shown.width >= words.width - 0.5 && words.right <= shown.right + 0.5) seen.whole++
+        else seen.cut.push([width, box.width, shown.width, words.width])
+      }
+      name.textContent = text
+      if (added) row.classList.remove(added)
+      row.style.width = before
+      return seen
+    }, { part, kind })
+    expect(swept.cut, kind).toEqual([])
+    expect(Math.min(swept.whole, swept.gone), `${kind} ${JSON.stringify(swept)}`).toBeGreaterThan(0)
+  }
+  // A server's name with room beside it is whole, however short the part before its cut; without room, that part goes first.
+  const cuts = await statusServer.evaluate((row, part) => {
+    const name = row.querySelector(part.explorerLabel), kept = [...name.childNodes], box = row.ownerDocument.createElement('span'), before = row.style.width
+    box.className = part.middleEllipsis.slice(1)
+    for (const text of ['SQLP', 'ROD01\\SALES']) box.append(Object.assign(row.ownerDocument.createElement('span'), { textContent: text }))
+    name.replaceChildren(box)
+    const cut = () => [...box.children].map(element => element.scrollWidth > element.clientWidth)
+    row.style.width = '480px'
+    const roomy = cut()
+    box.style.width = `${box.getBoundingClientRect().width - 10}px`
+    const result = [roomy, cut()]
+    name.replaceChildren(...kept)
+    row.style.width = before
+    return result
+  }, part)
+  expect(cuts).toEqual([[false, false], [true, false]])
   const prod = environmentPill(statusServer, 'explorer')
   await expect(prod).toHaveText('PROD')
   expect([await shown(prod.locator(part.statusPillLabel), part.explorerRow), await shown(statusServer.locator(part.explorerDot), part.explorerRow)], layout).toEqual([true, true])

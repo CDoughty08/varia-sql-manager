@@ -234,7 +234,8 @@ bidirectional-text characters are removed from names, and the window chrome only
   placeholders, status pills and environment tags, filter chips, live labels and metric tiles), never with ad-hoc
   colors. A tile that counts failures takes its tone from `failureTone`, so zero stays plain. An empty state's title says
   what is missing ("No schedule selected") without a full stop, and its detail says what to do. A pill has one of six tones (`src/shared/theme/tones.ts`: running, success, warning, critical, info, neutral),
-  each with `statusPill.<tone>Background` and `Foreground` keys, and always carries a word. `contrast-pairs.ts` holds
+  each with `statusPill.<tone>Background` and `Foreground` keys, and always carries a word; only an Object Explorer row
+  without room for it shows a chip as its glyph and count, with the words in the row's tooltip and accessible name. `contrast-pairs.ts` holds
   every tone's text to 4.5:1 over every surface pills sit on (documents, panels, dialogs, tab strips, Object Explorer
   rows hovered, selected or active, every status bar state), so pill text uses the status surface texts
   (`errorSurfaceText`, `warningSurfaceText`, `successText`). `tests/states-kit.test.ts` checks the components' markup and words, and that a placeholder waits

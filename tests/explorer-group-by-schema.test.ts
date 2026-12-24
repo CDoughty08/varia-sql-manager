@@ -162,13 +162,28 @@ describe('Object Explorer: Group by Schema', () => {
     expect(selected()).toBe('People')
     // A row that is in both arrangements, or outside the database, was the user's last choice and stays selected.
     const rowOf = (label: string) => Array.from(f.explorer.getSnapshot().rows.ids).find(id => f.explorer.node(id)?.label === label)!
-    for (const label of ['Programmability', 'a.example']) {
+    for (const label of ['Programmability', 'AppData', 'a.example']) {
       f.explorer.select(rowOf(label))
       await regroup(false)
       expect(selected()).toBe(label)
       await regroup(true)
       expect(selected()).toBe(label)
     }
+  })
+
+  it('leaves a database row selected that the user picks while its rows are on their way back', async () => {
+    const f = fixture()
+    await f.open('a.example', 'Databases', 'AppData', 'Tables')
+    f.explorer.select(f.find('hr.People'))
+    f.toggle(true)
+    for (let turn = 0; turn < 4; turn++) await settle()
+    // The selection fell back to AppData; picking that same row makes it the user's.
+    expect(f.explorer.getSnapshot().selected).toBe(f.find('AppData'))
+    f.toggle(false)
+    f.explorer.select(f.find('AppData'))
+    for (let turn = 0; turn < 4; turn++) await settle()
+    expect(f.labels().slice(3)).toEqual(['      Tables', '        dbo.Orders', '        hr.People', '      Programmability'])
+    expect(f.explorer.getSnapshot().selected).toBe(f.find('AppData'))
   })
 
   it('keeps the place through a switch back before the database has listed again, and forgets what the user closes', async () => {

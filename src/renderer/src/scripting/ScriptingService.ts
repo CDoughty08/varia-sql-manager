@@ -5,6 +5,7 @@ import type { ScriptingOptions } from '../../../shared/scripting/options.ts'
 import type { ScriptResult } from '../../../shared/scripting/schema.ts'
 import type { BigQueryDryRunResult } from '../../../shared/bigquery/dry-run'
 import { onUnexpectedError } from '../core/errors'
+import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -36,6 +37,10 @@ export interface ScriptingServiceOptions {
   /** BigQuery's cost prompts before Script As › CREATE runs its billed INFORMATION_SCHEMA query (BigQueryCostService.beforeScript). */
   readonly billedGate?: (connectionId: string, estimate: BigQueryDryRunResult, signal: AbortSignal) => Promise<{ readonly run: boolean; readonly maximumBytesBilled?: number }>
 }
+
+/** ScriptingService's `warn` as a toast: whole, since a script's warnings say what it lacks, and there until it is dismissed. */
+export const scriptWarnings = (notifications: Pick<NotificationService, 'notify'>): ScriptingServiceOptions['warn'] =>
+  (key, message) => { notifications.notify({ severity: 'warning', key, message, whole: true, autoHide: false }) }
 
 export const scriptingMessages = {
   notConnected: 'Connect to a SQL Server first.',

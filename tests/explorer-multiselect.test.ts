@@ -472,16 +472,19 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     expect(header()).toEqual(['Reconnect All', 'Connect Object Explorer', 'Refresh', 'Collapse All'])
   })
 
-  it('says a disconnected server\'s domain after its state, since its first line leaves the domain out', async () => {
+  it('says a disconnected server\'s domain before its state, so hosts of one name in two domains are told apart', async () => {
     const harness = createExplorerHarness('win32'), { workbench } = harness
-    const { targetId } = connectSql(workbench, 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local')
-    workbench.connectionTargets.completeDisconnect(workbench.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())!)
+    for (const server of ['db01.east.contoso.com', 'db01.west.contoso.com']) {
+      const { targetId } = connectSql(workbench, server)
+      workbench.connectionTargets.completeDisconnect(workbench.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())!)
+    }
     workbench.explorer.settle()
     const { host } = await mountExplorerPane(harness)
-    const row = host.querySelector<HTMLElement>('.explorer-row.server')!
-    expect(row.querySelector<HTMLElement>('.oe-label')!.dataset.name).toBe('PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local')
-    expect(row.querySelector('.oe-label')!.textContent).toBe('PROD-SQLCLUSTER-EU-WEST-01')
-    expect(row.querySelector('.oe-server-sub .oe-sublabel')!.textContent).toBe('(Disconnected) · corp.contoso.local')
+    const rows = [...host.querySelectorAll<HTMLElement>('.explorer-row.server')]
+    expect(rows.map(row => ['.oe-label', '.oe-server-sub .oe-sublabel'].map(part => row.querySelector(part)!.textContent))).toEqual([
+      ['db01', 'east.contoso.com · Disconnected'], ['db01', 'west.contoso.com · Disconnected']
+    ])
+    expect(rows[0].querySelector<HTMLElement>('.oe-label')!.dataset.name).toBe('db01.east.contoso.com')
   })
 
   it('marks a pinned server selected, in its look and its name, apart from the section above the rows', async () => {
@@ -1107,6 +1110,27 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     }
   })
 
+  it('gives a right-click on the Rename box\'s schema the box\'s own menu, so the row\'s cannot commit a half-typed name', async () => {
+    const table: ExplorerNode = { ref: { type: 'object', object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' } }, label: 'dbo.Orders', icon: 'table', hasChildren: false }
+    const harness = createExplorerHarness('win32', () => ({ nodes: [table], elapsedMs: 1, total: 1 })), { workbench } = harness
+    connectSql(workbench, 'rename-sql')
+    const { host } = await mountExplorerPane(harness)
+    await act(async () => { workbench.explorer.open(serverRowId(workbench, 'rename-sql')) })
+    const orders = () => workbench.explorer.settle().rows.nodes.find(node => node?.label === 'dbo.Orders')
+    await vi.waitFor(async () => { await act(async () => {}); expect(orders()).toBeDefined() })
+    await act(async () => { expect(workbench.explorer.beginRename(orders()!.id)).toBe(true) })
+    const input = host.querySelector<HTMLInputElement>('.explorer-rename > input')!, schema = host.querySelector('.explorer-rename > bdi')!
+    await act(async () => {
+      input.value = 'Orders8'
+      schema.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 }))
+      workbench.menus.openFromEvent({ target: schema, clientX: 10, clientY: 10, preventDefault: () => {} })
+    })
+    const hit = workbench.menuTargets.targetFor(schema)!
+    expect([hit.target.kind, hit.focus === input]).toEqual(['input', true])
+    expect([document.activeElement === input, host.contains(input), workbench.explorer.renaming.getSnapshot()]).toEqual([true, true, orders()!.id])
+    expect(workbench.api.executeObjectAction).not.toHaveBeenCalled()
+  })
+
   it('prevents snapshot tearing between connections updates and deferred ExplorerService flushes', async () => {
     const harness = createExplorerHarness('win32')
     const { workbench, renderer } = harness
@@ -1206,9 +1230,12 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     const s2 = serverRowId(workbench, 'band-sql-2')
     await workbench.explorer.toggleOpen(s1, false)
     workbench.explorer.settle()
-    workbench.explorer.select(s2)
+    workbench.explorer.select(s1)
 
     const { host, tree } = await mountExplorerPane(harness)
+    // Every server is ruled off: the first under the pane's own line, one line between two servers.
+    const lines = (scope: string) => [...host.querySelectorAll(`${scope} .explorer-row.server`)].map(row => row.getAttribute('data-lines'))
+    expect(lines('.explorer-tree')).toEqual(['pane', 'above below'])
     // Scroll down so band-sql-1 becomes pinned in the top ExplorerPinnedBand.
     await act(async () => {
       const el = tree()
@@ -1217,6 +1244,10 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     })
     const pinnedBtn = host.querySelector<HTMLButtonElement>('.explorer-pin-band .explorer-pinned-server')
     expect(pinnedBtn).toBeTruthy()
+    // A single selection fills its pinned shortcut, and only that.
+    expect([lines('.explorer-pin-band'), pinnedBtn!.hasAttribute('data-selected')]).toEqual([['pane', 'above below'], true])
+    await act(async () => { workbench.explorer.select(s2) })
+    expect(pinnedBtn!.hasAttribute('data-selected')).toBe(false)
     await act(async () => {
       pinnedBtn!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: true }))
       window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, ctrlKey: true }))

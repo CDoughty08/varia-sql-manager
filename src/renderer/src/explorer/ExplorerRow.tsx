@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, type CSSProperties, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefCallback, type SyntheticEvent } from 'react'
+import { memo, useCallback, useEffect, useRef, type CSSProperties, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefCallback, type SyntheticEvent } from 'react'
 import { explorerLimits, folderSpecs, kindSpecs, systemFolderIds, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { environmentTag } from '../../../shared/environments'
@@ -13,6 +13,7 @@ import StatusPill from '../kit/StatusPill'
 import { useConnectionAccent, useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled } from '../core/useCommand'
 import { useMenuTarget } from '../menus/useMenuTarget'
+import { inputTarget } from '../menus/targets'
 import type { GestureEvent } from '../core/gestures'
 import ExplorerIcon, { type BadgeName } from './ExplorerIcon'
 import { ConnectionFolderBadge, PinnedItemActions } from './ExplorerPins'
@@ -213,9 +214,11 @@ export function waitingNote(waiting: RowStatus['waiting']): string | undefined {
 
 /** A row's live chips. Their words are in the row's accessible name, so the chips are hidden from screen readers. Chips
  *  whose view waits for a live slot are its last read's: drawn faded, and their tooltips say as of when. */
-function StatusChips({ chips, waiting, style }: { chips: readonly StatusChip[]; waiting?: RowStatus['waiting']; style?: CSSProperties }) {
+function StatusChips({ chips, waiting }: { chips: readonly StatusChip[]; waiting?: RowStatus['waiting'] }) {
   const note = waitingNote(waiting)
   const tail = note ? [note[0].toUpperCase() + note.slice(1) + '.'] : []
+  // The room styles.css keeps for a count when its word goes.
+  const digits = Math.max(...chips.map(chip => chip.value?.length ?? 0)), style = digits ? { '--oe-chip-digits': digits } as CSSProperties : undefined
   return <span className={`oe-chips${waiting ? ' waiting' : ''}`} aria-hidden="true" data-waiting={waiting ? '' : undefined} style={style}>
     {chips.map(chip => <StatusPill key={chip.id} tone={chip.tone} label={displayText(chip.label)} {...chip.value !== undefined ? { value: displayText(chip.value) } : {}} size="small" title={[...chip.title.split('\n').map(displayText), ...tail].join('\n')} {...chip.icon !== undefined ? { icon: chip.icon } : {}} />)}
   </span>
@@ -272,7 +275,7 @@ const stop = (event: SyntheticEvent) => event.stopPropagation()
  * node's name; a box whose row goes away (scrolled out, refreshed, removed) cancels without a request.
  */
 function RenameBox({ rowId, name, schema, title, actions }: { rowId: number; name: string; schema: string; title: string; actions: RowActions }) {
-  const input = useRef<HTMLInputElement>(null), settled = useRef(false)
+  const input = useRef<HTMLInputElement>(null), settled = useRef(false), menuTargets = useOptionalWorkbench()?.menuTargets
   useEffect(() => {
     const element = input.current
     element?.focus()
@@ -294,7 +297,11 @@ function RenameBox({ rowId, name, schema, title, actions }: { rowId: number; nam
   }
   // A press on the schema or the box's edge is still in the box: it neither takes the focus, which would commit, nor selects the row.
   const press = (event: MouseEvent) => { event.stopPropagation(); if (event.target !== input.current) { event.preventDefault(); input.current?.focus() } }
-  return <span className="explorer-rename" onMouseDown={press} onClick={stop} onDoubleClick={stop}>
+  // Likewise a menu asked for there is the box's own: the row's would take the focus and so commit.
+  const menuTarget = useCallback((element: HTMLSpanElement | null) => {
+    if (element) menuTargets?.register(element, () => input.current && inputTarget(input.current, () => true), () => input.current ?? undefined)
+  }, [menuTargets])
+  return <span ref={menuTarget} className="explorer-rename" onMouseDown={press} onClick={stop} onDoubleClick={stop}>
     {schema && <bdi>{displayText(schema)}</bdi>}
     <input ref={input} maxLength={128} aria-label={'Rename ' + title} defaultValue={name} spellCheck={false} autoComplete="off"
       onKeyDown={keyDown} onBlur={blur} onCopy={stop} onCut={stop} onPaste={stop} onDragStart={stop} />
@@ -349,8 +356,9 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
     ? 'Multi-server selection is locked to BigQuery connections. Use New Cross-Engine SELECT… to query SQL Server and BigQuery together.'
     : 'Multi-server selection is locked to SQL Server connections. Use New Cross-Engine SELECT… to query SQL Server and BigQuery together.'
   const showCheck = !!inMultiSelect && !node.lost && !incompatible
-  // A state in the brief's place ("(Disconnected)") says nothing of the domain the label leaves out.
-  const domain = serverConnectionStatus(node) ? node.serverName?.domain : undefined
+  // A state in the brief's place leaves out the domain that the label leaves to this line. It comes first, as in the brief: the
+  // dot and the buttons say the state too, but only the domain tells two hosts of one name apart.
+  const status = serverConnectionStatus(node), domain = node.serverName?.domain
   return <>
     <span className="oe-server-top">
       {twistie}
@@ -364,13 +372,13 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
       </RowEnd>
     </span>
     <span className="oe-server-sub">
-      {sublabel && <span className="oe-sublabel">{displayText(domain ? `${sublabel} · ${domain}` : sublabel)}</span>}
+      {sublabel && <span className="oe-sublabel">{displayText(status && domain ? `${domain} · ${status.label}` : sublabel)}</span>}
       {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}
       <span className="oe-server-sub-end">
         {incompatible && lockedProvider && <span className="oe-lock-tag" aria-hidden="true">
           <StatusPill tone="neutral" variant="tag" size="small" icon="lock" label={lockLabel} title={lockTitle} />
         </span>}
-        {chips && chips.length > 0 && <StatusChips chips={chips} style={{ '--oe-chip-digits': Math.max(...chips.map(chip => chip.value?.length ?? 0)) } as CSSProperties} />}
+        {chips && chips.length > 0 && <StatusChips chips={chips} />}
         {active && <span className="oe-active" title="Server of the active query" aria-hidden="true"><Icon name="file-code" /></span>}
         {actions}
       </span>

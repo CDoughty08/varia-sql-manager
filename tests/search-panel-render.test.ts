@@ -660,6 +660,9 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     expect(summary().querySelector('.object-search-scope-summary')!.textContent).toBe(' · 0 results · 1 database')
     await act(async () => { connect([{ ...first, displayName: 'ERP' }, { ...first, id: 'c2', server: 'srv-2', displayName: 'srv-2' }]) })
     expect([summary().textContent, summary().querySelector('.object-search-scope-server')!.getAttribute('title')]).toEqual(['ERP · 0 results · 1 database', 'ERP\nsrv-1'])
+    // Two hosts of one name in two domains: the whole address, or neither could be told from the other.
+    await act(async () => { connect([{ ...first, server: 'db01.east.contoso.com', displayName: '' }, { ...first, id: 'c2', server: 'db01.west.contoso.com', displayName: '' }]) })
+    expect(summary().textContent).toBe('db01.east.contoso.com · 0 results · 1 database')
   })
 
   it('opens Object Explorer\'s band with the first answer, or after a second to say it is searching', async () => {
@@ -723,6 +726,9 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     await put({ text: '([', regex: true, allServers: true, asked: { ...asked, text: '([', regex: true }, servers, result: invalid })
     expect(host.textContent!.split(problem)).toHaveLength(2)
     expect([host.querySelectorAll('[data-group-head]').length, input().getAttribute('aria-invalid')]).toEqual([0, 'true'])
+    // Nor while another server has yet to answer.
+    await put({ servers: [servers[0], { connectionId: 'c2', label: 'srv-2', pending: true }] })
+    expect(host.querySelector('.object-search-summary')!.textContent).toBe(problem)
     const right = { ...invalid, problem: undefined }
     await put({ text: 'x', servers: servers.map(server => ({ ...server, result: right })), result: right })
     expect(input().hasAttribute('aria-invalid')).toBe(false)

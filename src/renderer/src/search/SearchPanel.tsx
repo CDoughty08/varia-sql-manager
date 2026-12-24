@@ -1254,8 +1254,12 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
   const showHits = !pane || (searching && (!unanswered || open))
   // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be.
-  const searched = pane && connectionList.filter(isLiveConnection).length > 1 ? workbench.connections.get(state.connectionId) : undefined
-  const searchedName = searched && (searched.displayName ? { name: searched.displayName } : serverNameParts(searched.server)).name
+  const liveServers = pane ? connectionList.filter(isLiveConnection) : []
+  const searched = liveServers.length > 1 ? workbench.connections.get(state.connectionId) : undefined
+  const briefName = (server: { readonly displayName?: string; readonly server: string }) => server.displayName || serverNameParts(server.server).name
+  // Beside a server of the same short name it is the whole address: only the domain tells the two apart.
+  const sharesName = searched && !searched.displayName && liveServers.some(server => server.server !== searched.server && briefName(server).toLowerCase() === briefName(searched).toLowerCase())
+  const searchedName = searched && (sharesName ? { start: displayText(searched.server), end: '' } : nameEnds(displayText(briefName(searched))))
   const searchedTitle = searched && [...new Set([searched.displayName || searched.server, searched.server])].map(displayText).join('\n')
   // Object Explorer's band: a splitter under the hits sizes it; until it moves the band sizes by its content.
   const sized = pane && showHits && paneSize !== undefined
@@ -1438,7 +1442,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       </>}
       {pane ? <div className="object-search-pane-status">
         <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">{showHits && paneSummary ? searchedName === undefined ? paneSummary : <>
-          <span className="object-search-scope-server" title={searchedTitle}><MiddleEllipsis {...nameEnds(displayText(searchedName))} spoken /></span>
+          <span className="object-search-scope-server" title={searchedTitle}><MiddleEllipsis {...searchedName} spoken /></span>
           <span className="object-search-scope-summary"> · {paneSummary}</span>
         </> : ''}</p>
         {showHits && <SearchPopover label="Search and index details" title="Search details" icon="info" compact>

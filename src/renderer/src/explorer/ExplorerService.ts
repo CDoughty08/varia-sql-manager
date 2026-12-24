@@ -420,6 +420,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private longRuns?: AgentLongRunSource
   private jobs?: JobStatusSource
   /** The child `reconcile` selects when a page of its folder brings it. */
+  /** The row the selection fell back to when the one the user chose left the tree; the user's next choice, even of this same row, clears it. */
+  private fellBackTo?: number
   private pendingSelect?: { readonly folder: number; readonly key: string; readonly name: string | undefined }
   /** The node `seek` walks towards, re-tried as each page arrives. */
   private seeking?: Seeking
@@ -736,6 +738,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const node = this.nodes.get(rowOwner(id))
     if (!node || !this.attached(node)) return
     node.lastUsed = ++this.clock
+    this.fellBackTo = undefined
     const reveal = !!options?.reveal
     const clearMulti = !options?.preserveMultiSelect && (this.multiSelected.length > 0 || this.multiSelectNotice !== undefined)
     if (this.selected === id && !reveal && !clearMulti) return
@@ -1968,8 +1971,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     }
   }
   /**
-   * Selects again the row a regrouping took away, once its page is in. Only while the selection is where losing that row
-   * left it, on a row above: one that is still there, or that the user has made since, stays.
+   * Selects again the row a regrouping took away, once its page is in. Only while the selection is where losing a row left
+   * it, on a row above: one that is still there, or that the user has made since (the database itself included), stays.
    */
   private reselectRestored(): void {
     for (const [topId, restoring] of this.restoring) {
@@ -1978,8 +1981,9 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       if (found === undefined || this.states.get(topId)?.reconciling) continue
       restoring.found = undefined
       const node = this.nodes.get(found)
-      if (node && this.attached(node) && this.selected !== undefined && this.selected !== found && this.within(found, rowOwner(this.selected)) && this.within(rowOwner(this.selected), topId)) {
+      if (node && this.attached(node) && this.selected !== undefined && this.selected === this.fellBackTo && this.selected !== found && this.within(found, rowOwner(this.selected)) && this.within(rowOwner(this.selected), topId)) {
         this.selected = found
+        this.fellBackTo = undefined
         this.reveals++
       }
       if (!restoring.keys.size || !restoring.parents.size) this.restoring.delete(topId)
@@ -3040,7 +3044,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (listed && node.children) node.children = node.children.length === children.length ? [] : node.children.filter(child => !child.detached)
     this.addDescendants(node, -removed)
     const selected = this.selected === undefined ? undefined : this.nodes.get(rowOwner(this.selected))
-    if (selected && !this.attached(selected) && this.within(selected.id, node.id)) this.selected = node.id
+    if (selected && !this.attached(selected) && this.within(selected.id, node.id)) this.selected = this.fellBackTo = node.id
     this.graveyard.push({ list: children, next: 0 })
     this.sweep()
   }

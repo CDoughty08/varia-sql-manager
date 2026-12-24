@@ -59,13 +59,13 @@ export function databaseChips(row: DatabaseStatusRow | undefined, progress?: Pro
   if (state !== 0 || progress) {
     const known = states[state]
     // A restore of a database another session holds RESTORING shows its progress; so does a recovery at startup.
-    const base = known ?? (state === 0 ? (progress && /^RESTORE/.test(progress.command) ? states[1] : states[2]) : { label: `STATE ${state}`, words: `State ${state}`, tone: 'neutral' as const, title: `The database's state is ${state}.` })
+    const base: typeof states[number] & { readonly icon?: IconId } = known ?? (state === 0 ? (progress && /^RESTORE/.test(progress.command) ? states[1] : states[2]) : { label: `STATE ${state}`, words: `State ${state}`, tone: 'neutral' as const, title: `The database's state is ${state}.`, icon: 'info' })
     const running = progress ? percentText(progress.percent) : undefined
     // The running glyph turns only while a request makes progress: a database left RESTORING WITH NORECOVERY (a log-shipping
     // or mirroring secondary) can wait for months, and nothing is running then.
     chips.push({
       id: 'state', tone: base.tone, label: running ? `${base.label} ${running}` : base.label, words: running ? `${base.words} ${running}` : base.words,
-      title: running ? `${base.title} ${progress!.command}: ${running} done.` : base.title, ...running ? { value: running } : base.tone === 'running' ? { icon: 'history' as const } : {}
+      title: running ? `${base.title} ${progress!.command}: ${running} done.` : base.title, ...running ? { value: running } : base.tone === 'running' ? { icon: 'history' as const } : base.icon ? { icon: base.icon } : {}
     })
   }
   if (row?.standby) chips.push({ id: 'readOnly', tone: 'warning', label: 'STANDBY', words: 'Standby, read-only', title: 'The database is a log-shipping standby: read-only between log restores.', icon: 'lock' })

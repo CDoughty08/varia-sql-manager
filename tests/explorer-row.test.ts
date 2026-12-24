@@ -197,8 +197,8 @@ describe('Object Explorer row visuals', () => {
     const restoring: RowStatus = { chips: databaseChips({ name: 'Sales', state: 1, userAccess: 1, readOnly: false, standby: false }, { name: 'Sales', command: 'RESTORE DATABASE', percent: 42 }), live: true, words: 'Restoring 42 %, Single user', state: 'unavailable' }
     // Listed online, now restoring: chips at the row's end, no sublabel, dimmed with the unavailable badge, and a note.
     const markup = render(database(), { status: restoring })
-    expect(markup).toContain('<span class="oe-end"><span class="oe-chips" aria-hidden="true"><span class="status-pill small" data-tone="running" title="The database is being restored, or waits for more backups to restore (WITH NORECOVERY). RESTORE DATABASE: 42 % done.">')
-    // The percentage never gives way: the word beside it ends in an ellipsis first, and the pill still reads the whole label.
+    expect(markup).toContain('<span class="oe-end"><span class="oe-chips" aria-hidden="true" style="--oe-chip-digits:4"><span class="status-pill small" data-tone="running" title="The database is being restored, or waits for more backups to restore (WITH NORECOVERY). RESTORE DATABASE: 42 % done.">')
+    // The percentage never gives way: the word beside it goes first, and the pill still reads the whole label.
     expect(markup).toContain('<span class="status-pill-label">RESTORING </span><span class="status-pill-value">42 %</span>')
     expect(markup).toContain('<span class="status-pill-label">SINGLE USER</span>')
     expect(markup).not.toContain('oe-sublabel')
@@ -377,11 +377,17 @@ describe('Object Explorer row styles', () => {
     // The end's parts share the line with the address; as one box they would hold their whole width.
     expect(declared('.oe-server-sub-end', 'display')).toEqual(['contents'])
   })
-  it('leave out a pinned row\'s chip glyphs in a narrow pane, where its pin button takes that room from the name', () => {
+  it('show a one-line row\'s chip whole, or as its glyph and count: never part of its word', () => {
+    // Its most is its own width or the glyph's, by the room the chips have; live-smoke sweeps the widths.
+    expect(declared('.oe-end > .oe-chips > .status-pill', 'max-width')).toEqual(['calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size))'])
+    expect([declared('.oe-chips > .status-pill', 'flex'), declared('.oe-end > .oe-chips', 'flex-wrap')]).toEqual([['none'], ['wrap']])
+    expect(declared('.oe-end > .oe-chips > .status-pill:has(> .status-pill-value)', '--oe-chip-least')).toEqual(['var(--oe-chip-count)'])
+  })
+  it('leave out a pinned row\'s chip glyph beside its word in a narrow pane, where its pin button takes that room from the name', () => {
     const narrow = stylesheetRules().filter(rule => rule.at.length === 1 && rule.at[0].startsWith('@container') && rule.selector.startsWith('.oe-pinned-item .oe-chips'))
-    expect(narrow.flatMap(rule => rule.declarations)).toEqual([{ property: 'display', value: 'none' }])
+    expect(narrow.flatMap(rule => rule.declarations)).toContainEqual({ property: 'position', value: 'absolute' })
     // Where the narrowest pane leaves out the words instead, the glyph is all the chip has.
-    expect(narrow.map(rule => rule.at)).toEqual([['@container explorer-row (18em < width <= 24em)']])
+    expect([...new Set(narrow.map(rule => rule.at[0]))]).toEqual(['@container explorer-row (18em < width <= 24em)'])
   })
   it('keep a preset environment whole at any width: the server\'s name gives way beside it', () => {
     expect([declared('.oe-end > .environment-tag:not([data-custom])', 'flex'), declared('.oe-end > .environment-tag:not([data-custom])', 'max-width')]).toEqual([['none'], ['none']])
@@ -427,6 +433,8 @@ describe('Object Explorer row styles', () => {
     expect(parseInt(margin)).toBe(-(parseInt(padding.split(' ')[1]) + parseInt(border)))
     // The row's own font size, and a selection in the theme's colors.
     expect([declared('.explorer-rename', 'font-size'), declared('.explorer-rename > input', 'font')]).toEqual([[], ['inherit']])
+    // It never asks for more than the row has, which focusing it would scroll the tree sideways for.
+    expect([declared('.explorer-rename', 'min-width'), declared('.explorer-rename > input', 'flex')]).toEqual([['0'], ['1 1000 80px']])
     const selection = stylesheetRules().find(rule => selectorParts(rule.selector).includes('input::selection'))
     expect([selection?.at, selection?.declarations]).toEqual([['@media (forced-colors: none)'], [{ property: 'background', value: 'var(--varia-editor-selectionBackground)' }]])
   })

@@ -1780,15 +1780,18 @@ try {
       servers: servers.top >= bottom ? 'hidden' : servers.bottom <= bottom && servers.right <= box.right && !clipped(count) ? 'whole' : 'fragment',
       // How old the listing is shows whole, whatever else goes.
       fresh: badge.bottom <= bottom && badge.right <= box.right,
+      // Its text is on the line of the other parts, whichever of them show.
+      offset: badge.top + badge.height / 2 - (box.top + (box.height + 1) / 2),
       clipped: [...footer.querySelectorAll(`${part.explorerFreshnessScope}, ${part.staleBadge}`)].filter(clipped).map(element => element.className)
     }
   }, part)
   const pane = explorerFooter(page).locator('..')
-  for (const width of [undefined, 200]) {
+  for (const width of [undefined, 232, 200]) {
     if (width) await pane.evaluate((element, value) => { element.style.width = value }, `${width}px`)
     const fit = await footerFit()
     expect(fit.servers).not.toBe('fragment')
     expect(fit.fresh, JSON.stringify(fit)).toBe(true)
+    expect(Math.abs(fit.offset), JSON.stringify(fit)).toBeLessThan(0.75)
     expect(fit.clipped).not.toContain(part.staleBadge.slice(1))
     if (!width) expect(fit.clipped).toEqual([])
   }

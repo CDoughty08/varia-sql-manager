@@ -7,8 +7,8 @@ import { resizeWindow } from './fixtures/window-resize.mjs'
 import { actionsStubData, caution, dependentsMessage, detachFiles, detachScript, installActionsStub, longDatabase, longRole, offlineScript, offlineWarning, propertiesScript, restoreFilesScript, restoreScript, scriptText, stubServerFiles, stubSessions, tablePropertiesScript } from './fixtures/actions-stub.mjs'
 import {
   activeDocument, activeDocumentName, addObjectDialogSteps, attachFileNameShown, backendReady, closeDocumentButton, connectDialogWindow, documentBanner, documentCrumbs, documentFrame, documentState, documentSubtitle, documentTab, documentVerb, editorText, editorTextbox, openDocument, openDocuments, selectOpenDocument,
-  errorBanner, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
-  passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toastsWaiting, toolbarButton, unsavedMark,
+  errorBanner, explorerFooter, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
+  openRenameSchemaMenu, passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toastsWaiting, toolbarButton, unsavedMark,
   warningBanner as warningBannerOf, outputPane, expectChoiceAlignment
 } from './fixtures/ui.mjs'
 
@@ -2390,6 +2390,28 @@ try {
   await expect(openDocument(page, 'Database Properties - AppData')).toHaveCount(1)
   await expect(queryDatabase(page)).toHaveValue('AppData')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'rename', target: { kind: 'database', name: 'Billing' }, newName: 'AppData', closeConnections: false })
+  // In a narrow pane the box ends inside its row, so focusing it scrolls nothing sideways; a right-click on its schema opens
+  // the box's own menu, and sends nothing.
+  const explorerPane = explorerFooter(page).locator('..'), renamesSent = (await stubCalls('actions.execute')).length
+  await explorerPane.evaluate(element => { element.style.width = '200px' })
+  await expandExplorerPath(page, ...appData, 'Tables')
+  await select(...ordersPath)
+  await page.keyboard.press('F2')
+  await expect(renameBox(page)).toBeFocused()
+  expect(await renameBox(page).evaluate((input, part) => {
+    const box = input.closest(part.explorerRename).getBoundingClientRect(), row = input.closest(part.explorerRow).getBoundingClientRect(), tree = input.closest(part.explorerTree)
+    return { scrolled: tree.scrollLeft, inside: box.right <= row.right && box.right <= tree.getBoundingClientRect().left + tree.clientWidth, room: input.clientWidth > 20 }
+  }, part)).toEqual({ scrolled: 0, inside: true, room: true })
+  await renameBox(page).fill('Orders8')
+  await openRenameSchemaMenu(page, 'dbo.')
+  await expect(page.getByRole('menuitem', { name: 'Paste', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(renameBox(page)).toBeFocused()
+  await expect(renameBox(page)).toHaveValue('Orders8')
+  await page.keyboard.press('Escape')
+  await expect(renameBox(page)).toHaveCount(0)
+  expect((await stubCalls('actions.execute')).length).toBe(renamesSent)
+  await explorerPane.evaluate(element => { element.style.width = '' })
   expect((await application.evaluate(() => globalThis.variaStub.prompts)).length).toBe(asked + 1)
   await selectOpenDocument(page, 'Database Properties - AppData')
   await closeDocumentButton(page, 'Database Properties - AppData').click()

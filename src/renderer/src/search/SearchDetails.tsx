@@ -465,9 +465,10 @@ function openActionLabel(kind: string): string | undefined {
   return undefined
 }
 
-/** Where a hit's name gives way in the pane's header: in its parent's name for a column, so the column searched for stays. */
+/** Where a hit's name gives way in the pane's header: in its table's or job's name for a column or a step, so what was searched for stays. */
 export function hitNameEnds(hit: Pick<ObjectSearchHit, 'label' | 'object'>): { readonly start: string; readonly end: string } {
-  const label = displayText(hit.label), own = hit.object.parent && hit.object.name ? displayText(hit.object.name) : ''
+  const { kind, name, parent, table } = hit.object
+  const label = displayText(hit.label), own = name && (parent || table || kind === 'agentJobStep') ? displayText(name) : ''
   return own && own.length < label.length && label.endsWith('.' + own) ? { start: label.slice(0, -own.length), end: own } : { start: label, end: '' }
 }
 

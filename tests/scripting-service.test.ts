@@ -408,6 +408,14 @@ describe('Script As commands', () => {
     await select(fixture, 'dbo.Ship')
     expect(commands.isEnabled('explorer.modify', clr)).toBe(false)
   })
+  it('shows a script\'s warnings whole in a notification that stays', async () => {
+    const fixture = connected(), { commands, api } = fixture
+    await select(fixture, 'dbo.Orders')
+    const warning = `${'A permission is missing. '.repeat(40)}The end.`
+    api.scriptObjects.mockResolvedValueOnce({ ok: true, value: { text: 'CREATE …', database: 'AppData', warnings: [warning], commands: 1, elapsedMs: 1 } } as never)
+    await commands.execute('explorer.scriptCreateToNewQuery', undefined, 'palette')
+    expect(fixture.notifications.getSnapshot().visible).toMatchObject([{ severity: 'warning', whole: true, autoHide: false }])
+  })
   it('enable Cancel Scripting only while a request runs, and cancel it on the backend', async () => {
     const fixture = connected(), { commands, api } = fixture
     await select(fixture, 'dbo.Orders')

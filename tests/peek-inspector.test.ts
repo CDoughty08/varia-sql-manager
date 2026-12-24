@@ -908,6 +908,9 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
     row.id = 'oe-1'
     row.getBoundingClientRect = () => ({ left: 0, top: 120, right: treeWidth, bottom: 142, width: treeWidth, height: 22, x: 0, y: 120, toJSON: () => ({}) })
     tree.appendChild(row)
+    const bar = tree.appendChild(document.createElement('div'))
+    bar.className = 'status-bar'
+    bar.getBoundingClientRect = () => ({ top: 500, height: 24 }) as DOMRect
     document.body.appendChild(tree)
 
     const origInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
@@ -934,6 +937,14 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       })
       const afterLeft = parseFloat(card().style.left)
       expect(afterLeft).toBeGreaterThan(beforeLeft + 100)
+
+      // The card ends above the status bar, beside a row and beside a name in an editor.
+      const bottom = () => parseFloat(card().style.top) + parseFloat(card().style.height)
+      expect(bottom()).toBe(500 - 8)
+      act(() => { peek.close() })
+      mount(createElement(WorkbenchProvider, { workbench, children: createElement(PeekCard, { placement: 'editor' }) }))
+      act(() => { peek.peekAt(tableNode, { document, rect: () => ({ left: 400, top: 380, right: 460, bottom: 398 }), watch: () => () => {}, focus: () => {} }, 'keyboard') })
+      expect(bottom()).toBeLessThanOrEqual(500 - 8)
     } finally {
       raf.mockRestore()
       if (origInnerWidth) Object.defineProperty(window, 'innerWidth', origInnerWidth)

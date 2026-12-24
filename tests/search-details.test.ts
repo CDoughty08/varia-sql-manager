@@ -294,6 +294,10 @@ describe('Search Objects details pane', () => {
     expect(hitNameEnds(column)).toEqual({ start: 'dbo.Orders.', end: 'Id' })
     expect(hitNameEnds(trigger)).toEqual({ start: 'dbo.Orders.', end: 'trg_Audit' })
     expect(hitNameEnds(table)).toEqual({ start: 'dbo.Orders', end: '' })
+    // A BigQuery column names its table apart, and a job step its job.
+    const bigQueryColumn: ObjectSearchHit = { object: { kind: 'bqColumn', project: 'p', dataset: 'sales', table: 'orders', name: 'amount' }, folder: 'bqColumns', label: 'sales.orders.amount' } as unknown as ObjectSearchHit
+    expect(hitNameEnds(bigQueryColumn)).toEqual({ start: 'sales.orders.', end: 'amount' })
+    expect(hitNameEnds({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Load' }, label: 'Nightly.Load' })).toEqual({ start: 'Nightly.', end: 'Load' })
     expect(hitProperties(table)).toEqual([{ label: 'Type', value: 'Table' }, { label: 'Database', value: 'Sales' }, { label: 'Schema', value: 'dbo' }])
     expect(hitProperties(trigger)).toEqual([{ label: 'Type', value: 'Trigger' }, { label: 'Database', value: 'Sales' }, { label: 'Schema', value: 'dbo' }, { label: 'Table', value: 'Orders' }])
     expect(hitProperties({ object: { kind: 'login', name: 'app_reader' }, folder: 'logins', label: 'app_reader' })).toEqual([{ label: 'Type', value: 'Login' }])
