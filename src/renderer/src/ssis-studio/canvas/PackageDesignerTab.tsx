@@ -2339,6 +2339,7 @@ export default function PackageDesignerTab({
 
       if (launchAbortedRef.current) return
       if (activeDockTab !== 'timeline') setActiveDockTab('output')
+      if (!outputOpen) cfCanvasHandleRef.current?.revealNextRunningTask()
       setOutputOpen(true)
       const res = await ssisStudio.startLocalExecution({
         packageId,
@@ -2368,7 +2369,7 @@ export default function PackageDesignerTab({
         setStartingAtMs(null)
       }
     }
-  }, [model, graphMeta, projectTrusted, ensureAllPackageChangesSaved, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab])
+  }, [model, graphMeta, projectTrusted, ensureAllPackageChangesSaved, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab, outputOpen])
 
   const handleResumeExecution = useCallback(async (runId: string) => {
     setExecActionBusy(true)

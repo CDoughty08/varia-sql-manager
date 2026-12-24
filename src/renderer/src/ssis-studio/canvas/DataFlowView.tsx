@@ -2634,7 +2634,7 @@ export default function DataFlowView({
         selectedConstraints: new Set(),
         renamingNodeId: cur.renamingCompId,
         fitTopInset: CANVAS_TOP_INSET,
-        minimapSize: () => measureCanvasOverlays(element).minimap,
+        overlays: () => measureCanvasOverlays(element),
         ...(initialCamera ? { camera: initialCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,

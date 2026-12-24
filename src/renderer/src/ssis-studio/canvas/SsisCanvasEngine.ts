@@ -31,7 +31,7 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { computeFitCamera, computeResetCamera, needsRefit, type CanvasCamera } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
 import {
   CONTAINER_HEADER_HEIGHT,
   CONTAINER_ICON_LEFT,
@@ -120,8 +120,8 @@ export interface SsisCanvasOptions {
   resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   renamingNodeId?: string | null
   fitTopInset?: number
-  /** What the minimap takes of the bottom-right corner now (nothing while hidden), so zoom-to-fit keeps clear of it. */
-  minimapSize?(): { readonly width: number; readonly height: number } | undefined
+  /** What floats over the canvas now, so zoom-to-fit and kept-in-view items stay clear of it. */
+  overlays?(): CanvasOverlays
   camera?: CanvasCamera
   interactionMode: 'select' | 'pan'
   readonly platform?: Platform
@@ -243,6 +243,9 @@ export class SsisCanvasEngine {
   private marqueeDrag?: { readonly id: number; startWorld: Point; curWorld: Point; additive: boolean }
   private connectDrag?: { readonly id: number; readonly fromNodeId: string; readonly isErrorOutput?: boolean; x: number; y: number; overNodeId: string | null }
 
+  private lastSize?: { readonly width: number; readonly height: number }
+  private runRevealPending = false
+
   constructor(private readonly options: SsisCanvasOptions) {
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
     this.cameraRequested = !!options.camera
@@ -315,6 +318,8 @@ export class SsisCanvasEngine {
         this.overlayLayer = undefined
       },
       onResize: (width, height) => {
+        const before = this.lastSize
+        this.lastSize = { width, height }
         if (!this.placed && width > 1 && height > 1) {
           this.placed = true
           if (this.cameraRequested) this.moveCamera(this.camera, true, false)
@@ -323,6 +328,7 @@ export class SsisCanvasEngine {
           return false
         }
         if (this.refit()) return false
+        if (before && this.keepInView(before)) return false
         this.options.onCameraChanged({ ...this.camera }, width, height, false)
       },
       onInitialized: () => {
@@ -419,6 +425,12 @@ export class SsisCanvasEngine {
     this.syncLiveTelemetry()
     this.invalidate()
     this.refit()
+    this.applyRunReveal()
+  }
+
+  /** Brings the first task a starting run reaches into view, once, unless the user pans or zooms first. */
+  revealNextRunningTask(): void {
+    this.runRevealPending = true
   }
 
   updateDataFlow(
@@ -486,7 +498,7 @@ export class SsisCanvasEngine {
 
   resetZoom(): void {
     const nodes = this.options.dataFlow ? this.options.dataFlow.scene.components : this.options.scene.nodes
-    this.moveCamera(computeResetCamera(this.camera, { width: this.width, height: this.height }, nodes, this.contentBounds(), this.options.fitTopInset ?? 0, this.options.minimapSize?.()), true, true)
+    this.moveCamera(computeResetCamera(this.camera, { width: this.width, height: this.height }, nodes, this.contentBounds(), this.options.fitTopInset ?? 0, this.options.overlays?.().minimap), true, true)
     this.host.requestRehydrate()
   }
 
@@ -513,7 +525,7 @@ export class SsisCanvasEngine {
   zoomToFit(userInitiated = true): void {
     const bounds = this.contentBounds(), width = this.width, height = this.height
     if (this.isEmpty()) this.moveCamera({ x: 0, y: 0, scale: 1 }, true, userInitiated)
-    else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.options.fitTopInset ?? 0, this.options.minimapSize?.()), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
+    else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.options.fitTopInset ?? 0, this.options.overlays?.().minimap), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
     if (userInitiated) this.host.requestRehydrate()
   }
 
@@ -530,10 +542,62 @@ export class SsisCanvasEngine {
 
   /** Keeps a fitted diagram fitted when its canvas changes size (a split, a pane, another window). */
   private refit(): boolean {
-    if (!this.placed || this.panDrag || this.nodeDrag || this.marqueeDrag || this.connectDrag) return false
+    if (!this.placed || this.dragging()) return false
     if (!needsRefit(this.camera.fit, this.contentBounds(), this.width, this.height)) return false
     this.zoomToFit(false)
     return true
+  }
+
+  private dragging(): boolean {
+    return !!(this.panDrag || this.nodeDrag || this.marqueeDrag || this.connectDrag)
+  }
+
+  /** The tasks running now without the containers around them, or the containers while none of their tasks has started. */
+  private runningTasks(): readonly PlacedControlFlowNode[] {
+    if (!this.options.nodeExecutionStatuses) return []
+    const running = this.options.scene.nodes.filter(node => this.resolveNodeExecStatus(node) === 'running')
+    const tasks = running.filter(node => !node.isContainer || node.collapsed)
+    return tasks.length > 0 ? tasks : running
+  }
+
+  /** What the user is following: what runs, else the selection, else both ends of the paths with a Data Viewer. */
+  private followedItems(): readonly Rect[] {
+    const { dataFlow, scene, selectedNodes } = this.options
+    if (!dataFlow) {
+      const running = this.runningTasks()
+      return running.length > 0 ? running : scene.nodes.filter(node => selectedNodes.has(node.id))
+    }
+    const { components, componentById, paths } = dataFlow.scene
+    const selected = components.filter(component => dataFlow.selectedComponents.has(component.id))
+    if (selected.length > 0) return selected
+    return paths.filter(path => this.hasViewer(path)).flatMap(({ path }) => [path.sourceComponentId, path.targetComponentId].flatMap(id => componentById.get(id) ?? []))
+  }
+
+  private hasViewer(edge: PlacedDataFlowPath): boolean {
+    const attached = this.options.dataFlow?.attachedViewerPathIds
+    return !!attached && (attached.has(edge.id) || (!!edge.path.refId && attached.has(edge.path.refId)))
+  }
+
+  /** Pans just enough that a pane opening over part of the canvas does not cover what the user is following. */
+  private keepInView(before: { readonly width: number; readonly height: number }): boolean {
+    if (this.dragging() || (this.width >= before.width && this.height >= before.height)) return false
+    const next = computeKeepInViewCamera(this.followedItems(), this.camera, before, { width: this.width, height: this.height }, this.overlays())
+    if (!next) return false
+    this.moveCamera(next, true, false)
+    return true
+  }
+
+  private applyRunReveal(): void {
+    if (!this.runRevealPending || !this.placed || this.dragging()) return
+    const running = this.runningTasks(), bounds = unionRect(running)
+    if (!bounds) return
+    if (running.some(node => !node.isContainer || node.collapsed)) this.runRevealPending = false
+    const next = computeRevealCamera(bounds, this.camera, { width: this.width, height: this.height }, this.overlays())
+    if (next) this.moveCamera(next, true, false)
+  }
+
+  private overlays(): CanvasOverlays {
+    return this.options.overlays?.() ?? { top: this.options.fitTopInset ?? CANVAS_TOP_INSET }
   }
 
   clientToWorld(clientX: number, clientY: number): Point {
@@ -563,6 +627,7 @@ export class SsisCanvasEngine {
   /** Moves the camera; one without `fit` is a pan or a zoom, which ends refitting. */
   private moveCamera(camera: CanvasCamera, notify: boolean, userInitiated = true): void {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return
+    if (userInitiated) this.runRevealPending = false
     this.camera = {
       x: camera.x,
       y: camera.y,
@@ -1693,10 +1758,7 @@ export class SsisCanvasEngine {
 
     // Midpoint path pill (attached Data Viewer badge, live row count during/after local run, or Error output name / column count)
     const liveRowCount = this.resolvePathRowCount(edge)
-    const hasViewer = !!(
-      this.options.dataFlow?.attachedViewerPathIds?.has(edge.id)
-      || (edge.path.refId && this.options.dataFlow?.attachedViewerPathIds?.has(edge.path.refId))
-    )
+    const hasViewer = this.hasViewer(edge)
     const pillText = hasViewer
       ? (liveRowCount ? `Data Viewer · ${liveRowCount.rows.toLocaleString()} rows` : 'Data Viewer')
       : liveRowCount

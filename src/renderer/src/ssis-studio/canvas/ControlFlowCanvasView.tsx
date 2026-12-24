@@ -48,6 +48,8 @@ export interface ControlFlowCanvasHandle {
   panToNode(nodeId: string): boolean
   /** Pans just enough to show the given nodes clear of what floats over the canvas, once they are in the scene. */
   revealNodes(nodeIds: readonly string[]): void
+  /** Brings the first task a starting run reaches into view, once. */
+  revealNextRunningTask(): void
 }
 
 export interface ControlFlowCanvasViewProps {
@@ -509,7 +511,7 @@ export default function ControlFlowCanvasView({
         resolveTaskIcon: cur.resolveTaskIcon,
         renamingNodeId: cur.renamingNodeId,
         fitTopInset: CANVAS_TOP_INSET,
-        minimapSize: () => measureCanvasOverlays(element).minimap,
+        overlays: () => measureCanvasOverlays(element),
         ...(restoredCamera ? { camera: restoredCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
@@ -692,7 +694,8 @@ export default function ControlFlowCanvasView({
         const current = latestRef.current.scene
         pendingRevealRef.current = { ids: nodeIds, from: current }
         applyPendingReveal(current)
-      }
+      },
+      revealNextRunningTask: () => engineRef.current?.revealNextRunningTask()
     }
     return () => { canvasHandleRef.current = null }
   }, [canvasHandleRef, applyPendingReveal])

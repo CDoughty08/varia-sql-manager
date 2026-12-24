@@ -424,11 +424,22 @@ describe('designer layout rules', () => {
     for (const line of dialogFields) expect(line).toContain(':where(:not(.ui-field, [class^="ssis-props-"]))')
   })
 
+  it('keeps red in the Timeline for failures, not for the critical path of a run that succeeded', () => {
+    const red = /error|critical(Back|Fore)/
+    const blocks = [...css.matchAll(/^([^{}\n]*\.ssis-gantt-(?:bar|kpi|crit-tag)\b[^{}\n]*) \{([^}]*)\}/gm)]
+    expect(blocks.length).toBeGreaterThan(8)
+    expect(blocks.filter(([, , body]) => red.test(body!)).map(([, selector]) => selector)).toEqual(['.ssis-gantt-bar.is-failed'])
+    // A failed bar on the critical path stays red: its rule comes later.
+    expect(css.indexOf('\n.ssis-gantt-bar.is-failed {')).toBeGreaterThan(css.indexOf('\n.ssis-gantt-bar.is-critical {'))
+  })
+
   it('hides the minimap where it would cover the zoom buttons', () => {
     expect(rule('.ssis-canvas-shell')).toContain('container-type: size;')
     const hiddenAt = (axis: string) => Number(new RegExp(`@container \\(max-${axis}: (\\d+)px\\) \\{ \\.ssis-minimap \\{ display: none; \\} \\}`).exec(css)![1])
     const width = hiddenAt('width'), height = hiddenAt('height')
     // The toggle in the toolbar goes by the same sizes.
+    // A canvas left short by a pane belongs to the diagram.
+    expect(height).toBeGreaterThanOrEqual(319)
     expect([minimapFits({ width, height: 900 }), minimapFits({ width: 900, height }), minimapFits({ width: width + 1, height: height + 1 })]).toEqual([false, false, true])
   })
 })

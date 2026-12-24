@@ -1,19 +1,21 @@
 import { useRef, type KeyboardEvent } from 'react'
 import { workspaceIds, type WorkspaceId } from '../../../shared/workspace'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useKeybindingLabel } from '../core/useCommand'
 import { isLiveConnection } from '../services/connection-availability'
 import { withKey } from '../query-context'
 import Icon from '../Icon'
+import { isExecutionActive } from './services/types'
 
 /**
  * Title-bar segmented switcher between SQL Workbench and SSIS Studio. Switching keeps both Dockview roots mounted
  * (`visibility: hidden; pointer-events: none` + `inert`) so live SQL connections, query tabs, and results stay intact.
  */
 export default function WorkspaceSwitcher() {
-  const { workspace, connections } = useWorkbench()
+  const { workspace, connections, ssisStudio } = useWorkbench()
   const { active, ssisEnabled } = useServiceSnapshot(workspace)
   const liveConnections = useServiceSnapshot(connections).filter(isLiveConnection).length
+  const runningPackages = useServiceSelector(ssisStudio, snapshot => Object.values(snapshot.executionsByPackage).filter(isExecutionActive).length)
   const toggleKey = useKeybindingLabel('workspace.toggle')
   const tabRefs = useRef<Partial<Record<WorkspaceId, HTMLButtonElement | null>>>({})
 
@@ -57,7 +59,10 @@ export default function WorkspaceSwitcher() {
       title={withKey('Switch to SSIS Studio (author, script, build, and deploy SSIS solutions)', toggleKey)}
       onClick={() => workspace.switchTo('ssis')}
     >
-      <Icon name="ssis-package" />
+      {/* In the icon's place, so a run never widens the title bar. */}
+      {runningPackages > 0
+        ? <Icon name="loading" spin label={runningPackages === 1 ? '1 package running' : `${runningPackages} packages running`} />
+        : <Icon name="ssis-package" />}
       <span className="workspace-switch-label">SSIS Studio</span>
     </button>
   </div>

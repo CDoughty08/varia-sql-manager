@@ -254,9 +254,9 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
 
   it('zooms to fit clear of the minimap', async () => {
     const { engine, button } = await mountDesigner(designer)
-    expect(engine.options.minimapSize!()).toEqual({ width: 198, height: 152 })
+    expect(engine.options.overlays!().minimap).toEqual({ width: 198, height: 152 })
     act(() => button(minimap).click())
-    expect(engine.options.minimapSize!()).toBeUndefined()
+    expect(engine.options.overlays!().minimap).toBeUndefined()
   })
 
   it('opens its Toolbox and shows its minimap only where there is room, and says so', async () => {

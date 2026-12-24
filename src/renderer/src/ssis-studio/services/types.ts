@@ -124,6 +124,10 @@ export interface SsisPackageExecutionState {
   readonly summary?: string
 }
 
+/** Whether a package's latest run is still going, also while it starts or is paused. */
+export const isExecutionActive = (exec: Pick<SsisPackageExecutionState, 'status'> | undefined): boolean =>
+  exec?.status === 'running' || exec?.status === 'paused' || exec?.status === 'starting'
+
 export interface SsisPackageDiagnosticsState {
   readonly packageId: string
   readonly linterDiagnostics: readonly SsisDiagnosticItem[]

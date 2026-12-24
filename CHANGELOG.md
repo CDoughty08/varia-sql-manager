@@ -192,6 +192,13 @@
 - **Right-click the canvas background:** It opens the menu of the canvas and clears the selection, instead of the menu of whatever was selected.
 - **Calmer, clearer SSIS toolbars and windows:** Moving around a canvas no longer flashes "Saving", and the first edit no longer moves or hides toolbar buttons. **Run Selected** keeps its width, with the number of selected tasks in its tooltip. Each action has one icon in the menus and the toolbars, and the star is only for favorites. Fields and search boxes show one focus outline, **Maximize** and **Close** fill the title bar of the editors, the saved password count no longer covers the key, and the start page cards have no gap under their titles.
 
+- **Data Viewers show every row they receive:** A batch with thousands of narrow rows is no longer dropped. If rows still cannot be shown, the note under the grid says how many are missing, there and in exports.
+- **Portability matches your target:** The portability badge, the drawer's rating, its counts and its list all describe the execution target you chose, so they no longer contradict each other.
+- **One Paused label in the Run Bar:** A run paused for a debugger shows a single **Paused** button in the status position, with the process ID in its popup. The other run buttons keep their room in a narrow window.
+- **Exact numbers after Stop:** A stopped run keeps its real run counts and durations in the **Timeline** and **Heat Map**, also after thousands of loop iterations. If the totals could not be collected, the note calls the numbers partial instead of exact.
+- **The diagram stays visible during a run:** When the output or a Data Viewer opens, the diagram moves just enough to keep the running tasks or your selection in view, and the minimap hides when the canvas is short.
+- **See running packages from anywhere:** A running package shows a spinner on its tab, and the **SSIS Studio** button in the title bar shows one while any package runs.
+- **Red means failure in the Timeline:** The critical path of a successful run has a neutral outline and **Crit** tag instead of error red.
 <!-- ui-fixes:ssisrun -->
 
 #### Google BigQuery

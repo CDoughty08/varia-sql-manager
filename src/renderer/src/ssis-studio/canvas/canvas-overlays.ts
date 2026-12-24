@@ -24,7 +24,7 @@ export const CANVAS_TOP_INSET = 48
 const REVEAL_MARGIN = 16
 
 /** Whether a canvas has room for the minimap beside its zoom buttons; styles.css hides it in a smaller one. */
-export const minimapFits = ({ width, height }: Size) => width >= 440 && height >= 240
+export const minimapFits = ({ width, height }: Size) => width >= 440 && height >= 320
 
 export function measureCanvasOverlays(surface: HTMLElement | null | undefined): CanvasOverlays {
   const shell = surface?.closest<HTMLElement>('.ssis-canvas-shell')
@@ -131,6 +131,17 @@ export function computeRevealCamera(rect: Rect, camera: Camera, viewport: Size, 
   }
   if (!best || best.distance < 0.5) return null
   return { x: Math.round(camera.x + best.dx), y: Math.round(camera.y + best.dy), scale: camera.scale }
+}
+
+/**
+ * The camera that keeps those of `items` in view that were (partly) in view while the canvas was `before` in size, or null
+ * when they still are. What was already out of sight stays there.
+ */
+export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, before: Size, now: Size, overlays: CanvasOverlays): Camera | null {
+  const whole: Rect = { x: 0, y: 0, ...before }
+  const seen = items.filter(item => overlap({ x: camera.x + item.x * camera.scale, y: camera.y + item.y * camera.scale, width: item.width * camera.scale, height: item.height * camera.scale }, whole) > 0)
+  const bounds = unionRect(seen)
+  return bounds && computeRevealCamera(bounds, camera, now, overlays)
 }
 
 /** The smallest rectangle around the given ones, or null for none. */

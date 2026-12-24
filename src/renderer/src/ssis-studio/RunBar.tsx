@@ -616,7 +616,7 @@ export default function RunBar({
     {onToggleHeatMap && <button
       type="button"
       {...overflowItem}
-      className={`ui-button ssis-run-btn ssis-heatmap-pill ssis-run-compactable-md${heatMapEnabled ? (hasPerfMetrics ? ' is-pressed is-heat-active' : ' is-pressed') : ''}`}
+      className={`ui-button ssis-run-btn ssis-heatmap-pill ssis-run-compactable-md${heatMapEnabled ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={heatMapEnabled}
       aria-label="Heat Map"

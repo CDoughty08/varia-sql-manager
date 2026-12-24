@@ -714,6 +714,48 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     raf.mockRestore()
   })
 
+  it('keeps what runs or is selected in view when a pane opens, and shows the first task a run reaches', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    let height = 800
+    Object.defineProperty(root, 'clientWidth', { value: 900 })
+    Object.defineProperty(root, 'clientHeight', { get: () => height })
+    const at = (y: number) => ({ x: 300, y, width: 228, height: 64 })
+    const scene = buildControlFlowScene([makeTask('t1', 'Alpha'), makeTask('t2', 'Beta'), makeTask('t3', 'Gamma')], [], {
+      nodes: { 'Package\\Alpha': at(100), 'Package\\Beta': at(600), 'Package\\Gamma': at(1500) }, annotations: []
+    })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', fitTopInset: 48, onSelectNodes() {}, onSelectConstraint() {},
+      onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    const resized = (next: number) => { height = next; (engine as unknown as { host: { resize(): void } }).host.resize() }
+    const shows = (y: number) => { const camera = engine.getCamera(); return camera.scale === 1 && camera.y + y >= 0 && camera.y + y + 64 <= height }
+    const update = (selected: string[], statuses?: Record<string, 'running' | 'succeeded'>) => engine.update(scene, new Set(selected), new Set(), 'select', statuses)
+    const reset = () => { engine.setCamera({ x: 0, y: 0, scale: 1 }, true); resized(800) }
+
+    resized(800)
+    resized(400)
+    expect(engine.getCamera()).toEqual({ x: 0, y: 0, scale: 1 })
+    reset(); update(['t2']); resized(400)
+    expect(shows(600)).toBe(true)
+    // The running task goes before the selection, and what was out of sight already is left there.
+    reset(); update(['t2'], { t1: 'running' }); resized(400)
+    expect(shows(100)).toBe(true)
+    reset(); update(['t3']); resized(400)
+    expect(engine.getCamera()).toEqual({ x: 0, y: 0, scale: 1 })
+
+    update([]); engine.revealNextRunningTask(); update([], { t3: 'running' })
+    expect(shows(1500)).toBe(true)
+    update([], { t3: 'succeeded', t1: 'running' })
+    expect(shows(1500)).toBe(true)
+    // Someone who pans while the run starts keeps their view.
+    engine.revealNextRunningTask(); engine.setCamera({ x: 0, y: -400, scale: 1 }, true); update([], { t3: 'running' })
+    expect(engine.getCamera()).toMatchObject({ y: -400 })
+    engine.dispose()
+    raf.mockRestore()
+  })
+
   it.each(['Control Flow', 'Data Flow'])('fits a %s you come back to after the pane changed size', async kind => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
     const root = document.createElement('div')
@@ -851,7 +893,7 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     const box = { x: 100, y: 100, width: 900, height: 560 }, inside = { x: 140, y: 170, width: 228, height: 64 }
     const placed = (collapsed: boolean) => buildControlFlowScene([batch], [], { nodes: { [batch.refId]: { ...box, collapsed }, [child.refId]: inside }, annotations: [] })
     const engine = new SsisCanvasEngine({
-      root, scene: placed(false), colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', minimapSize: () => minimap, onSelectNodes() {},
+      root, scene: placed(false), colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', overlays: () => ({ top: 0, minimap }), onSelectNodes() {},
       onSelectConstraint() {}, onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
     })
     await Promise.resolve()

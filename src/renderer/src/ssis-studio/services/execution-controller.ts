@@ -28,7 +28,7 @@ import type {
 import type { Disposable } from '../../core/types'
 import type { LongRunService } from '../../services/long-runs'
 import type { SsisExecutionEventReducer } from './execution-reducer'
-import { unwrap, type SsisPackageExecutionState, type SsisServiceHost } from './types'
+import { isExecutionActive, unwrap, type SsisPackageExecutionState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot, projectByIdInWorkspaces } from './workspace-collection'
 
 export interface ExecutionScopeFilter {
@@ -123,7 +123,7 @@ export class SsisExecutionController {
     const targetPackages = this.resolveTargetPackages(scope)
     return Object.entries(snap.executionsByPackage).filter(([pkgId, exec]) => (
       (!targetPackages || targetPackages.has(pkgId))
-      && (exec.status === 'running' || exec.status === 'paused' || exec.status === 'starting')
+      && isExecutionActive(exec)
     ))
   }
 

@@ -67,7 +67,6 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId, foc
     return () => node.removeEventListener('pointerdown', own)
   }, [])
   if (!item) return null
-  const busy = storeBusy || !!item.busy
   const pinLabel = `${item.pinned ? 'Unpin' : 'Pin'} ${item.name}`
   const customContent = adapter.renderTabContent?.(item, { props: headerProps, api, containerApi, windowId })
   const hasMetadata = customContent !== undefined && customContent !== null && customContent !== false
@@ -112,7 +111,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId, foc
       tabIndex={-1}
       aria-label={pinLabel}
       title={pinLabel}
-      disabled={busy || !!item.pinDisabled}
+      disabled={storeBusy || !!item.pinDisabled}
       onClick={() => {
         if (!adapter.setPinned(id, !item.pinned)) return
         const scopeRoot = element.current?.closest<HTMLElement>('.editor-groups-root') ?? element.current?.ownerDocument ?? document
