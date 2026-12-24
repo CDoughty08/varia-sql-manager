@@ -3043,6 +3043,8 @@ export default function DataFlowView({
     </div>
   }
 
+  const taskText = (task: (typeof dataFlowTasks)[number]) => `${task.objectName}${taskSessionsRef.current.get(task.id)?.history.isLogicalDirty ? unsavedMark : ''}`
+
   return <div
     className="ssis-df-view"
     data-ssis-designer="canvas"
@@ -3057,17 +3059,12 @@ export default function DataFlowView({
         <Icon name="ssis-dataflow" />
         <span>Data Flow</span>
         <select
-          title={dataFlowTasks.find(task => task.id === resolvedTaskId)?.objectName}
+          title={activeTask ? taskText(activeTask) : undefined}
           aria-label="Active Data Flow Task"
           value={resolvedTaskId ?? ''}
           onChange={event => onSelectTask(event.target.value)}
         >
-          {dataFlowTasks.map(task => {
-            const sess = taskSessionsRef.current.get(task.id)
-            return <option key={task.id} value={task.id}>
-              {`${task.objectName}${sess?.history.isLogicalDirty ? unsavedMark : ''}`}
-            </option>
-          })}
+          {dataFlowTasks.map(task => <option key={task.id} value={task.id}>{taskText(task)}</option>)}
           {/* The picker is as wide as its widest option, listed or not, so the first edit does not move the bar. */}
           {dataFlowTasks.map(task => <option key={`${task.id}:widest`} hidden disabled value="">{`${task.objectName}${unsavedMark}`}</option>)}
         </select>

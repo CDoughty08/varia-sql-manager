@@ -111,6 +111,9 @@ export default function EventHandlersView({
     [activeTarget.eventHandlers]
   )
 
+  const targetText = (target: typeof activeTarget) => `${target.label}${target.eventHandlers.length > 0 ? ` (${target.eventHandlers.length})` : ''}`
+  const eventText = (name: string) => existingEventNames.has(name) ? `${name} (active)` : name
+
   const eventOptions = useMemo(() => {
     const all = new Set<string>(ssisStandardEventTypes)
     for (const eh of activeTarget.eventHandlers) all.add(eh.eventName)
@@ -142,13 +145,13 @@ export default function EventHandlersView({
       <label className="ssis-eh-field">
         <span>Executable</span>
         <select
-          title={activeTarget.label}
+          title={targetText(activeTarget)}
           aria-label="Event handler executable target"
           value={activeTarget.targetId}
           onChange={event => onSelectTargetId(event.target.value)}
         >
           {targets.map(target => <option key={target.targetId} value={target.targetId}>
-            {`${'  '.repeat(target.depth)}${target.label}${target.eventHandlers.length > 0 ? ` (${target.eventHandlers.length})` : ''}`}
+            {`${'  '.repeat(target.depth)}${targetText(target)}`}
           </option>)}
         </select>
       </label>
@@ -156,13 +159,13 @@ export default function EventHandlersView({
       <label className="ssis-eh-field">
         <span>Event handler</span>
         <select
-          title={selectedEventName}
+          title={eventText(selectedEventName)}
           aria-label="Event handler type"
           value={selectedEventName}
           onChange={event => onSelectEventName(event.target.value)}
         >
           {eventOptions.map(name => <option key={name} value={name}>
-            {existingEventNames.has(name) ? `${name} (active)` : name}
+            {eventText(name)}
           </option>)}
         </select>
       </label>

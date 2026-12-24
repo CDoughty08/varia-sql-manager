@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // What floats over the SSIS canvases, and what keeps their content and toolbars clear of it.
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -384,10 +384,19 @@ describe('designer layout rules', () => {
     // On the rule itself: Chromium does not draw an ellipsis that only a container query adds to a list already on screen.
     for (const selector of ['.ssis-compact-select', '.ssis-eh-field > select', '.ssis-df-task-picker select']) expect(rule(selector), selector).toContain('text-overflow: ellipsis;')
     expect(css).not.toMatch(/^ +[^{\n]*select[^{\n]*\{[^}\n]*text-overflow/m)
-    for (const [file, label] of [['ProjectParamsTab', 'SSISDB Environment Override Preview'], ['VariablesDock', 'Filter variables by scope'], ['canvas/DataFlowView', 'Active Data Flow Task'], ['properties/SsisPropertiesObjectPicker', 'Inspected SSIS object']]) {
-      const list = readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').split('<select').find(text => text.includes(`aria-label="${label}"`))!
-      expect(list.slice(0, list.indexOf('<option')), file).toContain('title={')
+    // Every list these rules draw, wherever it is: the class of the list itself, or of the label around it.
+    const untitled: string[] = [], titled: string[] = []
+    for (const file of readdirSync('src/renderer/src/ssis-studio', { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.tsx'))) {
+      const parts = readFileSync(`src/renderer/src/ssis-studio/${file}`, 'utf8').split('<select')
+      parts.slice(1).forEach((list, index) => {
+        const props = list.slice(0, list.indexOf('<option')), before = parts[index]!
+        const label = before.slice(Math.max(0, before.lastIndexOf('<label')))
+        if (!/ssis-compact-select|ssis-props-picker-select/.test(props) && !/^<label className="ssis-(eh-field|df-task-picker)"(?![\s\S]*<\/label>)/.test(label)) return
+        (props.includes('title={') ? titled : untitled).push(/aria-label="([^"]+)"/.exec(props)?.[1] ?? file)
+      })
     }
+    expect(untitled).toEqual([])
+    expect(titled).toEqual(expect.arrayContaining(['Target SQL Server connection', 'Filter by solution', 'Filter variables by scope', 'Active Data Flow Task', 'Event handler type', 'Inspected SSIS object']))
   })
 
   it('gives the expression preview one height', () => {

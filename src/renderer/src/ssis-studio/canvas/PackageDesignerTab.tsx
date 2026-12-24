@@ -244,6 +244,8 @@ function findConstraintById(
   return undefined
 }
 
+const dataFlowTaskText = (task: SsisExecutableDto) => `${task.objectName} (${task.dataFlowComponentCount} components)`
+
 function collectDataFlowTasks(
   list: readonly SsisExecutableDto[],
   eventHandlers: readonly SsisEventHandlerDto[] = [],
@@ -3713,11 +3715,12 @@ export default function PackageDesignerTab({
                   <span>Data Flow Task</span>
                   <select
                     aria-label="Data Flow Task"
+                    title={dataFlowTaskText(dataFlowTasks.find(task => task.id === activeDataFlowId) ?? dataFlowTasks[0]!)}
                     value={activeDataFlowId ?? dataFlowTasks[0]!.id}
                     onChange={event => setActiveDataFlowId(event.target.value)}
                   >
                     {dataFlowTasks.map(task => <option key={task.id} value={task.id}>
-                      {task.objectName} ({task.dataFlowComponentCount} components)
+                      {dataFlowTaskText(task)}
                     </option>)}
                   </select>
                 </label>
