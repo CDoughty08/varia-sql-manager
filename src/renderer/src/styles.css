@@ -3855,6 +3855,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   /* Kept out of forcing, so it sets every colour it shows: hovered too, and the glyph of a count past its threshold. */
   .ssis-tile[aria-pressed="true"] .tile, .ssis-tile[aria-pressed="true"]:hover:not(:disabled) .tile { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .ssis-tile[aria-pressed="true"] .tile *, .ssis-tile[aria-pressed="true"] .tile[data-tone] * { color: inherit; }
+  .ssis-tile[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
 }
 /* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid. */
 .bq-jobs-status { display: flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }

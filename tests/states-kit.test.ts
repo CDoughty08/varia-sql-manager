@@ -240,6 +240,11 @@ describe('states kit styles and colors', () => {
         expect(computed(['.codicon'], true, [around, tile, ['.tile-caption']]).get('color'), `glyph ${name}`).toBe('inherit')
       }
     }
+    // The button around that fill draws the focus ring, inside its edge, so the ring takes the text's colour to show on it.
+    for (const state of [[':focus-visible'], [':hover', ':focus-visible']]) {
+      const ring = computed([...pressed, ...state], true)
+      expect([ring.get('outline-color'), ring.get('outline-offset')], state.join('')).toEqual(['HighlightText', '-3px'])
+    }
   })
   it('keep the kit legible under forced colors', () => {
     expect(valueOf('.status-pill, .stale-badge[data-stale], .tile', 'border', forced)).toBe('1px solid CanvasText')
