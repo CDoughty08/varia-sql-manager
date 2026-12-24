@@ -7,10 +7,11 @@ import { agentJobsProbe, bulkUnavailable } from '../src/shared/agent/jobs'
 import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import { createSeveralText } from '../src/shared/agent/create-several'
-import { buildSuspendSnapshot } from '../src/shared/agent/suspend-snapshot'
+import { buildSuspendSnapshot, snapshotTimeText } from '../src/shared/agent/suspend-snapshot'
 import { liveProbes } from '../src/shared/live/catalog'
 import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
+import { jobDocumentText } from '../src/renderer/src/agent/JobDocumentService'
 import { SuspendJobsDialog, SuspendSnapshotChip } from '../src/renderer/src/agent/SuspendSnapshotChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -206,14 +207,73 @@ describe('Agent current run navigation', () => {
   })
 })
 
-describe('Create several without its server', () => {
-  const sourceJob: AgentJobDocumentModel = {
-    job: { jobId: '11111111-1111-1111-1111-111111111111', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
-      netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1 },
-    login: 'sa', sysadmin: true, platform: 'windows', categories: [uncategorizedCategory], operators: [], alerts: [], alertsEditable: false, mail: { checked: false, sysadmin: true }, schedules: [], proxies: [], databases: ['master'],
-    steps: [{ id: 1, name: 'Load', subsystem: 'TSQL', command: 'SELECT 1;', databaseName: 'master', onSuccessAction: 1, onFailAction: 2 }]
-  }
+const sourceJob: AgentJobDocumentModel = {
+  job: { jobId: '11111111-1111-1111-1111-111111111111', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+    netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1 },
+  login: 'sa', sysadmin: true, platform: 'windows', categories: [uncategorizedCategory], operators: [], alerts: [], alertsEditable: false, mail: { checked: false, sysadmin: true }, schedules: [], proxies: [], databases: ['master'],
+  steps: [{ id: 1, name: 'Load', subsystem: 'TSQL', command: 'SELECT 1;', databaseName: 'master', onSuccessAction: 1, onFailAction: 2 }]
+}
 
+describe('A job whose save could not be read back', () => {
+  async function saved(open: (service: ReturnType<typeof workbenchFixture>['jobDocuments']) => string, edit: (service: ReturnType<typeof workbenchFixture>['jobDocuments'], id: string) => void) {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, documents, jobDocuments, notifications } = fixture
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const named = { ...sourceJob, job: { ...sourceJob.job!, name: 'Purge old rows', version: 8 } }
+    api.describeObject.mockImplementation(async params => ({ ok: true, value: (params.dialog !== 'agentJob' ? { elapsedMs: 1 }
+      : { elapsedMs: 1, agentJobDocument: params.target.kind === 'agent' ? { ...sourceJob, job: undefined, steps: [], alerts: undefined, jobs: [], jobIds: [] } : params.target.name === 'Nightly' ? sourceJob : named }) as ActionDescribeResult }))
+    api.executeObjectAction.mockImplementation(async () => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }))
+    const id = open(jobDocuments)
+    await settled()
+    edit(jobDocuments, id)
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(JobDocument, { documentId: id }))
+    const answer = api.describeObject.getMockImplementation()!
+    api.describeObject.mockImplementation(async () => ({ ok: false, code: 'SQL_ERROR', error: 'The read timed out.' }) as never)
+    await act(async () => { expect(await jobDocuments.save(id)).toBe(true); await settled() })
+    const toast = () => notifications.getSnapshot().visible.at(-1)!
+    expect(toast()).toMatchObject({ severity: 'error', message: `Purge old rows: ${jobDocumentText.savedUnread} The read timed out.` })
+    expect(toast().actions?.map(action => action.label)).toEqual(['Reload'])
+    const reload = toast().actions![0]!
+    await act(async () => { notifications.dismiss(toast().id) })
+    return { api, documents, jobDocuments, id, host, reload, answer: () => api.describeObject.mockImplementation(answer), pill: () => host.querySelector('.document-heading > .status-pill')?.textContent,
+      saveButton: () => host.querySelector<HTMLButtonElement>('.document-actions .document-verb.primary')! }
+  }
+  it('keeps the sign once the notification is gone, and offers no second Create for a job it created', async () => {
+    const opened = await saved(service => service.newJob('c1'), (service, id) => { service.startBlank(id); service.updateDraft(id, { name: 'Purge old rows' }) })
+    const { api, documents, jobDocuments, id, host, pill, saveButton } = opened
+    expect(pill()).toBe('Reload to edit')
+    expect(host.textContent).not.toContain('Not saved yet')
+    expect(host.textContent).toContain('Not read yet')
+    // Nothing of it is a change that waits for a save.
+    expect(host.querySelector('.inspector-tab-dot')).toBeNull()
+    expect(saveButton()).toMatchObject({ textContent: 'Save', disabled: true })
+    expect(host.querySelector('.document-title')?.textContent).toBe('Purge old rows')
+    // What was saved is not sent again, and an edit would count against the read from before it.
+    jobDocuments.updateDraft(id, { description: 'Later' })
+    expect(jobDocuments.get(id)?.draft?.description).toBe('')
+    expect(await jobDocuments.save(id)).toBe(true)
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(1)
+    expect(documents.get(id)?.dirty).toBe(false)
+    // Another read that fails leaves the sign; the first that lands takes it away.
+    await act(async () => { jobDocuments.reload(id); await settled() })
+    expect(pill()).toBe('Reload to edit')
+    opened.answer()
+    await act(async () => { opened.reload.run(); await settled() })
+    expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', model: { job: { version: 8 } } })
+    expect(pill()).toContain('Idle')
+    expect(jobDocuments.canEdit(id)).toBe(true)
+  })
+  it('names a job it renamed as it is called now', async () => {
+    const { host, pill, saveButton } = await saved(service => service.openJob('c1', 'Nightly'), (service, id) => service.updateDraft(id, { name: 'Purge old rows' }))
+    expect(pill()).toBe('Reload to edit')
+    expect(host.querySelector('.document-title')?.textContent).toBe('Purge old rows')
+    expect(saveButton()).toMatchObject({ textContent: 'Save', disabled: true })
+  })
+})
+
+describe('Create several without its server', () => {
   it('says so in the header, above rows that stay where they are', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
@@ -477,6 +537,7 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     expect(snapPopover).toBeTruthy()
     expect(snapPopover.textContent).toContain('Disconnected patch')
     expect(snapPopover.textContent).toContain('ORPHANED-SRV · Disconnected')
+    expect(snapPopover.querySelector('.fleet-snapshot-meta')?.lastElementChild?.textContent).toBe(snapshotTimeText('2026-12-13T01:00:00.000Z'))
 
     // Custom Settings values (e.g. 45s poll, 10 max servers) appear cleanly in Fleet's toolbar selects!
     await act(async () => {

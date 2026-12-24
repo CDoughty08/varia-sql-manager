@@ -3716,9 +3716,14 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .document-heading { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--varia-space-0) var(--varia-space-2); flex: 1 1 0; min-width: 0; }
 .document-crumbs { flex: 0 1e11 auto; min-width: 0; overflow: hidden; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
 /* Each chevron sits as far from the crumb before it as from what follows it, the title included. */
-.document-crumbs ol { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: var(--varia-space-0); margin: 0; padding: 0; list-style: none; }
-.document-crumbs li { display: inline-flex; align-items: center; gap: var(--varia-space-0); min-width: 0; max-width: 32ch; color: var(--varia-breadcrumb-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.document-crumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
+/* One line of whole steps, the connection first: each is cut down to a few letters, and one without room for those goes with its chevron
+   to a line below, out of view. The empty box before them is what leaves the line empty rather than the first one cut through. */
+.document-crumbs ol { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: baseline; column-gap: var(--varia-space-0); height: var(--varia-line-sm); margin: 0; padding: 0; list-style: none; }
+.document-crumbs ol::before { content: '\200b'; flex: none; width: 0; margin-inline-end: calc(-1 * var(--varia-space-0)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.document-crumbs li { display: inline-flex; flex: 1 0 7ch; align-items: center; gap: var(--varia-space-0); min-width: 0; max-width: max-content; color: var(--varia-breadcrumb-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* The room of a step that went is not left before the title (DocumentFrame.tsx, placeAfterPath). */
+.document-crumbs ~ :not(.visually-hidden) { position: relative; inset-inline-start: calc(-1 * var(--document-path-gap, 0px)); }
+.document-crumb { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .document-crumbs .codicon { flex: none; color: var(--varia-breadcrumb-separatorForeground); font-size: var(--varia-size-sm); }
 .document-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-tab-activeForeground); unicode-bidi: isolate; }
 .document-subtitle { flex: 0 1e5 auto; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
@@ -4124,6 +4129,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @container (max-width: 640px) {
   .document-header, .document-heading, .document-crumbs ol { flex-wrap: wrap; }
   .document-heading { flex: 1 1 auto; }
+  .document-crumbs ol { height: auto; }
+  .document-crumbs ~ :not(.visually-hidden) { inset-inline-start: auto; }
   .document-body { flex-direction: column; }
   /* Thinner than the standard bar, so the horizontal strip does not crowd the current section's underline. */
   .document-nav { flex: none; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 0 var(--varia-space-2); border-right: 0; border-bottom: 1px solid var(--varia-panel-border); }

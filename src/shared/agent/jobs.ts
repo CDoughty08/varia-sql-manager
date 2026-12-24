@@ -164,6 +164,12 @@ export function bulkUnavailable(selected: number, verb?: AgentBulkVerb | AgentBu
   return undefined
 }
 
+/** The toolbar's count past agentLimits.startJobs (it is known to one past the list's cap), naming the one command that takes so many. */
+export function overCapText(selected: number): string {
+  const count = selected > agentLimits.listRows ? `More than ${agentLimits.listRows.toLocaleString('en-US')}` : selected.toLocaleString('en-US')
+  return `${count} jobs selected: only ${agentBulkTitles.changeCategory.button.replace('…', '')} takes more than ${agentLimits.startJobs.toLocaleString('en-US')}`
+}
+
 // --- The status bar's watched job ---------------------------------------------------------------------------------
 
 /** One watched slot's series values, in agentWatchedFields' order. */

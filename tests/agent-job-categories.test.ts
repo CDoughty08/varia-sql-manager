@@ -8,7 +8,7 @@ import { actionExecuteRequestSchema, actionDescribeSchema } from '../src/shared/
 import { categoryChanges, categoryPlan, categoryUnavailable, changeJobCategoryRequestSchema, filteredCategory, jobCategoryText, withCategory } from '../src/shared/agent/categories'
 import { categoriesChanged, explorerJobFor, filterByCategoryItems, followJobCategories, JobCategoriesService, shownJobsFolders } from '../src/renderer/src/agent/job-categories'
 import { agentLimits } from '../src/shared/agent/catalog'
-import { bulkCap, bulkUnavailable } from '../src/shared/agent/jobs'
+import { agentBulkTitles, bulkCap, bulkUnavailable, overCapText } from '../src/shared/agent/jobs'
 import JobBulkForm from '../src/renderer/src/agent/JobBulkForms'
 import { categoryButtonLabel } from '../src/renderer/src/agent/JobActivityMonitor'
 import { SnapshotStore } from '../src/renderer/src/core/store'
@@ -254,6 +254,10 @@ describe('Change category: as many jobs as the list holds', () => {
     grid.select(jobs)
     expect(jobActivity.get(id)?.selectionCount).toBe(agentLimits.listRows + 1)
     expect(jobActivity.bulkUnavailable(id, 'changeCategory')).toBe('Select at most 5,000 jobs: each one is its own request.')
+    // The toolbar names the command as its own button does.
+    expect(agentBulkTitles.changeCategory.button).toBe('Change Category…')
+    expect(overCapText(3000)).toBe('3,000 jobs selected: only Change Category takes more than 100')
+    expect(overCapText(agentLimits.listRows + 1)).toBe('More than 5,000 jobs selected: only Change Category takes more than 100')
   })
   it('shows a job still on its way as running, however quickly the one before it finished', async () => {
     const { jobActivity, api, id, commands } = await monitor([row(nightly, 'Nightly', 'Database Maintenance'), row(backup, 'Backup', 'Database Maintenance')])

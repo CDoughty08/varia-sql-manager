@@ -132,6 +132,9 @@ export interface JobDocumentState {
   /** Reopened by hot exit or AutoRecover (AG-6g) and not read since: the model is the one the draft began from. Once its target connects,
    *  the job is read again and the draft put on top (a job changed since opens the compare). */
   readonly restored?: true
+  /** A save went through but the job has not been read since (the re-read failed or was dropped): the model is older than the server, so edits
+   *  and saves wait for Reload. A job just created then has no `model.job` yet, though `target` names it. */
+  readonly unread?: true
   /** Create Job Like This (AG-6e): the job this New Job copies, which Changes from source and Compare with source measure from. */
   readonly source?: JobCopySource
   /** The job Create Job Like This opened this tab to copy, until New Job's describe lands and the copy is read. */
@@ -466,7 +469,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       && (item.target.name ?? '').trim().toLowerCase() === needle
       && this.connectionOf(item.id) === dest.id
       && this.targetBindings.matchesConnection(item.id, dest.id)
-      && (item.phase === 'loading' || (item.phase === 'ready' && item.changes === 0 && !item.promote && !!item.model?.job))
+      && (item.phase === 'loading' || (item.phase === 'ready' && item.changes === 0 && !item.unread && !item.promote && !!item.model?.job))
     )
     if (existing) {
       this.options.documents.activate(existing.id)
@@ -881,7 +884,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
 
   canEdit(id: string): boolean {
     const state = this.get(id)
-    return !!state?.model && !!state.draft && state.phase === 'ready' && !state.model.readOnly && !state.stale && !this.rowPaused(id)
+    return !!state?.model && !!state.draft && state.phase === 'ready' && !state.unread && !state.model.readOnly && !state.stale && !this.rowPaused(id)
   }
   updateDraft(id: string, patch: Partial<AgentJobDraft>): void {
     const state = this.get(id)
@@ -1275,7 +1278,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     // A read that replaces the draft (Reload, a save) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
     this.patch(id, {
-      phase: create ? 'choosing' : 'ready', restored: undefined, model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
+      phase: create ? 'choosing' : 'ready', restored: undefined, unread: undefined, model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
       script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, parse: undefined, stepFile: undefined,
       step: matchedStep ? `s${matchedStep.id}` : this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
       // The shared schedules and their jobs are read again when the section next asks: a save may have changed them.
@@ -1344,7 +1347,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private async runSave(id: string): Promise<boolean> {
     const state = this.get(id)
     if (!state?.model || !state.draft) return false
-    if (state.model.job && state.changes === 0) return true
+    if ((state.model.job || state.unread) && state.changes === 0) return true
     if (!this.live(id)) { this.patch(id, { error: fallback('CONNECTION_LOST', jobDocumentText.disconnected) }); return false }
     if (!this.canSave(id)) return false
     const built = this.request(state)
@@ -1361,7 +1364,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const created = !state.model.job
       // The name as msdb keeps it: the save trims it, as sp_add_job and sp_update_job do.
       const target: ObjectRef = { kind: 'agentJob', name: built.agentJob.name ?? state.model.job?.name ?? state.draft.name.trim() }
-      this.patch(id, { phase: 'loading', restored: undefined, target, changes: 0, deletion: undefined })
+      this.patch(id, { phase: 'loading', restored: undefined, unread: true, target, changes: 0, deletion: undefined })
       this.options.documents.setDirty(id, false)
       this.options.documents.update(id, { name: agentJobTabName(target.name) })
       await this.describe(id, created ? jobDocumentText.created : jobDocumentText.saved)
@@ -2234,11 +2237,15 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       return {
         name: this.noticeName(id), context: `Job ${this.jobName(id) ?? 'New Job'} on ${next.server}`,
         ...field ? { field: agentJobFieldLabels[field] } : {},
-        ...next.error?.code === 'NOT_FOUND' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
+        ...next.unread || next.error?.code === 'NOT_FOUND' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
       }
     })
   }
-  private jobName(id: string): string | undefined { const state = this.get(id); return state?.model?.job?.name ?? (state?.draft?.name || undefined) }
+  /** The job's name: as read, or as just saved while that is not read yet. */
+  jobName(id: string): string | undefined {
+    const state = this.get(id)
+    return (state?.unread && state.target.kind === 'agentJob' ? state.target.name : state?.model?.job?.name) ?? (state?.draft?.name || undefined)
+  }
   /** What the document's notifications are named for: its job, or the table or New Job and the server it is on. */
   private noticeName(id: string): string {
     const state = this.get(id)

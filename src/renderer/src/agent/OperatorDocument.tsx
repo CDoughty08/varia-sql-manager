@@ -18,7 +18,7 @@ import TimeField from '../kit/TimeField'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
-import DocumentState, { keptNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { operatorSections, type AgentObjectState, type OperatorDocumentService } from './AlertOperatorDocumentService'
 import { methodChoices } from './AlertDocument'
 
@@ -190,7 +190,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
   const pill = !model ? null : !model.operator ? <StatusPill tone="neutral" label="Not saved yet" /> : <StatusPill tone={model.operator.enabled ? 'success' : 'neutral'} label={model.operator.enabled ? 'Enabled' : 'Disabled'} />
   return <FieldHints resetKey={state.frame.section}><ObjectInspectorFrame id={`agent-operator-${state.id}`} surface="full" title={name} subtitle={model?.operator ? 'Operator Properties' : 'New Operator'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
-    state={<DocumentState progress={phaseLabel} unread={state.unread} kept={keptNotice(state, 'operator', operatorDocuments.live(state.id))}>{pill}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
+    state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'operator', operatorDocuments.live(state.id))}>{pill}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
     onSelectTab={id => operatorDocuments.setFrame(state.id, selectSection(state.frame, operatorSections, id))}
     attributes={{ 'data-agent-operator': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorDocuments.deliver(state.id, destination) }}

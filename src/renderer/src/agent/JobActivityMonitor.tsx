@@ -4,11 +4,10 @@ import SsisExecutionLink from './SsisExecutionLink'
 // More actions ▾, then at its right end the selection count, the Suspended chip and Last run), the live grid of jobs, the split Last Run drawer with inline
 // step message preview, and bulk forms / result lines. JobActivityService keeps every state; this only draws it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
-import { agentLimits } from '../../../shared/agent/catalog'
 import { isHistoryMessageCut, parseHistoryRunDate } from '../../../shared/agent/history'
 import {
   agentBanner, agentBulkCommands, agentBulkTitles, agentJobFilterColumns, agentJobFilterLimits, agentJobTiles, agentJobsProbe, agentServiceProbe,
-  agentStatusOverride, jobActivityTitle, tileValue, type AgentJobColumnFilter
+  agentStatusOverride, jobActivityTitle, overCapText, tileValue, type AgentJobColumnFilter
 } from '../../../shared/agent/jobs'
 import { liveProbes, type LiveTone } from '../../../shared/live/catalog'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -404,8 +403,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const categoryWhy = service.bulkUnavailable(documentId, 'changeCategory')
   const historyWhy = workbench.commands.unavailableReason('agent.viewHistory', { tabId: documentId })
   // Past the kept jobs the count comes from the grid's selection (to one over Change category's cap), not from the jobs read.
-  const overCount = state.overCap ? state.selectionCount ?? selected.length : 0
-  const selection = state.overCap ? `${overCount > agentLimits.listRows ? `More than ${formatCount(agentLimits.listRows)}` : formatCount(overCount)} jobs selected: only Change category takes more than ${formatCount(agentLimits.startJobs)}` : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'
+    const selection = state.overCap ? overCapText(state.selectionCount ?? selected.length) : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'
   const one = selected.length === 1 ? selected[0] : undefined
   const expandedHere = !!one && state.expanded?.id === one.id
   const filters: LiveFilters = {

@@ -15,7 +15,7 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
-import DocumentState, { keptNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { credentialSections, type CredentialDocumentService, type CredentialDocumentState } from './CredentialDocumentService'
 
 const fieldId = (documentId: string, key: string) => `credential-${documentId}-${key}`
@@ -142,7 +142,7 @@ export default function CredentialDocument({ documentId }: { documentId: string 
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
   const header = { title: name, subtitle: model?.credential ? 'Credential Properties' : 'New Credential', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Security' }, { label: 'Credentials' }] }
-  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`credential-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={state.unread} kept={keptNotice(state, 'credential', credentialDocuments.live(state.id))} />} verbs={verbs} banner={banner}
+  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`credential-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'credential', credentialDocuments.live(state.id))} />} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => credentialDocuments.setFrame(state.id, selectSection(state.frame, visibleSections, id))}
     attributes={{ 'data-credential': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void credentialDocuments.deliver(state.id, destination) }}

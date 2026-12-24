@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ActionError } from '../src/shared/actions/schema'
 import { DocumentFeedback, documentLossKey, documentToastKey, errorInDocument } from '../src/renderer/src/agent/document-feedback'
-import DocumentState, { keptNotice } from '../src/renderer/src/agent/DocumentState'
+import DocumentState, { keptNotice, unreadNotice } from '../src/renderer/src/agent/DocumentState'
 import { DocumentHeader } from '../src/renderer/src/kit/DocumentFrame'
 import StatusPill from '../src/renderer/src/kit/StatusPill'
 import { NotificationService } from '../src/renderer/src/core/notifications'
@@ -107,6 +107,19 @@ describe('what an Agent document says about its last action', () => {
     expect(html).toContain('Kept from last session')
     expect(html).toContain('title="Connect to server-a."')
     expect(html).not.toContain('<i>')
+  })
+
+  it('says in the header that a save is not read back, but not while a read may still do it', () => {
+    expect(unreadNotice({ unread: true, phase: 'ready' })).toBe(true)
+    expect(unreadNotice({ unread: true, phase: 'loading' })).toBe(false)
+    expect(unreadNotice({ unread: true, phase: 'ready', busy: 'saving' })).toBe(false)
+    expect(unreadNotice({ phase: 'ready' })).toBe(false)
+    const html = (unreadLabel?: string) => renderToStaticMarkup(createElement(DocumentState, { unread: true, ...unreadLabel ? { unreadLabel } : {} }, createElement('i', null, 'Enabled')))
+    expect(html()).toContain('>Reload to edit</span>')
+    expect(html('Refresh to see changes')).toContain('>Refresh to see changes</span>')
+    expect(html()).not.toContain('<i>')
+    // Every document with one of these headers passes it on.
+    for (const name of ['JobDocument', 'SchedulesDocument', 'AlertDocument', 'OperatorDocument', 'OperatorsDocument', 'ProxyDocument', 'CredentialDocument']) expect(readFileSync(`src/renderer/src/agent/${name}.tsx`, 'utf8'), name).toContain('unread={unreadNotice(state)}')
   })
 
   it('gives a state pill in a document header its words as its tooltip, since a narrow header may cut them', () => {

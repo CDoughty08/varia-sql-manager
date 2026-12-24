@@ -20,7 +20,7 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
-import DocumentState, { keptNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { type AgentObjectState, type AlertDocumentService } from './AlertOperatorDocumentService'
 
 type State = AgentObjectState<AgentAlertDocumentModel, AgentAlertDraft>
@@ -277,7 +277,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   </>
   return <FieldHints resetKey="alert"><ObjectInspectorFrame id={`agent-alert-${state.id}`} surface="full" title={name} subtitle={model?.alert ? 'Alert Properties' : 'New Alert'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Alerts' }]}
-    state={<DocumentState progress={phaseLabel} unread={state.unread} kept={keptNotice(state, 'alert', alertDocuments.live(state.id))}><History {...model ? { model } : {}} /></DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
+    state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'alert', alertDocuments.live(state.id))}><History {...model ? { model } : {}} /></DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
     attributes={{ 'data-agent-alert': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void alertDocuments.deliver(state.id, destination) }}
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}

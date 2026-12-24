@@ -17,7 +17,7 @@ import ResizableSplit from '../kit/ResizableSplit'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import { errorInDocument } from './document-feedback'
-import DocumentState, { keptNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { agentObjectText, type AgentObjectState, type OperatorsDocumentService } from './AlertOperatorDocumentService'
 import { methodChoices } from './AlertDocument'
 
@@ -255,7 +255,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   return <>
     <ObjectInspectorFrame id={`agent-operators-${state.id}`} surface="full" title="Operators and notifications" subtitle="SQL Server Agent"
       crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
-      state={<DocumentState progress={phaseLabel} unread={state.unread} kept={keptNotice(state, 'notifications', operatorsDocuments.live(state.id))} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
+      state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'notifications', operatorsDocuments.live(state.id))} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
       attributes={{ 'data-agent-operators': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorsDocuments.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}

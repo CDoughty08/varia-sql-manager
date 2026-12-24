@@ -18,7 +18,7 @@ import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { formatCount, plural } from '../results/status'
 import { errorInDocument } from './document-feedback'
-import DocumentState, { keptNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import ScheduleEditor from './ScheduleEditor'
 import SchedulesTimeline from './SchedulesTimeline'
 import { newScheduleKey, scheduleJobNames, schedulesText, timelineFiltered, visibleSchedules, type SchedulesMode, type SchedulesService, type SchedulesState, type SchedulesView } from './SchedulesService'
@@ -249,7 +249,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   </div>
   return <DocumentFrameView id={`agent-schedules-${documentId}`} title="Schedules"
     crumbs={[{ label: state.server }, { label: 'SQL Server Agent' }]}
-    state={<DocumentState progress={progress} kept={keptNotice(state, 'schedules', service.live(documentId))}>
+    state={<DocumentState progress={progress} unread={unreadNotice(state)} unreadLabel={schedulesText.unreadLabel} kept={keptNotice(state, 'schedules', service.live(documentId))}>
       {model && <StatusPill tone="neutral" icon={null} label={`${formatCount(model.schedules.length)} ${plural(model.schedules.length, 'schedule')}`} />}
     </DocumentState>}
     tools={tools} verbs={[...refreshVerbs, newScheduleVerb]} attributes={{ 'data-agent-schedules': documentId }} body={body} />

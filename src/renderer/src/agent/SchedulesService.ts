@@ -55,6 +55,8 @@ export interface SchedulesState {
   readonly revision: number
   /** Reopened by hot exit or AutoRecover (AG-6g) and not read since: the drafts keep the schedules they began from (their save guards). */
   readonly restored?: true
+  /** A save, switch or delete went through but the schedules have not been read since: the list is older than the server until a Refresh. */
+  readonly unread?: true
   /** Grid (the default) or Timeline, and the Timeline's window (AG-14). */
   readonly mode?: SchedulesMode
   readonly span?: TimelineSpan
@@ -89,6 +91,7 @@ export const schedulesText = {
   deleted: (name: string) => `Deleted ${name}.`,
   enabled: (name: string, on: boolean) => `${on ? 'Enabled' : 'Disabled'} ${name}.`,
   savedUnread: 'Saved, but the schedules could not be read again:',
+  unreadLabel: 'Refresh to see changes',
   inUse: (count: number) => `${count === 1 ? 'A job uses' : `${count} jobs use`} it: detach ${count === 1 ? 'it' : 'them'} first, or keep the schedule. Varia never forces a delete.`,
   deleteConfirm: (name: string) => `Delete the schedule ${name}? It cannot be undone.`,
   readOnly: (owner: string | undefined) => `Owned by ${owner ?? 'another login'}: only its owner and sysadmin can change its settings. You can still attach and detach your own jobs.`,
@@ -285,7 +288,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     const gone = kept ? Object.keys(current.drafts).filter(key => !(key in drafts) && this.draftChanged(id, key)).length : 0
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1)
     this.patch(id, {
-      phase: 'ready', restored: undefined, model, drafts, selected, scheduleJobs: undefined, error: undefined, revision: current.revision + 1,
+      phase: 'ready', restored: undefined, unread: undefined, model, drafts, selected, scheduleJobs: undefined, error: undefined, revision: current.revision + 1,
       ...matched ? { mode: 'grid' as const, view: 'all' as const, filter: '' } : {}
     })
     if (gone) this.feedback.sayLost(id, namedNotice(this.noticeName(id), keptAgentText.schedulesGone(gone)))
@@ -608,9 +611,9 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const { [key]: _saved, ...drafts } = current.drafts
     this.patch(id, { drafts })
     this.dirtyChanged(id)
-    // A created schedule is selected once read: the newest of that name (sp_add_schedule allows duplicates).
-    await this.readAfter(id, 'saving', save.op === 'create' ? schedulesText.created(name) : schedulesText.saved(name), save.op === 'create' ? undefined : key)
-    if (save.op === 'create') {
+    // A created schedule is selected once read: the newest of that name (sp_add_schedule allows duplicates, so an older read may hold another).
+    const read = await this.readAfter(id, 'saving', save.op === 'create' ? schedulesText.created(name) : schedulesText.saved(name), save.op === 'create' ? undefined : key)
+    if (read && save.op === 'create') {
       const created = this.get(id)?.model?.schedules.filter(record => record.name === name).sort((a, b) => b.id - a.id)[0]
       if (created) this.select(id, String(created.id))
     }
@@ -693,7 +696,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   /** The read after a save, toggle, delete or STALE, with the document still busy: neither an edit begun from the schedules as they
    *  were nor another toggle (whose read would drop this one) can start until it lands. */
   private async readAfter(id: string, busy: NonNullable<SchedulesState['busy']>, notice?: string, select?: string): Promise<boolean> {
-    this.patch(id, { busy })
+    this.patch(id, { busy, ...notice ? { unread: true as const } : {} })
     try { return await this.describe(id, notice, select) } finally { this.patch(id, { busy: undefined }) }
   }
   private async execute(id: string, busy: NonNullable<SchedulesState['busy']>, save: AgentScheduleSave): Promise<boolean> {
@@ -811,7 +814,9 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const next = { ...state, ...patch } as SchedulesState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
-    this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({ name: this.noticeName(id), context: this.noticeName(id) }))
+    this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({
+      name: this.noticeName(id), context: this.noticeName(id), ...next.unread ? { actions: [{ label: 'Refresh', run: () => this.refresh(id) }] } : {}
+    }))
   }
   /** What a notification about the list, or an error that names no schedule, is named for. */
   private noticeName(id: string): string { return `${agentSchedulesTabName} on ${this.get(id)?.server ?? ''}` }

@@ -185,6 +185,58 @@ describe('The Schedules grid', () => {
     expect(banner()).toBeNull()
   })
 
+  it('says what Unused counts under the list, so choosing the view moves no row, and keeps a sign of a change that is not read back', async () => {
+    const listed: AgentSchedulesModel = { ...model, sysadmin: true, links: [], schedules: [record(3, 'Off', 'sa')] }
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const read = async () => ({ ok: true, value: { agentSchedules: listed, elapsedMs: 1 } as ActionDescribeResult }) as const
+    fixture.api.describeObject.mockImplementation(read)
+    fixture.api.executeObjectAction.mockImplementation(async () => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }))
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+    const grid = () => host.querySelector('table.agent-schedules-grid')!
+    /** What stands before the grid, from the toolbar on, down each box that holds it. */
+    const above = () => {
+      const found: string[] = []
+      for (let box: Element = grid(); !box.matches('.agent-schedules-doc'); box = box.parentElement!) for (let item = box.previousElementSibling; item; item = item.previousElementSibling) found.push(item.className)
+      return found
+    }
+    const before = above()
+    expect(before).toEqual([expect.stringContaining('agent-schedules-tools')])
+    await act(async () => { fixture.schedules.setView(id, 'unused') })
+    const note = [...host.querySelectorAll('p')].filter(item => item.textContent === schedulesText.unusedNote)
+    expect(note).toHaveLength(1)
+    expect(grid().compareDocumentPosition(note[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(above()).toEqual(before)
+
+    // The switch went through and its read did not: the header keeps saying so once the notification is dismissed, and until a read lands.
+    const pill = () => host.querySelector('.document-heading > .status-pill')?.textContent
+    expect(pill()).toBe('1 schedule')
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: false, code: 'SQL_ERROR', error: 'The read timed out.' }) as never)
+    await act(async () => { await fixture.schedules.setEnabled(id, 3, true) })
+    expect(documentToast(fixture.notifications, id)).toContain(`${schedulesText.savedUnread} The read timed out.`)
+    const toast = fixture.notifications.getSnapshot().visible.at(-1)!
+    expect(toast.actions?.map(action => action.label)).toEqual(['Refresh'])
+    await act(async () => { fixture.notifications.dismiss(toast.id) })
+    expect(pill()).toBe(schedulesText.unreadLabel)
+    // A Refresh that fails too says why and leaves the sign; one that lands takes it away.
+    await act(async () => { fixture.schedules.refresh(id) })
+    await settle()
+    expect(pill()).toBe(schedulesText.unreadLabel)
+    fixture.api.describeObject.mockImplementation(read)
+    await act(async () => { fixture.notifications.run(fixture.notifications.getSnapshot().visible.at(-1)!.id, fixture.notifications.getSnapshot().visible.at(-1)!.actions![0]!) })
+    await settle()
+    expect(pill()).toBe('1 schedule')
+  })
+
   it('tags a shared schedule from its Jobs count below sysadmin before its jobs are read, and says when none of them are yours', async () => {
     const below: AgentSchedulesModel = { ...model, schedules: [{ ...record(1, 'Nightly 02:00', 'sa'), jobCount: 3 }, { ...record(2, 'Theirs', 'sa'), jobCount: 2 }] }
     const fixture = workbenchFixture()

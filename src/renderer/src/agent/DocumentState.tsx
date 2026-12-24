@@ -6,12 +6,16 @@ import StatusPill from '../kit/StatusPill'
 
 interface Props {
   readonly progress?: string
-  /** The last save went through, but the object could not be read back. */
+  /** What the last save left on the server is not read back yet. */
   readonly unread?: boolean
+  /** What the person does about that, where it is not Reload before editing on. */
+  readonly unreadLabel?: string
   /** The unsaved changes are last session's, on the object as read then: what they wait for. */
   readonly kept?: string
   readonly children?: ReactNode
 }
+/** The last save is not read back, and no read is under way that may still do it (as after every save): the header says so until one lands. */
+export const unreadNotice = (state: { readonly unread?: boolean; readonly phase: string; readonly busy?: string }): boolean => !!state.unread && !state.busy && state.phase !== 'loading'
 /** What a document reopened with last session's changes waits for: its server, or once connected a read that lands. */
 export const keptNotice = (state: { readonly restored?: true; readonly server: string }, noun: string, live: boolean): string | undefined =>
   !state.restored ? undefined : live ? keptAgentText.notReread(noun) : keptAgentText.restored(noun, state.server)
@@ -21,10 +25,10 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
  * the document is doing. The progress is drawn in the room the header has left over, or as its spinner alone in the gap before
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
  */
-export default function DocumentState({ progress, unread, kept, children }: Props) {
+export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, children }: Props) {
   return <>
     {kept ? <NoticeChip label="Kept from last session" about="Unsaved changes from last session" text={kept} />
-      : unread ? <StatusPill tone="warning" label="Reload to edit" title="The last save went through, but the document could not be read again since." />
+      : unread ? <StatusPill tone="warning" label={unreadLabel} title={`${unreadLabel}: this could not be read again after the last save, so it may not show what the server has now.`} />
       : children}
     <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
     <span className="visually-hidden" role="status">{progress ?? ''}</span>

@@ -86,6 +86,18 @@ describe('The popovers of the job monitors and documents', () => {
     const bare = '.document-heading > .status-pill:not(:has(> .icon, > .codicon))'
     expect(rules.filter(rule => !rule.at.length && rule.selector === bare).flatMap(rule => rule.declarations)).toEqual([{ property: 'flex-shrink', value: '0' }])
   })
+  it('shows whole steps of the path or none, on one line', () => {
+    const path = '<div class="document-heading"><nav class="document-crumbs"><ol><li><span class="document-crumb"></span></li></ol></nav><h1 class="document-title"></h1></div>'
+    // A step without room for a few letters goes to a line below, past the one line's height.
+    expect(winner(path, 'ol', 'flex-wrap')).toBe('wrap')
+    expect(winner(path, 'ol', 'height')).toBe(winner(path, 'li', 'line-height'))
+    expect(winner(path, 'li', 'flex')).toBe('1 0 7ch')
+    expect(winner(path, 'li', 'max-width')).toBe('max-content')
+    // An empty box holds the line, so the first step can go as well.
+    expect(rules.filter(rule => rule.selector === '.document-crumbs ol::before').flatMap(rule => rule.declarations)).toContainEqual({ property: 'width', value: '0' })
+    // What follows takes the room they leave.
+    expect(winner(path, 'h1', 'inset-inline-start')).toBe('calc(-1 * var(--document-path-gap, 0px))')
+  })
   it('cuts the path inside its own box in every document', () => {
     expect(winner('<div class="document-heading"><nav class="document-crumbs"></nav></div>', 'nav', 'overflow')).toBe('hidden')
     expect(rules.filter(rule => rule.selector.includes('.document-crumbs') && !rule.selector.includes('.document-crumbs ') && rule.declarations.some(item => item.property === 'overflow'))).toHaveLength(1)

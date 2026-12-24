@@ -61,13 +61,34 @@ interface HeaderProps {
   readonly verbs?: readonly HeaderVerb[]
 }
 
+/** The room a narrow path has left after the last step it shows, as `--document-path-gap` on the heading: what follows the path moves up by it, and
+ *  as that is no layout of theirs, the path's own width stays as it was. */
+export function placeAfterPath(path: HTMLElement): void {
+  const box = path.getBoundingClientRect()
+  let end = box.left
+  for (const step of path.querySelectorAll('li')) {
+    const at = step.getBoundingClientRect()
+    if (at.top < box.bottom - 1) end = at.right
+  }
+  path.parentElement?.style.setProperty('--document-path-gap', `${Math.max(0, box.right - end)}px`)
+}
+
 /** The header row: where the object is (connection and path), its name, its state, then its controls and verbs. */
 export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools, verbs = [] }: HeaderProps) {
   // Only the first primary verb is filled, so a document never offers two equal calls to action.
   const primary = verbs.findIndex(verb => verb.emphasis === 'primary')
+  const path = useRef<HTMLElement>(null), steps = crumbs.map(crumb => crumb.label).join('\n')
+  useLayoutEffect(() => {
+    const shown = path.current
+    if (!shown) return
+    placeAfterPath(shown)
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => placeAfterPath(shown)) : undefined
+    observer?.observe(shown)
+    return () => observer?.disconnect()
+  }, [steps])
   return <header className="document-header">
     <div className="document-heading">
-      {crumbs.length > 0 && <nav className="document-crumbs" aria-label="Location">
+      {crumbs.length > 0 && <nav ref={path} className="document-crumbs" aria-label="Location">
         <ol>{crumbs.map((crumb, index) => <li key={index} title={crumb.title ?? crumb.label}>
           <span className="document-crumb">{crumb.label}</span><Icon name="chevron-right" />
         </li>)}</ol>

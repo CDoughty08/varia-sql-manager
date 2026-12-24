@@ -1498,11 +1498,20 @@ export const livePill = scope => scope.locator(part.livePill)
 export const documentTitle = frame => frame.getByRole('heading', { level: 1 })
 /** What the document is doing now ("Saving the job…"), in the room its header has left over. */
 export const documentProgress = frame => documentHeader(frame).locator(part.documentProgress)
-/** What is wrong with where a header's parts are: a path cut while the progress has room, a title that is cut, or a part of the heading that runs past it towards the buttons. Empty when all fit. */
+/** What is wrong with where a header's parts are: a path cut while the progress has room, a chevron without its step's words, a title that is cut, or a part of the heading that runs past it towards the buttons. Empty when all fit. */
 export const documentHeadingProblems = frame => documentTitle(frame).evaluate((title, progress) => {
   const heading = title.parentElement, end = heading.getBoundingClientRect().right, room = heading.querySelector(progress)?.getBoundingClientRect().width ?? 0
   const cut = [...heading.querySelectorAll('nav li > :first-child')].filter(crumb => crumb.scrollWidth > crumb.clientWidth).map(crumb => crumb.textContent)
-  return [...cut.length && room > 1 ? [`the path is cut (${cut.join(', ')}) beside ${Math.round(room)} px kept for progress`] : [],
+  // What shows of a box inside the path, which hides the steps it has no room for.
+  const shown = item => {
+    const box = item.getBoundingClientRect(), path = item.closest('nav').getBoundingClientRect()
+    return box.top < path.bottom - 1 && box.bottom > path.top + 1 ? Math.max(0, Math.min(box.right, path.right) - Math.max(box.left, path.left)) : 0
+  }
+  const bare = [...heading.querySelectorAll('nav li')].filter(step => {
+    const words = shown(step.firstElementChild), chevron = shown(step.lastElementChild), whole = step.lastElementChild.getBoundingClientRect().width
+    return words + chevron > 0 && (words < Math.min(16, step.firstElementChild.scrollWidth) - 1 || chevron < whole - 1)
+  }).map(step => step.textContent)
+  return [...bare.length ? [`the path shows a chevron without its words (${bare.join(', ')})`] : [], ...cut.length && room > 1 ? [`the path is cut (${cut.join(', ')}) beside ${Math.round(room)} px kept for progress`] : [],
     ...title.scrollWidth > title.clientWidth ? [`the title is cut to ${title.clientWidth} of ${title.scrollWidth} px`] : [],
     ...[...heading.children].filter(item => item.getBoundingClientRect().right > end + 0.5).map(item => `${item.textContent} ends ${Math.round(item.getBoundingClientRect().right - end)} px past the heading`)]
 }, part.documentProgress)
