@@ -474,7 +474,7 @@ describe('Wave 2 codecs & component editors (H-20, H-21, H-22, H-27, M-28, M-29,
     const wfBtn = [...modalMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('WinForms'))!
     act(() => { wfBtn.click() })
     expect(onOpenWinForms).not.toHaveBeenCalled()
-    expect(modalMount.host.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(modalMount.host.querySelector('.dialog-footer.is-confirming[role="alert"]')).not.toBeNull()
     const confirmWf = [...modalMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Discard & Open WinForms'))!
     act(() => { confirmWf.click() })
     expect(onOpenWinForms).toHaveBeenCalledTimes(1)
@@ -668,7 +668,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const cancelBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Cancel')!
     act(() => { cancelBtn.click() })
     expect(onCancel).not.toHaveBeenCalled()
-    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).not.toBeNull()
   })
 
   it('H-26: ScriptEditorTab tracks dirty/save on varia.script.json, preserves Bindings drafts on toggle, enables contextmenu & editorOptions', async () => {
@@ -1097,7 +1097,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const closeBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Close')!
     act(() => { closeBtn.click() })
     expect(onClose).not.toHaveBeenCalled()
-    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).not.toBeNull()
   })
 
   it('M-18, M-26, L-05: Blueprint modals use .ui-button.primary, Refresh recomputes preview, and input column slots offer upstream picker', async () => {
@@ -1590,10 +1590,10 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     // C-05: Open Apply Sync modal -> uses standard modal-backdrop + connection-modal framing & shows apply error inline
     const applyBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Apply Sync (1)'))!
     act(() => { applyBtn.click() })
-    expect(host.querySelector('.modal-backdrop .connection-modal.ssis-modal.ssis-env-apply-modal')).not.toBeNull()
-    const confirmApply = [...host.querySelectorAll<HTMLButtonElement>('.ssis-env-apply-modal button')].find(b => b.textContent?.includes('Apply'))!
+    expect(document.querySelector('.modal-backdrop .connection-modal.ssis-modal.ssis-env-apply-modal')).not.toBeNull()
+    const confirmApply = [...document.querySelectorAll<HTMLButtonElement>('.ssis-env-apply-modal button')].find(b => b.textContent?.includes('Apply'))!
     await act(async () => { confirmApply.click(); await Promise.resolve() })
-    expect(host.querySelector('.ssis-env-apply-modal [role="alert"]')?.textContent).toContain('Sync denied by server')
+    expect(document.querySelector('.ssis-env-apply-modal [role="alert"]')?.textContent).toContain('Sync denied by server')
 
     // H-07: Remove column button is NOT blocked at length === 1
     const removeColBtn = host.querySelector<HTMLButtonElement>('button[aria-label*="Remove"]')!
@@ -1694,11 +1694,10 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(saved.connectionString).not.toMatch(/Integrated Security\s*=\s*SSPI/i)
   })
 
-  it('M-17 / M-28 (CSS contract): RemoteExtensionEditorModal uses styled .ssis-ed-banner.warn and styles.css defines it', () => {
+  it('M-17 / M-28: RemoteExtensionEditorModal asks about unsaved changes in its footer, in place of its buttons', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/renderer/src/styles.css'), 'utf8')
     const extSrc = readFileSync(resolve(process.cwd(), 'src/renderer/src/ssis-studio/RemoteExtensionEditorModal.tsx'), 'utf8')
-    expect(css).toMatch(/\.ssis-ed-banner\b/)
-    expect(css).toMatch(/\.ssis-ed-spacer\b/)
+    expect(css).toMatch(/\.dialog-footer\.is-confirming\b/)
     expect(extSrc).not.toContain('ssis-editor-discard-banner')
     expect(extSrc).not.toContain('ssis-editor-discard-actions')
 
@@ -1738,11 +1737,11 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     act(() => { setFieldValue(input, 'https://b.example') })
     const closeBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Close')!
     act(() => { closeBtn.click() })
-    const banner = host.querySelector<HTMLElement>('.ssis-ed-banner.warn[role="alertdialog"]')
-    expect(banner).not.toBeNull()
-    expect(banner!.querySelector('.ssis-ed-spacer')).not.toBeNull()
-    const keepBtn = [...banner!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Keep Editing'))
-    expect(keepBtn?.getAttribute('data-control-variant')).toBe('secondary')
+    const footers = host.querySelectorAll<HTMLElement>('.dialog-footer')
+    expect(footers).toHaveLength(1)
+    expect(footers[0]!.matches('.is-confirming[role="alert"]')).toBe(true)
+    expect([...footers[0]!.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Keep Editing', 'Discard & Close'])
+    expect(document.activeElement?.textContent).toBe('Keep Editing')
   })
 
   it('L-05 (workbench auto-load): BlueprintUpdateModal auto-loads Data Flow upstream columns via workbench.ssisStudio when props omit them', async () => {

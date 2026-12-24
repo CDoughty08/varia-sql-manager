@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### New and improved
+
+- **Each query tab remembers its results layout** across reruns until you close the tab or Varia. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
+- **Resize the messages under your results** by dragging the divider above them. Double-click it to return to automatic sizing. Each query tab keeps its own height.
+
 ### Fixes
 
 #### Workbench
@@ -70,11 +75,39 @@
 
 <!-- ui-fixes:ssisops -->
 
-<!-- ui-fixes:ssiscat -->
+- **Clone and property override tables are visible:** Clone Environment shows its variables, with the fields for sensitive values and Skip, and Execute Package's Property overrides show their rows. Both were collapsed to nothing. Add override goes to the new row's Property path, also in a long list.
+- **Execute Package holds still while you type:** The bar about missing values is gone. The header says how many values are missing; choose it to list them and go straight to a field. Ticking Environment, the first override, a preset's secret and a long preset name no longer move anything either, however narrow the document is. In a short document the page scrolls, so the parameters stay in reach with the Script drawer open. In a narrower one the state has a line of its own, so the server, folder and project you are about to run on stay readable, and no page's header cuts the last letters of a name while its path can still give way.
+- **Descriptions no longer cover the field:** In property pages, the description of the field you point at or focus has its own place under the page instead of lying over the last rows.
+- **Catalog forms work from the keyboard:** Add variable, Edit value, Edit property, Clone Environment, New environment, New folder and Edit binding open with the first field focused; the last four also when you open them from Object Explorer or the command palette. Choosing the button again goes back to that field and keeps what you typed. With two forms open on a page, focus goes to the one opened last. Enter submits, but an Enter still held from opening the form does not, and Escape closes the form and returns to its button. A form that opens after a slow read leaves focus where you have gone meanwhile, and the form stays in place while its change is saved. Catalog Properties takes focus once it has been read, as the other catalog pages do.
+- **Resetting a secret asks first:** Reset to default, and Design default in Edit binding, ask before erasing a parameter's stored sensitive value, because the value cannot be read back.
+- **Questions open in full view:** Removing a reference and the other catalog questions scroll into view, long names wrap instead of running under the buttons, and Escape returns to the button you used.
+- **Even text sizes:** Values in property pages and the options on Execute Package's Advanced tab match the text around them.
+- **Create Catalog points at the password:** When the passwords are empty or differ, the field to correct is marked and focused, and the reason shows beside OK. The dialog keeps its size and place whatever the answer.
+- **One look for options you cannot change:** The label of a checkbox or radio button you cannot change now has the same grey across dialogs, for example Trust server certificate in Connect while encryption is Strict. Connect, Run on Multiple Servers, Solution Appearance, Create Catalog, Restore, Execute Package and the login and detach dialogs did not all show it.
+- **Catalog errors in one place:** Catalog Properties and Operations show why the catalog cannot be read in the middle of the page, with Refresh where reading again can help.
+- **A clearer Execute Package table:** The column headers stay while you scroll, parameters that need a value are as readable as the rest, the Required and Sensitive badges line up, and the tabs keep their width. The page no longer gets a white outline when opened from the keyboard.
 
 #### SSIS Studio
 
-<!-- ui-fixes:ssisfiles -->
+- **Packages keep outside changes:** Saving an SSIS package, its variables, properties, data flows or connection managers no longer silently replaces what another program wrote to the file. Varia asks whether to overwrite, reload or cancel, for the native Windows editors too, and also checks open packages when the window gets focus.
+- **Trusting an SSIS folder asks first:** Trust Folder now names the folder and waits for your answer, so double-clicking the favorites star can no longer trust it by accident. Connections can be tested once the folder is trusted, and refusals from before are cleared.
+- **Clicking no longer opens tabs in SSIS Solution Explorer:** A single click selects and shows properties. Double-click or press Enter to open a package, script, connection or Project.params, and folders just open and close. The arrow keys now select too, with a clear outline on the focused row.
+- **Menus for scripts and blueprints in SSIS Solution Explorer:** Right-clicking a script offers Open and, for a project's own script, Find All References; a blueprint offers Insert and Delete. Only the row you right-clicked is outlined, and deleting a blueprint asks first.
+- **Readable names in SSIS Solution Explorer:** Row buttons appear over the row on hover instead of reserving space, so project and package names are cut far less often. The favorites star keeps its place when you click it, so a double-click no longer lands on another button.
+- **Variables follow the open package:** The SSIS Variables pane shows the package whose tab is active. With unsaved edits it stays and highlights which package it belongs to until you save or discard them. In a narrow pane its Close and More actions buttons stay in reach.
+- **SQL and script comparisons keep their height:** The code comparison in SSIS Semantic Diff no longer shrinks to a sliver after you switch tabs. Its headers show both compared names in full, and Local File mode says to pick two files.
+- **The SSIS solution overview stays put:** Loading, unloading or unlocking a project no longer adds or removes buttons. Those that need a loaded project are disabled and say so, the keyboard focus stays on the card, and shared scripts and blueprints stay listed in Solution Explorer. Only Build & Deploy is highlighted, and the Projects tile counts what is loaded.
+- **Keep Editing is the safe default in SSIS editors:** Closing an editor with unsaved changes asks in its button row, without moving the form. Keep Editing is highlighted and focused, and Discard is marked as the destructive choice, there and in Options. Discarding queries in Recover Unsaved Queries now starts on Cancel as well.
+- **Steadier Find in Solution results:** Result rows in SSIS Studio have one height and one hover color, and the filter bar in SSIS Solution Explorer no longer lights up on hover.
+- **Fresh blueprints are not Local Edits:** Checking for blueprint updates right after inserting a blueprint no longer reports local edits. Only real changes to the inserted tasks or components count.
+- **Try a rejected password again at once:** After a wrong SSIS project password, the field keeps the focus with the text selected and the message says what happened. A rejected name in Promote to Shared Script does the same.
+- **SSIS dialogs cover the whole window:** Blueprint, shared script, environment and similar dialogs opened from a package or script now dim and block the whole window, not just their own pane.
+- **SSIS errors no longer push the page down:** Errors in SSIS Solution Explorer and Connection Managers show as notifications. A package name that is taken is explained only in the name dialog, and the message goes away as you type.
+- **Solutions open in one step:** The SSIS solution tree appears complete instead of jumping as shared scripts and blueprints arrive, and connection managers are only reported missing once they have been read.
+- **Properties and Column Lineage name their package:** Column Lineage shows which package it describes, and Properties does when that package is not the one in front, including when it is open in another window.
+- **Restricted Mode is said once:** Solution Explorer has the notice with the Trust Folder button, the status bar repeats it, and the solution overview shows it only in its Workspace Trust tile. The button is called Trust Folder everywhere, and Solution Explorer's footer now counts loaded projects while the status bar shows the SSIS host, including when it is unavailable.
+- **Plain words in the SSIS connection editor:** The password note and hints say what happens to a saved password, and badges in section headings are no longer in capitals.
+- **Honest SSIS start page:** The start page no longer shows the .NET SDK and the SSIS runtime as ready without having looked for them.
 
 <!-- ui-fixes:ssisdesign -->
 

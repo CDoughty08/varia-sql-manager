@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ssisBlueprintLimits, type SsisBlueprintKind } from '../../../shared/ssis-studio/blueprints'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
 
@@ -117,7 +118,7 @@ export default function SaveBlueprintModal({
 
   const kindLabel = kind === 'controlFlow' ? 'Control Flow' : 'Data Flow'
 
-  return <div className="ssis-bp-backdrop" onClick={event => { if (event.target === event.currentTarget) close() }}>
+  return <div className="ssis-bp-backdrop" onClick={event => { if (isBackdropPress(event)) close() }}>
     <form
       className="connection-modal ssis-modal ssis-bp-modal"
       role="dialog"

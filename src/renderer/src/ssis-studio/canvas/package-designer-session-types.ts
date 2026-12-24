@@ -25,7 +25,7 @@ export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
 
 export type PackageGraphMeta = Pick<
   SsisPackageGraphDto,
-  'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel' | 'packageProperties'
+  'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel' | 'packageProperties' | 'fileSha256'
 >
 
 export interface DataFlowTaskSession {
@@ -40,6 +40,8 @@ export interface DataFlowTaskSession {
   propagationPrevCols: readonly SsisSchemaColumnSnapshotDto[]
   camera?: Camera
   unsavedNewTask: boolean
+  /** The package version this task was read from; a task new in the designer uses the package's own. */
+  fileSha256?: string
 }
 
 export interface PackageDesignerStoreHost {

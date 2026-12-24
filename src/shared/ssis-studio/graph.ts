@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { SvgIconId } from '../icons.ts'
 import { boundedRecord } from '../zod-bounds.ts'
 import { ssisProtectionLevels, type SsisProtectionLevel } from './contracts.ts'
+import { ssisFileSha256Schema } from './package-files.ts'
 
 export const ssisConstraintValues = ['Success', 'Failure', 'Completion'] as const
 export type SsisConstraintValue = typeof ssisConstraintValues[number]
@@ -201,6 +202,8 @@ export interface SsisPackageGraphDto {
   readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
   readonly eventHandlers: readonly SsisEventHandlerDto[]
   readonly layout: SsisLayoutSidecarDto
+  /** The version of the file this graph was read from; a save sends it back as `baseSha256`. */
+  readonly fileSha256?: string
 }
 
 export interface SsisSavePackageGraphInput {
@@ -211,6 +214,7 @@ export interface SsisSavePackageGraphInput {
   readonly eventHandlers: readonly SsisEventHandlerDto[]
   readonly layout?: SsisLayoutSidecarDto
   readonly cleanGitMode?: boolean
+  readonly baseSha256?: string
   readonly requestId?: string
 }
 
@@ -225,6 +229,7 @@ export interface SsisSavePackageGraphResult {
   readonly layoutSaved: boolean
   readonly executableCount: number
   readonly protectionLevel?: SsisProtectionLevel
+  readonly fileSha256?: string
 }
 
 export interface SsisSavePackageLayoutResult {
@@ -594,6 +599,7 @@ export const ssisSavePackageGraphSchema = z.object({
   eventHandlers: z.array(ssisEventHandlerSchema).max(ssisGraphLimits.maxEventHandlers),
   layout: ssisLayoutSidecarSchema.optional(),
   cleanGitMode: z.boolean().optional(),
+  baseSha256: ssisFileSha256Schema.optional(),
   requestId: opaqueId.optional()
 }).strict().refine(
   input => checkDepthAndCount(input.executables, input.eventHandlers),

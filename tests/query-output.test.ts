@@ -4,6 +4,8 @@ import { workbenchFixture } from './fixtures/workbench'
 import { outputBounds, outputGeometry } from '../src/renderer/src/results/QuerySplit'
 import { revealRunGrid } from '../src/renderer/src/contributions/output'
 import { stackReveals } from '../src/renderer/src/grid/result-picker'
+import { argsFor } from '../src/renderer/src/menus/targets'
+import { cellPreviewRequests } from '../src/renderer/src/results/cell-preview'
 import { descriptor, summaryOf } from './fixtures/results'
 
 const cleanups: (() => void)[] = []
@@ -21,6 +23,73 @@ function fixture() {
 }
 
 describe('query output', () => {
+  it('keeps Results toggles and menu checks with their editor across focus changes and reruns', async () => {
+    const { commands, context, menus, documents, settings, results, output, a, b } = fixture()
+    const update = vi.spyOn(settings, 'update')
+    results.begin(a, 'first')
+    results.finish(a, 'first', { summary: summaryOf([descriptor(1)]) })
+    const tools = { kind: 'resultsTools', tabId: a, queryId: 'first' } as const
+    const panel = { kind: 'columnProfile', tabId: a } as const
+    await commands.execute('output.toggleColumnProfile', argsFor(tools), 'menu')
+    await commands.execute('output.toggleProfileSelectedColumns', argsFor(panel), 'menu')
+    await commands.execute('output.toggleRowSize', { tabId: a }, 'toolbar')
+    await commands.execute('output.toggleResultsTabs', argsFor(tools), 'menu')
+    await commands.execute('output.showSpaces', argsFor(tools), 'menu')
+    await commands.execute('output.sortTextByChars', argsFor(tools), 'menu')
+    expect(documents.active?.id).toBe(b)
+    expect(context.getState()).toMatchObject({ resultsColumnProfile: false, resultsProfileSelectedOnly: false, resultsRowSize: true })
+    const checked = (tabId: string) => menus.resolve('output.tools', { kind: 'resultsTools', tabId })
+      .flatMap(item => item.kind === 'command' && item.checked ? [item.id] : [])
+    expect(checked(a)).toContain('output.toggleColumnProfile')
+    expect(checked(a)).not.toContain('output.toggleRowSize')
+    expect(checked(b)).not.toContain('output.toggleColumnProfile')
+    expect(checked(b)).toContain('output.toggleRowSize')
+    expect(checked(a)).not.toContain('output.toggleResultsTabs')
+    expect(checked(b)).toContain('output.toggleResultsTabs')
+    for (const command of ['output.showSpaces', 'output.sortTextByChars']) {
+      expect(checked(a)).toContain(command)
+      expect(checked(b)).not.toContain(command)
+    }
+    expect(menus.resolve('output.profile.context', panel).find(item => item.kind === 'command' && item.id === 'output.toggleProfileSelectedColumns')).toMatchObject({ checked: true })
+    documents.activate(a)
+    results.begin(a, 'next')
+    expect(context.getState()).toMatchObject({ resultsColumnProfile: true, resultsProfileSelectedOnly: true, resultsRowSize: false })
+    expect(context.getState()).toMatchObject({ resultsTabs: false, resultsWhitespaceSpaces: true, resultsSortTextChars: true })
+    expect(await commands.execute('output.toggleColumnProfile', argsFor(tools), 'menu')).toBe(false)
+    expect(commands.isToggled('output.toggleColumnProfile')).toBe(true)
+    documents.activate(b)
+    await commands.execute('output.toggleColumnProfile', undefined, 'palette')
+    await commands.execute('output.closeColumnProfile', argsFor(panel), 'menu')
+    expect(context.getState().resultsColumnProfile).toBe(true)
+    expect(commands.isToggled('output.toggleColumnProfile', { tabId: a })).toBe(false)
+    expect(update).not.toHaveBeenCalled()
+    await documents.close(a)
+    expect(output.get(a).grid).toBeUndefined()
+    expect(await commands.execute('output.toggleRowSize', { tabId: a }, 'toolbar')).toBe(false)
+    expect(context.getState().resultsRowSize).toBe(true)
+  })
+
+  it('uses live defaults for untouched flags and opens a clicked cell only in its own query', async () => {
+    const { commands, documents, settings, results, context, a, b } = fixture()
+    await commands.execute('output.toggleRowSize', { tabId: a }, 'toolbar')
+    await settings.choose('queryResults.grid.columnProfile', true)
+    expect(commands.isToggled('output.toggleColumnProfile', { tabId: a })).toBe(true)
+    await commands.execute('output.closeColumnProfile', { tabId: a }, 'toolbar')
+    expect(context.getState().resultsColumnProfile).toBe(true)
+    results.begin(a, 'first')
+    results.finish(a, 'first', { summary: summaryOf([descriptor(1)]) })
+    const entry = results.getSnapshot()[a].sets[0].key
+    const cell = { entry, row: 0, column: 1 }
+    expect(await commands.execute('output.previewCell', { tabId: a, cell }, 'toolbar')).toBe(true)
+    expect(cellPreviewRequests.take(a)).toMatchObject(cell)
+    expect(context.getState().resultsCellPreview).toBe(false)
+    expect(commands.isToggled('output.toggleCellPreview', { tabId: a })).toBe(true)
+    expect(commands.isToggled('output.toggleCellPreview', { tabId: b })).toBe(false)
+    expect(commands.isToggled('output.toggleColumnProfile', { tabId: a })).toBe(false)
+    documents.create('third.sql', '', 'master')
+    expect(context.getState()).toMatchObject({ resultsRowSize: true, resultsColumnProfile: true, resultsCellPreview: false })
+  })
+
   it.each(['tabs', 'stacked'])('rechecks an observed grid across reveal and delayed mount in %s', async layout => {
     const f = fixture()
     const { b, results, output } = f

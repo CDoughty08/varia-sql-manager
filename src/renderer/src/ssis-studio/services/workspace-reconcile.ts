@@ -17,6 +17,7 @@ import {
   collectMultiWorkspaceValidIds,
   normalizeIncomingWorkspaces,
   pruneRecordByKeys,
+  solutionForPackage,
   solutionForProject
 } from './workspace-collection'
 
@@ -169,6 +170,21 @@ export function reconcileWorkspaceApply(
       else testResultsChanged = true
     }
     if (testResultsChanged) nextTestResults = nextTests
+  }
+  // A refusal says "trust this folder"; once the folder is trusted the connection is simply untested again.
+  const blocked = Object.entries(nextTestResults).filter(([, res]) => res.status === 'untrusted').map(([cid]) => cid)
+  if (blocked.length > 0) {
+    const restrictedConnIds = new Set<string>()
+    for (const project of allProjects) if (!project.trusted) for (const c of project.connectionManagers) restrictedConnIds.add(c.id)
+    for (const [ownerId, list] of Object.entries(prunedConns.map)) {
+      const trusted = allProjects.find(p => p.id === ownerId)?.trusted ?? solutionForPackage(workspaces, ownerId)?.trusted
+      if (!trusted) for (const c of list) restrictedConnIds.add(c.id)
+    }
+    const stale = new Set(blocked.filter(cid => !restrictedConnIds.has(cid)))
+    if (stale.size > 0) {
+      nextTestResults = Object.fromEntries(Object.entries(nextTestResults).filter(([cid]) => !stale.has(cid)))
+      testResultsChanged = true
+    }
   }
 
   const nextConnectionEditor = current.connectionEditor && validLoadedId(loadedProjectIds, current.connectionEditor.projectId)

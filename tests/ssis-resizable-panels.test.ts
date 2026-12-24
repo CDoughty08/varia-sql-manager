@@ -655,13 +655,13 @@ describe('SSIS Studio vertical rails, ScriptEditorTab, SemanticDiffView & scoped
     const inspectorSection = host.querySelector<HTMLElement>('section.ssis-diff-inspector-split[aria-label="Semantic changes and property inspector"]')!
     expect(inspectorSection).toBeTruthy()
     const treePane = inspectorSection.querySelector<HTMLElement>('.ssis-diff-tree-pane')!
-    expect(treePane.style.width).toBe('310px')
+    expect(treePane.style.width).toBe('340px')
 
     const treeSash = inspectorSection.querySelector<HTMLElement>('[role="separator"][aria-label="Resize Semantic changes tree"]')!
     expect(treeSash.getAttribute('aria-orientation')).toBe('vertical')
     pressKey(treeSash, 'ArrowRight', true)
-    expect(treePane.style.width).toBe('334px')
-    expect(localStorage.getItem('varia.split.ssis.diff.tree')).toBe('334')
+    expect(treePane.style.width).toBe('364px')
+    expect(localStorage.getItem('varia.split.ssis.diff.tree')).toBe('364')
   })
 
   it('Toolbox, DataFlowToolbox, ColumnLineagePanel, and PortabilityDrawer apply controlled width inline to their <aside>', () => {

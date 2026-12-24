@@ -18,6 +18,7 @@ import { columnPickerRequests } from '../grid/ColumnPickerPopover'
 import { focusHeld } from '../core/modal'
 import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { cellPreviewRequests, previewSource } from '../results/cell-preview'
+import { gridSetting, type GridFlag } from '../services/query-output'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 
@@ -53,7 +54,7 @@ export function revealRunGrid(
   if (!retained() || !output.reveal(tabId, 'results', retained) || !retained()) return false
   results.focusEntry(tabId, key)
   if (!retained()) return false
-  if (settings.getSnapshot().values['queryResults.grid.layout'] === 'stacked') {
+  if (gridSetting(output.get(tabId), settings.getSnapshot().values, 'layout') === 'stacked') {
     const focus = focusGuard(host, tabId)
     stackReveals.request(tabId, key, undefined, () => focus() && retained() && output.get(tabId).shown && output.get(tabId).view === 'results')
   }
@@ -76,16 +77,6 @@ const baseName = (name: string) => name.replace(/\.[^.]*$/, '') || 'Results'
  * table) the same grid over rows the renderer holds: the commands either takes act through its `LiveOutput`.
  */
 export function outputContribution({ commands, results, queries, menuTargets, documents, settings, resultsSearch, output, editorGroups, connections, bigQuerySaveTable }: Pick<Workbench, 'commands' | 'results' | 'queries' | 'menuTargets' | 'documents' | 'settings' | 'resultsSearch' | 'output'> & Partial<Pick<Workbench, 'editorGroups' | 'connections' | 'bigQuerySaveTable'>>, api: Pick<VariaApi, 'writeClipboardText'>): Disposable {
-  // The setting changes once main has saved it, so a second toggle meanwhile toggles the layout still being saved: two quick
-  // presses cancel out, as SettingsService.toggle's do.
-  let layoutTarget: 'stacked' | 'tabs' | undefined
-  const toggleLayout = async () => {
-    const next = (layoutTarget ?? settings.getSnapshot().values['queryResults.grid.layout']) === 'tabs' ? 'stacked' : 'tabs'
-    layoutTarget = next
-    try { await settings.choose('queryResults.grid.layout', next) } finally { if (layoutTarget === next) layoutTarget = undefined }
-  }
-  const showWhitespace = (mode: 'spaces' | 'all') =>
-    settings.choose('queryResults.grid.whitespace', settings.getSnapshot().values['queryResults.grid.whitespace'] === mode ? 'none' : mode)
   const sources = { results, documents, menuTargets }
   const focusHost = { results, documents, queries, output, editorGroups }
   const focusResults = (tabId: string) => {
@@ -161,9 +152,6 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const column = live && (target!.column ?? live.activeColumn())
     return live && column !== undefined ? { live, column } : undefined
   }
-  // Sort text by sorts every text-sorted grid again: while a sort or filter is built it is held off like the grid's own.
-  const showSortText = (mode: 'chars' | 'bytes', args?: CommandArgs) => results.operations.anyBuilding() ? results.operations.refused(undefined, undefined, targetOf(args)?.tabId ?? args?.tabId) :
-    settings.choose('queryResults.grid.sortText', settings.getSnapshot().values['queryResults.grid.sortText'] === mode ? 'value' : mode)
   /** The column captured by the menu, else the focused grid's active cell. */
   const sortTarget = (args?: CommandArgs) => {
     const target = targetOf(args), shown = grid(target)
@@ -228,7 +216,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   /** The query whose results Next Result, Go to Result N, the view commands and Go to Result… act on: the focused output's,
    *  else the active query's, while it has a result to show; `tabs`, only while results show as tabs. A bare grid focused
    *  (a Peek card's rows) is not a query's: from there they act on the active query, as from anywhere else. */
-  const tabs = () => settings.getSnapshot().values['queryResults.grid.layout'] === 'tabs'
+  const tabs = (tabId: string) => gridSetting(output.get(tabId), settings.getSnapshot().values, 'layout') === 'tabs'
   const navigationRun = (args?: CommandArgs) => {
     const view = commandView(menuTargets, args)
     return view?.bare && !args?.target ? outputRun(sources, { tabId: documents.getSnapshot().activeId }) : outputRun(sources, args, view)
@@ -245,21 +233,6 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const outputQueryId = args?.outputQueryId ?? results.getSnapshot()[tabId]?.queryId
     return { ...args, tabId, ...target && (args?.target || target.view === 'grid') ? { target } : {}, outputQueryId }
   }
-  // Saving a setting can outlive another command or a move to a different query window.
-  let panelIntent = 0
-  const togglePanel = (panel: 'profile' | 'preview') => ({
-    capture: (args?: CommandArgs) => capture(args, true),
-    run: async (args?: CommandArgs) => {
-      const run = navigationRun(args)
-      const key = panel === 'profile' ? 'queryResults.grid.columnProfile' : 'queryResults.grid.cellPreview'
-      const intent = ++panelIntent, revision = windows.inputRevision
-      await settings.toggle(key)
-      // toggle() accounts for earlier saves still in flight. Only its final enabled state opens a panel.
-      if (run && intent === panelIntent && revision === windows.inputRevision && !focusHeld() && settings.getSnapshot().values[key]) {
-        results.panelRequests.emit({ tabId: run.tabId, queryId: run.tab.queryId, panel })
-      }
-    }
-  })
   const navigation = {
     capture: (args?: CommandArgs) => capture(args, true),
     unavailable: (args?: CommandArgs) => {
@@ -267,13 +240,108 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       return !tabId || !isQueryDocument(documents.get(tabId)) ? 'Open a query first.' : undefined
     }
   }
-  const navigationState = (args?: CommandArgs) => resultState(navigationRun(args))
+  // An embedded local table (Client Statistics) belongs to the surrounding output for query shortcuts.
+  // Keep explicit menus and bare Peek grids tied to the surface that invoked them.
+  const captureDisplay = (args?: CommandArgs) => {
+    const address = capture(args)
+    if (!args?.target && address?.target?.kind === 'output' && address.target.view === 'live') {
+      const tabId = focusedOutputOwner(address.target.element)
+      if (tabId) return capture({ ...args, tabId })
+    }
+    return address
+  }
+  // A query can choose its display before the first run. An addressed grid or toolbar still has to be current.
+  const gridOwner = (args?: CommandArgs) => {
+    const address = captureDisplay(args)
+    const id = address?.tabId
+    if (!id || !isQueryDocument(documents.get(id))) return
+    if (address.target || address.outputQueryId !== undefined || address.outputEntry !== undefined) {
+      const run = navigationRun(address)
+      if (!run || run.tab.bare || run.view?.bare) return
+    }
+    return id
+  }
+  const gridCommand = {
+    capture: captureDisplay, unavailable: navigation.unavailable,
+    when: (args?: CommandArgs) => !!gridOwner(args),
+    targetState: (args?: CommandArgs) => {
+      const id = captureDisplay(args)?.tabId
+      if (!id) return { activeDocumentIsQuery: false }
+      const state = output.get(id), values = settings.getSnapshot().values
+      const sortText = gridSetting(state, values, 'sortText')
+      return {
+        activeDocumentIsQuery: isQueryDocument(documents.get(id)), resultsTabs: tabs(id),
+        resultsSortTextChars: sortText === 'chars', resultsSortTextBytes: sortText === 'bytes',
+        resultsColumnProfile: gridSetting(state, values, 'columnProfile'), resultsCellPreview: gridSetting(state, values, 'cellPreview'),
+        resultsProfileSelectedOnly: gridSetting(state, values, 'columnProfileSelectedOnly'), resultsRowSize: gridSetting(state, values, 'rowSize')
+      }
+    }
+  }
+  const displayCommand = (flag: GridFlag, close = false) => ({
+    ...gridCommand,
+    run: (args?: CommandArgs) => {
+      const tabId = gridOwner(args)
+      if (!tabId) return
+      const enabled = !close && !gridSetting(output.get(tabId), settings.getSnapshot().values, flag)
+      const queryId = results.getSnapshot()[tabId]?.queryId
+      output.setGridSetting(tabId, flag, enabled)
+      if (enabled && queryId && !focusHeld() && (flag === 'columnProfile' || flag === 'cellPreview')) {
+        results.panelRequests.emit({ tabId, queryId, panel: flag === 'columnProfile' ? 'profile' : 'preview' })
+      }
+    }
+  })
+  const sortTextCommand = (mode: 'chars' | 'bytes') => ({
+    ...gridCommand,
+    run: (args?: CommandArgs) => {
+      const id = gridOwner(args)
+      if (!id) return
+      if (results.operations.anyBuilding(id)) return results.operations.refused(id)
+      const current = gridSetting(output.get(id), settings.getSnapshot().values, 'sortText')
+      output.setGridSetting(id, 'sortText', current === mode ? 'value' : mode)
+    }
+  })
+  // Live and standalone grids share the Options choice. Never treat a stale query address as a global change.
+  const ssisWhitespace = (args?: CommandArgs) => !args?.target && args?.tabId === undefined &&
+    args?.outputQueryId === undefined && args?.outputEntry === undefined && commands.effectiveWorkspace(args) === 'ssis'
+  const whitespaceTarget = (args?: CommandArgs) => {
+    const shared = { id: undefined, current: settings.getSnapshot().values['queryResults.grid.whitespace'] }
+    if (ssisWhitespace(args)) return shared
+    const view = commandView(menuTargets, args)
+    if (view?.view === 'live') return shared
+    if (view?.bare) return outputRun(sources, args, view) ? shared : undefined
+    const id = gridOwner(args)
+    if (id) return { id, current: gridSetting(output.get(id), settings.getSnapshot().values, 'whitespace') }
+    if (args?.target || args?.outputQueryId !== undefined || args?.outputEntry !== undefined) return
+    if (!args?.tabId) return shared
+    const doc = documents.get(args.tabId)
+    if (doc && !isQueryDocument(doc)) return shared
+  }
+  const whitespaceCommand = (mode: 'spaces' | 'all') => ({
+    // Use the same empty owner as a live grid so a hidden SQL query's prompt cannot intercept the command.
+    capture: (args?: CommandArgs) => ssisWhitespace(args) ? { ...args, tabId: '' } : capture(args),
+    when: (args?: CommandArgs) => !!whitespaceTarget(args),
+    targetState: (args?: CommandArgs) => {
+      const current = whitespaceTarget(args)?.current
+      return { resultsWhitespaceSpaces: current === 'spaces', resultsWhitespaceAll: current === 'all' }
+    },
+    run: (args?: CommandArgs) => {
+      const target = whitespaceTarget(args)
+      if (!target) return
+      const next = target.current === mode ? 'none' : mode
+      if (target.id) output.setGridSetting(target.id, 'whitespace', next)
+      else return settings.choose('queryResults.grid.whitespace', next)
+    }
+  })
+  const navigationState = (args?: CommandArgs) => {
+    const run = navigationRun(args)
+    return { ...resultState(run), resultsTabs: !!run && tabs(run.tabId) }
+  }
   const resultsRun = (args?: CommandArgs, onlyTabs = false) => {
     const run = navigationRun(args)
     if (!run) return undefined
     const { tabId, tab } = run
     const runnable = hasMultiSummary(tab) ? !!results.context.getSnapshot()[tabId] : tab.sets.length > 0 && hasResultSets(tabId)
-    return !tab.bare && tab.status !== 'closed' && runnable && (!onlyTabs || tabs()) ? { tabId, tab } : undefined
+    return !tab.bare && tab.status !== 'closed' && runnable && (!onlyTabs || tabs(tabId)) ? { tabId, tab } : undefined
   }
   const tabsRun = (args?: CommandArgs) => resultsRun(args, true)
   const showResults = (tabId: string, queryId: string) => {
@@ -283,16 +351,16 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   /** Selects the view `pick` names, revealing the owning query's Results; Stacked
    *  scrolls it into view (and the focus with it, from a grid), Tabs shows it. The view commands are Tabs' only: Stacked
    *  shows a Table and its Pivot together. */
-  const selectResult = (pick: (tab: NonNullable<ReturnType<typeof resultsRun>>['tab']) => string | undefined, onlyTabs = false) => ({
+  const selectResult = (pick: (tab: NonNullable<ReturnType<typeof resultsRun>>['tab'], tabId: string) => string | undefined, onlyTabs = false) => ({
     ...navigation, targetState: navigationState,
-    when: (args?: CommandArgs) => { const run = resultsRun(args, onlyTabs); return !!run && pick(run.tab) !== undefined },
+    when: (args?: CommandArgs) => { const run = resultsRun(args, onlyTabs); return !!run && pick(run.tab, run.tabId) !== undefined },
     run: (args?: CommandArgs) => {
-      const run = resultsRun(args, onlyTabs), key = run && pick(run.tab)
+      const run = resultsRun(args, onlyTabs), key = run && pick(run.tab, run.tabId)
       if (!run || key === undefined) return
       const entry = key === summaryEntryKey ? undefined : results.currentEntry(run.tabId, key)
       if (!showResults(run.tabId, run.tab.queryId) || (entry ? results.currentEntry(run.tabId, key)?.handle !== entry.handle : key !== summaryEntryKey)) return
       results.focusEntry(run.tabId, key)
-      if (!tabs()) {
+      if (!tabs(run.tabId)) {
         const current = focusResults(run.tabId)
         stackReveals.request(run.tabId, key, undefined, () => current() && (!entry || results.currentEntry(run.tabId, key)?.handle === entry.handle))
       }
@@ -314,7 +382,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     }
   })
   /** Find in Results is disabled while a multi-server run's Summary view is active in Tabs layout (no grid is shown). */
-  const canSearchTab = (run: ReturnType<typeof searchRun>) => !!run && !(tabs() && isSummaryActive(run.tab))
+  const canSearchTab = (run: ReturnType<typeof searchRun>) => !!run && !(tabs(run.tabId) && isSummaryActive(run.tab))
   /** A grid button or menu names the exact result. Else use that query's focused grid (or its first in Stacked). */
   const saveTarget = (args?: CommandArgs): { tabId: string; key: string } | { live: LiveOutput } | { reason: string | undefined } => {
     const live = liveOf(args)
@@ -322,7 +390,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const run = outputRun(sources, args)
     if (!run || args?.outputEntry === null || !hasResultSets(run.tabId)) return { reason: noResults }
     const { tabId, tab } = run
-    const key = run.grid?.key ?? results.focusedEntry(tabId)?.key ?? (!tabs() ? tab.sets[0]?.key : undefined)
+    const key = run.grid?.key ?? results.focusedEntry(tabId)?.key ?? (!tabs(tabId) ? tab.sets[0]?.key : undefined)
     return key === undefined ? { reason: 'Select a result grid first.' } : { tabId, key }
   }
   const exportAllExcelTarget = (args?: CommandArgs): { tabId: string } | { reason: string } => {
@@ -357,7 +425,6 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   }
   const captureColumns = (args?: CommandArgs) => captureTool(sources, args, 'first')
   const registrations = [
-    results.panelRequests.subscribe(() => { panelIntent++ }),
     commands.register('output.find', {
       capture,
       unavailable: args => liveOf(args) ? undefined : searchRun(args) ? 'Select a result grid first.' : navigation.unavailable(args) ?? noResults,
@@ -401,8 +468,8 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       when: args => { const shown = grid(targetOf(args)), live = liveOf(args); return live ? live.filtered() : !!shown && !!results.sortOf(shown.tabId, shown.key)?.filters.length },
       run: args => { const shown = grid(targetOf(args)), live = liveOf(args); if (live) live.clearFilters(); else if (shown) results.clearFilters(shown.tabId, shown.key) }
     }),
-    commands.register('output.sortTextByChars', { run: args => showSortText('chars', args) }),
-    commands.register('output.sortTextByBytes', { run: args => showSortText('bytes', args) }),
+    commands.register('output.sortTextByChars', sortTextCommand('chars')),
+    commands.register('output.sortTextByBytes', sortTextCommand('bytes')),
     commands.register('output.copy', {
       capture: captureView,
       when: args => { const target = targetOf(args), live = liveOf(args); return live ? live.hasSelection() : !!selected(target) || (target?.view !== 'grid' && !!target?.selectedText) },
@@ -635,11 +702,11 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     commands.register('output.previewCell', {
       capture: captureView,
       when: args => !!previewCell(args),
-      run: async args => {
+      run: args => {
         const preview = previewCell(args)
         if (!preview) return
+        output.setGridSetting(preview.tabId, 'cellPreview', true)
         cellPreviewRequests.request(preview)
-        await settings.choose('queryResults.grid.cellPreview', true)
       }
     }),
     commands.register('output.openValue', {
@@ -722,25 +789,30 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         }
       }
     }),
-    // Saved, or applied for this session when the save fails (SettingsService.choose); a choice already on turns the marks off.
-    commands.register('output.showSpaces', { run: () => showWhitespace('spaces') }),
-    commands.register('output.showAllWhitespace', { run: () => showWhitespace('all') }),
-    commands.register('output.toggleCellPreview', togglePanel('preview')),
-    commands.register('output.closeCellPreview', { run: () => settings.choose('queryResults.grid.cellPreview', false) }),
+    commands.register('output.showSpaces', whitespaceCommand('spaces')),
+    commands.register('output.showAllWhitespace', whitespaceCommand('all')),
+    commands.register('output.toggleCellPreview', displayCommand('cellPreview')),
+    commands.register('output.closeCellPreview', displayCommand('cellPreview', true)),
     commands.register('output.toggleCellPreviewLeft', { run: () => settings.choose('queryResults.grid.cellPreviewPosition', settings.getSnapshot().values['queryResults.grid.cellPreviewPosition'] === 'left' ? 'right' : 'left') }),
     commands.register('output.moveCellPreviewLeft', { run: () => settings.choose('queryResults.grid.cellPreviewPosition', 'left') }),
     commands.register('output.moveCellPreviewRight', { run: () => settings.choose('queryResults.grid.cellPreviewPosition', 'right') }),
-    commands.register('output.toggleColumnProfile', togglePanel('profile')),
-    commands.register('output.toggleProfileSelectedColumns', { run: () => settings.toggle('queryResults.grid.columnProfileSelectedOnly') }),
-    commands.register('output.closeColumnProfile', { run: () => settings.choose('queryResults.grid.columnProfile', false) }),
+    commands.register('output.toggleColumnProfile', displayCommand('columnProfile')),
+    commands.register('output.toggleProfileSelectedColumns', displayCommand('columnProfileSelectedOnly')),
+    commands.register('output.closeColumnProfile', displayCommand('columnProfile', true)),
     commands.register('output.toggleProfileLeft', { run: () => settings.choose('queryResults.grid.columnProfilePosition', settings.getSnapshot().values['queryResults.grid.columnProfilePosition'] === 'left' ? 'right' : 'left') }),
     commands.register('output.moveProfileLeft', { run: () => settings.choose('queryResults.grid.columnProfilePosition', 'left') }),
     commands.register('output.moveProfileRight', { run: () => settings.choose('queryResults.grid.columnProfilePosition', 'right') }),
-    commands.register('output.toggleResultsTabs', { run: toggleLayout }),
-    commands.register('output.nextResult', selectResult(tab => stepResult(tab, 1, tabs() || tab.sets.length === 0))),
-    commands.register('output.previousResult', selectResult(tab => stepResult(tab, -1, tabs() || tab.sets.length === 0))),
-    ...([1, 2, 3, 4, 5, 6, 7, 8] as const).map(place => commands.register(`output.goToResult${place}`, selectResult(tab => jumpResult(tab, place, tabs() || tab.sets.length === 0)))),
-    commands.register('output.goToLastResult', selectResult(tab => jumpResult(tab, 'last', tabs() || tab.sets.length === 0))),
+    commands.register('output.toggleResultsTabs', {
+      ...gridCommand,
+      run: args => {
+        const id = gridOwner(args)
+        if (id) output.setGridSetting(id, 'layout', tabs(id) ? 'stacked' : 'tabs')
+      }
+    }),
+    commands.register('output.nextResult', selectResult((tab, id) => stepResult(tab, 1, tabs(id) || tab.sets.length === 0))),
+    commands.register('output.previousResult', selectResult((tab, id) => stepResult(tab, -1, tabs(id) || tab.sets.length === 0))),
+    ...([1, 2, 3, 4, 5, 6, 7, 8] as const).map(place => commands.register(`output.goToResult${place}`, selectResult((tab, id) => jumpResult(tab, place, tabs(id) || tab.sets.length === 0)))),
+    commands.register('output.goToLastResult', selectResult((tab, id) => jumpResult(tab, 'last', tabs(id) || tab.sets.length === 0))),
     commands.register('output.nextResultView', selectResult(tab => stepView(tab, 1), true)),
     commands.register('output.previousResultView', selectResult(tab => stepView(tab, -1), true)),
     commands.register('output.goToResult', {
@@ -753,7 +825,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         if (showResults(run.tabId, run.tab.queryId)) pickerRequests.request(run.tabId, undefined, focusResults(run.tabId))
       }
     }),
-    commands.register('output.toggleRowSize', { run: () => settings.toggle('queryResults.grid.rowSize') }),
+    commands.register('output.toggleRowSize', displayCommand('rowSize')),
     commands.register('bigquery.saveResultsToTable', (() => {
       const targetOf = (args?: CommandArgs) => {
         if (!bigQuerySaveTable || !connections) return undefined

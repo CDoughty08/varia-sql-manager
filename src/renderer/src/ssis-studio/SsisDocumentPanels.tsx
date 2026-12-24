@@ -303,7 +303,6 @@ function SsisConnectionManagersPanel({ doc }: { readonly doc: SsisDocument }) {
   const testingConnectionIds = useServiceSelector(ssisStudio, s => s.testingConnectionIds)
   const extensions = useServiceSelector(ssisStudio, s => s.extensions)
   const extensionsTargetKey = useServiceSelector(ssisStudio, s => s.extensionsTargetKey)
-  const error = useServiceSelector(ssisStudio, s => s.error)
 
   const isStandalone = workspace.kind === 'standalone'
   const activeProject = (doc.projectId ? workspace.projects.find(p => p.id === doc.projectId) : undefined)
@@ -341,8 +340,7 @@ function SsisConnectionManagersPanel({ doc }: { readonly doc: SsisDocument }) {
     testingIds={testingSet}
     trusted={projectTrusted}
     loading={connectionsLoading}
-    error={error}
-    onDismissError={() => ssisStudio.clearError()}
+    pending={connectionsLoading && connectionsByProject[connectionProjectId] === undefined}
     onTrustWorkspace={projectId => shell.trustWorkspace(projectId)}
     onRefresh={() => { void ssisStudio.refreshConnections(connectionProjectId || undefined) }}
     onNewConnection={() => {

@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { SvgIconId } from '../icons.ts'
 import type { SsisProtectionLevel } from './contracts.ts'
 import { ssisCanvasLayoutSchema, type SsisCanvasLayoutDto, type SsisLayoutSidecarDto } from './graph.ts'
+import { ssisFileSha256Schema } from './package-files.ts'
 
 export const ssisDataFlowRoles = ['Source', 'Transform', 'Destination'] as const
 export type SsisDataFlowRole = typeof ssisDataFlowRoles[number]
@@ -251,6 +252,7 @@ export interface SsisDataFlowGraphDto {
   readonly cycleComponentIds: readonly string[]
   readonly taskLayout: SsisCanvasLayoutDto
   readonly layout: SsisLayoutSidecarDto
+  readonly fileSha256?: string
 }
 
 export interface SsisDataFlowColumnEditDto {
@@ -297,6 +299,7 @@ export interface SsisSaveDataFlowInput {
   readonly paths: readonly SsisDataFlowPathEditDto[]
   readonly taskLayout?: SsisCanvasLayoutDto
   readonly cleanGitMode?: boolean
+  readonly baseSha256?: string
   readonly requestId?: string
 }
 
@@ -678,6 +681,7 @@ export interface BackendSsisLoadDataFlowResult {
   readonly cycleComponentIds: readonly string[]
   readonly taskLayout: SsisCanvasLayoutDto
   readonly layout: SsisLayoutSidecarDto
+  readonly fileSha256?: string
 }
 
 export interface BackendSsisRefreshMetadataResult {
@@ -717,6 +721,7 @@ export interface SsisStudioDataFlowMainMethods {
       readonly paths: readonly SsisDataFlowPathEditDto[]
       readonly taskLayout?: SsisCanvasLayoutDto
       readonly cleanGitMode?: boolean
+      readonly baseSha256?: string
     }
     result: {
       readonly saved: boolean
@@ -899,6 +904,7 @@ export const ssisSaveDataFlowSchema = z.object({
   paths: z.array(ssisDataFlowPathEditSchema).max(ssisDataFlowLimits.maxPaths),
   taskLayout: ssisCanvasLayoutSchema.optional(),
   cleanGitMode: z.boolean().optional(),
+  baseSha256: ssisFileSha256Schema.optional(),
   requestId: opaqueId.optional()
 }).strict()
 

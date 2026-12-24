@@ -3,10 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
-import { gzip } from 'node:zlib'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
+import { keptOutsideVersion, ssisNotSavedMessage } from '../../shared/ssis-studio/package-files.ts'
 import {
   type SsisRemoteWinFormsClipboardInput,
   type SsisRemoteWinFormsClipboardResult,
@@ -21,12 +20,11 @@ import {
 } from '../../shared/ssis-studio/remote-winforms.ts'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { ISsisExecutionProvider, SsisExecutionRouter } from './execution-router'
+import { savePackageXml, type PackageXmlSaveResult, type SsisOutsideChangeCheck } from './package-xml-save'
 import type { RemoteHostRegistry } from './remote-hosts'
 import type { SsisStudioSessionService } from './session'
 
-const gzipAsync = promisify(gzip)
 const INLINE_THRESHOLD_BYTES = 1_500_000
-const GZIP_APPLY_THRESHOLD_BYTES = 1_500_000
 const DEFAULT_RDP_GRACE_UNLINK_MS = 30_000
 
 const FORBIDDEN_RDP_CHARS = /[\r\n\0\x01-\x1f\x7f]/
@@ -177,6 +175,7 @@ export interface RemoteWinFormsClientDeps {
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly router: SsisExecutionRouter
   readonly registry: Pick<RemoteHostRegistry, 'createRemoteAppSession' | 'awaitRemoteAppSession' | 'getProfileView'>
+  readonly outsideChanges?: SsisOutsideChangeCheck
   readonly onEvent?: (event: SsisRemoteWinFormsEvent) => void
   readonly platform?: NodeJS.Platform
   readonly tempRootDir?: string
@@ -418,6 +417,7 @@ export class RemoteWinFormsClient {
       readonly protectionLevel?: string
       readonly cleanGitMode: boolean
       readonly packageXml: string
+      readonly fileSha256?: string
     }
     let isUserKeyPackage = false
 
@@ -477,32 +477,9 @@ export class RemoteWinFormsClient {
       : (input.taskName ?? 'Task')
     const allowUserKeyForRemoteAppSave = effectiveMode === 'rdp-remoteapp' && isRemoteProvider && isUserKeyPackage
 
-    const applyUpdatedXml = async (updatedXml: string): Promise<number | undefined> => {
-      const outBytes = Buffer.from(updatedXml, 'utf8')
-      let gzBytes: Buffer | undefined
-      try {
-        const useGzip = outBytes.byteLength > GZIP_APPLY_THRESHOLD_BYTES
-        gzBytes = useGzip ? await gzipAsync(outBytes) : undefined
-        const persisted = await this.deps.session.invokeBackend('ssisStudio.applyPackageXml', {
-          ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-          ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-          rootPath: target.canonicalRoot,
-          packagePath: target.canonicalPath,
-          ...(gzBytes
-            ? { packageXmlGzipBase64: gzBytes.toString('base64') }
-            : { packageXml: updatedXml }),
-          cleanGitMode: effectiveCleanGit,
-          ...(allowUserKeyForRemoteAppSave ? { allowUserKeyForRemoteApp: true } : {})
-        })
-        this.deps.session.updatePackageMetadata(target.packageId, {
-          executableCount: persisted.executableCount
-        })
-        return persisted.executableCount
-      } finally {
-        gzBytes?.fill(0)
-        outBytes.fill(0)
-      }
-    }
+    const applyUpdatedXml = (updatedXml: string): Promise<PackageXmlSaveResult> => savePackageXml(this.deps, target, updatedXml, {
+      baseSha256: readRes.fileSha256, cleanGitMode: effectiveCleanGit, allowUserKeyForRemoteApp: allowUserKeyForRemoteAppSave
+    })
 
     if (effectiveMode === 'rdp-remoteapp') {
       return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, isUserKeyPackage, applyUpdatedXml)
@@ -517,7 +494,7 @@ export class RemoteWinFormsClient {
     targetName: string,
     packageXml: string,
     packagePassword: string | undefined,
-    applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
+    applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>
   ): Promise<SsisRemoteWinFormsOpenResult> {
     if (!provider.openWinForms) {
       throw new Error(`${provider.label} does not support embedded WinForms streaming.`)
@@ -606,17 +583,17 @@ export class RemoteWinFormsClient {
         }
       })
 
-      let executableCount: number | undefined
-      if (outcome.changed && outcome.updatedXml) {
-        executableCount = await applyUpdatedXml(outcome.updatedXml)
-      }
+      const { executableCount, outsideChange } = outcome.changed && outcome.updatedXml ? await applyUpdatedXml(outcome.updatedXml) : {}
+      const kept = keptOutsideVersion(outsideChange)
+      const changed = outcome.changed && !kept
 
       this.emit({
         type: 'winforms.sessionClosed',
         sessionId,
-        changed: outcome.changed,
+        changed,
         cancelled: outcome.cancelled,
-        dialogResult: outcome.dialogResult
+        dialogResult: outcome.dialogResult,
+        ...(kept ? { message: ssisNotSavedMessage } : {})
       })
 
       return {
@@ -625,10 +602,12 @@ export class RemoteWinFormsClient {
         mode: 'embedded-stream',
         targetId: provider.targetId,
         targetLabel: provider.label,
-        changed: outcome.changed,
+        changed,
         cancelled: outcome.cancelled,
         dialogResult: outcome.dialogResult,
         ...(executableCount !== undefined ? { executableCount } : {}),
+        ...(outsideChange ? { outsideChange } : {}),
+        ...(kept ? { message: ssisNotSavedMessage } : {}),
         ...(outcome.warnings ? { warnings: outcome.warnings } : {}),
         ...(outcome.errors ? { errors: outcome.errors } : {})
       }
@@ -660,7 +639,7 @@ export class RemoteWinFormsClient {
     packageXml: string,
     packagePassword: string | undefined,
     allowUserKey: boolean,
-    applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
+    applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>
   ): Promise<SsisRemoteWinFormsOpenResult> {
     const hostId = extractHostIdFromTargetId(provider.targetId)
     if (!hostId) {
@@ -679,6 +658,7 @@ export class RemoteWinFormsClient {
       readonly cancelled: boolean
       readonly dialogResult: string
       readonly error?: string
+      readonly message?: string
     }): void => {
       if (closedEmitted) return
       closedEmitted = true
@@ -805,15 +785,15 @@ export class RemoteWinFormsClient {
         })
         throw finalErr
       }
-      let executableCount: number | undefined
-      if (outcome.changed && outcome.updatedXml) {
-        executableCount = await applyUpdatedXml(outcome.updatedXml)
-      }
+      const { executableCount, outsideChange } = outcome.changed && outcome.updatedXml ? await applyUpdatedXml(outcome.updatedXml) : {}
+      const kept = keptOutsideVersion(outsideChange)
+      const changed = outcome.changed && !kept
 
       emitSessionClosedOnce({
-        changed: outcome.changed,
+        changed,
         cancelled: outcome.cancelled,
-        dialogResult: outcome.dialogResult
+        dialogResult: outcome.dialogResult,
+        ...(kept ? { message: ssisNotSavedMessage } : {})
       })
 
       return {
@@ -822,10 +802,12 @@ export class RemoteWinFormsClient {
         mode: 'rdp-remoteapp',
         targetId: provider.targetId,
         targetLabel: provider.label,
-        changed: outcome.changed,
+        changed,
         cancelled: outcome.cancelled,
         dialogResult: outcome.dialogResult,
         ...(executableCount !== undefined ? { executableCount } : {}),
+        ...(outsideChange ? { outsideChange } : {}),
+        ...(kept ? { message: ssisNotSavedMessage } : {}),
         ...(outcome.warnings ? { warnings: outcome.warnings } : {}),
         ...(outcome.errors ? { errors: outcome.errors } : {})
       }

@@ -33,6 +33,7 @@
 //   ssis/fail           ssis.describe answers a retryable TIMEOUT
 //   ssis/many           ssis.describe gives the project as many packages, parameters and references as one read returns, and the
 //                       packages view its 5,000-package cap as a truncated list
+//   ssis/required       ssis.describe gives an executed package two required parameters without a value
 //   silent-<generation> that generation stops answering PING, as a hung backend would
 //   ignore-eof          stdin EOF does not end the process, as with a backend too wedged to read it; only a kill does
 //   ignore-eof-<generation>  the same for that generation only
@@ -2182,6 +2183,7 @@ function ssisExecute(params) {
     ssisReferences.splice(at, 1)
     return { steps: [{ status: 'done', title: 'Remove the environment reference' }], elapsedMs: 1 }
   }
+  if (action.verb === 'createEnvironmentVariable') return { steps: [{ status: 'done', title: 'Create the variable' }], elapsedMs: 1 }
   const operationId = params.action.operationId, subject = `Operation ${operationId}`
   const error = (code, message) => ({ steps: [], elapsedMs: 1, error: { code, message, retryable: false } })
   const catalog = ssisCatalogOf(params.connectionId)
@@ -2842,7 +2844,7 @@ function agentJobVerb(params) {
   return { steps: [{ status: 'done', title: { startJob: 'Start the job', stopJob: 'Stop the job', enable: 'Enable the job', disable: 'Disable the job', changeJobOwner: "Change the job's owner", changeJobCategory: "Change the job's category" }[params.action] ?? 'Done' }], messages: [], elapsedMs: 1 }
 }
 
-// The SSIS Catalog's objects in the explorer fixture, as ssis.describe reads them: the folder Finance, its project Loads (the
+// The SSIS Catalog's objects in the explorer fixture, as ssis.describe reads them: the catalog, the folder Finance, its project Loads (the
 // entry point Daily.dtsx and Child.dtsx) and its environment Test. Times keep the catalog's own offset (+02:00), and a
 // sensitive parameter or variable has no value, as the backend never reads one. ssis/missing makes every object
 // NOT_FOUND, as when it was deleted elsewhere, and ssis/fail fails every read with a retryable TIMEOUT; ssis/many fills the
@@ -2853,6 +2855,13 @@ const ssisParameter = (name, fields = {}) => ({ name, dataType: 'String', requir
 /** The project's environment references, which Add Reference and Remove Reference (ssis.execute) change for the process's life. */
 const ssisReferences = [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }]
 const ssisModels = {
+  catalog: target => ({
+    view: 'catalog', name: target.name, folders: 1, truncated: false, properties: [{ name: 'SCHEMA_VERSION', value: '8' }, { name: 'RETENTION_WINDOW', value: '365' }],
+    profile: {
+      band: 160, cloud: false, hostPlatform: 'Windows', auth: 'integrated', rcsi: false, roles: { sysadmin: true, admin: true, ssisAdmin: false, ssisLogreader: false },
+      features: { customizedLoggingLevels: true, scaleOut: true, eventMessageGuid: true, executedCount: true, operationLogSize: true, checkSchemaVersion: true }
+    }
+  }),
   packageExecute: target => ({
     view: 'packageExecute', id: 42, folder: target.ssisFolder, project: target.ssisProject, name: target.name,
     entryPoint: true, auth: 'integrated', cloud: false, scaleOutSupported: false,
@@ -2911,6 +2920,7 @@ async function ssisDescribe(id, { view, target }) {
   if (await controlled(join('ssis', 'fail'))) return respond(id, { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'The SSIS Catalog did not answer in time.', retryable: true } })
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `The ${view} ${target.name} no longer exists in the SSIS Catalog.`, retryable: false } })
   const model = ssisModels[view](target)
+  if (view === 'packageExecute' && await controlled(join('ssis', 'required'))) model.packageParameters = ['Region', 'Ledger'].map(name => ssisParameter(name, { required: true }))
   const many = (view === 'project' || view === 'packages') && await controlled(join('ssis', 'many'))
   return respond(id, { model: !many ? model : view === 'project' ? ssisMany(model) : ssisManyPackages(), ...view === 'packages' ? {} : { revision: 'a'.repeat(64) }, elapsedMs: 1 })
 }

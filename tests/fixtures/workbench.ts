@@ -521,7 +521,10 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const mainPage = mainWindowPage(api)
   const resultVisibility = new ResultVisibilityService({ send: params => api.setResultVisibility(params), generation: () => 1, onGeneration: listener => resultClient.onGeneration(listener),
     onBackendState: listener => api.onBackendState(listener), mainPage })
-  const results = new ResultsService({ client: resultClient, api, events, documents, remote: options.remote, frame: callback => callback(), timers: options.timers ?? browserTimers, newId: () => crypto.randomUUID(),
+  const output = new QueryOutputService()
+  const results = new ResultsService({ output, client: resultClient, api, events, documents, remote: options.remote, frame: callback => callback(), timers: options.timers ?? browserTimers, newId: () => crypto.randomUUID(),
+    sortText: () => settings.get('queryResults.grid.sortText'), onSortTextChange: settings.subscribe,
+    layout: () => settings.get('queryResults.grid.layout'), onLayoutChange: settings.subscribe,
     cellPreview: { get: () => settings.get('queryResults.grid.cellPreview'), subscribe: settings.subscribe } })
   const highlights = new HighlightsService(results, { timers: options.timers ?? browserTimers })
   const compare = new CompareService(results)
@@ -667,7 +670,6 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn(), releaseReceipt: releaseHistoryReceipt, ...options.holds ? { holds: options.holds } : {} })
   queries.onQueryRecorded = (record, stored) => { void queryHistory.recordExecution(record, stored) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
-  const output = new QueryOutputService()
   const bigQueryPlans = new BigQueryPlanService(documents)
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf, output, results, notifications, openPlan: params => { bigQueryPlans.open(params); documents.focusActive() } })
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)

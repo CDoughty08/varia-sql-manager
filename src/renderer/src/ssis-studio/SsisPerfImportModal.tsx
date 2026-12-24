@@ -8,6 +8,7 @@ import {
   type SsisPerfSnapshot
 } from '../../../shared/ssis-studio/perf'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
 
@@ -253,7 +254,7 @@ export default function SsisPerfImportModal({
 
   const guardedClose = () => { if (!importing) onClose() }
 
-  return <div className="modal-backdrop ssis-modal-backdrop" role="presentation" onClick={guardedClose}>
+  return <div className="modal-backdrop ssis-modal-backdrop" role="presentation" onClick={event => { if (isBackdropPress(event)) guardedClose() }}>
     <div
       ref={dialogRef}
       tabIndex={-1}
@@ -261,7 +262,6 @@ export default function SsisPerfImportModal({
       role="dialog"
       aria-modal="true"
       aria-label="Import SSISDB Execution Run"
-      onClick={event => event.stopPropagation()}
       onKeyDown={event => {
         trapFocus(event)
         if (event.key === 'Escape' && !importing) {

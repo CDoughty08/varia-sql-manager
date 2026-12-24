@@ -15,6 +15,7 @@ import type {
 import { focusToReturn, returnFocusTo } from '../../core/focus'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
+import DialogFooter from '../../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../../popouts/DialogWindow'
 import { trapFocus } from '../../trap-focus'
 import ConditionalSplitEditor from './ConditionalSplitEditor'
@@ -271,28 +272,6 @@ export default function SsisEditorModal({
         onClose={requestClose}
       />
 
-      {pendingAction && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved editor changes">
-        <Icon name="warning" />
-        <span>
-          {pendingAction === 'toggleView'
-            ? 'You have unsaved changes. Switching views will discard them.'
-            : pendingAction === 'openWinForms'
-              ? 'You have unsaved changes. Switching to the Native SSIS Editor (WinForms) will discard them.'
-              : 'You have unsaved changes. Closing this editor will discard them.'}
-        </span>
-        <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
-          Keep Editing
-        </button>
-        <button type="button" className="ui-button primary" onClick={confirmPendingAction}>
-          {pendingAction === 'toggleView'
-            ? 'Discard & Switch'
-            : pendingAction === 'openWinForms'
-              ? 'Discard & Open WinForms'
-              : 'Discard & Close'}
-        </button>
-      </div>}
-
       {target.kind === 'constraint' && <ConstraintEditor
         key={targetKey}
         constraint={target.constraint}
@@ -442,6 +421,25 @@ export default function SsisEditorModal({
         onApply={updated => { target.onApply(updated); forceClose() }}
         onCancel={requestClose}
       />)}
+
+      {/* Shown in place of the open editor's own footer, which the style sheet hides meanwhile. */}
+      {pendingAction && <DialogFooter
+        className="ssis-ed-confirm"
+        confirm={{
+          message: pendingAction === 'toggleView'
+            ? 'Switching views discards your unsaved changes.'
+            : pendingAction === 'openWinForms'
+              ? 'Opening the native SSIS editor discards your unsaved changes.'
+              : 'Closing discards your unsaved changes.',
+          discardLabel: pendingAction === 'toggleView'
+            ? 'Discard & Switch'
+            : pendingAction === 'openWinForms'
+              ? 'Discard & Open WinForms'
+              : 'Discard & Close',
+          onKeep: () => setPendingAction(null),
+          onDiscard: confirmPendingAction
+        }}
+      />}
     </div>
   </DialogWindow>
 }

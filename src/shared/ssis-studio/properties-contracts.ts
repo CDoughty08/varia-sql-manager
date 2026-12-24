@@ -21,6 +21,7 @@ import {
   ssisPackagePropertiesSchema,
   type SsisPackagePropertiesDto
 } from './graph.ts'
+import { ssisFileSha256Schema } from './package-files.ts'
 
 // ============================================================================
 // Project & Closed-Package Properties DTOs & Main-Only Backend RPC Contracts
@@ -93,12 +94,14 @@ export interface SsisPackagePropertiesSnapshot {
   readonly dtsId: string
   readonly refId: string
   readonly properties: SsisPackagePropertiesDto
+  readonly fileSha256?: string
 }
 
 export interface SsisSavePackagePropertiesInput {
   readonly packageId: string
   readonly packageProperties: SsisPackagePropertiesDto
   readonly cleanGitMode?: boolean
+  readonly baseSha256?: string
   readonly requestId?: string
 }
 
@@ -111,6 +114,7 @@ export interface SsisSavePackagePropertiesResult {
   readonly dtsId: string
   readonly refId: string
   readonly properties: SsisPackagePropertiesDto
+  readonly fileSha256?: string
 }
 
 export interface SsisStudioPropertiesMainMethods {
@@ -157,6 +161,7 @@ export interface SsisStudioPropertiesMainMethods {
       readonly packagePath: string
       readonly packageProperties: SsisPackagePropertiesDto
       readonly cleanGitMode?: boolean
+      readonly baseSha256?: string
     }
     result: SsisSavePackagePropertiesResult
   }
@@ -530,6 +535,7 @@ export const ssisSavePackagePropertiesSchema = z.object({
   packageId: opaqueId,
   packageProperties: ssisPackagePropertiesSchema,
   cleanGitMode: z.boolean().optional(),
+  baseSha256: ssisFileSha256Schema.optional(),
   requestId: opaqueId.optional()
 }).strict()
 

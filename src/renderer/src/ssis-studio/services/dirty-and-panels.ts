@@ -28,6 +28,7 @@ import type {
 } from '../../../../shared/ssis-studio/scripts'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../../services/files'
+import { isPackageDirtyDoc } from './changed-files'
 import { unwrap, type SsisOpenPackageRef, type SsisServiceHost } from './types'
 
 /**
@@ -103,6 +104,12 @@ export class SsisDirtyAndPanelsController {
     if (this.host.dirtyMap.delete(id)) this.host.syncDirtyList()
   }
 
+  /** Drops a document's unsaved edits without asking, for a user who already chose to lose them. */
+  discardDirtyDocument(docId: string): void {
+    this.markDocumentClean(docId)
+    this.emitDiscarded(docId)
+  }
+
   async confirmDirtyDocument(docId: string): Promise<boolean> {
     const entry = this.host.dirtyMap.get(docId)
     if (!entry) return true
@@ -169,12 +176,7 @@ export class SsisDirtyAndPanelsController {
           if (scope instanceof Set && doc.projectId && scope.has(doc.projectId)) return true
           if (options?.packageIds) {
             for (const pkgId of options.packageIds) {
-              if (
-                doc.id === `pkg:${pkgId}`
-                || doc.id === `ssis-vars:${pkgId}`
-                || doc.id === `ssis-props:package:${pkgId}`
-                || doc.id.startsWith(`df:${pkgId}:`)
-              ) return true
+              if (isPackageDirtyDoc(doc, pkgId)) return true
             }
           }
           return false

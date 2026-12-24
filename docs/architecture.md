@@ -548,7 +548,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **Grid.** Cells render only through `GridView` pools and text only through `nodeValue` (`tests/grid-lint.test.ts`
   forbids HTML sinks under `grid/`, `results/`, `designer/` and `live/`); no React per row or cell; frames stay
   O(visible cells).
-  - The Tabs layout (`ResultsTabs`, `queryResults.grid.layout`) mounts only the focused entry's `ResultGrid`; switching
+  - The query's Tabs layout (`ResultsTabs`) mounts only the focused entry's `ResultGrid`. Switching
     unmounts the other (its `GridShell` returns pool and registration, state stays in `GridViewState`) and releases
     nothing in the backend.
   - Each query reports its own visibility. A minimized owner hides its Results even when the main window
@@ -623,8 +623,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   save dialog and never leave main except to the backend.
 - **Operations busy state.** Whole-result operations (sort or filter building a view, profile, pivot, comparison) have
   one busy state, `ResultsService.operations` (`results/operations.ts`), read by every result control. A sort or filter
-  holds that grid's sorting, filtering, funnels, Save and Sort Text By off (`holdsOff`, `refused`: refused, never
-  queued, and pulses the operation); Cancel (toolbar strip, Escape in the grid) keeps the previous view. Progress comes
+  blocks that grid's sorting, filtering, funnels and Save, and the query's Sort Text By. A blocked command
+  pulses the operation without queuing work. Cancel (toolbar strip, Escape in the grid) keeps the previous view. Progress comes
   only from the backend's droppable `op.progress` EVENTs (`OperationProgress.cs`, relayed by main and the worker to the
   request's listener); the renderer's only timers are one-shot (shown after 300 ms, kept 500 ms, a notice for 8 s) plus
   the elapsed-time display clock. `OperationStrip` draws it with its live region, `GridShell` the bar, `GridView` the
@@ -1147,14 +1147,26 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     shares, NT device paths, ADS, Windows reserved device names, and `.git`. External sibling `.dtproj` paths require explicit
     user authorization and open Untrusted. `.ispac` unpacking enforces per-entry Zip-Slip containment, allowlisted extensions,
     `.git` refusal, and a 256 MiB streaming uncompressed cap.
+  - **Saves never replace outside changes unasked.** Every load of a package or `.conmgr` returns the file's SHA-256, the
+    editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
+    file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
+    behind Varia's own writes through. In the renderer every such save goes through `saveUnlessChanged`; a new editor of a
+    package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on `onDidReloadPackage`. An
+    Overwrite answer covers only the versions editors held when it was given, so every load reports its version to
+    `PackageChangeGuard.give`. The native Windows editors, whose package main holds, save only through `savePackageXml`
+    (`src/main/ssis-studio/package-xml-save.ts`), which asks the same question; the renderer opens them through
+    `nativeEditor`, so their answers count for the package's other editors too. The check on focus leaves out a package
+    whose save (or native editor) is still running and comes back to it when that ends.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
-    `profilePathsRefused(smokeProfile)`. Newly opened workspaces default to Restricted Mode, blocking script builds, Test
-    Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms editors. `SsisProjectVault`
-    (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses `SecretCipher` (async `safeStorage`,
-    honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an authenticated SHA-256 `sealCheck` (`timingSafeEqual`)
-    inside the ciphertext; decrypted `Project.params` / connection secrets never reach the renderer (write-only
-    `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse` wire-frame zeroing).
+    `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the
+    folder it named, so no renderer call or stray click trusts one alone. Newly opened workspaces default to Restricted
+    Mode, blocking script builds, Test Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms
+    editors. `SsisProjectVault` (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses
+    `SecretCipher` (async `safeStorage`, honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an
+    authenticated SHA-256 `sealCheck` (`timingSafeEqual`) inside the ciphertext; decrypted `Project.params` / connection
+    secrets never reach the renderer (write-only `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse`
+    wire-frame zeroing).
   - **SQL Folder Trust (`sql-format-trust.json`).** Kept explicitly separate from `SsisWorkspaceTrustStore`:
     `SqlFormatTrustStore` (`src/main/sql-format-trust.ts`) and `varia-format-config.ts` default every folder to untrusted
     (ignoring `.varia-format.json` only, never restricting user profiles or Rewrite rules). Main resolves script paths
@@ -1357,6 +1369,13 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     navigation can activate a document and raise its owner. Execution and passive restore cannot. A restored
     job stays passive through completion. Job History identifies a requested attachment by project, job
     and tab, then follows the matching execution ID. Closing a query disposes its slot.
+  - The slot keeps explicit choices across runs for result layout, white space, text sort mode, Row size,
+    Column Profile, Selected Columns Only, Cell Preview and both panel widths. Untouched choices follow
+    Options. Resetting a panel width removes that override. Dock sides stay shared. It also keeps the height given to the
+    open Messages strip (`stripHeight`), which has no default in Options. Clamp it only when drawing (`stripRoom`), so a
+    short pane never replaces the choice, and never let it change when the strip opens or closes. Resolve layout by query
+    for navigation, Summary and Pivot follow. A text sort mode change re-sorts only affected in-memory
+    grids. Never reissue a billed windowed BigQuery sort in response to a mode change.
   - An ordinary run reveals on start and finish, subject to Close Results. An estimate reveals only at
     start. Direct single-query notes reveal Messages. Passive updates change the hidden indicator only.
     **Output hidden** is a command in the existing Query Bar allocation. The indicator's error state comes
@@ -1403,8 +1422,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `FactGrid` (click-to-copy via `window.varia.writeClipboardText` with polite status announcements) and proportion meters
   through `RatioBar`, upholding the zero scroll-within-a-scroll invariant: flow panes scroll as one page with
   natural-height `LocalGrid` tables (`maxRows={Infinity}`), while fill panes host one edge-to-edge scrolling grid or
-  Monaco editor. Editable property sheets keep `FieldHintStrip` in a zero-height overlay dock cleared via
-  `<FieldHints resetKey={...}>` on tab or section switch.
+  Monaco editor. Editable property sheets keep `FieldHintStrip` in a fixed-height place of its own between
+  the content and the Script drawer, so a description never moves or covers a field; `<FieldHints resetKey={...}>` clears
+  it on tab or section switch.
 - **Getting Started** uses `src/shared/help/catalog.ts` and lazy JSX guide modules with matching stable IDs; references
   resolve through the live command, setting, effective shortcut and gesture catalogues. Lesson focus is explicit, so Help
   focus does not erase editor or results bindings. The singleton custom document has no text model, SQL session,
@@ -1440,6 +1460,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
+    SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
+  - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
+    its window's `body`: Dockview panes are containing blocks, so a `position: fixed` backdrop left in one covers only that pane.
+  - A dialog asks about unsaved changes in its footer (`DialogFooter`'s `confirm`), never in a banner above the form. Keep Editing
+    is the filled, focused button, and focus returns to where it was when the question is dismissed.
   - **Tier 2 (Persistent active states):** Surface as a compact semantic chip inside an already-mounted fixed-height bar
     (persistent fixed-slot `AppStatusBar`, `RunBar`, or `EditorStatus`) paired with `StateChipPopover`
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
@@ -1447,6 +1472,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
+    Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login and
+    offers Refresh for every failure but a missing catalog.
   - **A question one document must answer before its work goes on** (a query's safety confirmation, Run Mode prompt or
     BigQuery cost prompt: `QueryPrompts` in `query-prompts.tsx`): draw it in that document, absolutely over its editor and
     output (`SubDialog` `inline` or `MultiExecuteDialogModal` `inline`, `.document-prompt-layer` in `.query-split-host`),

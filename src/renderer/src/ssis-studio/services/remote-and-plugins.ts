@@ -6,6 +6,7 @@ import type {
   SsisPluginsRemoveInput,
   SsisPluginsSnapshot
 } from '../../../../shared/ssis-studio/plugins'
+import { keptOutsideVersion, ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
 import type { SsisRemoteWinFormsMode } from '../../../../shared/ssis-studio/portability'
 import type {
   SsisRemoteExtApplyInput,
@@ -59,7 +60,7 @@ export class SsisRemoteAndPluginsController {
         message: 'Native Windows WinForms editor bridge is unavailable in this session.'
       }
     }
-    return unwrap(await ssis.openWinFormsEditor(input))
+    return this.host.nativeEditor(input.packageId, async () => unwrap(await ssis.openWinFormsEditor!(input)))
   }
 
   async bringWinFormsToFront(): Promise<SsisWinFormsBringToFrontResult> {
@@ -269,7 +270,7 @@ export class SsisRemoteAndPluginsController {
     const fn = this.host.api.ssisStudio?.applyRemoteExtension
     const active = this.host.getSnapshot().remoteExtensionEditor
     if (!fn || !active) throw new Error('Custom extension apply bridge is unavailable.')
-    const res = unwrap(await fn({
+    const res = await this.host.nativeEditor(active.input.packageId, async () => unwrap(await fn({
       packageId: active.input.packageId,
       targetKind: active.input.targetKind,
       ...(active.input.taskId ? { taskId: active.input.taskId } : {}),
@@ -279,7 +280,7 @@ export class SsisRemoteAndPluginsController {
       ...(active.input.componentName ? { componentName: active.input.componentName } : {}),
       ...(active.input.targetId ? { targetId: active.input.targetId } : {}),
       updates: [...updates]
-    }))
+    })))
     if (res.apply.ok && res.apply.changed) {
       const cur = this.host.getSnapshot()
       const pkgId = active.input.packageId
@@ -289,6 +290,11 @@ export class SsisRemoteAndPluginsController {
           [pkgId]: (cur.packageReloadSeqByPackage[pkgId] ?? 0) + 1
         }
       })
+    }
+    if (keptOutsideVersion(res.outsideChange)) {
+      // After Reload the dialog still shows the values of the version that is gone.
+      if (res.outsideChange?.answer === 'reload') this.closeRemoteExtensionEditor()
+      return { ok: false, message: ssisNotSavedMessage, diagnostics: [] }
     }
     return { ok: res.apply.ok, message: res.apply.message, diagnostics: res.apply.diagnostics }
   }
@@ -354,7 +360,7 @@ export class SsisRemoteAndPluginsController {
       }
     })
     try {
-      const res = unwrap(await fn({
+      const res = await this.host.nativeEditor(origin.input.packageId, async () => unwrap(await fn({
         sessionId,
         packageId: origin.input.packageId,
         targetKind: origin.input.targetKind,
@@ -368,7 +374,7 @@ export class SsisRemoteAndPluginsController {
         viewportWidth: 960,
         viewportHeight: 640,
         clientDpiScale: typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1
-      }))
+      })))
       if (!this.host.isDisposed()) {
         const cur = this.host.getSnapshot()
         if (res.changed) {

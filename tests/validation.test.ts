@@ -680,6 +680,7 @@ describe('IPC validation', () => {
       'ssisStudio.loadPackageGraph',
       'ssisStudio.savePackageGraph',
       'ssisStudio.savePackageLayout',
+      'ssisStudio.checkPackageFiles',
       'ssisStudio.getProjectProperties',
       'ssisStudio.saveProjectProperties',
       'ssisStudio.getPackageProperties',

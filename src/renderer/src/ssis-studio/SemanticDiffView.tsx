@@ -1556,7 +1556,9 @@ export default function SemanticDiffView({
           <span>Computing 4-layer semantic SSIS diff…</span>
         </div> : !diffResult ? <div className="ssis-diff-empty-state">
           <Icon name="git-compare" />
-          <strong>Select a changed SSIS file to inspect semantic changes</strong>
+          <strong>{mode === 'localFile'
+            ? 'Pick a baseline and a target, then choose Compare Offline'
+            : 'Select a changed SSIS file to inspect semantic changes'}</strong>
           <p>Compare Control Flow, Data Flow lineage, Execute SQL, BigQuery GoogleSQL, C# scripts, Project.params, and Connection Managers without raw XML noise.</p>
         </div> : diffResult.locked && diffResult.lockedCode === 'ENCRYPTED_PACKAGE_LOCKED' ? <div className="ssis-diff-locked-state" data-testid="ssis-diff-locked-prompt">
           <Icon name="lock" />
@@ -1664,7 +1666,7 @@ export default function SemanticDiffView({
                 railClassName="ssis-diff-tree-pane"
                 label="Resize Semantic changes tree"
                 storageKey="ssis.diff.tree"
-                defaultWidth={310}
+                defaultWidth={340}
                 minWidth={220}
                 maxWidth={560}
                 minOtherWidth={280}

@@ -22,6 +22,8 @@ export interface VariablesDockProps {
   readonly projectId?: string
   readonly packageId: string
   readonly packageName: string
+  /** Set while another package is the active one, because unsaved edits kept the pane on this package. */
+  readonly activePackageName?: string
   readonly loadVariables: (projectId: string | undefined, packageId: string) => Promise<SsisPackageVariablesSnapshot>
   readonly saveVariables: (input: {
     readonly projectId?: string
@@ -58,6 +60,7 @@ export default function VariablesDock({
   projectId,
   packageId,
   packageName,
+  activePackageName,
   loadVariables,
   saveVariables,
   evaluateExpression,
@@ -339,7 +342,10 @@ export default function VariablesDock({
         <Icon name="ssis-expression" />
         <strong className="ssis-dock-title">Package Variables</strong>
         <span className="ssis-pill neutral">{rows.length}</span>
-        <span className="ssis-dock-pkg-name">{packageName}</span>
+        <span
+          className={`ssis-pill ssis-dock-pkg-name${activePackageName ? ' warn' : ''}`}
+          title={activePackageName ? `These are the variables of ${packageName}, not of the open package ${activePackageName}. Once you save or discard your changes, the pane shows the open package again.` : packageName}
+        >{packageName}</span>
       </div>
 
       <label className="ssis-toolbar-field">
@@ -400,11 +406,13 @@ export default function VariablesDock({
       <button type="button" {...overflowItem} className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />
       </button>
-      <ToolbarOverflow />
-      {onClose && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" disabled={saving} onClick={onClose}>
-        <Icon name="close" />
-      </button>}
-      {workbench && <PaneMenuButton workspace="ssis" pane="variables" />}
+      <div className="ssis-dock-window-buttons">
+        <ToolbarOverflow />
+        {onClose && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" disabled={saving} onClick={onClose}>
+          <Icon name="close" />
+        </button>}
+        {workbench && <PaneMenuButton workspace="ssis" pane="variables" />}
+      </div>
     </div>
 
     {error && <div className="ssis-inline-banner is-error" role="alert">

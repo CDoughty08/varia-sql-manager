@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (700)
+## Commands (703)
 
 ### File
 
@@ -269,8 +269,8 @@ keys it uses are listed below.
 | Filter for Duplicate Rows (not in the palette) | `output.filterDuplicateRows` | — | — | — | Always | Query Output context menu › Filter › Filter for Duplicate Rows |
 | Keep Selected Rows (not in the palette) | `output.keepSelectedRows` | — | — | — | Always | Query Output context menu › Filter › Keep Selected Rows |
 | Clear Filters (not in the palette) | `output.clearFilters` | Ctrl+Shift+L (`outputGridFocus`) | Ctrl+Shift+L (`outputGridFocus`) | ⇧⌘L (`outputGridFocus`) | Always | Query Output context menu › Filter › Clear Filters |
-| Sort Text by Length in Characters | `output.sortTextByChars` | — | — | — | Always; checked when `resultsSortTextChars` | Results toolbar › More results tools › Sort Text by Characters |
-| Sort Text by Length in Bytes | `output.sortTextByBytes` | — | — | — | Always; checked when `resultsSortTextBytes` | Results toolbar › More results tools › Sort Text by Bytes |
+| Sort Text by Length in Characters | `output.sortTextByChars` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextChars` | Results toolbar › More results tools › Sort Text by Characters |
+| Sort Text by Length in Bytes | `output.sortTextByBytes` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextBytes` | Results toolbar › More results tools › Sort Text by Bytes |
 | Highlight Rows (not in the palette) | `output.highlightRows` | Ctrl+Shift+H (`outputGridFocus`) | Ctrl+Shift+H (`outputGridFocus`) | ⇧⌘H (`outputGridFocus`) | Always | — |
 | Highlight Rows Yellow (not in the palette) | `output.highlightYellow` | — | — | — | Always | Query Output context menu › Highlight › Yellow |
 | Highlight Rows Green (not in the palette) | `output.highlightGreen` | — | — | — | Always | Query Output context menu › Highlight › Green |
@@ -302,18 +302,18 @@ keys it uses are listed below.
 | Go to Previous Difference | `output.comparePreviousDifference` | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥⇧F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Previous Difference; Results toolbar › More results tools › Go to Previous Difference |
 | Go to Possible Match | `output.compareGoToPossibleMatch` | — | — | — | `comparisonRowHasPartner` | Query Output context menu › Go to Possible Match |
 | Preview Cell (not in the palette) | `output.previewCell` | — | — | — | Always | Query Output context menu › Preview Cell |
-| Show Cell Preview | `output.toggleCellPreview` | — | — | — | Always; checked when `resultsCellPreview` | Query Output context menu › Cell Preview; Results toolbar › More results tools › Cell Preview |
-| Close Cell Preview (not in the palette) | `output.closeCellPreview` | — | — | — | Always | Cell preview context menu › Close Cell Preview |
+| Show Cell Preview | `output.toggleCellPreview` | — | — | — | `activeDocumentIsQuery`; checked when `resultsCellPreview` | Query Output context menu › Cell Preview; Results toolbar › More results tools › Cell Preview |
+| Close Cell Preview (not in the palette) | `output.closeCellPreview` | — | — | — | `activeDocumentIsQuery` | Cell preview context menu › Close Cell Preview |
 | Cell Preview: Dock on Left | `output.toggleCellPreviewLeft` | — | — | — | Always; checked when `resultsCellPreviewLeft` | Results toolbar › More results tools › Cell Preview on Left |
 | Cell Preview: Move to Left (not in the palette) | `output.moveCellPreviewLeft` | — | — | — | Always | Cell preview context menu › Move to Left |
 | Cell Preview: Move to Right (not in the palette) | `output.moveCellPreviewRight` | — | — | — | Always | Cell preview context menu › Move to Right |
-| Show Column Profile | `output.toggleColumnProfile` | — | — | — | Always; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile |
-| Close Column Profile (not in the palette) | `output.closeColumnProfile` | — | — | — | Always | Column profile context menu › Close Column Profile |
-| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | Always; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only; Column profile context menu › Selected Columns Only |
+| Show Column Profile | `output.toggleColumnProfile` | — | — | — | `activeDocumentIsQuery`; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile |
+| Close Column Profile (not in the palette) | `output.closeColumnProfile` | — | — | — | `activeDocumentIsQuery` | Column profile context menu › Close Column Profile |
+| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | `activeDocumentIsQuery`; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only; Column profile context menu › Selected Columns Only |
 | Column Profile: Dock on Left | `output.toggleProfileLeft` | — | — | — | Always; checked when `resultsProfileLeft` | Results toolbar › More results tools › Column Profile on Left |
 | Column Profile: Move to Left (not in the palette) | `output.moveProfileLeft` | — | — | — | Always | Column profile context menu › Move to Left |
 | Column Profile: Move to Right (not in the palette) | `output.moveProfileRight` | — | — | — | Always | Column profile context menu › Move to Right |
-| Show Results as Tabs | `output.toggleResultsTabs` | — | — | — | Always; checked when `resultsTabs` | Window › Results as Tabs; Results toolbar › More results tools › Results as Tabs |
+| Show Results as Tabs | `output.toggleResultsTabs` | — | — | — | `activeDocumentIsQuery`; checked when `resultsTabs` | Window › Results as Tabs; Results toolbar › More results tools › Results as Tabs |
 | Next Result | `output.nextResult` | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | ⌃⌥⇟ | `hasResultSets` | — |
 | Previous Result | `output.previousResult` | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | ⌃⌥⇞ | `hasResultSets` | — |
 | Go to Result 1 | `output.goToResult1` | Ctrl+1 (`resultsFocus && multipleResults`) | Ctrl+1 (`resultsFocus && multipleResults`) | ⌘1 (`resultsFocus && multipleResults`) | `hasResults` | — |
@@ -328,7 +328,7 @@ keys it uses are listed below.
 | Next Result View | `output.nextResultView` | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | ⌃⌥⇧⇟ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Previous Result View | `output.previousResultView` | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | ⌃⌥⇧⇞ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Go to Result… | `output.goToResult` | Ctrl+Shift+O | Ctrl+Shift+O | ⇧⌘O | `resultsTabs && hasResults` | Window › Go to Result…; Results toolbar › More results tools › Go to Result… |
-| Show Row Size in Results | `output.toggleRowSize` | — | — | — | Always; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
+| Show Row Size in Results | `output.toggleRowSize` | — | — | — | `activeDocumentIsQuery`; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
 | Export All Results to Excel… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
 | Open Value in New Tab (not in the palette) | `output.openValue` | — | — | — | Always | — |
 | Copy Operator (not in the palette) | `plan.copyOperator` | Ctrl+C * (`planOutlineFocus`) | Ctrl+C * (`planOutlineFocus`) | ⌘C * (`planOutlineFocus`) | Always | Execution plan outline context menu › Copy |
@@ -591,7 +591,10 @@ keys it uses are listed below.
 | Edit Connection Manager… (not in the palette) | `ssisStudio.editConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Edit… |
 | Test Connection Manager (not in the palette) | `ssisStudio.testConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Test Connection |
 | Open Connection in SQL Workbench (not in the palette) | `ssisStudio.openConnectionInSqlWorkbench` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open in SQL Workbench |
-| Delete Connection Manager (not in the palette) | `ssisStudio.deleteConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete |
+| Delete Connection Manager… (not in the palette) | `ssisStudio.deleteConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete… |
+| Open SSIS Script (not in the palette) | `ssisStudio.openScript` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open |
+| Insert Blueprint into the Open Package… (not in the palette) | `ssisStudio.insertBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Insert… |
+| Delete Blueprint… (not in the palette) | `ssisStudio.deleteBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete… |
 | Open Project.params (not in the palette) | `ssisStudio.openProjectParams` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open Project.params |
 | Properties (not in the palette) | `ssisStudio.openProperties` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Properties |
 | Undo Canvas Change | `ssisCanvas.undo` | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | ⌘Z (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
@@ -1427,8 +1430,8 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid'` |
-| `4_view` | Show Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid'` |
+| `4_view` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid' && !outputGridBare` |
+| `4_view` | Show Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare` |
 | `z_close` | Close **J**ust This Result | `output.closeResult` | `outputView == 'grid' && !outputGridBare` |
 | `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare` |
 
@@ -1555,6 +1558,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `0_solution` | Set Co**l**or and Alias… | `ssisStudio.setSolutionAppearance` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite'` |
 | `0_solution` | Add to **F**avorites | `ssisStudio.addSolutionFavorite` | `ssisNodeKind == 'solution' && !ssisSolutionFavorite` |
 | `0_solution` | Remove **f**rom Favorites | `ssisStudio.removeSolutionFavorite` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite') && ssisSolutionFavorite` |
+| `1_blueprint` | **I**nsert… | `ssisStudio.insertBlueprint` | `ssisNodeKind == 'blueprint'` |
 | `1_connection` | **E**dit… | `ssisStudio.editConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connection` | **T**est Connection | `ssisStudio.testConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connections` | **N**ew Connection Manager… | `ssisStudio.newConnectionManager` | `ssisNodeKind == 'folder' && ssisFolderKind == 'connections'` |
@@ -1568,6 +1572,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `1_project` | **L**oad Project | `ssisStudio.loadProject` | `ssisNodeKind == 'project' && ssisProjectState == 'unloaded'` |
 | `1_project` | **U**nload Project | `ssisStudio.unloadProject` | `ssisNodeKind == 'project' && ssisProjectState != 'unloaded'` |
 | `1_project` | Unloc**k** Project… | `ssisStudio.unlockProject` | `ssisNodeKind == 'project' && ssisProjectState == 'locked'` |
+| `1_script` | **O**pen | `ssisStudio.openScript` | `ssisNodeKind == 'script'` |
 | `2_bridge` | Open in SQL **W**orkbench | `ssisStudio.openConnectionInSqlWorkbench` | `ssisNodeKind == 'connection'` |
 | `2_edit` | **R**ename… | `ssisStudio.renamePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
 | `2_edit` | D**u**plicate | `ssisStudio.duplicatePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
@@ -1576,7 +1581,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
 | `3_deploy` | Build and **D**eploy… | `ssisStudio.buildDeploy` | `ssisNodeKind == 'solution' \|\| (ssisNodeKind == 'project' && ssisProjectState == 'loaded')` |
 | `3_entry` | Set as **E**ntry Point | `ssisStudio.setEntryPointPackage` | `ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint` |
-| `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection'` |
+| `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection' \|\| (ssisNodeKind == 'script' && ssisProjectState != '')` |
 | `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'blueprints')` |
 | `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
 | `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
@@ -1586,7 +1591,8 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `8_tree` | **C**ollapse | `ssisStudio.collapseFolder` | `ssisNodeKind == 'folder' && ssisFolderExpanded` |
 | `8_tree` | **E**xpand | `ssisStudio.expandFolder` | `ssisNodeKind == 'folder' && !ssisFolderExpanded` |
 | `9_close` | **C**lose Solution | `ssisStudio.closeSolution` | `ssisNodeKind == 'solution'` |
-| `9_delete` | **D**elete | `ssisStudio.deleteConnectionManager` | `ssisNodeKind == 'connection'` |
+| `9_delete` | **D**elete… | `ssisStudio.deleteConnectionManager` | `ssisNodeKind == 'connection'` |
+| `9_delete` | **D**elete… | `ssisStudio.deleteBlueprint` | `ssisNodeKind == 'blueprint'` |
 | `z_properties` | **P**roperties | `ssisStudio.openProperties` | `ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'connection'` |
 
 #### SSIS Control Flow canvas context menu (`ssisCanvas.context`)

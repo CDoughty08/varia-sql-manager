@@ -6,24 +6,35 @@ describe('results sort text commands', () => {
   afterEach(() => { while (cleanups.length) cleanups.pop()!() })
   const setup = () => { const fixture = workbenchFixture(); cleanups.push(fixture.dispose); return fixture }
 
-  it('choose a mode through settings, go back to Value when chosen again, and check the choice that is on', async () => {
-    const { commands, api, context, settings } = setup()
+  it('keeps the mode with the query and goes back to Value when chosen again', async () => {
+    const { commands, api, context, settings, documents, output } = setup()
+    const other = documents.create('other.sql', '', 'master')
+    const tab = documents.create('query.sql', '', 'master')
+    await settings.choose('queryResults.grid.sortText', 'bytes')
+    api.updateSettings.mockClear()
+    await commands.execute('output.sortTextByBytes', undefined, 'toolbar')
     expect([commands.isToggled('output.sortTextByChars'), commands.isToggled('output.sortTextByBytes')]).toEqual([false, false])
     await commands.execute('output.sortTextByChars', undefined, 'toolbar')
-    expect(settings.getSnapshot().values['queryResults.grid.sortText']).toBe('chars')
+    expect(output.get(tab.id).grid?.sortText).toBe('chars')
     expect([context.getState().resultsSortTextChars, context.getState().resultsSortTextBytes]).toEqual([true, false])
     await commands.execute('output.sortTextByBytes', undefined, 'palette')
     expect([commands.isToggled('output.sortTextByChars'), commands.isToggled('output.sortTextByBytes')]).toEqual([false, true])
     await commands.execute('output.sortTextByBytes', undefined, 'toolbar')
-    expect(settings.getSnapshot().values['queryResults.grid.sortText']).toBe('value')
-    expect(api.updateSettings.mock.calls).toEqual([[{ 'queryResults.grid.sortText': 'chars' }], [{ 'queryResults.grid.sortText': 'bytes' }], [{ 'queryResults.grid.sortText': 'value' }]])
+    expect(output.get(tab.id).grid?.sortText).toBe('value')
+    expect(commands.isToggled('output.sortTextByBytes', { tabId: other.id })).toBe(true)
+    expect(api.updateSettings).not.toHaveBeenCalled()
   })
-  it('refuse while a sort is built, telling the tab the toolbar click came from why', async () => {
-    const { commands, results, settings } = setup()
-    results.operations.begin('t1', { kind: 'sort', target: 'Result 1', entry: 'e1' as never, cancel: () => {} })
-    await commands.execute('output.sortTextByChars', { tabId: 't2' }, 'toolbar')
-    expect(settings.getSnapshot().values['queryResults.grid.sortText']).toBe('value')
-    expect(results.operations.getSnapshot().t2?.announcement).toBe('Sorting Result 1. Sort Text By waits until it finishes.')
+  it('refuses a mode change only in the query building a sort', async () => {
+    const { commands, results, documents, output } = setup()
+    const a = documents.create('a.sql', '', 'master').id
+    const b = documents.create('b.sql', '', 'master').id
+    results.operations.begin(a, { kind: 'sort', target: 'Result 1', entry: 'e1' as never, cancel: () => {} })
+    await commands.execute('output.sortTextByChars', { tabId: b }, 'toolbar')
+    expect(output.get(b).grid?.sortText).toBe('chars')
+    await commands.execute('output.sortTextByChars', { tabId: a }, 'toolbar')
+    expect(output.get(a).grid?.sortText).toBeUndefined()
+    expect(results.operations.getSnapshot()[a]?.announcement).toContain('Sorting Result 1.')
+    expect(results.operations.getSnapshot()[b]?.announcement).toBeUndefined()
   })
   it('offer the grid\'s sort commands only where there is a column to sort', () => {
     const { commands } = setup()
