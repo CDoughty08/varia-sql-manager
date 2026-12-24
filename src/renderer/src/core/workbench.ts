@@ -151,7 +151,7 @@ import { actionsContribution } from '../contributions/actions'
 import { designerContribution } from '../contributions/designer'
 import { notificationsContribution } from '../contributions/notifications'
 import { TableDesignerService } from '../designer/TableDesignerService'
-import { ssisFocuser } from '../ssis/focus'
+import { ssisFocuser, type SsisFocusHost } from '../ssis/focus'
 import { SsisPropertiesService } from '../ssis/SsisPropertiesService'
 import { CatalogPropertiesService } from '../ssis/CatalogPropertiesService'
 import { ssisContribution } from '../contributions/ssis'
@@ -621,7 +621,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const remoteViews = new RemoteViews({ api, client: resultClient, estimate: (tabId, remote, signal) => bigQueryCost.beforeRemote(tabId, remote, signal),
     messages: (tabId, messages) => results.remoteMessages(tabId, messages),
     onJobSummary: (tabId, summary) => { bigQuerySpend.recordFromSummary(summary, documents.get(tabId)?.connectionId) } })
-  const results = new ResultsService({ client: resultClient, api, events, documents, retainedPlans, frame: callback => { frame(callback) }, sortText: () => settings.get('queryResults.grid.sortText'), memory: () => resultMemory.getSnapshot(),
+  const output = new QueryOutputService()
+  const results = new ResultsService({ output, client: resultClient, api, events, documents, retainedPlans, frame: callback => { frame(callback) }, sortText: () => settings.get('queryResults.grid.sortText'), memory: () => resultMemory.getSnapshot(),
     remote: remoteViews,
     cellPreview: { get: () => settings.get('queryResults.grid.cellPreview'), subscribe: settings.subscribe },
     // Sorted grids follow Sort text by as it changes, from the toolbar, the palette or Options.
@@ -641,7 +642,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     documentProvider: tabId => { const doc = documents.get(tabId); const p = doc && isQueryDocument(doc) ? documentProvider(doc) : undefined; return p || undefined }
   })
   // A shown Pivot rebuilds by itself when its Table's filters change; what is shown depends on the results' layout.
-  const output = new QueryOutputService()
   const follow = pivotFollowHost({ settings, output })
   const pivot: PivotService = new PivotService(results, {
     jobs: derivedJobs, adding: tabId => compare.adding(tabId), follow
@@ -873,10 +873,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   // Focus goes to the document's current section in its list, else to its first button (Refresh), once its first read
   // has drawn them.
-  const ssisFocus = ssisFocuser({ get: id => ssisProperties.get(id), subscribe: listener => ssisProperties.subscribe(listener) }, {
-    root: id => findInWindows(`[data-ssis-document="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
-    focusHeld, frame
+  const ssisFocusHost = (attribute: string): SsisFocusHost => ({
+    root: id => findInWindows(`[${attribute}="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
+    focusHeld, input: () => windows.inputRevision, frame
   })
+  const ssisFocus = ssisFocuser({ get: id => ssisProperties.get(id), subscribe: listener => ssisProperties.subscribe(listener) }, ssisFocusHost('data-ssis-document'))
+  const ssisCatalogFocus = ssisFocuser({
+    get: id => { const state = ssisCatalogProperties.get(id); return state && { loading: state.phase === 'loading' } }, subscribe: listener => ssisCatalogProperties.subscribe(listener)
+  }, ssisFocusHost('data-ssis-catalog'))
   const ssisProperties = new SsisPropertiesService({
     api, documents, files, connections, targetIdOf,
     notify: toast => { notifications.notify(toast) },
@@ -891,7 +895,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notify: toast => { notifications.notify(toast) },
     refreshExplorer: connectionId => ssisTree.reload(connectionId, catalogFingerprints.filter(fp => fp.id === 'folders')),
     focusEditor: () => focusLater(() => documents.focusActive()),
-    focus: id => focusLater(() => findInWindows(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
+    focus: id => ssisCatalogFocus.focus(id)
   })
   const properties = new DatabasePropertiesService({
     api, documents, files, connections, explorer, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()), close: id => { void files.close(id) },
@@ -1688,6 +1692,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       // Before the documents: its prompts resolve as Cancel and its requests are cancelled while their tabs still exist.
       designers.dispose()
       ssisFocus.dispose()
+      ssisCatalogFocus.dispose()
       ssisProperties.dispose()
       ssisExecute.dispose()
       ssisCatalogProperties.dispose()

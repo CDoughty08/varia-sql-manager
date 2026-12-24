@@ -21,6 +21,8 @@ export { scrollbarSize }
 export const multiNoticeHeight = 28
 /** Height (px) of the collapsible summary header band above grids in Stacked layout. */
 export const multiStackHeaderHeight = 32
+/** The most an open summary band takes: this many px, or this share of the stack (.rs-multi-summary-band[data-open]). */
+export const multiSummaryBand = { most: 210, share: 0.45 } as const
 /** Height (px) of the compact statement selector strip in Stacked layout when statements > 1. */
 export const multiStmtBarHeight = 28
 /** Minimum comfortable height (px) for the MultiRunSummary view when sets.length === 0 or Summary is active. */
@@ -211,17 +213,30 @@ export function weightsOf(sets: readonly ResultSetEntry[], weights: ReadonlyMap<
   const mean = sum / known
   return sets.map(entry => weights.get(entry.key) ?? mean)
 }
-/** The room a run's stack needs before it scrolls: every set at its floor (including multi-server summary/statement/notice
- *  strips, so short panes never starve grids). */
-export function stackNeed(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, collapsed: ReadonlySet<EntryKey>, grids?: ReadonlyMap<EntryKey, GridViewState>): number {
+/** The room a run's stack needs before it scrolls (`need`): every set at its floor (including multi-server summary/statement/notice
+ *  strips, so short panes never starve grids). And the least it stays usable in (`least`): one set with its caption, header and
+ *  four rows, however few it has (a shorter stack drops a lone set's caption), under an open Summary band, scrolling to the others. */
+export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, collapsed: ReadonlySet<EntryKey>, grids?: ReadonlyMap<EntryKey, GridViewState>, summaryOpen = false): { readonly need: number; readonly least: number } {
   const multi = hasMultiSummary(tab)
   const count = tab.sets.length
-  if (count === 0) return multi ? multiSummaryMinHeight : 0
+  if (count === 0) {
+    const summary = multi ? multiSummaryMinHeight : 0
+    return { need: summary, least: summary }
+  }
   const minHeight = minGridHeight(scrollbarSize()), content = settledContent(tab, undefined, grids && turnedEntries(tab.sets, grids)), places = collapsedPlaces(tab.sets, collapsed)
   const extraMin = multi ? tab.sets.map(entry => entryNoticesHeight(tab, entry)) : undefined
-  const multiChrome = multi ? multiStackHeaderHeight + (distinctStatementSlots(tab.sets).length > 1 ? multiStmtBarHeight : 0) : 0
-  return multiChrome + stackMinimum(count, minHeight, { content, collapsed: places, ...extraMin ? { extraMin } : {} })
+  const statements = multi && distinctStatementSlots(tab.sets).length > 1 ? multiStmtBarHeight : 0
+  const multiChrome = multi ? multiStackHeaderHeight + statements : 0
+  const sizing = { content, collapsed: places, ...extraMin ? { extraMin } : {} }
+  const set = statements + setFloors(count, minHeight, { ...sizing, content: undefined }).reduce((most, floor) => Math.max(most, floor), 0)
+    // A lone set fills the stack, and its grid may show a strip (cut off, windowed, highlights) and a comparison's toolbar.
+    + g.stripHeight + (count === 1 && tab.sets[0].descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
+  return {
+    need: multiChrome + stackMinimum(count, minHeight, sizing),
+    least: multi && summaryOpen ? Math.min(set + multiSummaryBand.most, Math.ceil(set / (1 - multiSummaryBand.share))) : multi ? set + multiStackHeaderHeight : set
+  }
 }
+export const stackNeed = (...args: Parameters<typeof stackRoom>): number => stackRoom(...args).need
 
 /** "Batch 2 of 3", with the repetition of a batch run with GO n; '' for a script of one batch run once. */
 export function batchText(batchNumber: number, iteration: number, totalBatches: number): string {
@@ -353,7 +368,7 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
  * and comparisons last). Each grid sits under its calm caption with zero left-border accent stripes.
  */
 /** `incompleteNoted`: the host already says why the result stopped early (Preview Rows' notice), so its grid does not. */
-export default function ResultsStack({ tabId, tab, visible = true, revealFocused = false, incompleteNoted = false }: { tabId: string; tab: TabResults; visible?: boolean; revealFocused?: boolean; incompleteNoted?: boolean }) {
+export default function ResultsStack({ tabId, tab, visible = true, revealFocused = false, incompleteNoted = false, onSummaryOpen }: { tabId: string; tab: TabResults; visible?: boolean; revealFocused?: boolean; incompleteNoted?: boolean; onSummaryOpen?: (open: boolean) => void }) {
   const { results, resultsSearch } = useWorkbench()
   const view = results.viewState(tabId)
   const search = useServiceSnapshot(resultsSearch)[tabId]
@@ -364,6 +379,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const effectiveStmt = selectedStmt !== 'all' && !statementSlots.some(item => item.slot === selectedStmt) ? 'all' : selectedStmt
   // Compact summary band defaults collapsed once sets exist (pure-DDL/DML renders full MultiRunSummary above).
   const [summaryOpen, setSummaryOpen] = useState(false)
+  useLayoutEffect(() => { onSummaryOpen?.(summaryOpen) }, [summaryOpen, onSummaryOpen])
   const sets = useMemo(() => multi ? orderedMultiSets(tab, effectiveStmt) : tab.sets, [multi, tab, effectiveStmt])
   const count = sets.length, closable = !tab.bare
   // What each entry shows of its group, for its grid's attributes and its caption.

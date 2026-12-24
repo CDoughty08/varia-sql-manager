@@ -198,21 +198,31 @@ describe('Database Properties document rules', () => {
 })
 
 describe('property sheet styles', () => {
-  it('shows a description whole in a strip laid over the rows, never cut in the row, and always shows notes and errors', () => {
+  it('shows a description whole in a strip of its own under the rows, never cut in the row and never over a field, and always shows notes and errors', () => {
     // The row has no description of its own to cut or to show: the strip under the sections shows it, wrapping.
-    expect(rules.filter(rule => rule.selector.includes('.property-field-description'))).toEqual([])
+    expect(rules.filter(rule => rule.selector.includes('.property-field-description')).map(rule => rule.selector)).toEqual(['.document-frame:not(:has(.property-field-description:not([role="tabpanel"][hidden] *))) > .field-hint-dock'])
     expect(valueOf('.property-field', 'grid-template-columns')).toBe('minmax(160px, 30%) minmax(0, 360px)')
-    // The strip lies over the rows at the bottom of the column (sticky, its text out of the flow), so showing it moves no
-    // row; the pointer passes through it; empty, it is not there at all, so no blank well shows where no row has a description.
-    expect([valueOf('.field-hint-dock', 'position'), valueOf('.field-hint-dock', 'bottom'), valueOf('.field-hint-dock', 'pointer-events'), valueOf('.field-hint-dock', 'height')])
-      .toEqual(['sticky', '0', 'none', 'calc(2 * var(--varia-line-xs) + 2 * var(--varia-space-1) + 1px)'])
+    // The strip has a fixed place in the document's column, and its text is out of the flow, so showing it moves no row and
+    // covers none; a page where no row has a description has no blank band, even with a tab that has some mounted behind it.
+    expect([valueOf('.field-hint-dock', 'position'), valueOf('.field-hint-dock', 'flex'), valueOf('.field-hint-dock', 'pointer-events'), valueOf('.field-hint-dock', 'height')])
+      .toEqual(['relative', 'none', 'none', 'calc(var(--field-hint-lines) * var(--varia-line-xs) + 2 * var(--varia-space-1) + 1px)'])
+    // A narrower document wraps a description over more lines, and the place is as tall as they need.
+    expect([[], ...[760, 520, 400].map(width => [`@container (max-width: ${width}px)`])].map(at => valueOf('.field-hint-dock', '--field-hint-lines', at))).toEqual(['2', '3', '4', '5'])
+    expect(valueOf('.document-frame:not(:has(.property-field-description:not([role="tabpanel"][hidden] *))) > .field-hint-dock', 'display')).toBe('none')
     expect([valueOf('.field-hint', 'position'), valueOf('.field-hint', 'bottom'), valueOf('.field-hint', 'overflow-wrap'), valueOf('.field-hint:empty', 'display')]).toEqual(['absolute', '0', 'anywhere', 'none'])
     expect(valueOf('.field-hint', 'background')).toBe('var(--varia-editor-background)')
     expect(rules.filter(rule => rule.selector.startsWith('.field-hint')).flatMap(rule => rule.declarations).map(declaration => declaration.property)).not.toContain('white-space')
-    // Focus scrolls a row above the strip rather than under it.
-    expect(valueOf('.document-sections:has(> .field-hint-dock)', 'scroll-padding-bottom')).toBe(valueOf('.field-hint-dock', 'height'))
     expect(computed(['.property-field-note']).get('display')).toBe('flex')
     expect(computed(['.property-field-error']).get('color')).toBe('var(--varia-errorForeground)')
+  })
+  it('stops a field reached from the keyboard clear of the column\'s edges, so the strip never cuts its focus ring', () => {
+    expect(valueOf('.document-sections', 'scroll-padding-block')).toBe('var(--varia-space-2)')
+  })
+  it('sets a plain value in the size of the controls beside it, not the body\'s', () => {
+    expect([valueOf('.property-value', 'font-size'), valueOf('.property-value', 'line-height')]).toEqual(['var(--varia-size-md)', 'var(--varia-line-md)'])
+    // Among the inputs of Extended properties it has their size.
+    expect([valueOf('.properties-table .property-value', 'font-size'), valueOf('.properties-table .property-value', 'line-height')]).toEqual(['var(--varia-size-sm)', 'var(--varia-line-sm)'])
+    expect(valueOf('.ssis-exec-advanced :is(.checkbox-label, .property-field-label)', 'font-size')).toBe('var(--varia-size-sm)')
   })
   it('marks the chosen segment by fill, outline and weight, at once, hovered or not, and in the selection colors under forced colors', () => {
     const chosen = ['button', '.segmented-option', '[aria-checked="true"]']

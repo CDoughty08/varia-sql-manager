@@ -125,7 +125,7 @@ export interface SsisOperationsState {
   readonly executionIntervalMs: number
 }
 /** How a document's view ended by failing: the catalog is missing (nothing to retry until one exists), or another failure
- *  that Retry (Refresh) may get past, such as access granted since. */
+ *  that Refresh may get past, such as access granted since. */
 export interface SsisOperationsEnd { readonly code?: string; readonly message: string; readonly missing: boolean }
 export interface SsisOperationsSnapshot { readonly documents: Readonly<Record<string, SsisOperationsState>> }
 export type { SsisOperationsContextState, SsisOperationsKeys }
@@ -1308,7 +1308,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const missing = code === 'CATALOG_MISSING'
     return { ...code ? { code } : {}, message: missing ? operationsText.noCatalog : snapshot.ended?.message ?? snapshot.error?.message ?? operationsText.failed, missing }
   }
-  /** Refresh (and Retry) apply: to a running view, and to one that failed for a reason other than a missing catalog. */
+  /** Refresh applies to a running view, and to one that failed for a reason other than a missing catalog. */
   refreshable(id: string): boolean {
     if (!this.live(id)) return false
     const snapshot = this.handles.get(id)?.getSnapshot()
