@@ -149,12 +149,13 @@ import {
   renameDataFlowComponent,
   type DataFlowModelState
 } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
-import { SsisCanvasEngine, type SsisCanvasColors } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
+import { heatColor, SsisCanvasEngine, type SsisCanvasColors } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 import ColumnLineagePanel from '../src/renderer/src/ssis-studio/canvas/ColumnLineagePanel'
 import Toolbox from '../src/renderer/src/ssis-studio/canvas/Toolbox'
 import DataFlowToolbox from '../src/renderer/src/ssis-studio/canvas/DataFlowToolbox'
 import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
 import SchemaPropagationDrawer from '../src/renderer/src/ssis-studio/SchemaPropagationDrawer'
+import { computeHeatScore } from '../src/shared/ssis-studio/perf'
 import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import type {
   SsisColumnTraceDto,
@@ -712,6 +713,16 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     expect(engine.getCamera()).toEqual(panned)
     engine.dispose()
     raf.mockRestore()
+  })
+
+  it('paints the slowest task of a run red in the Heat Map only when it failed', () => {
+    for (const intensity of [1, 60, 30, 5]) {
+      const { heatTier } = computeHeatScore(intensity, 100, 'succeeded', true)
+      expect(heatColor({ heatTier, status: 'succeeded' }, colors)).not.toBe(colors.error)
+    }
+    expect(computeHeatScore(100, 100, 'succeeded', true).heatTier).toBe('critical')
+    expect(heatColor({ heatTier: 'critical', status: 'succeeded' }, colors)).toBe(colors.warning)
+    expect(heatColor({ heatTier: 'critical', status: 'failed' }, colors)).toBe(colors.error)
   })
 
   it('keeps what runs or is selected in view when a pane opens, and shows the first task a run reaches', async () => {

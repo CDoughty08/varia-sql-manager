@@ -5,7 +5,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
-import { CANVAS_TOP_INSET, computeFitCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { CARD_BADGE_HEIGHT, CARD_FIRST_BADGE_MIDDLE, CARD_SECOND_BADGE_MIDDLE, secondBadgeFits, TASK_HEIGHT } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { buildDataFlowScene, DF_CARD_HEADER_HEIGHT, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
@@ -27,7 +27,7 @@ const corner = (width: number, height: number): Rect => ({ x: width - minimap.wi
 describe('zoom to fit and the minimap', () => {
   it('leaves content alone that does not reach the minimap', () => {
     const bounds = { x: 0, y: 0, width: 300, height: 120 }
-    expect(computeFitCamera(bounds, 1200, 800, CANVAS_TOP_INSET, minimap)).toEqual(computeFitCamera(bounds, 1200, 800, CANVAS_TOP_INSET))
+    expect(computeFitCamera(bounds, 1200, 800, { top: CANVAS_TOP_INSET, minimap })).toEqual(computeFitCamera(bounds, 1200, 800, { top: CANVAS_TOP_INSET }))
   })
 
   it.each([
@@ -35,9 +35,42 @@ describe('zoom to fit and the minimap', () => {
     ['wide content goes above it', { x: 0, y: 0, width: 1600, height: 260 }, 700, 460],
     ['large content still clears it', { x: 0, y: 0, width: 2000, height: 1500 }, 900, 640]
   ] as const)('%s', (_name, bounds, width, height) => {
-    expect(meets(onScreen(bounds, computeFitCamera(bounds, width, height, CANVAS_TOP_INSET)), corner(width, height))).toBe(_name !== 'wide content goes above it')
-    const camera = computeFitCamera(bounds, width, height, CANVAS_TOP_INSET, minimap)
+    expect(meets(onScreen(bounds, computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET })), corner(width, height))).toBe(_name !== 'wide content goes above it')
+    const camera = computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, minimap })
     expect(meets(onScreen(bounds, camera), corner(width, height))).toBe(false)
+  })
+})
+
+describe('zoom to fit in a low canvas', () => {
+  // Two components side by side with a run's row count above them, in the strip an open output and Data Viewer leave.
+  const content = { x: 40, y: 20, width: 560, height: 104 }, bounds = { x: 0, y: -4, width: 640, height: 220 }
+  const width = 760, height = 126, bar = 44
+
+  it('keeps the content under the selection bar while it shows, and out of the zoom buttons', () => {
+    const camera = computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, bar, nav }, content), shown = onScreen(content, camera)
+    expect(shown.y).toBeGreaterThanOrEqual(bar - 1)
+    expect(shown.y + shown.height).toBeLessThanOrEqual(height + 1)
+    expect(meets(shown, { x: 0, y: height - nav.height, ...nav })).toBe(false)
+    expect(camera.scale).toBeGreaterThan(0.75)
+    // Nothing is selected: all of the height is the diagram's.
+    expect(computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, nav }, content).scale).toBe(1)
+  })
+
+  it('gives up some size to clear the zoom buttons, but not most of it', () => {
+    const covers = (canvas: number) => meets(onScreen(content, computeFitCamera(bounds, canvas, height, { top: CANVAS_TOP_INSET, bar, nav }, content)), { x: 0, y: height - nav.height, width: nav.width - 1, height: nav.height })
+    expect([600, 480, 360].map(covers)).toEqual([false, false, true])
+  })
+
+  it('keeps tall content readable and starts it under the bar', () => {
+    const tall = { x: 0, y: 0, width: 260, height: 300 }
+    const camera = computeFitCamera(tall, width, height, { top: CANVAS_TOP_INSET, bar }), shown = onScreen(tall, camera)
+    expect(camera.scale).toBe(MIN_READABLE_SCALE)
+    expect(shown.y).toBe(bar)
+  })
+
+  it('brings an item out from behind the bar', () => {
+    const next = computeRevealCamera({ x: 200, y: 4, width: 228, height: 30 }, { x: 0, y: 0, scale: 1 }, { width, height }, { top: CANVAS_TOP_INSET, bar })!
+    expect(next.y + 4).toBeGreaterThanOrEqual(bar)
   })
 })
 
@@ -88,6 +121,12 @@ describe('bringing added items into view', () => {
     expect(measureCanvasOverlays(surface).minimap).toEqual({ width: 172, height: 148 })
     size(map, { offsetWidth: 0, offsetHeight: 0, offsetLeft: 0, offsetTop: 0 })
     expect(measureCanvasOverlays(surface).minimap).toBeUndefined()
+    expect(measureCanvasOverlays(surface).bar).toBeUndefined()
+    const hud = document.createElement('div')
+    hud.className = 'ssis-canvas-hud-top'
+    shell.append(hud)
+    size(hud, { offsetTop: 8, offsetHeight: 36 })
+    expect(measureCanvasOverlays(surface)).toMatchObject({ top: CANVAS_TOP_INSET, bar: 44 })
   })
 })
 
@@ -107,7 +146,7 @@ describe('Reset Zoom', () => {
   const card = (x: number, y: number): Rect => ({ x, y, width: 228, height: 64 })
   const nodes = [card(100, 100), card(100, 220)], bounds = { x: 60, y: 60, width: 320, height: 264 }
   const shown = (camera: Camera, items: readonly Rect[]) => items.some(item => meets(onScreen(item, camera), { x: 0, y: CANVAS_TOP_INSET, width: view.width, height: view.height - CANVAS_TOP_INSET }))
-  const reset = (camera: Camera, items: readonly Rect[] = nodes, content: Rect = bounds) => computeResetCamera(camera, view, items, content, CANVAS_TOP_INSET, minimap)
+  const reset = (camera: Camera, items: readonly Rect[] = nodes, content: Rect = bounds) => computeResetCamera(camera, view, items, content, { top: CANVAS_TOP_INSET, minimap })
 
   it('keeps the middle of the canvas in place while something is in view', () => {
     expect(reset({ x: 200, y: 100, scale: 0.5 })).toEqual({ x: -50, y: -100, scale: 1 })
@@ -117,7 +156,7 @@ describe('Reset Zoom', () => {
 
   it('brings the content back when none of it would be in view', () => {
     const back = reset({ x: 0, y: -2_000, scale: 1 })
-    expect(back).toEqual(computeFitCamera(bounds, view.width, view.height, CANVAS_TOP_INSET, minimap))
+    expect(back).toEqual(computeFitCamera(bounds, view.width, view.height, { top: CANVAS_TOP_INSET, minimap }))
     expect(back.scale).toBe(1)
     // A sliver at the edge, or a card behind the selection bar, is not in view.
     expect(shown(reset({ x: 0, y: -260, scale: 1 }), nodes)).toBe(true)
@@ -302,6 +341,16 @@ describe('designer layout rules', () => {
       expect(buttons.length, bar).toBe(folding.length)
       for (const [index, text] of folding.entries()) expect(buttons[index], text).toContain(text)
     }
+  })
+
+  it('keeps every filter, row count and time label of those bars whole in a narrow pane', () => {
+    expect(rule('.ssis-bar-choice[data-overflowed] + .ssis-bar-choice-list')).toContain('display: inline-block;')
+    for (const [file, count] of [['ExecutionOutputLog', 1], ['ProblemsPanel', 2]] as const) expect(readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').match(/<BarChoice /g), file).toHaveLength(count)
+    expect(rule('.ssis-dv-tabs .ssis-sub-tab-count')).toContain('flex: none;')
+    expect(rule('.ssis-dv-tab-name')).toContain('min-width: 0;')
+    // The end label is right-aligned at 100%, so the label at 75% must not reach it: two labels in a quarter of the axis.
+    expect(inContainer('ssis-gantt-ruler (max-width: 519px)')).toContain('.ssis-gantt-tick:nth-child(4) { display: none; }')
+    expect(inContainer('ssis-gantt-ruler (max-width: 259px)')).toContain('.ssis-gantt-tick:nth-child(2) { display: none; }')
   })
 
   it('starts a run without folding a button of the Run Bar', () => {

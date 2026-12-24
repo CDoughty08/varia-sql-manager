@@ -1,4 +1,5 @@
 import {
+  dataViewerIsLive,
   ssisDataViewerLimits,
   type SsisDataViewerAttachSpec,
   type SsisDataViewerControlInput,
@@ -290,7 +291,7 @@ export class SsisExecutionController {
     const pkgViewers = snap.liveViewersByPackage[packageId]
     if (!pkgViewers) return
     for (const viewer of Object.values(pkgViewers)) {
-      if (viewer.runId && viewer.state !== 'detached' && viewer.state !== 'completed') {
+      if (viewer.runId && dataViewerIsLive(viewer.state)) {
         void this.controlDataViewer({ runId: viewer.runId, viewerId: viewer.viewerId, action: 'detach' }).catch(() => {})
       }
     }

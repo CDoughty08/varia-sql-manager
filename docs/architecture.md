@@ -1283,6 +1283,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `ProtocolHost.SendEvent` and Main's `SsisHostConnection.sensitiveEventIds`), capped at 512 columns / 50,000 rows /
     32 MiB, exported through dedicated Main IPC (`varia:ssis-studio-viewer-export` using `src/shared/results/text-writer.ts`),
     and scrubbed on close, run start, solution close, and `resetRendererState`.
+    A viewer that a failure or Stop cuts short ends with a `released` status and its final counts, never `detached`, which is only the
+    user's Detach; main compares those counts with the rows it delivered, and does so once more for every viewer as a run ends.
   - **Solution Search, Multi-Server Env Matrix & Offline Linter / On-Demand Validate.** `SsisSolutionSearchEngine` maintains
     a bounded cached per-session snapshot invalidated on mutations, enforces `RegexOptions.NonBacktracking` + `250 ms`
     timeouts, excludes all sensitive parameters, variables, encrypted properties, and secret connection-string keys, and

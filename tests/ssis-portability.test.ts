@@ -748,6 +748,20 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
     expect(buildPortabilityBadge(silent, false)).toMatchObject({ label: '100% Native', tone: 'native' })
     expect(pill(silent)).toEqual({ pill: 'is-native', blockers: '0' })
 
+    // A Windows target runs its Windows-only tasks natively, whatever the package needs elsewhere.
+    const windowsOnly = finding('script', 'PORT001', 'windowsRequired')
+    const elsewhere = { nativeCount: 1, translatedCount: 0, windowsRequiredCount: 1, missingDependencyCount: 0, hybridEligible: true, hybridBlockedReasons: [], overallTier: 'windowsRequired' as const }
+    const windows = { ...report([], [], [windowsOnly, translated]), overallTier: 'windowsRequired' as const, summary: elsewhere }
+    expect(buildPortabilityBadge(windows, false)).toMatchObject({ label: '100% Native', tone: 'native' })
+    expect(pill(windows)).toEqual({ pill: 'is-native', blockers: '0' })
+
+    // Hybrid Split runs the same task in its Windows slice, which its note says by another tier.
+    const hybrid = { ...windows, targetVerdict: { ...windows.targetVerdict!, targetKind: 'hybridSplit' as const, effectiveTier: 'translatedCrossPlatform' as const, infoNotes: [{ ...windowsOnly, tier: 'translatedCrossPlatform' as const }] } }
+    expect(buildPortabilityBadge(hybrid, false)).toMatchObject({ label: '1 Translated', tone: 'translated' })
+    expect(pill(hybrid)).toEqual({ pill: 'is-translated', blockers: '0' })
+    // Without a verdict the package is judged as a whole.
+    expect(buildPortabilityBadge({ ...windows, targetVerdict: undefined } as SsisPortabilityReport, false)).toMatchObject({ label: '1 Windows-Only' })
+
     const blocked = report(paths, [], paths)
     expect(buildPortabilityBadge(blocked, false)).toMatchObject({ label: '2 Blockers', tone: 'blocker' })
     expect(pill(blocked)).toEqual({ pill: 'is-blocker', blockers: '2' })

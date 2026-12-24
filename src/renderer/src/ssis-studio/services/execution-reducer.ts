@@ -3,6 +3,7 @@ import {
   ssisExecutionLimits,
   type SsisActiveExecutionSnapshot,
   type SsisExecutionEvent,
+  type SsisExecutionLogEntry,
   type SsisNodeExecutionStatus,
   type SsisPathRowCountUpdate
 } from '../../../../shared/ssis-studio/execution'
@@ -31,6 +32,20 @@ export interface ExecutionReducerCallbacks {
   readonly isWorkspaceEverOpened: () => boolean
   readonly trackLocalLongRun: (runId: string, packageName: string) => void
   readonly releaseLocalLongRun: (runId: string) => void
+}
+
+const isProblem = (entry: SsisExecutionLogEntry) => entry.level === 'error' || entry.level === 'warning'
+
+/**
+ * The log within its limit. The newest quarter always stays; before it, errors and warnings outlast everything else, so
+ * the start and finish lines of a long loop do not push out the reason a task failed.
+ */
+export function boundedLog(entries: readonly SsisExecutionLogEntry[], limit: number = ssisExecutionLimits.maxLogEntries): readonly SsisExecutionLogEntry[] {
+  let excess = entries.length - limit
+  if (excess <= 0) return entries
+  const older = entries.slice(0, entries.length - Math.ceil(limit / 4)), newest = entries.slice(older.length)
+  const kept = older.filter(entry => isProblem(entry) || excess-- <= 0)
+  return [...kept.slice(Math.max(0, excess)), ...newest]
 }
 
 /**
@@ -243,9 +258,6 @@ export class SsisExecutionEventReducer {
           break
         }
         case 'log': {
-          const combined = base.logs.length + event.entries.length > ssisExecutionLimits.maxLogEntries
-            ? [...base.logs, ...event.entries].slice(-ssisExecutionLimits.maxLogEntries)
-            : [...base.logs, ...event.entries]
           let addedErrors = 0
           let addedWarnings = 0
           for (const e of event.entries) {
@@ -254,7 +266,7 @@ export class SsisExecutionEventReducer {
           }
           next = {
             ...base,
-            logs: combined,
+            logs: boundedLog([...base.logs, ...event.entries]),
             errorCount: base.errorCount + addedErrors,
             warningCount: base.warningCount + addedWarnings,
             droppedCount: event.droppedCount !== undefined ? Math.max(base.droppedCount, event.droppedCount) : base.droppedCount
@@ -379,7 +391,7 @@ export class SsisExecutionEventReducer {
           taskId: prevViewer?.taskId ?? '',
           pathId: prevViewer?.pathId ?? event.viewerId,
           pathName: prevViewer?.pathName ?? event.viewerId,
-          state: event.paused ? 'paused' : (prevViewer?.state === 'detached' ? 'detached' : 'streaming'),
+          state: event.paused ? 'paused' : (prevViewer?.state === 'detached' || prevViewer?.state === 'released' ? prevViewer.state : 'streaming'),
           iterationIndex: event.iterationIndex,
           columns: prevViewer?.columns ?? [],
           rows: appended,

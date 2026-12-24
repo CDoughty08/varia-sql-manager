@@ -651,6 +651,50 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     expect(completed.type === 'completed' && completed.status).toBe('cancelled')
   })
 
+  it('says which target a run is on from its start until it is paused, for the Paused popup', async () => {
+    const collector = new EventCollector()
+    let end!: () => void
+    const client = new SsisHostExecutionClient({
+      onEvent: collector.push,
+      host: {
+        supported: true,
+        probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: false, staReady: true, bands: [{ band: '16.0', sqlVersion: '2022', installed: true }] }),
+        stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+        runExecution: ({ runId, scope }, options) => new Promise(resolve => {
+          options?.onEvent?.({ type: 'execution.started', runId, scope, targetBand: '16.0', ssisHostPid: 4242 }, 1)
+          options?.onEvent?.({ type: 'execution.paused', runId, scope, targetBand: '16.0', ssisHostPid: 4242, message: 'Paused.' }, 1)
+          end = () => resolve({ ok: true, status: 'succeeded', elapsedMs: 1, ssisHostPid: 4242, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'OK' })
+        }),
+        resumeExecution: async () => ({ runId: '', resumed: false, found: false }),
+        stopExecution: async () => ({ runId: '', stopped: true, found: true }),
+        cancel: () => {},
+        stop: async () => {}
+      }
+    })
+    const service = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: () => ({ packageId: 'pkg-1', canonicalRoot: '/repo', canonicalPath: '/repo/Daily.dtsx', relativePath: 'Daily.dtsx', targetServerVersion: 'SQLServer2022' }),
+        invokeBackend: (async () => ({ packageName: 'Daily', packageXml: sampleDtsx })) as never
+      },
+      trust: { isTrusted: async () => true },
+      client,
+      router: { resolveProvider: () => undefined, resolveExecutableProvider: () => ({ targetId: 'localDotnet', kind: 'localCrossPlatform' }) } as never
+    })
+    expect(await service.start({ packageId: 'pkg-1', scope: 'package', pauseAtStart: true })).toMatchObject({ supported: true })
+    await collector.waitFor(event => event.type === 'paused')
+    const kinds = collector.events.flatMap(event => event.type === 'started' || event.type === 'paused' ? [event.targetKind] : [])
+    expect(new Set(kinds)).toEqual(new Set(['localCrossPlatform']))
+    // A window opened now reads it from the active run.
+    expect(client.getActiveForPackage('pkg-1')).toMatchObject({ status: 'paused', targetKind: 'localCrossPlatform' })
+
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    for (const event of collector.events) studio.applyExecutionEvent(event)
+    expect(studio.getSnapshot().executionsByPackage['pkg-1']).toMatchObject({ status: 'paused', targetKind: 'localCrossPlatform' })
+    studio.dispose()
+    end()
+    await collector.waitFor(event => event.type === 'completed')
+  })
+
   it('stops a run without cutting off its final totals, and cancels one that does not answer', async () => {
     const outcome = { ok: false, status: 'cancelled' as const, elapsedMs: 13_900, ssisHostPid: 1001, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'Execution canceled.' }
     const span = { spanId: 'init#1', nodeId: 'init', executableName: 'Init BatchTag', kind: 'ExpressionTask', status: 'succeeded' as const, startedAtMs: 0, endedAtMs: 1, durationMs: 1, iterationIndex: 1 }

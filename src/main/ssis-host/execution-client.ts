@@ -108,6 +108,16 @@ interface PendingWideRow {
   receivedCount: number
 }
 
+/** The rows of one viewer: what the host says it sampled against what arrived and what is known to be missing. */
+interface ViewerRowCounts {
+  iteration: number
+  /** Sampled by earlier sessions of this viewer: one cut short is replaced when a loop runs its data flow again, and counts from 0. */
+  before: number
+  sampled: number
+  delivered: number
+  omitted: number
+}
+
 interface ActiveRunEntry {
   readonly host: SsisHostExecutionTransport
   snapshot: SsisActiveExecutionSnapshot
@@ -117,8 +127,7 @@ interface ActiveRunEntry {
   settled: boolean
   done: Promise<void>
   readonly pendingWideRows: Map<string, PendingWideRow>
-  readonly omittedViewerRows: Map<string, number>
-  readonly deliveredViewerRows: Map<string, number>
+  readonly viewerRows: Map<string, ViewerRowCounts>
 }
 
 const DEFAULT_INLINE_THRESHOLD_BYTES = 1_500_000
@@ -403,8 +412,7 @@ export class SsisHostExecutionClient {
         settled: false,
         done,
         pendingWideRows: new Map(),
-        omittedViewerRows: new Map(),
-        deliveredViewerRows: new Map()
+        viewerRows: new Map()
       }
 
       this.activeByRunId.set(runId, entry)
@@ -624,6 +632,7 @@ export class SsisHostExecutionClient {
       })
       const perf = perfParsed.success ? perfParsed.data : undefined
 
+      this.settleViewerRows(entry)
       this.emit({
         type: 'completed',
         runId: entry.snapshot.runId,
@@ -653,6 +662,7 @@ export class SsisHostExecutionClient {
           ? error.message
           : 'Local SSIS execution failed unexpectedly.'
 
+      this.settleViewerRows(entry)
       this.emit({
         type: 'completed',
         runId: entry.snapshot.runId,
@@ -797,7 +807,13 @@ export class SsisHostExecutionClient {
         })
         return true
 
-      case 'execution.viewerMeta':
+      case 'execution.viewerMeta': {
+        const counts = this.viewerRowsOf(entry, ev.viewerId)
+        if (ev.iterationIndex <= counts.iteration) {
+          counts.before += counts.sampled
+          counts.sampled = 0
+        }
+        counts.iteration = ev.iterationIndex
         this.emit({
           type: 'viewerMeta',
           runId: ev.runId,
@@ -813,8 +829,11 @@ export class SsisHostExecutionClient {
           paused: ev.paused
         })
         return true
+      }
 
       case 'execution.viewerBatch': {
+        const counts = this.viewerRowsOf(entry, ev.viewerId)
+        counts.sampled = Math.max(counts.sampled, ev.rowsSampled)
         let rows: (readonly (string | null)[])[] = ev.rows as (readonly (string | null)[])[]
         if (ev.wideRow) {
           let acc = entry.pendingWideRows.get(ev.viewerId)
@@ -854,7 +873,7 @@ export class SsisHostExecutionClient {
           // A non-wide batch supersedes any stale incomplete wide-row buffer for this viewer.
           this.omitViewerRows(entry, ev.viewerId, 1)
         }
-        entry.deliveredViewerRows.set(ev.viewerId, (entry.deliveredViewerRows.get(ev.viewerId) ?? 0) + rows.length)
+        counts.delivered += rows.length
         this.emit({
           type: 'viewerBatch',
           runId: ev.runId,
@@ -875,7 +894,9 @@ export class SsisHostExecutionClient {
         return true
       }
 
-      case 'execution.viewerStatus':
+      case 'execution.viewerStatus': {
+        const counts = this.viewerRowsOf(entry, ev.viewerId)
+        counts.sampled = Math.max(counts.sampled, ev.rowsSampled)
         this.emit({
           type: 'viewerStatus',
           runId: ev.runId,
@@ -886,20 +907,34 @@ export class SsisHostExecutionClient {
           totalRowsSeen: ev.totalRowsSeen,
           rowsSampled: ev.rowsSampled
         })
-        // The host may drop a batch when its queue is full. Its own count is settled only once the path is done.
-        if (ev.state === 'completed') {
-          const missing = ev.rowsSampled - (entry.deliveredViewerRows.get(ev.viewerId) ?? 0)
-          this.omitViewerRows(entry, ev.viewerId, Math.max(0, missing - (entry.omittedViewerRows.get(ev.viewerId) ?? 0)))
-        }
+        // The host's own count is settled only once the path is done or cut short.
+        if (ev.state === 'completed' || ev.state === 'released') this.reconcileViewerRows(entry, ev.viewerId, counts)
         return true
+      }
     }
+  }
+
+  private viewerRowsOf(entry: ActiveRunEntry, viewerId: string): ViewerRowCounts {
+    let counts = entry.viewerRows.get(viewerId)
+    if (!counts) entry.viewerRows.set(viewerId, counts = { iteration: 0, before: 0, sampled: 0, delivered: 0, omitted: 0 })
+    return counts
+  }
+
+  /** The host may drop a batch when its queue is full, which only its count of sampled rows shows. */
+  private reconcileViewerRows(entry: ActiveRunEntry, viewerId: string, counts: ViewerRowCounts): void {
+    this.omitViewerRows(entry, viewerId, Math.max(0, counts.before + counts.sampled - counts.delivered - counts.omitted))
+  }
+
+  /** At the end of a run, for the viewers whose path never said that it was done: detached, or lost with their host. */
+  private settleViewerRows(entry: ActiveRunEntry): void {
+    for (const [viewerId, counts] of entry.viewerRows) this.reconcileViewerRows(entry, viewerId, counts)
   }
 
   private omitViewerRows(entry: ActiveRunEntry, viewerId: string, rows: number): void {
     if (rows === 0) return
-    const omittedRows = (entry.omittedViewerRows.get(viewerId) ?? 0) + rows
-    entry.omittedViewerRows.set(viewerId, omittedRows)
-    this.emit({ type: 'viewerOmitted', runId: entry.snapshot.runId, packageId: entry.snapshot.packageId, viewerId, omittedRows })
+    const counts = this.viewerRowsOf(entry, viewerId)
+    counts.omitted += rows
+    this.emit({ type: 'viewerOmitted', runId: entry.snapshot.runId, packageId: entry.snapshot.packageId, viewerId, omittedRows: counts.omitted })
   }
 
   private emit(event: SsisExecutionEvent): void {

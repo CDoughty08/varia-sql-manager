@@ -1843,6 +1843,27 @@ internal static class SsisEngineDataFlowChecks
                 && allZeroedVerified,
                 "Native Data Viewer emits viewerMeta + sensitive viewerBatch strictly <= 192 KiB with CryptographicOperations.ZeroMemory verified on every buffer");
 
+            // Stop, as the runner does it: the viewer lets go at once and then reports its final counts, which is not a user's Detach.
+            var stopSink = new CapturingTelemetrySink();
+            var stopPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            stopSink.OnViewerEventCallback = env => { if (env.Payload.TryGetValue("state", out var state) && Equals(state, "paused")) stopPaused.TrySetResult(); };
+            using var stopController = new NativeDataViewerController();
+            using var stopCts = new CancellationTokenSource();
+            var stopTask = new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions
+            {
+                RunId = "run-dv-stop",
+                TelemetrySink = stopSink,
+                DataViewerController = stopController,
+                DataViewerSpecs = [new DataViewerTapSpec("v-stop", "DF_Viewer", "path-tap-1", "Src->Cnt", StartPaused: true)],
+            }, stopCts.Token);
+            var stopReached = await Task.WhenAny(stopPaused.Task, Task.Delay(TimeSpan.FromSeconds(30))) == stopPaused.Task;
+            stopController.UnblockAll();
+            stopCts.Cancel();
+            try { await stopTask; } catch (OperationCanceledException) { }
+            var stopStates = stopSink.ViewerEvents.Select(e => e.Payload.TryGetValue("state", out var state) ? state?.ToString() : null).OfType<string>().ToList();
+            check(stopReached && stopStates.Count(s => s == "released") == 1 && stopStates[^1] == "released" && !stopStates.Contains("detached"),
+                "Stopping a run releases its Data Viewers with their final counts instead of reporting them as detached");
+
             // Also verify wide-row chunking + 512-column cap directly on NativeDataViewerSession!
             var wideCols = Enumerable.Range(0, 600)
                 .Select(i => new PipelineColumnDef(i, $"C{i}", (i + 1).ToString(), i + 1, SsisDataType.Wstr(5000)))

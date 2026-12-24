@@ -5021,7 +5021,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .help-ssis-gantt-bar.is-wide { left: 0; width: 78%; }
 .help-ssis-gantt-bar.is-med { left: 4%; width: 32%; }
 .help-ssis-gantt-bar.is-tail { left: 78%; width: 22%; }
-.help-ssis-gantt-bar.is-hot { background: var(--varia-tile-criticalBorder); }
+.help-ssis-gantt-bar.is-hot { background: var(--varia-charts-orange); }
 .help-ssis-gantt-bar.is-warm { background: var(--varia-tile-warningBorder); }
 .help-ssis-gantt-bar.is-cool { background: var(--varia-charts-green); }
 .help-ssis-gantt-bar.is-accent { background: var(--varia-charts-blue); }
@@ -8681,13 +8681,16 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > * { flex-shrink: 0; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar) > .ssis-exec-search-box { flex: 0 1 184px; min-width: 96px; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary):not(:has([data-overflow-item]:not([data-overflowed]))) {
-  & > .segmented.scroll, & > .ssis-exec-filter-group, & > .ssis-gantt-kpi { flex-shrink: 1; min-width: 0; }
-  & > .ssis-exec-filter-group { overflow-x: auto; scrollbar-width: none; }
+  & > .ssis-gantt-kpi { flex-shrink: 1; min-width: 0; }
   & > .ssis-exec-search-box { min-width: 56px; }
   /* The last numbers go first, so the ones that stay can be read. */
   & > .ssis-gantt-kpi ~ .ssis-gantt-kpi { flex-shrink: 100; }
   & > .ssis-gantt-kpi ~ .ssis-gantt-kpi ~ .ssis-gantt-kpi { flex-shrink: 10000; }
 }
+/* A row of choices, and the list that stands in for it where the bar is too narrow (BarChoice.tsx). */
+.ssis-bar-choice { display: inline-flex; }
+.ssis-bar-choice-list { display: none; height: 22px; max-width: 140px; padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
+.ssis-bar-choice[data-overflowed] + .ssis-bar-choice-list { display: inline-block; }
 .ssis-exec-tool-icon { flex: none; height: 22px; width: 22px; padding: 0; }
 .ssis-exec-action-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; flex: none; }
 .ssis-exec-action-btn:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
@@ -10155,8 +10158,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* The counts give way first, then buttons fold, and only then are the tabs cut below their share. */
 .ssis-dv-bar > .ssis-dv-metrics { flex-shrink: 1; }
 .ssis-dv-bar > .ssis-dv-tabs { flex-shrink: 0; max-width: 40%; }
-.ssis-dv-bar:not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-dv-tabs { flex-shrink: 1; }
-.ssis-dv-export-group:has([data-overflowed]) > select { display: none; }
+.ssis-dv-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {
+  & > .ssis-dv-tabs { flex-shrink: 1; min-width: 92px; }
+  & > .ssis-dv-title > strong, & > .ssis-dv-pause > .reserved-label { display: none; }
+}
 .ssis-dv-title {
   display: inline-flex;
   align-items: center;
@@ -10175,7 +10180,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   scrollbar-width: none;
 }
 .ssis-dv-tabs::-webkit-scrollbar { display: none; }
-.ssis-dv-tab-name { display: block; max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
+/* A name is cut before its row count is; with several viewers the tabs scroll from there. */
+.ssis-dv-tabs > .ssis-sub-tab { flex: 0 1 auto; min-width: 88px; }
+.ssis-dv-tabs .ssis-sub-tab-count { flex: none; }
+.ssis-dv-tab-name { display: block; min-width: 0; max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
 .ssis-dv-metrics {
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
@@ -10187,18 +10195,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   text-overflow: ellipsis;
 }
 .ssis-dv-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); white-space: nowrap; }
-.ssis-dv-export-group { display: inline-flex; align-items: center; gap: 4px; }
-.ssis-dv-format-select {
-  height: 24px;
-  padding: 0 6px;
-  font-size: var(--varia-size-xs);
-  border-radius: var(--varia-radius-sm);
-  border: 1px solid var(--varia-input-border);
-  background: var(--varia-input-background);
-  color: var(--varia-input-foreground);
-}
 .ssis-dv-notice {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
@@ -10210,7 +10209,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-dv-notice.is-warn { background: var(--varia-banner-warningBackground); }
 .ssis-dv-notice.is-err { background: var(--varia-banner-errorBackground); }
 .ssis-dv-notice.is-ok { background: var(--varia-sideBar-background); }
-.ssis-dv-notice > span { flex: 1; min-width: 0; }
+.ssis-dv-notice > span { flex: 1 1 200px; min-width: 0; }
 .ssis-dv-find-bar {
   display: flex;
   align-items: center;
@@ -11360,8 +11359,16 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   cursor: pointer;
 }
 .ssis-gantt-ruler-track {
+  container: ssis-gantt-ruler / inline-size;
   cursor: default;
   overflow: hidden;
+}
+/* The end label stands left of its own mark, so the one before it goes first. */
+@container ssis-gantt-ruler (max-width: 519px) {
+  .ssis-gantt-tick:nth-child(4) { display: none; }
+}
+@container ssis-gantt-ruler (max-width: 259px) {
+  .ssis-gantt-tick:nth-child(2) { display: none; }
 }
 .ssis-gantt-tick {
   position: absolute;
@@ -11582,9 +11589,11 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   font-size: var(--varia-size-xs);
   font-weight: 600;
 }
+/* Slow, not failed: red says that something went wrong. */
 .ssis-gantt-delta.is-regression {
-  background: var(--varia-statusPill-criticalBackground);
-  color: var(--varia-statusPill-criticalForeground);
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 .ssis-gantt-delta.is-slower {
   background: var(--varia-statusPill-warningBackground);

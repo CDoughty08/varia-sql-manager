@@ -82,6 +82,7 @@ public sealed class NativeDataViewerSession : IDisposable
     private bool _paused;
     private int _stepPending;
     private bool _detached;
+    private bool _releasePending;
     private bool _disposed;
     private bool _pausedAnnounced;
     private int _iterationIndex;
@@ -232,6 +233,37 @@ public sealed class NativeDataViewerSession : IDisposable
         }
 
         return (true, state);
+    }
+
+    /// <summary>
+    /// Lets the pipeline go on because the run is failing or stopping, which is not a user's Detach. Taps can still be
+    /// counting rows, so <see cref="ReportRelease"/> says it once they have ended.
+    /// </summary>
+    public void Release()
+    {
+        TaskCompletionSource<bool>? waiterToSignal;
+        lock (_stateGate)
+        {
+            if (_disposed || _detached) return;
+            _detached = true;
+            _releasePending = true;
+            _paused = false;
+            _stepPending = 0;
+            waiterToSignal = _resumeWaiter;
+            _resumeWaiter = null;
+        }
+        waiterToSignal?.TrySetResult(false);
+    }
+
+    /// <summary>Sends the final row counts of a released session, once.</summary>
+    public void ReportRelease()
+    {
+        lock (_stateGate)
+        {
+            if (!_releasePending) return;
+            _releasePending = false;
+        }
+        EmitStatus("released");
     }
 
     public void OnPreExecute(PipelineSchema schema)
@@ -832,7 +864,7 @@ public sealed class DataViewerChannelTap
 
     public void Complete() => Session.OnPostExecute();
 
-    public void Cancel() => Session.ApplyControl("detach");
+    public void Cancel() => Session.Release();
 }
 
 /// <summary>
@@ -925,7 +957,7 @@ public sealed class NativeDataViewerController : IDisposable
     {
         foreach (var session in _sessions.Values)
         {
-            try { session.ApplyControl("detach"); } catch { }
+            session.Release();
         }
     }
 

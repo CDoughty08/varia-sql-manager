@@ -599,10 +599,10 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     // Opt-in fitTopInset shifts zoom-to-fit vertically by topInset/2 on tall viewports (>180px), stays 0 by default, and skips short viewports (<=180px).
     const bounds = { x: 0, y: 0, width: 300, height: 200 }
     const defaultFit = computeFitCamera(bounds, 960, 600)
-    const insetFit = computeFitCamera(bounds, 960, 600, 48)
+    const insetFit = computeFitCamera(bounds, 960, 600, { top: 48 })
     expect(insetFit.scale).toBe(defaultFit.scale)
     expect(insetFit.x).toBe(defaultFit.x)
     expect(insetFit.y - defaultFit.y).toBe(24)
-    expect(computeFitCamera(bounds, 960, 160, 48)).toEqual(computeFitCamera(bounds, 960, 160, 0))
+    expect(computeFitCamera(bounds, 960, 160, { top: 48 })).toEqual(computeFitCamera(bounds, 960, 160))
   })
 })

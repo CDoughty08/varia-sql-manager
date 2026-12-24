@@ -739,7 +739,7 @@ export function SsisRunAndGanttVisual() {
 
   const ganttBars = ganttSource === 'ssisdb'
     ? [
-        { name: 'DF_Orders', container: 'Seq_LoadWarehouse', duration: '48.2s', rate: '184k rows/s', delta: '+42% vs avg', tone: 'is-critical', barClass: 'is-wide is-hot' },
+        { name: 'DF_Orders', container: 'Seq_LoadWarehouse', duration: '48.2s', rate: '184k rows/s', delta: '+42% vs avg', tone: 'is-warning', barClass: 'is-wide is-hot' },
         { name: 'DF_Customers', container: 'Seq_LoadWarehouse', duration: '11.4s', rate: '92k rows/s', delta: '-4% vs avg', tone: 'is-success', barClass: 'is-med is-cool' },
         { name: 'SQL_RefreshAggs', container: 'Post-Load', duration: '6.1s', rate: 'Critical Path', delta: '+3% vs avg', tone: 'is-info', barClass: 'is-tail is-accent' }
       ]
@@ -754,9 +754,9 @@ export function SsisRunAndGanttVisual() {
       <div className="help-ssis-runbar" aria-label="Miniature SSIS Run Bar">
         <div className="help-ssis-runbar-group">
           <span className="help-ssis-pill is-success"><Icon name="play" /> Run: Package</span>
-          <span className="help-ssis-pill is-warning"><Icon name="debug-pause" /> Pause at Start · PID 18420</span>
+          <span className="help-ssis-pill is-warning"><Icon name="debug-pause" /> Paused</span>
           <span className="help-ssis-pill is-info"><Icon name="eye" /> 1 Data Viewer</span>
-          <span className="help-ssis-pill is-critical"><Icon name="pulse" /> Heat Map: On</span>
+          <span className="help-ssis-pill is-info"><Icon name="pulse" /> Heat Map: On</span>
         </div>
         <span className="help-ssis-runbar-note">Unified Telemetry · Local Windows, Local .NET, Remote &amp; Hybrid</span>
       </div>
@@ -777,7 +777,7 @@ export function SsisRunAndGanttVisual() {
               Next Buffer
             </button>
             <span className="help-ssis-pill is-neutral"><Icon name="debug-disconnect" /> Detach</span>
-            <span className="help-ssis-pill is-neutral"><Icon name="export" /> Export CSV</span>
+            <span className="help-ssis-pill is-neutral"><Icon name="export" /> Export</span>
           </div>
           <table className="help-ssis-mini-table" aria-label="Fictional Data Viewer rows">
             <thead>

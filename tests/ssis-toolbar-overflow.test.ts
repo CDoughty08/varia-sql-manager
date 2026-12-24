@@ -106,6 +106,25 @@ describe('SSIS toolbar overflow', () => {
     expect(gone()).toEqual([])
   })
 
+  it('turns a row of choices into its list once every button is folded, which gives the buttons their place back', () => {
+    const bar = toolbar(600, '<span data-overflow-choice style="width: 340px"><button aria-selected="true">All</button></span><select></select><button data-overflow-item>Copy</button><button data-overflow-item>Clear</button>')
+    const choice = bar.querySelector('[data-overflow-choice]')!, list = bar.querySelector('select')!
+    // The style sheet shows the list exactly where the row is gone.
+    Object.defineProperty(list, 'style', { get: () => choice.hasAttribute('data-overflowed') ? {} : { display: 'none' } })
+    expect(fitToolbar(bar)).toEqual([])
+    bar.dataset.width = '400'
+    expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['Copy', 'Clear'])
+    expect(choice.hasAttribute('data-overflowed')).toBe(false)
+    bar.dataset.width = '350'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(choice.hasAttribute('data-overflowed')).toBe(true)
+    bar.dataset.width = '240'
+    expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['Clear'])
+    bar.dataset.width = '600'
+    fitToolbar(bar)
+    expect(choice.hasAttribute('data-overflowed')).toBe(false)
+  })
+
   it('never folds unmarked content', () => {
     const bar = toolbar(100, '<select></select><input><button>Save</button>')
     expect(fitToolbar(bar)).toEqual([])

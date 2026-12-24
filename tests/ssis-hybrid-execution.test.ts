@@ -344,6 +344,8 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
     const localViewerCalls: { runId: string; viewerId: string; action: string }[] = []
     const remoteViewerCalls: { runId: string; viewerId: string; action: string }[] = []
     const localStops: string[] = []
+    const localCancels: number[] = []
+    const init = { nodeId: 'init', executableName: 'Init BatchTag', kind: 'ExpressionTask', status: 'succeeded' as const, minStartMs: 0, maxEndMs: 900, totalDurationMs: 700, executionCount: 14_607 }
     const remoteStops: string[] = []
     const remoteCancels: { gen: number; id: number; reason: number }[] = []
 
@@ -372,7 +374,7 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
           executableName: 'Load Excel Forecast'
         }, 128)
         await localRunGate
-        return makeSuccessResult({ ok: false, status: 'cancelled', message: 'Canceled by user.' })
+        return makeSuccessResult({ ok: false, status: 'cancelled', message: 'Canceled by user.', nodeStats: [init] })
       },
       completeHybridLeaf: async p => {
         finishLocal()
@@ -387,6 +389,7 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
         localStops.push(p.runId)
         return { runId: p.runId, stopped: true, found: true }
       },
+      cancel: (_gen, id) => { localCancels.push(id) },
       validatePackage: async () => makeValidateOk()
     }
 
@@ -460,6 +463,9 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
     expect(remoteCancels).toEqual([{ gen: 9, id: 88, reason: cancelReasons.user }])
     expect(remoteStops).toHaveLength(1)
     expect(localStops).toEqual(['hyb-ctrl-1'])
+    // A CANCEL would end the local run before it answers with its totals.
+    expect(localCancels).toEqual([])
+    expect(finalRes.nodeStats?.find(stat => stat.nodeId === 'init')?.executionCount).toBe(14_607)
   })
 
   it('refuses ineligible packages fail-closed with HYBRID_INELIGIBLE and keeps hybridSplit opt-in in SsisExecutionRouter', async () => {

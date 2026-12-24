@@ -45,6 +45,8 @@ function dropShortTexts(bar: HTMLElement): void {
   }
 }
 
+const choicesOf = (bar: HTMLElement) => [...bar.querySelectorAll<HTMLElement>('[data-overflow-choice]')].filter(choice => choice.closest('[role="toolbar"], [data-overflow-toolbar]') === bar)
+
 /** Takes marked labels out, a step at a time, until the toolbar fits. */
 function dropLabels(bar: HTMLElement): void {
   const labels = [...bar.querySelectorAll<HTMLElement>('[data-overflow-label]')].filter(label => label.closest('[role="toolbar"], [data-overflow-toolbar]') === bar)
@@ -61,6 +63,7 @@ function dropLabels(bar: HTMLElement): void {
  * read from the button. It measures real layout, so a flexible spacer in the toolbar never counts as overflow.
  * Marked labels (`overflowLabel`) go before any button folds, so a button keeps its icon in the toolbar as long as it can.
  * Marked text (`overflowText`) with room for less than a word goes first, leaving no gap where it was.
+ * A row of choices (`BarChoice`) becomes a list only when every button is folded, and then gives buttons their place back.
  * `keepTrigger`: the menu has actions of its own, so its button is there whether or not anything folds.
  */
 export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[] {
@@ -83,9 +86,18 @@ export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[]
     probe.style.cssText = `flex: none; width: ${triggerWidth(bar)}px`
     slot.append(probe)
   }
-  for (let index = items.length - 1; index >= 0 && overflows(bar); index--) {
-    items[index]!.setAttribute(overflowedAttribute, '')
-    folded.unshift(items[index]!)
+  const fold = () => {
+    for (const item of folded.splice(0)) item.removeAttribute(overflowedAttribute)
+    for (let index = items.length - 1; index >= 0 && overflows(bar); index--) {
+      items[index]!.setAttribute(overflowedAttribute, '')
+      folded.unshift(items[index]!)
+    }
+  }
+  fold()
+  for (const choice of choicesOf(bar).reverse()) {
+    if (!overflows(bar)) break
+    choice.setAttribute(overflowedAttribute, '')
+    fold()
   }
   // A toolbar may keep its texts whole until every button is folded.
   if (folded.length === items.length) dropShortTexts(bar)
@@ -159,6 +171,12 @@ export default function ToolbarOverflow({ items: own = noItems, selectionKey = '
       const menuFocused = !!active && trigger?.getAttribute('aria-expanded') === 'true' && !!active.closest('[role="menu"]')
       const triggerFocused = !!active && (!!slot.current?.contains(active) || menuFocused)
       const elements = fitToolbar(element, keepTrigger.current)
+      // The row of a choice and its list stand in for each other, so focus goes from one to the other.
+      for (const choice of choicesOf(element)) {
+        const list = choice.nextElementSibling
+        if (choice.hasAttribute(overflowedAttribute) ? choice.contains(active) : active === list)
+          (choice.hasAttribute(overflowedAttribute) ? list as HTMLElement | null : choice.querySelector<HTMLElement>('[aria-selected="true"], [aria-checked="true"]'))?.focus()
+      }
       const sameSet = elements.length === previous.length && elements.every((item, index) => item === previous[index])
       if (active && elements.some(item => item.contains(active))) refocus.current = 'trigger'
       else if (triggerFocused && !keepTrigger.current && elements.length === 0 && previous.length) refocus.current = previous

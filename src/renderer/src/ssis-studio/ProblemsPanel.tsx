@@ -13,6 +13,7 @@ import EmptyState from '../kit/EmptyState'
 import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
+import BarChoice from './BarChoice'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
@@ -112,22 +113,31 @@ export default function ProblemsPanel({
     })
   }, [combined, severityFilter, sourceFilter, search])
 
+  const severities = [
+    { value: 'all', label: `All (${counts.total})` },
+    { value: 'error', label: `Errors (${counts.errors})` },
+    { value: 'warning', label: `Warnings (${counts.warnings})` },
+    { value: 'info', label: `Info (${counts.infos})` }
+  ]
+  const sources = [
+    { value: 'all', label: 'All Sources' },
+    { value: 'linter', label: `Linter (${linterDiagnostics.length})` },
+    { value: 'validate', label: `Validate (${validationDiagnostics.length})` }
+  ]
+  const chooseSeverity = (next: string) => setSeverityFilter(next as ProblemSeverityFilter)
+  const chooseSource = (next: string) => setSourceFilter(next as ProblemSourceFilter)
+
   return <div className="ssis-problems-panel" role="region" aria-label={`Problems for ${packageName}`}>
     <div className="ssis-problems-toolbar" role="toolbar" aria-label="Problems controls">
-      <Segmented id={`${filterId}-severity`} label="Problem severity" scroll value={severityFilter} onChange={next => setSeverityFilter(next as ProblemSeverityFilter)} segments={[
-        { value: 'all', label: `All (${counts.total})` },
-        { value: 'error', label: `Errors (${counts.errors})` },
-        { value: 'warning', label: `Warnings (${counts.warnings})` },
-        { value: 'info', label: `Info (${counts.infos})` }
-      ]} />
+      <BarChoice label="Problem severity" value={severityFilter} options={severities} onChange={chooseSeverity}>
+        <Segmented id={`${filterId}-severity`} label="Problem severity" value={severityFilter} onChange={chooseSeverity} segments={severities} />
+      </BarChoice>
 
       <span className="ssis-bar-sep" aria-hidden="true" />
 
-      <Segmented id={`${filterId}-source`} label="Problem source" scroll value={sourceFilter} onChange={next => setSourceFilter(next as ProblemSourceFilter)} segments={[
-        { value: 'all', label: 'All Sources' },
-        { value: 'linter', label: `Linter (${linterDiagnostics.length})` },
-        { value: 'validate', label: `Validate (${validationDiagnostics.length})` }
-      ]} />
+      <BarChoice label="Problem source" value={sourceFilter} options={sources} onChange={chooseSource}>
+        <Segmented id={`${filterId}-source`} label="Problem source" value={sourceFilter} onChange={chooseSource} segments={sources} />
+      </BarChoice>
 
       <div className="ssis-bar-spacer" />
 

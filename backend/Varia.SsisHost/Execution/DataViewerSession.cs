@@ -132,6 +132,8 @@ internal sealed class DataViewerSession : IDisposable
     private bool paused;
     private int stepPending;
     private bool detached;
+    /// <summary>The user detached the viewer, or its path ended: nothing is left to say when the run ends.</summary>
+    private bool settled;
     private bool disposed;
     private bool pausedAnnounced;
     private int iterationIndex;
@@ -232,6 +234,7 @@ internal sealed class DataViewerSession : IDisposable
 
                 case "detach":
                     detached = true;
+                    settled = true;
                     paused = false;
                     stepPending = 0;
                     detachEvent.Set();
@@ -255,6 +258,10 @@ internal sealed class DataViewerSession : IDisposable
     public void OnPreExecute(IReadOnlyList<DataViewerColumnMeta> resolvedColumns, int optimizedOutColumns, bool colsTruncated = false)
     {
         var iter = Interlocked.Increment(ref iterationIndex);
+        lock (stateGate)
+        {
+            if (!detached) settled = false;
+        }
         Volatile.Write(ref optimizedOutCount, Math.Max(0, optimizedOutColumns));
         Volatile.Write(ref columnsTruncated, colsTruncated);
 
@@ -497,8 +504,25 @@ internal sealed class DataViewerSession : IDisposable
 
     public void OnPostExecute()
     {
-        if (IsDetached) return;
+        lock (stateGate)
+        {
+            if (detached || disposed) return;
+            settled = true;
+        }
         EmitStatus("completed");
+    }
+
+    /// <summary>
+    /// Sends the final row counts of a viewer whose path a failure or Stop cut short, once nothing counts rows any more.
+    /// </summary>
+    public void ReportRelease()
+    {
+        lock (stateGate)
+        {
+            if (settled || Volatile.Read(ref iterationIndex) == 0) return;
+            settled = true;
+        }
+        EmitStatus("released");
     }
 
     public static string FormatBinarySummary(byte[]? bytes, long? totalByteLength = null)
@@ -807,6 +831,19 @@ internal static class DataViewerSessionRegistry
         if (list is null) return;
         foreach (var session in list)
             session.Dispose();
+    }
+
+    /// <summary>Has each viewer that a failure or Stop cut short send its final row counts. Call it once the package has ended.</summary>
+    public static void ReportReleases(string runId)
+    {
+        List<DataViewerSession>? list;
+        lock (RunGate)
+        {
+            ViewersByRun.TryGetValue(runId, out list);
+        }
+        if (list is null) return;
+        foreach (var session in list)
+            session.ReportRelease();
     }
 
     /// <summary>Unregisters and disposes wait handles for all viewers of a run after ExecuteInMemory finishes.</summary>

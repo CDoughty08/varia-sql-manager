@@ -269,7 +269,7 @@ public sealed class PipelineExecutor
                     catch (OperationCanceledException oce) when (pipelineCts.IsCancellationRequested)
                     {
                         compStatus = "cancelled";
-                        foreach (var s in activeViewerSessions) { try { s.ApplyControl("detach"); } catch { } }
+                        foreach (var s in activeViewerSessions) s.Release();
                         foreach (var co in node.ConnectedOutputs) co.Channel.Complete(oce, cancelled: true);
                         throw;
                     }
@@ -287,7 +287,7 @@ public sealed class PipelineExecutor
                             firstError ??= failure;
                         }
                         // Unblock paused Data Viewers and fail-fast downstream/upstream stages cleanly.
-                        foreach (var s in activeViewerSessions) { try { s.ApplyControl("detach"); } catch { } }
+                        foreach (var s in activeViewerSessions) s.Release();
                         try { pipelineCts.Cancel(); } catch { }
                         foreach (var co in node.ConnectedOutputs) co.Channel.Complete(failure);
                         throw;
@@ -325,6 +325,8 @@ public sealed class PipelineExecutor
             }
             finally
             {
+                foreach (var s in activeViewerSessions) s.ReportRelease();
+
                 // Under the task's own name, so its log group shows what moved along each path, also when it stopped early.
                 foreach (var output in nodes.SelectMany(node => node.ConnectedOutputs))
                 {

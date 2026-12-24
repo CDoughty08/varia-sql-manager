@@ -24,13 +24,14 @@ import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/sr
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface Placed extends Rect { readonly id: string }
-interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[] }
+interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number }
 const engines = vi.hoisted((): FakeEngine[] => [])
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     items: readonly Placed[]
     selected: ReadonlySet<string> = new Set()
     readonly cameras: Camera[] = []
+    runReveals = 0
     constructor(readonly options: SsisCanvasOptions) {
       this.items = options.dataFlow?.scene.components ?? options.scene.nodes
       engines.push(this)
@@ -40,6 +41,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     getCamera() { return { x: 0, y: 0, scale: 1 } }
     getViewportSize() { return { width: 320, height: 240 } }
     setCamera(camera: Camera) { this.cameras.push(camera) }
+    revealNextRunningTask() { this.runReveals++ }
     zoomToFit() {}
     update(scene: { nodes: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.nodes; this.selected = selected }
     updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.components; this.selected = selected }
@@ -118,7 +120,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   const menus = new Map<Element, (element: Element, from: Element) => MenuTarget | null>()
   const workbench = {
     platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
-    connections: constant([]), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
+    connections: constant([]), settings: constant({ values: {} }), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
     ssisPanes: { ...constant({}), location: () => 'grid' }, ssisDocuments: { properties, columnLineage, packages: more.sessions },
     ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) })
   } as unknown as Workbench
@@ -164,6 +166,51 @@ const designers = [
   { designer: 'Data Flow', toolbox: 'Data Flow Toolbox', minimap: 'Toggle Data Flow Minimap', kind: '[data-ssis-df-toolbox-kind="Sort"]' }
 ] as const
 const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+
+describe('a run of the package designer', () => {
+  const execution = (status: string, more: object = {}) => ({
+    executionsByPackage: { [packageId]: { runId: 'run-1', packageId, packageName: 'Nightly', scope: 'package', status, targetBand: '16.0', startedAtMs: 1, nodeStatuses: {}, pathRowCounts: {}, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0, skippedExecutableIds: [], ...more } }
+  })
+  const viewer = {
+    runId: 'run-1', viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows', state: 'released', iterationIndex: 1, columns: [], rows: [], totalRowsSeen: 0, rowsSampled: 0, truncatedCells: 0, optimizedOutCount: 0,
+    columnsTruncated: false, rowsCapped: false, bytesCapped: false, omittedRows: 0, paused: false, endOfRowset: false, lastSeq: 0
+  }
+
+  it('shows the first task it reaches when it opens the output, and only then', async () => {
+    const startLocalExecution = vi.fn(async () => ({ supported: true, runId: 'run-1' }))
+    const { engine, press } = await mountDesigner('Control Flow', nightly, 2, { studio: { startLocalExecution } })
+    await press('Run Package')
+    await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(1))
+    expect(engine.runReveals).toBe(1)
+    await press('Run Package')
+    await vi.waitFor(() => expect(startLocalExecution).toHaveBeenCalledTimes(2))
+    expect(engine.runReveals).toBe(1)
+  })
+
+  it('gives its viewers its final state', async () => {
+    const { host, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { snapshot: { ...execution('running'), attachedViewersByPackage: { [packageId]: [{ viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }] }, liveViewersByPackage: { [packageId]: { dv: viewer } } } })
+    const shown = () => host.querySelector('[data-testid="ssis-dv-status"]')?.textContent
+    await vi.waitFor(() => expect(shown()).toBe('Ended'))
+    changeStudio(execution('failed'))
+    expect(shown()).toBe('Failed')
+    changeStudio(execution('cancelled'))
+    expect(shown()).toBe('Canceled')
+  })
+
+  it('names the process of its target in the Paused popup', async () => {
+    await mountDesigner('Control Flow', nightly, 2, { snapshot: execution('paused', { ssisHostPid: 4242, targetKind: 'localCrossPlatform' }) })
+    expect(document.querySelector('.ssis-attach-pid-label')?.textContent).toBe('Varia.Ssis.Runner (.NET):')
+  })
+
+  it('names an imported run on the Heat Map button, and no run of its own', async () => {
+    const perf = (source: string) => ({ perfByPackage: { [packageId]: { packageId, packageName: 'Nightly', source, executionId: 77, status: 'succeeded', totalDurationMs: 5, criticalPathMs: 5, criticalPathNodeIds: [], peakParallelism: 1, matchedNodeCount: 0, nodes: [], spans: [], heatMapByNodeId: {} } } })
+    const { host, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { snapshot: perf('ssisdb') })
+    const heat = () => [...host.querySelectorAll('.ssis-studio-run-bar button')].find(button => button.textContent?.includes('Heat Map'))!
+    expect(heat().querySelector('.ssis-sub-tab-count')?.textContent).toContain('77')
+    changeStudio(perf('local'))
+    expect(heat().querySelector('.ssis-sub-tab-count')).toBeNull()
+  })
+})
 
 describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap, kind }) => {
   it('brings an item added from the Toolbox into view, selected', async () => {

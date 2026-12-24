@@ -13,6 +13,8 @@ export interface CanvasCamera extends Camera {
 export interface CanvasOverlays {
   /** Height kept free at the top for the selection bar, which is centred there. */
   readonly top: number
+  /** Where the selection bar ends while it shows. A low canvas, which keeps no room for it in advance, needs that much then. */
+  readonly bar?: number
   /** The bottom-right corner the minimap takes, with its margin; absent while it is hidden. */
   readonly minimap?: Size
   /** The bottom-left corner the zoom buttons take, with their margin. */
@@ -22,6 +24,8 @@ export interface CanvasOverlays {
 /** One row of the selection bar with its margins: the room kept for it even while nothing is selected. */
 export const CANVAS_TOP_INSET = 48
 const REVEAL_MARGIN = 16
+/** Below this the data flow canvas draws no path labels, and names can hardly be read. */
+export const MIN_READABLE_SCALE = 0.35
 
 /** Whether a canvas has room for the minimap beside its zoom buttons; styles.css hides it in a smaller one. */
 export const minimapFits = ({ width, height }: Size) => width >= 440 && height >= 320
@@ -33,15 +37,19 @@ export function measureCanvasOverlays(surface: HTMLElement | null | undefined): 
   const hud = shell.querySelector<HTMLElement>('.ssis-canvas-hud-top')
   const minimap = shell.querySelector<HTMLElement>('.ssis-minimap')
   const nav = shell.querySelector<HTMLElement>('.ssis-canvas-hud-bl')
+  const bar = hud && hud.offsetHeight > 0 ? hud.offsetTop + hud.offsetHeight : undefined
   return {
-    top: Math.max(CANVAS_TOP_INSET, hud ? hud.offsetTop + hud.offsetHeight : 0),
+    top: Math.max(CANVAS_TOP_INSET, bar ?? 0),
+    ...(bar === undefined ? {} : { bar }),
     // A container query hides the minimap in a small canvas, where it has no size.
     ...(minimap && minimap.offsetWidth > 0 ? { minimap: { width: width - minimap.offsetLeft, height: height - minimap.offsetTop } } : {}),
     ...(nav && nav.offsetWidth > 0 ? { nav: { width: nav.offsetLeft + nav.offsetWidth, height: height - nav.offsetTop } } : {})
   }
 }
 
-function fitWithin(bounds: Rect, width: number, height: number, top: number, right: number, bottom: number): Camera {
+interface Insets { readonly top: number; readonly right?: number; readonly bottom?: number }
+
+function fitWithin(bounds: Rect, width: number, height: number, { top, right = 0, bottom = 0 }: Insets): Camera {
   const roomX = width - right, roomY = height - top - bottom
   const scale = Math.max(0.2, Math.min(1, fit(bounds, Math.max(120, roomX), Math.max(120, roomY)).scale))
   return {
@@ -51,22 +59,49 @@ function fitWithin(bounds: Rect, width: number, height: number, top: number, rig
   }
 }
 
+/** A canvas too low to keep room for the selection bar while nothing is selected. */
+export const isLowCanvas = (height: number) => height <= 180
+const topRoom = (overlays: CanvasOverlays, height: number) => isLowCanvas(height) ? overlays.bar ?? 0 : overlays.top
+
 /**
- * The zoom-to-fit camera, with an optional top inset (applied only on viewports taller than 180px). Content that would run
- * under the minimap is fitted beside it or above it instead, whichever leaves it larger.
+ * The zoom-to-fit camera under the selection bar. Content that would run under the minimap is fitted beside it or above
+ * it instead, whichever leaves it larger. A low canvas keeps clear of the bar only while it shows, and of the zoom buttons
+ * where that costs little size; there `content`, without the margin `bounds` has, is what is fitted, and it stays readable.
  */
-export function computeFitCamera(bounds: Rect, width: number, height: number, fitTopInset = 0, minimap?: Size): Camera {
-  const top = height > 180 ? fitTopInset : 0
-  const whole = fitWithin(bounds, width, height, top, 0, 0)
+export function computeFitCamera(bounds: Rect, width: number, height: number, overlays: CanvasOverlays = { top: 0 }, content = bounds): Camera {
+  const top = topRoom(overlays, height)
+  if (isLowCanvas(height)) return fitLow(content, width, height, top, overlays.nav)
+  const { minimap } = overlays
+  const whole = fitWithin(bounds, width, height, { top })
   if (!minimap) return whole
   const right = whole.x + (bounds.x + bounds.width) * whole.scale, bottom = whole.y + (bounds.y + bounds.height) * whole.scale
   if (right <= width - minimap.width || bottom <= height - minimap.height) return whole
-  const beside = fitWithin(bounds, width, height, top, minimap.width, 0)
-  const above = fitWithin(bounds, width, height, top, 0, minimap.height)
+  const beside = fitWithin(bounds, width, height, { top, right: minimap.width })
+  const above = fitWithin(bounds, width, height, { top, bottom: minimap.height })
   if (Math.abs(beside.scale - above.scale) > 0.001) return beside.scale > above.scale ? beside : above
   // Equally large: the one that moves the content less.
   const moved = (camera: Camera) => Math.hypot(camera.x - whole.x, camera.y - whole.y)
   return moved(beside) <= moved(above) ? beside : above
+}
+
+/** `content` comes with the little margin it needs here, so all of the room is used. */
+function fitLow(content: Rect, width: number, height: number, top: number, nav: Size | undefined): Camera {
+  const scaleIn = (roomX: number, roomY: number) => Math.min(1, Math.max(1, roomX) / content.width, Math.max(1, roomY) / content.height)
+  const readable = Math.max(0.2, Math.min(MIN_READABLE_SCALE, scaleIn(width, height)))
+  const beside = (left: number): Camera => {
+    const roomX = width - left, roomY = height - top, scale = Math.max(readable, scaleIn(roomX, roomY))
+    return {
+      scale,
+      x: Math.round(left + (roomX - content.width * scale) / 2 - content.x * scale),
+      // What is too tall starts under the selection bar instead of behind it.
+      y: Math.round(top + Math.max(0, roomY - content.height * scale) / 2 - content.y * scale)
+    }
+  }
+  const whole = beside(0)
+  if (!nav || whole.x + content.x * whole.scale >= nav.width || whole.y + (content.y + content.height) * whole.scale <= height - nav.height) return whole
+  const clear = beside(nav.width)
+  // Smaller is better than half covered, within reason.
+  return clear.scale >= whole.scale * 0.6 ? clear : whole
 }
 
 /** Whether a canvas that is now `width` by `height` should zoom to fit again: nobody has panned, zoomed or changed its content since it last did. */
@@ -79,14 +114,14 @@ export function needsRefit(fit: CanvasCamera['fit'], bounds: Rect, width: number
  * The camera at 100% about the middle of the canvas. Where that shows none of `nodes`, it centers the content, or the node
  * nearest to its middle when the middle itself is empty.
  */
-export function computeResetCamera(camera: Camera, { width, height }: Size, nodes: readonly Rect[], bounds: Rect, topInset = 0, minimap?: Size): Camera {
-  const top = height > 180 ? topInset : 0
+export function computeResetCamera(camera: Camera, { width, height }: Size, nodes: readonly Rect[], bounds: Rect, overlays: CanvasOverlays = { top: 0 }, content = bounds): Camera {
+  const top = topRoom(overlays, height)
   const shows = (view: Camera) => nodes.some(node => node.x + view.x < width - REVEAL_MARGIN && node.x + node.width + view.x > REVEAL_MARGIN
     && node.y + view.y < height - REVEAL_MARGIN && node.y + node.height + view.y > top + REVEAL_MARGIN)
   const centerOn = (x: number, y: number): Camera => ({ scale: 1, x: Math.round(width / 2 - x), y: Math.round(top + (height - top) / 2 - y) })
   const reset = { ...zoomAt(camera, width / 2, height / 2, 1 / camera.scale), scale: 1 }
   if (nodes.length === 0 || width <= 0 || height <= 0 || shows(reset)) return reset
-  const fitted = computeFitCamera(bounds, width, height, topInset, minimap)
+  const fitted = computeFitCamera(bounds, width, height, overlays, content)
   if (fitted.scale === 1) return fitted
   const middle = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
   const centered = centerOn(middle.x, middle.y)
@@ -118,7 +153,7 @@ export function computeRevealCamera(rect: Rect, camera: Camera, viewport: Size, 
   const obstacles: Rect[] = []
   if (minimap) obstacles.push({ x: width - minimap.width, y: height - minimap.height, width: minimap.width, height: minimap.height })
   if (nav) obstacles.push({ x: 0, y: height - nav.height, width: nav.width, height: nav.height })
-  const top = height > 180 ? overlays.top : 0
+  const top = topRoom(overlays, height)
   let best: { readonly covered: number; readonly distance: number; readonly dx: number; readonly dy: number } | undefined
   // Each corner is avoided by staying beside it or above it, or needs no avoiding when the box ends up clear of it anyway.
   for (const right of [0, minimap?.width ?? 0]) for (const left of [0, nav?.width ?? 0]) for (const bottom of [0, minimap?.height ?? 0, nav?.height ?? 0]) {

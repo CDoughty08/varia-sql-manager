@@ -14,12 +14,13 @@ import { ssisHostMethodPolicies, ssisHostMethods, ssisHostSensitiveResponseMetho
 import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
 import { SsisDataViewerBufferStore, SsisExecutionService, registerSsisStudioExecutionIpc, type SsisExecutionServiceDeps } from '../src/main/ssis-studio/execution'
-import { buildDataViewerId, ssisDataViewerLimits, type SsisDataViewerColumn, type SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
+import { buildDataViewerId, ssisDataViewerLimits, type SsisDataViewerColumn, type SsisExecutionEvent, type SsisExecutionLogEntry } from '../src/shared/ssis-studio/execution'
 import { sqlTypeLabel } from '../src/renderer/src/grid/measure'
 import { selectAll } from '../src/renderer/src/grid/selection'
 import { buildDataViewerMarks, computeViewerDisplayOrder, dataViewerDescriptor, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
 import { viewerSampleNote, viewerStatusBadge } from '../src/renderer/src/ssis-studio/DataViewerPanel'
 import { canvasStatusLabels, runStatusChip } from '../src/renderer/src/ssis-studio/run-status-labels'
+import { boundedLog } from '../src/renderer/src/ssis-studio/services/execution-reducer'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
 function fakeSsisHostProcess() {
@@ -1080,11 +1081,69 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(viewerSampleNote({ ...capped, totalRowsSeen: 10, state: 'streaming' })).toBe('Showing the first 10 rows.')
   })
 
+  it.each(['cancelled', 'failed', 'lost'] as const)('reports the rows the host dropped when a run is %s before its path ended', async outcome => {
+    const events: SsisExecutionEvent[] = []
+    const counters = { truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false }
+    const client = new SsisHostExecutionClient({
+      host: {
+        supported: true,
+        probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: true, staReady: true, bands: [{ band: '17.0', sqlVersion: '2025', installed: true }] }),
+        stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+        runExecution: async ({ runId }, options) => {
+          const meta = (iterationIndex: number) => options?.onEvent?.({ type: 'execution.viewerMeta', runId, viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1', iterationIndex, columns: [{ name: 'Id', lineageId: '1', dataType: 'i4' }], optimizedOutCount: 0, columnsTruncated: false, paused: false }, 1)
+          const batch = (seq: number, sampled: number, rows: number) => options?.onEvent?.({ ...counters, type: 'execution.viewerBatch', runId, viewerId: 'dv', seq, iterationIndex: 1, bufferIndex: seq, totalRowsSeen: sampled, rowsSampled: sampled, rows: Array.from({ length: rows }, () => ['1']) }, 1)
+          meta(1)
+          batch(1, 10, 10)
+          batch(3, 25, 5)
+          if (outcome === 'lost') throw new Error('The host ended.')
+          // A failure in a loop starts a viewer afresh for the next iteration, counting from 0 again.
+          meta(1)
+          batch(1, 4, 4)
+          options?.onEvent?.({ type: 'execution.viewerStatus', runId, viewerId: 'dv', state: 'released', iterationIndex: 1, totalRowsSeen: 11, rowsSampled: 11 }, 1)
+          return { ok: false, status: outcome, elapsedMs: 5, ssisHostPid: 1234, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'Ended.' }
+        },
+        resumeExecution: async () => ({ runId: 'r', resumed: false, found: false }),
+        stopExecution: async () => ({ runId: 'r', stopped: true, found: true }),
+        cancel: () => {},
+        stop: async () => {}
+      },
+      onEvent: ev => events.push(ev)
+    })
+    await client.start({ trusted: true, packageId: 'pkg', packageName: 'Drop.dtsx', scope: 'package', targetBand: '17.0', packageXml: '<DTS:Executable />', dataViewers: [{ viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1' }] })
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('completed'))
+    // 10 of the first 25, and 7 of the next 11 where there was a second session.
+    expect(events.flatMap(ev => ev.type === 'viewerOmitted' ? [ev.omittedRows] : [])).toEqual([outcome === 'lost' ? 10 : 17])
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    for (const ev of events) studio.applyExecutionEvent(ev)
+    const live = studio.getSnapshot().liveViewersByPackage['pkg']!['dv']!
+    studio.dispose()
+    if (outcome !== 'lost') expect(viewerStatusBadge(live.state, live.paused, outcome)).toEqual(runStatusChip(outcome))
+    expect(viewerSampleNote(live)).toContain('could not be shown')
+  })
+
+  it('keeps errors and warnings in a full log before the lines of a long loop', () => {
+    const entry = (level: 'info' | 'error' | 'warning', sequence: number) => ({ level, message: String(sequence), timestampMs: sequence }) as unknown as SsisExecutionLogEntry
+    const messages = (entries: readonly SsisExecutionLogEntry[]) => entries.map(item => Number(item.message))
+    const log = [entry('error', 0), entry('warning', 1), ...Array.from({ length: 200 }, (_, i) => entry('info', i + 2))]
+    expect(boundedLog(log, 202)).toBe(log)
+    const kept = messages(boundedLog(log, 100))
+    expect(kept).toHaveLength(100)
+    expect(kept.slice(0, 3)).toEqual([0, 1, 104])
+    expect(kept.at(-1)).toBe(201)
+    // Only problems left to drop: the oldest go, and the newest lines stay whatever they are.
+    const failing = [...Array.from({ length: 200 }, (_, i) => entry('error', i)), entry('info', 200)]
+    expect(messages(boundedLog(failing, 100))).toEqual(Array.from({ length: 100 }, (_, i) => i + 101))
+  })
+
   it('names a viewer\'s state as the Run Bar names the run once the run is over', () => {
     expect(viewerStatusBadge('completed', false).label).toBe('Finished')
     expect(viewerStatusBadge('completed', false, 'succeeded')).toEqual(runStatusChip('succeeded'))
     expect(viewerStatusBadge('streaming', false, 'cancelled').label).toBe('Canceled')
     expect(viewerStatusBadge('detached', false, 'succeeded').label).toBe('Detached')
+    // A failure or Stop lets go of the viewer; only the user detaches one.
+    expect(viewerStatusBadge('released', false).label).toBe('Ended')
+    expect(viewerStatusBadge('released', false, 'failed')).toEqual(runStatusChip('failed'))
+    expect(viewerStatusBadge('released', false, 'cancelled').label).toBe('Canceled')
     expect(canvasStatusLabels.cancelled).toBe(runStatusChip('cancelled').label)
     expect(canvasStatusLabels.failed).toBe(runStatusChip('failed').label)
   })

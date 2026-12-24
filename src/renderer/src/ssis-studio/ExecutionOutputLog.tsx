@@ -22,7 +22,8 @@ import EmptyState from '../kit/EmptyState'
 import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
-import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
+import BarChoice from './BarChoice'
+import ToolbarOverflow, { overflowItem, overflowLabel } from './ToolbarOverflow'
 
 export type OutputFilter = 'all' | 'error' | 'warning' | 'info' | 'rows'
 export type OutputViewMode = 'grouped' | 'flat'
@@ -733,6 +734,14 @@ export default function ExecutionOutputLog({
     }
     return { errors, warnings, info, rows }
   }, [entries])
+  const more = (shown: number, total: number, noun: string) => total > shown ? `${shown.toLocaleString()} buffered ${noun} (${total.toLocaleString()} total observed)` : undefined
+  const filters: readonly { readonly value: OutputFilter; readonly label: string; readonly title?: string }[] = [
+    { value: 'all', label: `All (${entries.length})` },
+    { value: 'error', label: `Errors (${bufferedCounts.errors})`, title: more(bufferedCounts.errors, errorCount, 'errors') },
+    { value: 'warning', label: `Warnings (${bufferedCounts.warnings})`, title: more(bufferedCounts.warnings, warningCount, 'warnings') },
+    { value: 'info', label: `Info (${bufferedCounts.info})` },
+    { value: 'rows', label: `Row Counts (${bufferedCounts.rows})` }
+  ]
 
   // Stage 1: O(entries) grouping decoupled from live perfSnapshot & nodeStatuses ticks.
   const baseGrouped = useMemo(
@@ -936,59 +945,21 @@ export default function ExecutionOutputLog({
 
       <span className="ssis-bar-sep" aria-hidden="true" />
 
-      <div className="ssis-exec-filter-group" role="tablist" aria-label="Output event filters">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'all'}
-          className={`ssis-exec-filter-btn${filter === 'all' ? ' is-active' : ''}`}
-          onClick={() => setFilter('all')}
-        >
-          All ({entries.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'error'}
-          className={`ssis-exec-filter-btn${filter === 'error' ? ' is-active' : ''}`}
-          title={errorCount > bufferedCounts.errors
-            ? `${bufferedCounts.errors.toLocaleString()} buffered errors (${errorCount.toLocaleString()} total observed)`
-            : undefined}
-          onClick={() => setFilter('error')}
-        >
-          Errors ({bufferedCounts.errors})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'warning'}
-          className={`ssis-exec-filter-btn${filter === 'warning' ? ' is-active' : ''}`}
-          title={warningCount > bufferedCounts.warnings
-            ? `${bufferedCounts.warnings.toLocaleString()} buffered warnings (${warningCount.toLocaleString()} total observed)`
-            : undefined}
-          onClick={() => setFilter('warning')}
-        >
-          Warnings ({bufferedCounts.warnings})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'info'}
-          className={`ssis-exec-filter-btn${filter === 'info' ? ' is-active' : ''}`}
-          onClick={() => setFilter('info')}
-        >
-          Info ({bufferedCounts.info})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === 'rows'}
-          className={`ssis-exec-filter-btn${filter === 'rows' ? ' is-active' : ''}`}
-          onClick={() => setFilter('rows')}
-        >
-          Row Counts ({bufferedCounts.rows})
-        </button>
-      </div>
+      <BarChoice label="Output event filters" value={filter} options={filters} onChange={next => setFilter(next as OutputFilter)}>
+        <div className="ssis-exec-filter-group" role="tablist" aria-label="Output event filters">
+          {filters.map(({ value, label, title }) => <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={filter === value}
+            className={`ssis-exec-filter-btn${filter === value ? ' is-active' : ''}`}
+            title={title}
+            onClick={() => setFilter(value)}
+          >
+            {label}
+          </button>)}
+        </div>
+      </BarChoice>
 
       <div className="ssis-bar-spacer" />
 
@@ -998,13 +969,14 @@ export default function ExecutionOutputLog({
         type="button"
         className={`ssis-exec-action-btn ssis-exec-follow-btn${follow ? ' is-following' : ' is-paused'}`}
         aria-pressed={follow}
+        aria-label={follow ? 'Follow' : 'Jump to latest'}
         title={follow
           ? 'Auto-scroll follow active — click to pause auto-scroll'
           : 'Auto-scroll paused — click to jump to latest events and resume following'}
         onClick={handleToggleFollow}
       >
         <Icon name={follow ? 'pinned' : 'arrow-down'} />
-        <ReservedLabel text={follow ? 'Follow' : 'Jump to latest'} options={['Follow', 'Jump to latest']} />
+        <span {...overflowLabel(1)}><ReservedLabel text={follow ? 'Follow' : 'Jump to latest'} options={['Follow', 'Jump to latest']} /></span>
       </button>
 
       <button

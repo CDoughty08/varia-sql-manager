@@ -738,6 +738,7 @@ export function buildDataFlowScene(
 }
 
 const PATH_PILL_GAP = 6
+export const PATH_PILL_HEIGHT = 18
 const overlapsRect = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 
 /**
@@ -761,6 +762,13 @@ export function placePathPill(components: readonly Rect[], mid: Point, width: nu
   }
   const above = clear(true), below = clear(false)
   return onPath.y - above.y <= below.y - onPath.y ? above : below
+}
+
+/** Room for the pill each path can get while a run counts its rows, whether or not it has one now. */
+export function pathPillRoom(scene: DataFlowScene): readonly Rect[] {
+  const taken: Rect[] = []
+  for (const { mid } of scene.paths) taken.push(placePathPill(scene.components, mid, 110, PATH_PILL_HEIGHT, taken))
+  return taken
 }
 
 /** `pills`: where the canvas drew the paths' pills, for those it drew. */

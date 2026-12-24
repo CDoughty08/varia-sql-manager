@@ -683,6 +683,32 @@ internal static class DataViewerTapChecks
             narrowSession.ReleaseHandles();
         }
 
+        // A viewer cut short by a failure or Stop sends its final counts, which is not the user's Detach; one whose path
+        // ended, or that the user detached, has nothing to add.
+        List<string> StatesOf(Action<DataViewerSession> act)
+        {
+            var states = new List<string>();
+            var session = new DataViewerSession("run-release", new DataViewerTapSpec("dv-release", "DFT", "P1", "P1"), new DataViewerBudgetTracker(), cts.Token,
+                (ev, _, _) => { if (ev is Dictionary<string, object?> map && map["type"] as string == "execution.viewerStatus") states.Add($"{map["state"]} {map["rowsSampled"]}"); });
+            try
+            {
+                session.OnPreExecute(new[] { new DataViewerColumnMeta("Id", "1", "DT_WSTR", 0) }, 0);
+                session.OnBufferRows(new List<string?[]> { new string?[] { "1" }, new string?[] { "2" } }, endOfRowset: false);
+                act(session);
+                session.ReportRelease();
+                session.ReportRelease();
+            }
+            finally
+            {
+                session.ReleaseHandles();
+            }
+            return states;
+        }
+        check(StatesOf(session => session.Dispose()).SequenceEqual(new[] { "released 2" })
+            && StatesOf(session => session.OnPostExecute()).SequenceEqual(new[] { "completed 2" })
+            && StatesOf(session => session.ApplyControl("detach")).SequenceEqual(new[] { "detached 2" }),
+            "A Data Viewer cut short by a failure or Stop reports its final counts as released, never as detached");
+
         // 2. RequestContext.SendEvent(..., sensitive: true) forwards sensitive flag to callback.
         var sawSensitive = false;
         using var reqCtx = new RequestContext(1, ExecutionRunHandler.MethodName, 5000, cancelled: null, sendEvent: (_, _, _, sens) => sawSensitive = sens);

@@ -3,8 +3,10 @@
 // with Pause/Resume/Next Buffer/Detach backpressure controls, in-grid Find bar (Ctrl+F via KeybindingService),
 // Transpose toggle, and dedicated Main-process Export IPC (CSV/TSV/JSON with sensitive-data export notice).
 // Zero inline <svg>, zero Unicode arrow glyphs (tests/icons.test.ts), zero raw HTML DOM sinks (tests/grid-lint.test.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
+  dataViewerIsLive,
+  ssisDataViewerExportFormats,
   ssisDataViewerLimits,
   type SsisDataViewerAction,
   type SsisDataViewerAttachSpec,
@@ -17,6 +19,7 @@ import { windowOf } from '../core/windows'
 import ReservedLabel from '../kit/ReservedLabel'
 import ResizableDock from '../kit/ResizableDock'
 import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import { runStatusChip, type RunStatusChip } from './run-status-labels'
@@ -72,10 +75,14 @@ export interface DataViewerPanelProps {
   readonly dockLayout?: DockLayoutControl
 }
 
+const exportFormats = ssisDataViewerExportFormats.map(format => ({ value: format, label: format.toUpperCase() }))
+
 /** `ended`: how the viewer's run ended, which is then the viewer's state too. A path that ends before its run has finished. */
 export function viewerStatusBadge(state: string, paused: boolean, ended?: SsisExecutionStatus): RunStatusChip {
   if (state === 'detached') return { label: 'Detached', tone: 'neutral', icon: 'debug-disconnect' }
   if (ended) return runStatusChip(ended)
+  // Its Data Flow failed or was stopped, and the run has not ended yet or goes on without it.
+  if (state === 'released') return { label: 'Ended', tone: 'neutral', icon: 'circle-slash' }
   if (state === 'completed') return { label: 'Finished', tone: 'ok', icon: 'pass' }
   if (state === 'paused' || paused) return { label: 'Paused', tone: 'warn', icon: 'debug-pause' }
   if (state === 'stepping') return { label: 'Stepping', tone: 'info', icon: 'arrow-right' }
@@ -143,6 +150,7 @@ export default function DataViewerPanel({
 
   const [selectedViewerId, setSelectedViewerId] = useState<string>('')
   const [transposed, setTransposed] = useState(false)
+  const exportId = useId()
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [findMatchIndex, setFindMatchIndex] = useState(0)
@@ -221,7 +229,7 @@ export default function DataViewerPanel({
 
   const activeLive = activeEntry?.live
   const effectiveRunId = activeLive?.runId ?? runId
-  const canControl = !!effectiveRunId && !!activeEntry && executionActive && activeLive?.state !== 'detached' && activeLive?.state !== 'completed'
+  const canControl = !!effectiveRunId && !!activeEntry && executionActive && dataViewerIsLive(activeLive?.state)
   const isPaused = activeLive?.state === 'paused' || activeLive?.paused === true
   const hasBufferedData = !!activeLive && activeLive.columns.length > 0 && activeLive.rows.length > 0
 
@@ -362,10 +370,11 @@ export default function DataViewerPanel({
 
         <button
           type="button"
-          className={`ui-button ssis-dv-btn${isPaused ? ' primary' : ''}`}
+          className={`ui-button ssis-dv-btn ssis-dv-pause${isPaused ? ' primary' : ''}`}
           data-control-variant={isPaused ? undefined : 'secondary'}
           disabled={!canControl || controlBusy}
           title={isPaused ? 'Resume live buffer streaming' : 'Pause Data Flow pipeline at next buffer'}
+          aria-label={isPaused ? 'Resume' : 'Pause'}
           onClick={() => { void handleControlAction(isPaused ? 'resume' : 'pause') }}
         >
           <Icon name={isPaused ? 'play' : 'debug-pause'} />
@@ -434,30 +443,18 @@ export default function DataViewerPanel({
           <span>Transpose</span>
         </button>
 
-        <div className="ssis-dv-export-group">
-          <select
-            aria-label="Data Viewer export format"
-            className="ssis-dv-format-select"
-            value={exportFormat}
-            onChange={event => setExportFormat(event.target.value as SsisDataViewerExportFormat)}
-          >
-            <option value="csv">CSV</option>
-            <option value="tsv">TSV</option>
-            <option value="json">JSON</option>
-          </select>
-          <button
-            type="button"
-            {...overflowItem}
-            className="ui-button ssis-dv-btn"
-            data-control-variant="secondary"
-            disabled={!hasBufferedData || exportBusy}
-            title="Export buffered Data Viewer rows via dedicated Main IPC (supports up to 512 cols / 50,000 rows)"
-            onClick={() => setExportConfirmViewerId(prev => prev === activeEntry.viewerId ? null : activeEntry.viewerId)}
-          >
-            <Icon name={exportBusy ? 'loading' : 'export'} spin={exportBusy} />
-            <ReservedLabel text={exportBusy ? 'Exporting…' : 'Export'} options={['Exporting…', 'Export']} />
-          </button>
-        </div>
+        <button
+          type="button"
+          {...overflowItem}
+          className="ui-button ssis-dv-btn"
+          data-control-variant="secondary"
+          disabled={!hasBufferedData || exportBusy}
+          title="Export the buffered rows (up to 512 columns and 50,000 rows) to a CSV, TSV or JSON file"
+          onClick={() => setExportConfirmViewerId(prev => prev === activeEntry.viewerId ? null : activeEntry.viewerId)}
+        >
+          <Icon name={exportBusy ? 'loading' : 'export'} spin={exportBusy} />
+          <ReservedLabel text={exportBusy ? 'Exporting…' : 'Export'} options={['Exporting…', 'Export']} />
+        </button>
       </>}
 
       {!activeEntry && <div className="ssis-bar-spacer" />}
@@ -480,6 +477,7 @@ export default function DataViewerPanel({
       <span>
         <strong>Sensitive Data Notice:</strong> Buffered Data Viewer rows from <code>{activeEntry.pathName}</code> may contain sensitive pipeline data (PII, tokens, or business secrets). Export writes plaintext {exportFormat.toUpperCase()}{transposed ? ' (transposed)' : ''} to disk.
       </span>
+      <Segmented id={`${exportId}-format`} label="Data Viewer export format" value={exportFormat} segments={exportFormats} onChange={next => setExportFormat(next as SsisDataViewerExportFormat)} />
       <button type="button" className="ui-button primary" onClick={() => { void handleConfirmExport() }}>
         <Icon name="export" />
         <span>Choose File &amp; Export</span>

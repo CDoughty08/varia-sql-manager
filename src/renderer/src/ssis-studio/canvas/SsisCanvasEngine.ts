@@ -14,7 +14,6 @@ import {
   formatPerfDuration,
   formatRowsPerSec,
   type SsisNodeHeatMetric,
-  type SsisPerfHeatTier
 } from '../../../../shared/ssis-studio/perf'
 import { radii, typeScale } from '../../../../shared/theme/metrics'
 import { gesturesFor } from '../../core/gestures'
@@ -31,7 +30,7 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, isLowCanvas, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
 import { canvasStatusLabels } from '../run-status-labels'
 import {
   CARD_BADGE_HEIGHT,
@@ -61,6 +60,8 @@ import {
   lineageDims,
   componentsInMarquee,
   hitTestDataFlowScene,
+  pathPillRoom,
+  PATH_PILL_HEIGHT,
   placePathPill,
   type DataFlowHitTarget,
   type DataFlowScene,
@@ -91,6 +92,12 @@ export interface SsisCanvasColors {
   readonly blue: string
   readonly purple: string
   readonly teal: string
+}
+
+/** Red stays for what failed: the slowest item of a run that succeeded is amber, told from the next ones by its fuller meter and tint. */
+export function heatColor({ heatTier, status }: Pick<SsisNodeHeatMetric, 'heatTier' | 'status'>, colors: SsisCanvasColors): string {
+  if (status === 'failed') return colors.error
+  return heatTier === 'critical' || heatTier === 'hot' ? colors.warning : heatTier === 'warm' ? colors.blue : colors.teal
 }
 
 export interface SsisDataFlowEngineOptions {
@@ -506,7 +513,7 @@ export class SsisCanvasEngine {
 
   resetZoom(): void {
     const nodes = this.options.dataFlow ? this.options.dataFlow.scene.components : this.options.scene.nodes
-    this.moveCamera(computeResetCamera(this.camera, { width: this.width, height: this.height }, nodes, this.contentBounds(), this.options.fitTopInset ?? 0, this.options.overlays?.().minimap), true, true)
+    this.moveCamera(computeResetCamera(this.camera, { width: this.width, height: this.height }, nodes, this.contentBounds(), this.fitOverlays(), this.tightBounds()), true, true)
     this.host.requestRehydrate()
   }
 
@@ -533,8 +540,23 @@ export class SsisCanvasEngine {
   zoomToFit(userInitiated = true): void {
     const bounds = this.contentBounds(), width = this.width, height = this.height
     if (this.isEmpty()) this.moveCamera({ x: 0, y: 0, scale: 1 }, true, userInitiated)
-    else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.options.fitTopInset ?? 0, this.options.overlays?.().minimap), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
+    else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.fitOverlays(), this.tightBounds()), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
     if (userInitiated) this.host.requestRehydrate()
+  }
+
+  private fitOverlays(): CanvasOverlays {
+    return this.options.overlays?.() ?? { top: this.options.fitTopInset ?? 0 }
+  }
+
+  /** The content as a low canvas fits it, where the margin of the scene's bounds would cost most of the size. */
+  private tightBounds(): Rect {
+    if (!isLowCanvas(this.height)) return this.contentBounds()
+    const { dataFlow, scene } = this.options
+    const items = dataFlow
+      ? [...dataFlow.scene.components, ...dataFlow.scene.paths.map(path => path.bounds), ...pathPillRoom(dataFlow.scene), ...(dataFlow.scene.annotations ?? [])]
+      : [...scene.nodes, ...scene.constraints.map(constraint => constraint.bounds), ...(scene.annotations ?? [])]
+    const tight = unionRect(items)
+    return tight ? { x: tight.x - 8, y: tight.y - 8, width: tight.width + 16, height: tight.height + 16 } : this.contentBounds()
   }
 
   private contentBounds(): Rect {
@@ -1773,13 +1795,13 @@ export class SsisCanvasEngine {
       : liveRowCount
         ? `${liveRowCount.rows.toLocaleString()} rows`
         : edge.badgeText
-    if (pillText && this.camera.scale >= 0.35) {
+    if (pillText && this.camera.scale >= MIN_READABLE_SCALE) {
       const liveColor = hasViewer
         ? c.accent
         : liveRowCount ? (liveRowCount.active ? c.accent : c.success) : undefined
       const style = this.styled(this.styles.badge, liveColor ?? (lit || selected ? c.textAccent : (isErr ? c.error : c.muted)))
       const bw = Math.ceil(this.measure(pillText, style)) + (hasViewer ? 26 : 14)
-      const bh = 18
+      const bh = PATH_PILL_HEIGHT
       const pill = placePathPill(this.options.dataFlow!.scene.components, edge.mid, bw, bh, this.pathPills.values())
       this.pathPills.set(edge.id, pill)
       const { x: bx, y: by } = pill, middle = by + bh / 2
@@ -2007,16 +2029,6 @@ export class SsisCanvasEngine {
     return undefined
   }
 
-  private heatTierColor(tier: SsisPerfHeatTier): string {
-    const c = this.options.colors
-    switch (tier) {
-      case 'critical': return c.error
-      case 'hot': return c.warning
-      case 'warm': return c.blue
-      default: return c.teal
-    }
-  }
-
   private formatHeatPillText(metric: SsisNodeHeatMetric, preferThroughput: boolean): string {
     const rps = formatRowsPerSec(metric.rowsPerSec)
     if (preferThroughput && rps) {
@@ -2041,7 +2053,7 @@ export class SsisCanvasEngine {
     preferThroughput: boolean,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
   ): number {
-    const tone = this.heatTierColor(metric.heatTier)
+    const tone = heatColor(metric, this.options.colors)
     const label = this.formatHeatPillText(metric, preferThroughput)
     const style = this.styled(this.styles.badge, tone)
     const critDotSpace = metric.isCriticalPath ? 10 : 0
@@ -2081,7 +2093,7 @@ export class SsisCanvasEngine {
     const diffOverlay = this.resolveDiffOverlay(node.id, comp.refId, comp.name)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
     const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, comp.refId, comp.name)
-    const heatTone = heatMetric ? this.heatTierColor(heatMetric.heatTier) : undefined
+    const heatTone = heatMetric ? heatColor(heatMetric, c) : undefined
     const accent = diffTone ?? heatTone ?? (comp.role === 'Source'
       ? c.blue
       : comp.role === 'Destination'
@@ -2304,9 +2316,9 @@ export class SsisCanvasEngine {
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
     const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    const heatTone = heatMetric ? this.heatTierColor(heatMetric.heatTier) : undefined
-    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const execStatus = this.resolveNodeExecStatus(node)
+    const heatTone = heatMetric ? execStatus === 'failed' ? c.error : heatColor(heatMetric, c) : undefined
+    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
 
@@ -2480,9 +2492,9 @@ export class SsisCanvasEngine {
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
     const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    const heatTone = heatMetric ? this.heatTierColor(heatMetric.heatTier) : undefined
-    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const execStatus = this.resolveNodeExecStatus(node)
+    const heatTone = heatMetric ? execStatus === 'failed' ? c.error : heatColor(heatMetric, c) : undefined
+    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
 

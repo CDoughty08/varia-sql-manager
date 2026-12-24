@@ -74,8 +74,11 @@ export interface SsisNodePerfStat {
 export const ssisDataViewerActions = ['pause', 'resume', 'stepBuffer', 'detach'] as const
 export type SsisDataViewerAction = typeof ssisDataViewerActions[number]
 
-export const ssisDataViewerStates = ['idle', 'streaming', 'paused', 'stepping', 'detached', 'completed'] as const
+/** `detached` by the user; `released` by a run that failed or was stopped before the viewer's path ended. */
+export const ssisDataViewerStates = ['idle', 'streaming', 'paused', 'stepping', 'detached', 'released', 'completed'] as const
 export type SsisDataViewerState = typeof ssisDataViewerStates[number]
+/** Whether the viewer's path is still open, so that it can be paused, stepped and detached. */
+export const dataViewerIsLive = (state: string | undefined): boolean => state !== 'detached' && state !== 'released' && state !== 'completed'
 
 export const ssisDataViewerExportFormats = ['csv', 'tsv', 'json'] as const
 export type SsisDataViewerExportFormat = typeof ssisDataViewerExportFormats[number]
