@@ -647,14 +647,15 @@ try {
   // Stop Operation's question stays at its button when the tab turns narrow, where the preview has the list's place, and wide again.
   const previewStop = runningPreview.getByRole('button', { name: 'Stop Operation', exact: true })
   await previewStop.click()
-  const besideStop = async () => { const [asked, button] = await Promise.all([question.boundingBox(), previewStop.boundingBox()]); return !!asked && !!button && [Math.round(asked.x - button.x), Math.round(asked.y - button.y - button.height)] }
-  const beside = await besideStop(), wideAt = (await previewStop.boundingBox()).x
+  const besideStop = async () => { const [asked, button] = await Promise.all([question.boundingBox(), previewStop.boundingBox()]); return !!asked && !!button && Math.abs(asked.x - button.x) <= 1 && Math.abs(asked.y - button.y - button.height - 6) <= 1 }
+  await expect.poll(besideStop).toBe(true)
+  const wideAt = (await previewStop.boundingBox()).x
   await size(1024, 700)
   await expect.poll(async () => (await previewStop.boundingBox()).x).toBeLessThan(wideAt - 100)
-  await expect.poll(besideStop).toEqual(beside)
+  await expect.poll(besideStop).toBe(true)
   await size(1440, 900)
   await expect.poll(async () => (await previewStop.boundingBox()).x).toBe(wideAt)
-  await expect.poll(besideStop).toEqual(beside)
+  await expect.poll(besideStop).toBe(true)
   await question.getByRole('button', { name: 'Keep running', exact: true }).click()
   await expect(question).toHaveCount(0)
   // At a laptop's width the list beside the preview is narrow: what its header holds before a stop, for the check below.
