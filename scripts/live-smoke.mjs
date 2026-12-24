@@ -271,7 +271,7 @@ try {
         const words = range.getBoundingClientRect(), shown = label.getBoundingClientRect(), fits = inside(value) && box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5
         // Without room for the glyph and the count the whole chip wraps out of the row's end.
         if (box.top >= outer.bottom - 0.5 || box.bottom <= outer.top + 0.5) continue
-        if (fits && shown.width <= parseFloat(getComputedStyle(label).textIndent) + 1 && glyph.getBoundingClientRect().width > 0) seen.gone++
+        if (fits && shown.width <= parseFloat(getComputedStyle(label).textIndent) + 1 && inside(glyph)) seen.gone++
         else if (fits && shown.width >= words.width - 0.5 && words.right <= shown.right + 0.5) seen.whole++
         else seen.cut.push([width, box.width, shown.width, words.width])
       }

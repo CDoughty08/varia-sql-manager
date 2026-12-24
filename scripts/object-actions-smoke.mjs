@@ -2395,19 +2395,19 @@ try {
   const explorerPane = explorerFooter(page).locator('..'), renamesSent = (await stubCalls('actions.execute')).length
   await explorerPane.evaluate(element => { element.style.width = '200px' })
   await expandExplorerPath(page, ...appData, 'Tables')
-  await select(...ordersPath)
+  await select(...tablesPath, 'dbo.Lines')
   await page.keyboard.press('F2')
   await expect(renameBox(page)).toBeFocused()
   expect(await renameBox(page).evaluate((input, part) => {
     const box = input.closest(part.explorerRename).getBoundingClientRect(), row = input.closest(part.explorerRow).getBoundingClientRect(), tree = input.closest(part.explorerTree)
     return { scrolled: tree.scrollLeft, inside: box.right <= row.right && box.right <= tree.getBoundingClientRect().left + tree.clientWidth, room: input.clientWidth > 20 }
   }, part)).toEqual({ scrolled: 0, inside: true, room: true })
-  await renameBox(page).fill('Orders8')
+  await renameBox(page).fill('Lines8')
   await openRenameSchemaMenu(page, 'dbo.')
   await expect(page.getByRole('menuitem', { name: 'Paste', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(renameBox(page)).toBeFocused()
-  await expect(renameBox(page)).toHaveValue('Orders8')
+  await expect(renameBox(page)).toHaveValue('Lines8')
   await page.keyboard.press('Escape')
   await expect(renameBox(page)).toHaveCount(0)
   expect((await stubCalls('actions.execute')).length).toBe(renamesSent)

@@ -549,6 +549,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    row's accessible name and tooltip say them all. */
 .oe-chips { display: flex; flex: 0 1000 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; overflow: hidden; }
 .oe-chips > .status-pill { flex: none; }
+/* A length, so its ch is the chip's font's wherever it is read, the glyph's included. */
+@property --oe-chip-least { syntax: '<length>'; inherits: true; initial-value: 0px; }
 /* On a one-line row a chip shows its word whole, or only its glyph and count (--oe-chip-least) where the end has no room for
    the word; a chip after the first then wraps away. While
    the end measures what it needs, 100% is nothing, and the chip then asks for its whole word. */
@@ -560,17 +562,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-end > .oe-chips:has(> .status-pill:first-child > .status-pill-value) { flex-basis: var(--oe-chip-count); }
 .oe-end > .oe-chips > .status-pill { --oe-chip-least: var(--oe-chip-glyph); padding: 0 var(--oe-chip-pad); max-width: calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size)); }
 .oe-end > .oe-chips > .status-pill:has(> .status-pill-value) { --oe-chip-least: var(--oe-chip-count); }
-.oe-end > .oe-chips > .status-pill > :is(.codicon, .icon) { flex: none; }
 /* The word's gap goes with it. */
 .oe-end > .oe-chips > .status-pill > .status-pill-label { margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; }
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
    jobs) shows; the row's name and tooltip still say them all. */
 @container explorer-row (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
 /* A pinned row also holds its pin button, so in a narrow pane a chip leaves out its glyph beside its word: out of the flow, the
-   glyph shows only in a chip as narrow as one without its word, and the word only in a wider one. */
+   glyph is inside only a chip as narrow as one without its word, and the word only in a wider one. */
 @container explorer-row (18em < width <= 24em) {
   .oe-pinned-item .oe-chips > .status-pill { position: relative; justify-content: flex-end; }
-  .oe-pinned-item .oe-chips > .status-pill > :is(.codicon, .icon) { position: absolute; inset-inline-start: var(--oe-chip-pad); overflow: hidden; width: clamp(0px, (var(--oe-chip-least) + 0.5px - 100%) * 9999, var(--varia-glyph-sm)); }
+  .oe-pinned-item .oe-chips > .status-pill > :is(.codicon, .icon) { position: absolute; inset-inline-start: clamp(-100px, (var(--oe-chip-least) + 0.5px - 100%) * 9999, var(--oe-chip-pad)); }
   .oe-pinned-item .oe-chips > .status-pill > .status-pill-label { max-width: clamp(0px, (100% + 2 * var(--oe-chip-pad) - var(--oe-chip-least) - 0.5px) * 9999, 100vw); }
 }
 /* In the narrowest pane a chip is its glyph, with its count when it has one: a letter or two of its word says nothing. A
