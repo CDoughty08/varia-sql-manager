@@ -291,7 +291,8 @@ export interface GridViewOptions {
  * text a persistent Text node, written only when they change. Up to the scroll cap the scroller is native; past it the
  * view maps a cap-tall scroller onto the rows (scroll.ts). Exactly one animation frame is pending at a time; a frame
  * reads the scroller first and writes after. Widths live in the grid's saved state: the first rows (and the
- * owner's `widest` texts) size the columns once, and after that only the user does, by dragging a header's border or double-clicking it to fit. Every frame and
+ * owner's `widest` texts) size the columns once, and after that only the user does, by dragging a header's border or
+ * double-clicking it to fit, but for a live list's, which grow for wider values (`growColumns`). Every frame and
  * listener is contained: after 3 failures in a row the grid stops and its shell offers Retry.
  */
 export class GridView {
