@@ -210,7 +210,8 @@ describe('The schedule editor\'s fields', () => {
     expect(value('.agent-schedule-sentence > [data-reserve]', 'font-weight')).toBe('bolder')
     expect([...host.querySelectorAll('.agent-schedule-phrase')].map(phrase => phrase.textContent)).toContain('everyweek(s) on')
     // Each row lies over its tallest variants, drawn as the row itself draws them, without a name or an id that could be taken for the row's own.
-    const shape = (row: Element): string => [...row.children].map(item => `${item.tagName}.${item.className}(${item.matches('.agent-schedule-type') ? '' : shape(item) || item.textContent})`).join()
+    // A chip's check is left out: it lies in room the chip keeps (`data-plain`, checked below).
+    const shape = (row: Element): string => [...row.children].filter(item => !item.matches('button.chip > .codicon')).map(item => `${item.tagName}.${item.className}(${item.matches('.agent-schedule-type') ? '' : shape(item) || item.textContent})`).join()
     const rows = (field: string) => [...host.querySelectorAll(`[data-field="t-${field}"] .agent-schedule-rows > .agent-schedule-row`)]
     const type = host.querySelector<HTMLSelectElement>('#t-type')!
     const choose = async (value: number) => { await act(async () => { type.value = String(value); type.dispatchEvent(new Event('change', { bubbles: true })) }) }
@@ -228,9 +229,10 @@ describe('The schedule editor\'s fields', () => {
     }
     expect(new Set([...host.querySelectorAll('[id]')].map(item => item.id)).size).toBe(host.querySelectorAll('[id]').length)
     await act(async () => { weekdays.click() })
-    // On, a preset or a day is outlined, not given a check that would widen it.
+    // On, a preset or a day has its check in room every one of them keeps, so none widens.
     expect(weekdays.getAttribute('aria-pressed')).toBe('true')
-    expect(host.querySelector('button.chip .codicon-check')).toBeNull()
+    expect(weekdays.querySelector('.codicon-check')).not.toBeNull()
+    expect([...host.querySelectorAll('button.chip')].filter(chip => !chip.matches('[data-plain]'))).toEqual([])
   })
 })
 
