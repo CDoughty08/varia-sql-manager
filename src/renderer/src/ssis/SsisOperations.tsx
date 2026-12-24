@@ -207,10 +207,10 @@ function HeaderChip({ documentId, tone, icon, spin, fill, label, name, children 
 }) {
   const { operations } = useWorkbench()
   const [open, setOpen] = useState(false)
-  // The chip goes with its state (Retry worked, the last stop was answered): focus on it goes to the page, not nowhere.
+  // The chip goes with its state (Retry worked, the last stop was answered): focus on it goes to the page, as it is scrolled, not nowhere.
   const chip = useId(), own = { 'data-header-chip': chip }
   useLayoutEffect(() => () => {
-    if (windows.activeElement()?.closest('[data-header-chip]')?.getAttribute('data-header-chip') === chip) operations.focus(documentId)
+    if (windows.activeElement()?.closest('[data-header-chip]')?.getAttribute('data-header-chip') === chip) operations.focus(documentId, { preventScroll: true })
   }, [operations, documentId, chip])
   const tones: Record<typeof tone, StateChipTone> = { info: 'info', warning: 'warning', critical: 'error' }
   const glyph = icon ?? toneIcons[tone]
@@ -263,7 +263,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
   useLayoutEffect(() => {
     if (connected) return
     const active = windows.activeElement()
-    if (page.current?.contains(active) ? active!.matches(':disabled') : !!unfolded && (!active || active === active.ownerDocument.body)) service.focus(documentId)
+    if (page.current?.contains(active) ? active!.matches(':disabled') : !!unfolded && (!active || active === active.ownerDocument.body)) service.focus(documentId, { preventScroll: true })
   }, [connected, service, documentId])
   const unfold = (open: boolean) => {
     setUnfolded(open ? 'filters' : undefined)
@@ -287,7 +287,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
     const button = compact ? page.current?.querySelector<HTMLElement>('.ssis-filter-fold button') : undefined
     button?.focus({ preventScroll: true })
     // The button is out of reach when the run previewed takes the list's place.
-    if (!button || button.ownerDocument.activeElement !== button) service.focus(documentId)
+    if (!button || button.ownerDocument.activeElement !== button) service.focus(documentId, { preventScroll: true })
   }, [compact, unfolded])
   const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'ssisOperations', tabId: documentId }))
   if (!handle) return <EmptyState className="workspace-empty" icon="ssis-package" title={operationsTitle} detail="This document has closed." />
@@ -367,7 +367,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
               {connected && rows === 0 && <EmptyState className="ssis-operations-empty" icon="ssis-package"
                 title={isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
                 detail={emptyDetail(state.filters)}
-                actions={isFiltered ? [{ label: 'Clear filters', run: () => { clearAll(); service.focus(documentId) }, primary: true }]
+                actions={isFiltered ? [{ label: 'Clear filters', run: () => { clearAll(); service.focus(documentId, { preventScroll: true }) }, primary: true }]
                   : [{ label: 'Choose window', run: () => { if (compact) setUnfolded('window'); else focusWindow() } }]} />}
             </>}
         </div>
@@ -1291,7 +1291,7 @@ function PreviewPicker({ documentId, executionId, picking, disabled, onToggle, b
   const { operations } = useWorkbench()
   useLayoutEffect(() => {
     const own = button.current
-    return () => { if (own && windows.activeElement() === own) operations.focus(documentId) }
+    return () => { if (own && windows.activeElement() === own) operations.focus(documentId, { preventScroll: true }) }
   }, [operations, documentId, button])
   return <button ref={button} type="button" className="ssis-tool ssis-preview-picker" disabled={disabled} aria-expanded={picking} onClick={onToggle}>
     {picking ? `Return to execution #${executionId}` : 'Choose another execution'}
@@ -1343,7 +1343,7 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
   }
   const previewed: Previewed | undefined = preview && {
     note: operations.previewNote(id), alone: showingRun, act, open: () => operations.go(id, preview),
-    close: () => { operations.closePreview(id); operations.focus(id) }
+    close: () => { operations.closePreview(id); operations.focus(id, { preventScroll: true }) }
   }
   // All Executions keeps the preview's place from the start: the row pressed first stays under the pointer for a second press.
   const pane = !!preview || (!compact && state.preset === 'executions' && !operations.ended(id))

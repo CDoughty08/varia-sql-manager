@@ -333,6 +333,8 @@ it('keeps the path, the arrows and the focus without the server, offering no run
   await openRow(host)
   expect(operations.get(id)!.trail).toBe(trail)
   expect([...host.querySelectorAll('.ssis-history-bar')].filter(item => item.getAttribute('aria-disabled') !== 'true')).toEqual([])
+  await act(async () => host.querySelector<HTMLButtonElement>('.ssis-history-bar')!.focus())
+  expect(host.querySelector('.ssis-history-card')!.textContent).toContain(executionText.runsOffline(operations.get(id)!.label))
   await act(async () => { operations.go(id, { kind: 'package', ...daily, package: 'Other.dtsx' }) })
   expect(shown()).toEqual(['Other.dtsx', 'Disconnected'])
   expect(host.querySelector('.skeleton')).toBeNull()
@@ -959,19 +961,51 @@ it('keeps a run whose refresh fails on the page, with the reason and Retry behin
   await act(async () => host.querySelector<HTMLButtonElement>('.document-heading .ssis-state-chip')!.click())
   const reason = document.querySelector('.ssis-state-popover')!
   expect(reason.textContent).toContain('Timed out')
-  // Reading again brings the chip's end, and the focus in its popover goes to the page.
+  // Reading again brings the chip's end, and the focus in its popover goes to the page, which stays as it was scrolled.
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
-  const focused: string[] = []
-  operations.focus = target => { focused.push(target) }
+  const focused: unknown[] = []
+  operations.focus = (...to) => { focused.push(to) }
   const retry = button(reason, 'Retry')
   retry.focus()
   await act(async () => retry.click())
   await settle()
   expect(host.querySelector('.document-heading .ssis-state-chip')).toBeNull()
   expect(document.querySelector('.ssis-state-popover')).toBeNull()
-  expect(focused).toEqual([id])
+  expect(focused).toEqual([[id, { preventScroll: true }]])
   // Where the app's focus(id) goes.
   expect(host.querySelector(`[data-ssis-operations="${id}"] [role="grid"]`)).not.toBeNull()
+})
+
+it('gives the focus of a chip that goes to the first control of a page without a grid: a comparison all of whose parameters match', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const read = async ({ executionId }: { executionId: number }) => {
+    const answer = run(executionId)
+    Object.assign(answer.value.model, { parameters: [{ objectType: 20, name: 'BatchSize', dataType: 'Int32', value: '100', sensitive: false, required: false, valueSet: true, runtimeOverride: false }] })
+    return answer
+  }
+  api.executionSsis.mockImplementation(read as never)
+  // As the app does, once what is drawn next is there.
+  Object.assign((operations as unknown as { readonly options: object }).options, { focus: (...to: Parameters<typeof focusOperations>) => { void Promise.resolve().then(() => focusOperations(...to)) } })
+  const id = operations.openCompare('source', 104, 105)
+  await mount([id])
+  await settle()
+  expect(host.querySelectorAll('[role="grid"]')).toHaveLength(1)
+  await act(async () => host.querySelector<HTMLInputElement>('.ssis-cmp-toggle input')!.click())
+  expect(host.querySelectorAll('[role="grid"]')).toHaveLength(0)
+  api.executionSsis.mockImplementation((async () => ({ ok: true, value: { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'Timed out', retryable: true } } })) as never)
+  await act(async () => button(host, 'Refresh').click())
+  await settle()
+  await act(async () => host.querySelector<HTMLButtonElement>('.document-heading .ssis-state-chip')!.click())
+  api.executionSsis.mockImplementation(read as never)
+  const retry = button(document.querySelector('.ssis-state-popover')!, 'Retry')
+  retry.focus()
+  await act(async () => retry.click())
+  await settle()
+  expect(host.querySelector('.document-heading .ssis-state-chip')).toBeNull()
+  expect(host.querySelectorAll('[role="grid"]')).toHaveLength(0)
+  expect(document.activeElement).toBe(button(host, 'Refresh'))
 })
 
 it('keeps the preview\'s place in All Executions, and opens the run a double-click chose wherever its second press lands', async () => {
@@ -1214,9 +1248,9 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   await settle()
   expect(picker()!.textContent).toBe('Choose another execution')
   expect(document.activeElement).toBe(picker())
-  const focused: string[] = []
+  const focused: string[] = [], scrolls: unknown[] = []
   const focus = operations.focus.bind(operations)
-  operations.focus = target => { focused.push(target); focus(target) }
+  operations.focus = (target, options) => { focused.push(target); if (!options?.preventScroll) scrolls.push(target); focus(target, options) }
   await resize(1400)
   expect(picker()).toBeNull()
   expect(focused).toEqual([id])
@@ -1263,6 +1297,8 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   await act(async () => button(host.querySelector('.ssis-operations-empty')!, 'Clear filters').click())
   expect(operations.get(id)!.filters.folder).toBeUndefined()
   expect(focused).toEqual([id])
+  // None of these moves the page under what is read.
+  expect(scrolls).toEqual([])
   // Without the server there is nothing to filter: the popover closes, and stays closed once it is back.
   await act(async () => button(host, 'Filters').click())
   const unfinished = popover()!.querySelector<HTMLInputElement>('.ssis-filter-field input')!
@@ -1329,9 +1365,9 @@ it('says as of when its counts are once the server is disconnected, and turns th
   const shown = controls(), folder = host.querySelector<HTMLInputElement>('.ssis-filters input')!
   folder.focus()
   await type(folder, 'Fina')
-  const focused: string[] = []
+  const focused: unknown[] = []
   const focus = operations.focus.bind(operations)
-  operations.focus = target => { focused.push(target); focus(target) }
+  operations.focus = (...to) => { focused.push(to); focus(...to) }
   // Counts already out of date said so beside the live pill, which goes with the server, and so do those words.
   await act(async () => handle.set({ status: 'live', probes: { [probe]: { state: 'stale', intervalMs: 2000, effectiveIntervalMs: 2000, lastSampleAt, series: [] } } } as never))
   expect(host.querySelector('.document-header')!.textContent).toContain('Stale since 09:41:07')
@@ -1347,7 +1383,7 @@ it('says as of when its counts are once the server is disconnected, and turns th
   // The same controls, off; the focus on one goes to the list.
   expect(controls()).toEqual(shown)
   expect(controls().filter(control => !control.disabled)).toEqual([])
-  expect(focused).toEqual([id])
+  expect(focused).toEqual([[id, { preventScroll: true }]])
   // The name being typed there stays, but filters nothing: only leaving the field does that.
   await act(async () => folder.dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
   expect(folder.value).toBe('Fina')
@@ -1562,6 +1598,35 @@ it('focuses a document\'s rows, or the way back to its list in a narrow tab, wit
   drawn = []
   focusOperations('d1', { preventScroll: true })
   expect(focus.map(spy => spy.mock.calls)).toEqual([[[{ preventScroll: true }]], [[{ preventScroll: true }]]])
+})
+
+it('focuses the first control in use of a page without rows, once it is read and unless one has the focus', () => {
+  document.body.innerHTML = '<div data-ssis-operations="d1"><div class="document-actions"><button disabled></button><button></button><button></button></div><div class="ssis-page"><div class="skeleton"></div></div></div>'
+  cleanups.push(() => { document.body.innerHTML = '' })
+  const page = document.querySelector<HTMLElement>('[data-ssis-operations]')!, [off, first, next] = document.querySelectorAll('button')
+  // The page being read, or the run stepped from while the next one is, leaves it to what the read brings.
+  focusOperations('d1')
+  expect(document.activeElement).toBe(document.body)
+  document.querySelector('.skeleton')!.remove()
+  page.dataset.ssisReading = ''
+  focusOperations('d1')
+  expect(document.activeElement).toBe(document.body)
+  delete page.dataset.ssisReading
+  const focus = vi.spyOn(first!, 'focus')
+  focusOperations('d1', { preventScroll: true })
+  expect(document.activeElement).toBe(first)
+  expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+  next!.focus()
+  focusOperations('d1')
+  expect(document.activeElement).toBe(next)
+  // A control turned off under the focus has lost it.
+  off!.disabled = false
+  next!.disabled = true
+  Object.defineProperty(document, 'activeElement', { configurable: true, get: () => next })
+  cleanups.push(() => { delete (document as { activeElement?: unknown }).activeElement })
+  const again = vi.spyOn(off!, 'focus')
+  focusOperations('d1')
+  expect(again).toHaveBeenCalledTimes(1)
 })
 
 it('shows what is off, on its way or picked: dimmed, or outlined where a theme leaves no colours', () => {

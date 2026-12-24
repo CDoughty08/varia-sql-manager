@@ -172,11 +172,15 @@ export interface SsisOperationsServiceOptions extends CustomDocumentTargetOption
   readonly newId?: () => string
 }
 
-/** Focuses a document's rows, or in a narrow tab whose list is hidden the way back to it. */
+/** Focuses a document's rows, or in a narrow tab whose list is hidden the way back to it. A page without either has its
+ *  first control, unless one has the focus already; a page still being read takes it once it is (StepFocus). */
 export function focusOperations(id: string, options?: FocusOptions): void {
   const document = `[data-ssis-operations="${CSS.escape(id)}"]`, grid = findInWindows(`${document} [role="grid"]`)
-  if (grid?.getClientRects().length) grid.focus(options)
-  else findInWindows(`.ssis-monitor:has(${document}) .ssis-preview-picker`)?.focus(options)
+  if (grid?.getClientRects().length) return grid.focus(options)
+  const picker = findInWindows(`.ssis-monitor:has(${document}) .ssis-preview-picker`)
+  if (picker) return picker.focus(options)
+  const page = findInWindows(`${document}:not([data-ssis-reading], :has(.skeleton))`), active = page?.ownerDocument.activeElement
+  if (!active || !page.contains(active) || active.matches(':disabled')) page?.querySelector<HTMLElement>('.document-actions button:not(:disabled)')?.focus(options)
 }
 
 export const operationsText = {
