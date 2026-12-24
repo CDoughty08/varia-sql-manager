@@ -702,9 +702,11 @@ try {
   await expect(several.getByRole('table', { name: 'Differences', exact: true })).toContainText('HR backups.')
   await expect(rows.getByRole('row').nth(2)).toContainText('+1 field')
   await page.screenshot({ path: 'artifacts/agent-job-create-several-dark.png' })
-  // With few columns, a long message uses the width of the Check cell before it is cut.
-  const message = await rows.getByRole('row').nth(1).getByRole('cell').last().evaluate(cell => ({ cell: cell.clientWidth, pill: cell.firstElementChild.offsetWidth, cut: cell.firstElementChild.lastElementChild.scrollWidth > cell.firstElementChild.lastElementChild.clientWidth }))
-  expect(message.cell, 'Check takes the spare width').toBeGreaterThan(330)
+  // With few columns, a long message uses the width of the Check cell before it is cut. A small screen clamps the window: Check is pinned there at its own
+  // width, over a table that scrolls.
+  const message = await rows.getByRole('row').nth(1).getByRole('cell').last().evaluate(cell => ({ cell: cell.clientWidth, pill: cell.firstElementChild.offsetWidth, cut: cell.firstElementChild.lastElementChild.scrollWidth > cell.firstElementChild.lastElementChild.clientWidth, table: cell.closest('table').parentElement.clientWidth }))
+  if (await page.evaluate(() => innerWidth) >= 1360) expect(message.cell, 'Check takes the spare width').toBeGreaterThan(330)
+  else expect(message.cell, 'Check keeps its own width').toBeGreaterThanOrEqual(Math.floor(Math.min(316, message.table * 0.4)) - 1)
   expect(!message.cut || message.pill >= message.cell - 20, `the message fills its cell: ${JSON.stringify(message)}`).toBe(true)
   // However many columns there are, what is wrong with a row stays in view.
   await severalBar.getByRole('button', { name: /^Columns/ }).click()
