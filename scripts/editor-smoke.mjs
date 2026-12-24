@@ -1201,6 +1201,16 @@ try {
       expect(await queryBarLayout(page), statement).toEqual(beforeTransaction)
     }
   } finally { await rm(join(control, 'report-transactions'), { force: true }) }
+  // A previewed statement keeps its line number there.
+  await page.keyboard.down('Control')
+  await page.keyboard.down('Shift')
+  try {
+    await expect(queryScope(page)).toHaveText('Line 1', { useInnerText: true })
+    expect(await queryScopeFit(page)).toBe('whole')
+  } finally {
+    await page.keyboard.up('Shift')
+    await page.keyboard.up('Control')
+  }
   const divider = await explorerSash(page).boundingBox(), dividerY = divider.y + divider.height / 2
   await page.mouse.move(divider.x + divider.width / 2, dividerY)
   await page.mouse.down()
@@ -1252,16 +1262,6 @@ try {
     await setText('ROLLBACK')
     await page.keyboard.press('F5')
     await expect(queryTransactionChip(page)).toHaveCount(0)
-    // Without the chip, a previewed statement keeps its line number at the smallest window.
-    await page.keyboard.down('Control')
-    await page.keyboard.down('Shift')
-    try {
-      await expect(queryScope(page)).toHaveText('Line 1', { useInnerText: true })
-      expect(await queryScopeFit(page)).toBe('whole')
-    } finally {
-      await page.keyboard.up('Shift')
-      await page.keyboard.up('Control')
-    }
   } finally { await rm(join(control, 'report-transactions'), { force: true }) }
   await textbox().focus()
   await page.keyboard.press('Control+A')
