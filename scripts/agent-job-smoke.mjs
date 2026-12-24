@@ -201,11 +201,12 @@ try {
   // The progress shows without room for its words too: its spinner at least, clear of the state before it.
   await expect(documentProgress(job('Nightly')).getByTitle('Saving the job…', { exact: true })).toBeVisible()
   await rm(resolve(control, 'hold', 'actions.execute'))
+  // Nothing is left to save, and Save still has the focus, so the document's keys go on working.
+  await expect(verb('Nightly', 'Save')).toBeFocused()
   await seeToast(page, 'The job was saved.')
   expect((await saves()).at(-1)).toMatchObject({ target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: 'A1B2C3D4-0000-4000-8000-000000000001' },
     agentJob: { version: 3, modified: '2026-11-10T09:15:30.120', description: 'Nightly integrity and index care.', removeAlerts: [{ id: 7, name: 'Nightly failed' }] } })
-  // Nothing is left to save, and Save still has the focus, so the document's keys go on working.
-  await expect(verb('Nightly', 'Save')).toBeFocused()
+  await expect(verb('Nightly', 'Save')).toBeVisible()
   await expect(job('Nightly').getByText('No alert runs this job.', { exact: true })).toBeVisible()
   await inspectorTab(job('Nightly'), 'General').click()
   console.log('Save passed: Save sends the changes with the version it read and the document reads the saved job.')
