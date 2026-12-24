@@ -354,8 +354,12 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     expect((document.activeElement as HTMLElement).textContent).toBe('Add step')
     const last = fixture.notifications.getSnapshot().visible.filter(item => item.message.includes('Deleted step'))
     expect(last.map(item => item.message.includes("'Load'"))).toEqual([true])
+    // Undo from another document comes back to the job it changes.
+    await act(async () => { fixture.agentOverview.open('c1'); await settled() })
+    expect(fixture.documents.active?.id).not.toBe(id)
     await act(async () => { fixture.notifications.run(last[0]!.id, last[0]!.actions![0]!); await settled() })
     expect(names()).toEqual(['Load'])
+    expect(fixture.documents.active?.id).toBe(id)
     expect(fixture.notifications.getSnapshot().visible.filter(item => item.message.includes('Deleted step'))).toEqual([])
   })
 

@@ -5207,7 +5207,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .agent-operators-side { flex: 0 0 260px; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-left: 1px solid var(--varia-panel-border); }
 .agent-operators-side-actions, .agent-operators-tools { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); margin: 0; }
 .agent-operators-jobs { margin-top: var(--varia-space-3); }
-.agent-recommended-list { margin: var(--varia-space-2) 0; padding: 0; list-style: none; max-height: 240px; overflow: auto; }
+/* Room at its edges for the focus ring of its checkboxes, which a scroller would cut; the boxes stay in line with the text above. */
+.agent-recommended-list { margin: var(--varia-space-2) calc(-1 * var(--varia-space-1)); padding: 0 var(--varia-space-1); list-style: none; max-height: 240px; overflow: auto; }
 .agent-recommended-list > li { padding: var(--varia-space-0) 0; }
 .agent-recommended-by { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); min-height: var(--varia-control); }
 .agent-recommended .property-input[type="number"] { width: 80px; }
@@ -5232,9 +5233,11 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .agent-schedule-detail, .agent-schedule-entry, .agent-schedule-preview, .agent-schedule-removed { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
 .agent-schedule-preview h3, .agent-schedule-removed h3, .agent-schedules-detail h3 { display: flex; align-items: center; gap: var(--varia-space-2); margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
 .agent-schedule-removed label { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.agent-schedule-sentence { display: grid; margin: 0; }
-.agent-schedule-sentence > strong, .agent-schedule-sentence::after { grid-area: 1 / 1; }
-.agent-schedule-sentence::after { content: attr(data-reserve) / ''; visibility: hidden; font-weight: 600; }
+.agent-schedule-sentence { margin: 0; }
+.agent-schedule-editor > .agent-schedule-sentence { display: grid; }
+.agent-schedule-editor > .agent-schedule-sentence > * { grid-area: 1 / 1; min-width: 0; }
+.agent-schedule-sentence > [data-reserve] { visibility: hidden; font-weight: bolder; }
+.agent-schedule-sentence > [data-reserve]::before { content: attr(data-reserve) / ''; }
 .agent-schedule-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--varia-space-3); }
 .agent-schedule-runs li, .agent-schedule-jobs li { display: flex; align-items: center; gap: var(--varia-space-1); line-height: var(--varia-row); font-size: var(--varia-size-sm); }
 .agent-schedule-runs li { font-family: var(--varia-font-mono); }
@@ -5592,6 +5595,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .agent-several-columns legend { padding: 0; font-weight: 600; }
 .agent-several-scroll { container: several-table / inline-size; overflow: auto; max-height: 50vh; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
 .agent-several-table { border-collapse: separate; border-spacing: 0; font-size: var(--varia-size-sm); }
+/* Check, at the frame's edge, takes what width the columns leave. */
+.agent-several-scroll > .agent-several-table { min-width: 100%; }
+.agent-several-scroll > .agent-several-table > thead .agent-several-check { width: 100%; }
 .agent-several-table th, .agent-several-table td { padding: var(--varia-space-0) var(--varia-space-1); text-align: left; white-space: nowrap; border-bottom: 1px solid var(--varia-widget-border); }
 .agent-several-table thead th { position: sticky; top: 0; background: var(--varia-editor-background); font-weight: 600; }
 .agent-several-table tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); }
@@ -14483,7 +14489,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .agent-step-track { position: relative; height: 10px; border-radius: var(--varia-radius-sm); background: var(--varia-panel-border); overflow: visible; }
 .agent-step-track > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: var(--varia-radius-sm); }
 .agent-step-track > b { position: absolute; top: -2px; bottom: -2px; width: 0; border-left: 1px dashed var(--varia-foreground); }
-.agent-step-delta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.agent-step-delta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .agent-step-delta[data-tone="warning"] { color: var(--varia-warningForeground); font-weight: 600; }
 
 /* Cross-Server Job Compare (JobDiffDocument) */

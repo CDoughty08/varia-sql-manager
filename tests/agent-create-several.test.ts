@@ -135,6 +135,9 @@ describe('Create several: the table', () => {
     // A sticky cell of a collapsed table leaves its lines behind.
     expect(value('.agent-several-table', 'border-collapse')).toBe('separate')
     expect(value('.agent-several-cell[data-changed]', 'box-shadow')).toContain('inset 2px')
+    // Few columns: the lines and the selected row still reach the frame, with Check at its edge.
+    expect(value('.agent-several-scroll > .agent-several-table', 'min-width')).toBe('100%')
+    expect(value('.agent-several-scroll > .agent-several-table > thead .agent-several-check', 'width')).toBe('100%')
   })
 
   it('fills names from a pattern with the row\'s package, database, number and source, skipping created rows', () => {

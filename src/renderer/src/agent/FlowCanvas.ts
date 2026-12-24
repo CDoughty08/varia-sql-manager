@@ -262,19 +262,22 @@ export class FlowCanvas {
     else if (this.placement === 'home') this.moveCamera({ ...this.home(), y: this.camera.y })
   }
   /** The pane changed size (Vitals, the docked editor, a sash, the window): the graph is placed again, or, where the user moved it, only as far as
-   *  the selected step (the one being edited) needs to stay in the view it was in. */
+   *  the selected step (the one being edited) needs to stay in the view it was in, whole or cut at an edge. */
   private resized(before: { readonly width: number; readonly height: number }): void {
     const { selected } = this.options
-    const kept = this.placement === 'home' || (before.width !== this.width || before.height !== this.height) && this.shows(selected, before)
+    // A sliver left at an edge is a step the user scrolled away from; one that loses nothing stays where the user put it.
+    const shown = this.shows(selected, before)
+    const kept = this.placement === 'home' || shown >= 0.25 && this.shows(selected, { width: this.width, height: this.height }) < shown
     this.place()
     if (kept) this.reveal(selected)
   }
-  /** A step's whole box is in a view of this size. */
-  private shows(index: number, { width, height }: { readonly width: number; readonly height: number }): boolean {
+  /** How much of a step a view of this size shows, 0 to 1, of what could show of it there: a step wider than the view fills it with 1. */
+  private shows(index: number, view: { readonly width: number; readonly height: number }): number {
     const node = this.options.model.layout.nodes[index]
-    if (!node) return false
-    const { x, y, scale } = this.camera, left = x + node.x * scale, top = y + node.y * scale
-    return left >= 0 && top >= 0 && left + node.width * scale <= width && top + node.height * scale <= height
+    if (!node || view.width <= 1 || view.height <= 1) return 0
+    const { x, y, scale } = this.camera
+    const part = (start: number, size: number, length: number) => Math.max(0, Math.min(length, start + size) - Math.max(0, start)) / Math.min(size, length)
+    return part(x + node.x * scale, node.width * scale, view.width) * part(y + node.y * scale, node.height * scale, view.height)
   }
   zoom(factor: number): void { this.zoomAbout(this.width / 2, this.height / 2, factor); this.host.requestRehydrate() }
   /** 100%, about the middle of the view. */

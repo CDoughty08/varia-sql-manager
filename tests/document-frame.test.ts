@@ -166,6 +166,8 @@ describe('document frame markup', () => {
     expect(save).toContain('data-reserve="Save · 10"')
     expect(save).toContain('<span class="document-verb-label">Save · 2<span class="visually-hidden"> changes</span></span>')
     expect(valueOf('.document-verb[data-reserve]::after', 'content')).toContain('attr(data-reserve)')
+    // One that keeps the focus while it cannot run looks as a disabled one does.
+    expect(valueOf('.document-verb[aria-disabled="true"], .document-verb[aria-disabled="true"]:hover:not(:disabled)', 'opacity')).toBe('.4')
     expect([worstProblem(undefined, 'warning'), worstProblem('warning', 'error'), worstProblem(undefined)]).toEqual(['warning', 'error', undefined])
   })
 

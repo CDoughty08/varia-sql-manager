@@ -185,6 +185,8 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     resize(180)
     expect(strip.scrollLeft).toBe(0)
     expect(more().hasAttribute('data-holds-selected')).toBe(true)
+    const marked = stylesheetRules().find(rule => rule.selector.split(/,\s*/).includes('.inspector-tab-more[data-holds-selected]'))?.declarations
+    expect(marked).toEqual(expect.arrayContaining([{ property: 'border-color', value: 'var(--varia-chip-activeBorder)' }, { property: 'background', value: 'var(--varia-chip-activeBackground)' }]))
     expect(more().getAttribute('aria-label')).toMatch(/hidden, with the current one, .+\)$/)
   })
   it('keeps the selected tab in view when narrowing brings in the overflow buttons, which narrow the strip again', () => {

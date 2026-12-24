@@ -878,8 +878,13 @@ describe('ChartView', () => {
     expect(few.bars.map(bar => bar.width)).toEqual([40, 40])
     few.bars.forEach((bar, index) => expect(bar.x + bar.width / 2).toBeCloseTo(few.centers[index]!, 6))
     expect(few.labels).toEqual(few.centers)
+    // The labels of narrow bars at the ends are wider than their bars: they stay inside the plot rather than run past it.
+    const many = drawn(60, 1000), [first, end] = many.centers as [number, number], halfSlot = (end - first) / 59 / 2
+    expect(halfSlot).toBeLessThan(15)
+    expect(many.labels[0]).toBeCloseTo(first - halfSlot + 'Nov 1'.length * 3, 6)
+    expect(many.labels[1]).toBeCloseTo(end + halfSlot - 'Nov 20'.length * 3, 6)
     // Past the last bar, however many there are.
-    for (const shown of [few, drawn(60, 1000)]) {
+    for (const shown of [few, many]) {
       const last = shown.bars.at(-1)!
       expect(shown.median!.x).toBeGreaterThan(last.x + last.width)
       expect(shown.median!.x + 'median 00:00:30'.length * 6).toBeLessThanOrEqual(1000)

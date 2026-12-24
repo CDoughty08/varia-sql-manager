@@ -471,6 +471,29 @@ it('leaves a view the user moved where it is when its pane changes size, but for
   } finally { canvas.dispose(); frames.mockRestore() }
 })
 
+it('keeps a selected step that an edge cuts in view when the pane takes its room, not a sliver of one or one too wide for the pane', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const shown = fifty(), node = shown.layout.nodes[1]!
+  const opened = async (left: number, top: number, scale = 1) => resizable(1100, 600, shown, 1, { camera: { x: left - node.x * scale, y: top - node.y * scale, scale, placement: 'free' }, revealSelected: false })
+  const cut = await opened(1100 - node.width * 0.8, -node.height * 0.1)
+  const sliver = await opened(1100 - node.width * 0.1, 200)
+  const wide = await opened(-200, 100, 3)
+  try {
+    const sliverAt = { ...sliver.placed.camera }, wideAt = { ...wide.placed.camera }, cutAt = { ...cut.placed.camera }
+    // A wider or taller pane takes nothing from it, so nothing moves.
+    cut.resize(1150, 640)
+    expect(cut.placed.camera).toEqual(cutAt)
+    cut.resize(820, 600)
+    expect(cut.inView(1)).toBe(true)
+    sliver.resize(820)
+    expect(sliver.placed.camera).toEqual(sliverAt)
+    // Wider than the pane before and after, it still fills it.
+    wide.resize(600)
+    expect(node.width * 3).toBeGreaterThan(800)
+    expect(wide.placed.camera).toEqual(wideAt)
+  } finally { for (const { canvas } of [cut, sliver, wide]) canvas.dispose(); frames.mockRestore() }
+})
+
 it("places a restored view for the pane's size now, unless the user had moved it", async () => {
   const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
   const cameraChanged = vi.fn(), first = await resizable(1100, 600, model(), 0, { cameraChanged })

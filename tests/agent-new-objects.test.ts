@@ -16,6 +16,7 @@ import { defaultSchedule, scheduleText } from '../src/shared/agent/schedule'
 import AgentOverview from '../src/renderer/src/agent/AgentOverview'
 import AlertDocument from '../src/renderer/src/agent/AlertDocument'
 import CredentialDocument from '../src/renderer/src/agent/CredentialDocument'
+import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
 import OperatorDocument from '../src/renderer/src/agent/OperatorDocument'
 import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
@@ -303,6 +304,8 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     expect(duration.title).toBe('Reading the run history…')
     // As wide as it gets, so Next Run and Owner stay in place as a run starts and ends.
     expect(['Last Run', 'Duration', 'Next Run'].map(label => headerFact(label).querySelector('dd')!.dataset.reserve)).toEqual(['Succeeded 2026-10-20 20:00', 'In progress usual 00:00:00', 'Wed 2026-10-20 20:00'])
+    const room = stylesheetRules().find(rule => rule.selector === '.inspector-kpi-value[data-reserve]::after')?.declarations
+    expect(room).toEqual(expect.arrayContaining([{ property: 'content', value: "attr(data-reserve) / ''" }, { property: 'height', value: '0' }, { property: 'visibility', value: 'hidden' }, { property: 'white-space', value: 'nowrap' }]))
     expect(host.textContent).not.toContain('Multi-server')
   })
   it('marks the tab of a saved alert or operator whose notifications reach no one with a warning', async () => {
@@ -318,10 +321,23 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     expect(marks(await mount(fixture, OperatorDocument, fixture.operatorDocuments.open('c1', { kind: 'agentOperator', name: 'DBA Team' })))).toEqual(['warning', undefined, undefined])
     expect(marks(await mount(fixture, AlertDocument, fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' })))).toEqual(['warning'])
   })
-  it('names SQL Server Agent once in the overview\'s header', async () => {
+  it('names SQL Server Agent once in the header of the overview and of Job Activity Monitor', async () => {
     const fixture = workbench()
-    const host = await mount(fixture, AgentOverview as ComponentType<{ documentId: string }>, fixture.agentOverview.open('c1'))
-    expect(host.querySelector('.document-heading')!.textContent!.split('SQL Server Agent')).toHaveLength(2)
+    for (const [document, id] of [[AgentOverview, fixture.agentOverview.open('c1')], [JobActivityMonitor, fixture.jobActivity.open('c1')]] as const) {
+      const host = await mount(fixture, document as ComponentType<{ documentId: string }>, id)
+      expect(host.querySelector('.document-heading')!.textContent!.split('SQL Server Agent')).toHaveLength(2)
+    }
+  })
+  it('titles a saved alert or credential by its name before it is read', async () => {
+    const fixture = workbench()
+    fixture.api.describeObject.mockImplementation(() => new Promise(() => {}))
+    const title = async (document: ComponentType<{ documentId: string }>, id: string) => (await mount(fixture, document, id)).querySelector('.document-heading')!.textContent
+    const alert = await title(AlertDocument, fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' }))
+    expect(alert).toContain('Severity 017')
+    expect(alert).not.toContain('New Alert')
+    const credential = await title(CredentialDocument, fixture.credentialDocuments.openCredential('c1', 'Cred'))
+    expect(credential).toContain('Cred')
+    expect(credential).not.toContain('New Credential')
   })
   it('has no notes about what Varia does not do yet', () => {
     const facts = { reads: { mail: { state: 'ok' }, jobs: { state: 'ok' }, alerts: { state: 'ok' }, agent: { state: 'ok' } }, mailXps: 0, jobs: [], alerts: [] } as unknown as Parameters<typeof mailCheck>[0]
@@ -356,6 +372,9 @@ describe('the Agent\'s fields and facts', () => {
     const press = async (words: string) => { await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent!.startsWith(words))!.click(); await settled() }) }
     await press('Add Recommended Alerts')
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    // The list scrolls, so it keeps room of its own for the focus ring of the checkboxes at its edge.
+    expect(dialog.querySelector('.agent-recommended-list')).not.toBeNull()
+    expect([value('.agent-recommended-list', 'padding'), value('.agent-recommended-list', 'margin')]).toEqual(['0 var(--varia-space-1)', 'var(--varia-space-2) calc(-1 * var(--varia-space-1))'])
     const labels = () => [...dialog.querySelectorAll('.property-field-label')].map(label => label.textContent!.trim())
     expect(labels()).toEqual(['Notify operator', 'Notify by', 'Delay between responses (minutes)'])
     expect([...rowOf(dialog, 'Notify by').querySelectorAll('.checkbox-label')].map(label => label.textContent)).toEqual(['E-mail', 'Pager'])

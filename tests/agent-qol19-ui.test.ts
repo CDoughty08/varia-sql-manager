@@ -314,11 +314,18 @@ describe('A job whose save could not be read back', () => {
     expect(api.describeObject.mock.calls.length).toBe(reads)
     expect(jobDocuments.get(id)?.draft?.description).toBe('Mine')
     await act(async () => { jobDocuments.reload(id); await settled() })
+    expect(button('Discard and Reload').disabled).toBe(false)
     await act(async () => { button('Discard and Reload').click(); await settled() })
     expect(dialog()).toBeNull()
     expect(api.describeObject.mock.calls.length).toBe(reads + 1)
     expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0 })
     expect(host.isConnected).toBe(true)
+    // Nothing to read from: the edits are not thrown away for a read that cannot come.
+    jobDocuments.updateDraft(id, { description: 'Mine again' })
+    await act(async () => { jobDocuments.reload(id); await settled() })
+    await act(async () => { fixture.connections.remove('c1'); await settled() })
+    expect(button('Discard and Reload').disabled).toBe(true)
+    expect(button('Keep Editing').disabled).toBe(false)
   })
   it('names a job it renamed as it is called now', async () => {
     const { host, pill, saveButton } = await saved(service => service.openJob('c1', 'Nightly'), (service, id) => service.updateDraft(id, { name: 'Purge old rows' }))

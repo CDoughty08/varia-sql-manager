@@ -69,11 +69,11 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
   const runs = nextRuns(fields, now, 5, anchor && base && sameTiming(fields, base) && fields.enabled === base.enabled ? anchor : undefined)
   const reason = runs.length ? undefined : noRunsReason(fields, now)
   const unit = subdayUnits.find(item => item.code === fields.freqSubdayType)
-  const longest = presets.map(preset => scheduleSentence(preset.apply(fields, now.date))).reduce((a, b) => b.length > a.length ? b : a, '')
   const occurs = frequencyTypes.find(type => type.code === fields.freqType)?.label
   return <div className="agent-schedule-editor">
-    {/* As tall as the longest preset's sentence at this width, so choosing one moves none of the fields under it. */}
-    <p className="agent-schedule-sentence" aria-live="polite" data-reserve={longest}><strong>{scheduleSentence(fields)}</strong></p>
+    {/* Every preset's sentence lies hidden under it, so it is as tall as the one that wraps most at this width and choosing one moves none of the fields. */}
+    <p className="agent-schedule-sentence" aria-live="polite"><strong>{scheduleSentence(fields)}</strong>
+      {presets.map(preset => <span key={preset.id} data-reserve={scheduleSentence(preset.apply(fields, now.date))} aria-hidden="true" />)}</p>
     <div className="properties-fields">
       <PropertyField id={id('name')} label="Name" changed={changed('name')} {...name} {...onLeaveName ? { onLeave: onLeaveName, reserve: scheduleText.nameRequired } : {}}>
         <input id={id('name')} data-schedule-name className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={fields.name} disabled={disabled}

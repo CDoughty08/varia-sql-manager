@@ -14,7 +14,7 @@ import {
 } from '../src/renderer/src/kit/time-field'
 import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { formatDate, freq, noEndDate, parseDate, secondsOf, subday, timeOf, type AgentScheduleFields } from '../src/shared/agent/schedule'
+import { formatDate, freq, noEndDate, parseDate, schedulePresets, secondsOf, subday, timeOf, type AgentScheduleFields } from '../src/shared/agent/schedule'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -191,11 +191,21 @@ describe('The schedule editor\'s fields', () => {
   it('keeps each phrase in one piece and room for the longest preset\'s sentence, so a preset moves nothing', async () => {
     const host = await mount(createElement(Editor, { seen: [] }))
     const sentence = () => host.querySelector<HTMLElement>('.agent-schedule-sentence')!
-    const kept = sentence().dataset.reserve!
+    // Each preset's own, since at a given width a shorter sentence can wrap onto more lines than the one with the most characters.
+    const kept = () => [...sentence().querySelectorAll<HTMLElement>('[data-reserve][aria-hidden]')].map(item => item.dataset.reserve)
+    expect(kept()).toHaveLength(schedulePresets.length)
     const weekdays = [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === 'Weekdays at…')!
+    for (const preset of schedulePresets.filter(item => !item.more)) {
+      await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === preset.label)!.click() })
+      expect(kept(), preset.id).toContain(sentence().textContent)
+    }
     await act(async () => { weekdays.click() })
     expect(sentence().textContent).toContain('Monday, Tuesday, Wednesday, Thursday, Friday')
-    expect(sentence().textContent!.length).toBeLessThanOrEqual(kept.length)
+    const value = (selector: string, property: string) => stylesheetRules().find(rule => rule.selector === selector)?.declarations.find(item => item.property === property)?.value
+    expect([value('.agent-schedule-editor > .agent-schedule-sentence', 'display'), value('.agent-schedule-editor > .agent-schedule-sentence > *', 'grid-area')]).toEqual(['grid', '1 / 1'])
+    expect([value('.agent-schedule-sentence > [data-reserve]', 'visibility'), value('.agent-schedule-sentence > [data-reserve]::before', 'content')]).toEqual(['hidden', "attr(data-reserve) / ''"])
+    // As bold as the sentence's own strong text: lighter words would wrap onto fewer lines.
+    expect(value('.agent-schedule-sentence > [data-reserve]', 'font-weight')).toBe('bolder')
     expect([...host.querySelectorAll('.agent-schedule-phrase')].map(phrase => phrase.textContent)).toContain('everyweek(s) on')
     // On, a preset or a day is outlined, not given a check that would widen it.
     expect(weekdays.getAttribute('aria-pressed')).toBe('true')

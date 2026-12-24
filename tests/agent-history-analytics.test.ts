@@ -18,6 +18,7 @@ import { ChartView } from '../src/renderer/src/live/ChartView'
 import { formatClock } from '../src/renderer/src/live/chart-format'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -507,6 +508,36 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       await settled()
     })
     expect(host.querySelector('[role="tooltip"]')).toBeNull()
+  })
+
+  it("says a retried step's comparison is of all its passes, once, and the chart which step failed", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: sampleModel, elapsedMs: 1 } })
+    const docId = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load', 'history')
+    await settled()
+    const state = fixture.jobDocuments.get(docId)!
+    const host = await mount(fixture as unknown as Workbench, createElement(JobHistory, { state, model: sampleModel, service: fixture.jobDocuments }))
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(h => h.spec.source === 'agent.history')!
+    const step = (instance: number, stepId: number, stepOutcome: string, stepDuration: string, stepTone: string) =>
+      ({ stepId: String(stepId), stepName: ['(Job outcome)', 'Extract', 'Transform'][stepId]!, stepOutcome, stepStarted: '2026-11-20 02:30:00', stepDuration, stepRetries: '0', stepMessage: 'x', stepInstance: String(instance), stepJobId: jobId, stepTone })
+    handle.tables.set('agent.history.list:0', makeTable(0, [{ runDate: '2026-11-20 02:30:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Failed', runDuration: '00:00:40', runSteps: '2', runMessage: 'The job failed.', runKey: `${jobId}:20`, runJobId: jobId, runTone: 'error' }]))
+    handle.tables.set('agent.history.list:1', makeTable(1, [step(20, 0, 'Failed', '00:00:40', 'error'), step(17, 1, 'Succeeded', '00:00:10', ''), step(18, 2, 'Retry', '00:00:12', 'warning'), step(19, 2, 'Failed', '00:00:12', 'error')]))
+    handle.tables.set('agent.history.list:3', makeTable(3, [{ usualStep: '1', usualSeconds: '10', usualRuns: '10' }, { usualStep: '2', usualSeconds: '10', usualRuns: '10' }]))
+    // The run's steps come with the sample after the one that chose it.
+    for (const seq of [1, 2]) await act(async () => {
+      handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    const cells = [...host.querySelectorAll<HTMLElement>('.agent-step-delta')]
+    expect(cells.map(cell => cell.textContent)).toEqual([expect.not.stringContaining('total'), '', expect.stringMatching(/14 s total$/)])
+    expect(cells.map(cell => cell.title)).toEqual(['', '', 'All 2 passes of this step together against its usual 00:00:10'])
+    // On one line: a second one would make the rows with a total taller than the rest.
+    expect(stylesheetRules().find(rule => rule.selector === '.agent-step-delta')?.declarations).toContainEqual({ property: 'white-space', value: 'nowrap' })
+    await act(async () => { host.querySelector<HTMLCanvasElement>('[role="group"][aria-label^="Duration of the last"] canvas')!.focus(); await settled() })
+    expect(host.querySelector('[role="group"][aria-label^="Duration of the last"]')!.textContent).toContain('Failed at step 2')
   })
 
   it('H3: reads bounded to max(window, 50) per tick, skips covered setWindow reads, labels Failed sample time, and says Newest 1,000 runs when capped', async () => {
