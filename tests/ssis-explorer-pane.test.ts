@@ -389,7 +389,9 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     // A result row of Find in Solution sizes itself to its two lines, and only the row paints its hover.
     expect([...css.matchAll(/^\.ssis-search-row \{([^}]*)\}/gm)].map(match => match[1]).join()).not.toContain('height')
     expect(css).toMatch(/\.ssis-search-row-main:hover:not\(:disabled\) \{\s*background: transparent/)
-    expect(css.match(/^\.ssis-run-bar\b[^{]*\{/gm)).toEqual(['.ssis-run-bar {'])
+    // The bar, its scrollbar, and its fold once every button that can is in More actions.
+    expect(css.match(/^\.ssis-studio-run-bar\b[^{]*\{/gm)).toEqual(['.ssis-studio-run-bar {', '.ssis-studio-run-bar::-webkit-scrollbar {', '.ssis-studio-run-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {'])
+    expect(css).not.toMatch(/\.ssis-run-bar\b/)
     expect(css).toMatch(/\.ssis-tree-row:focus-visible \{ outline: 1px solid var\(--varia-list-focusOutline\); outline-offset: -1px; \}/)
   })
 

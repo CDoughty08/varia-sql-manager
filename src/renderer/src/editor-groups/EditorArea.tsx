@@ -2,7 +2,6 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import type { DockviewGroupPanel, IDockviewPanelProps, IWatermarkPanelProps } from 'dockview-react'
 import { editorGroupLimits, windowGroupId } from '../../../shared/editor-groups'
 import { isSsisDocumentKind } from '../../../shared/ssis/catalog.ts'
-import { tabEmphasisInputFromSettings, tabEmphasisPresentation } from '../../../shared/theme/tab-emphasis'
 import ActivityMonitor from '../activity/ActivityMonitor'
 import QueryStoreDocument from '../query-store/QueryStoreDocument'
 import PlanComparisonTab from '../query-store/PlanComparisonTab'
@@ -57,11 +56,11 @@ import SsisProperties from '../ssis/SsisProperties'
 import { EditorAreaController } from './EditorAreaController'
 import QueryPopoutWindow from './QueryPopoutWindow'
 import ServerDropLayer from './ServerDropLayer'
-import { DocumentTab, tabTooltip } from './SqlDocumentTab'
+import { DocumentTab, tabDialect, tabTooltip, useSqlTabMarks } from './SqlDocumentTab'
 import { AreaContext, SqlEditorHost, type Area } from './SqlEditorHost'
 import { sqlOverflowInfo } from './TabShelves'
 import type { EditorPopoutRecord, ExternalStore, TabDocumentAdapter, TabDocumentItem, TabDocumentSnapshot } from './tab-document-host'
-import WorkbenchEditorArea, { PaneWindowContext, WorkbenchEditorPane } from './WorkbenchEditorArea'
+import WorkbenchEditorArea, { WorkbenchEditorPane } from './WorkbenchEditorArea'
 
 export { AreaContext, type Area } from './SqlEditorHost'
 export { DocumentTab, tabTooltip } from './SqlDocumentTab'
@@ -75,7 +74,6 @@ const sqlHosts = new WeakMap<EditorAreaController, SqlEditorHost>()
 /** Each panel's own SQL document: a text document shows its group's Monaco editor; any other kind renders its own view. */
 function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
   const area = useContext(AreaContext)!
-  const { status } = useContext(PaneWindowContext)
   const { documents } = useWorkbench()
   const kind = useServiceSelector(documents, snapshot => documentKind(snapshot.documents.find(document => document.id === api.id)))
   const multiMode = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === api.id)?.multiMode)
@@ -112,7 +110,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     // A hidden tab renders no bar, only its space: the visibility event mounts and measures a query tab's editor before
     // React has rendered the bar back, so the slot is already the size it will keep and that measure is right. (A
     // cross-engine tab has no slot until React commits.)
-    const bar = visible ? <QueryBar tabId={api.id} status={status} onActivate={activatePanel} /> : <div className="query-bar" aria-hidden="true" />
+    const bar = visible ? <QueryBar tabId={api.id} onActivate={activatePanel} /> : <div className="query-bar" aria-hidden="true" />
     const editor = <div className="editor-container" ref={slot} hidden={(plan && !planSource) || (xdl && !xdlSource)} data-document-id={api.id} />
     if (plan) return <div className="document-view">
       {visible && <PlanDocument documentId={api.id} source={planSource} onSource={setPlanSource} />}
@@ -194,7 +192,8 @@ function EmptyEditor({ group, windowId, restored }: { readonly group?: IWatermar
   return <div className="editor-empty">{!windowId && !group && <div className="editor-group-actions"><PaneMenuButton pane="editor" workspace="sql" /></div>}{state}</div>
 }
 
-function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost): TabDocumentAdapter {
+/** SQL Workbench's side of the shared editor area: its documents, their tabs and marks, and what a group offers. */
+export function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost): TabDocumentAdapter {
   const itemCache = new WeakMap<QueryTab, TabDocumentItem>()
   const toItem = (tab: QueryTab): TabDocumentItem => {
     const cached = itemCache.get(tab)
@@ -206,6 +205,7 @@ function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost): TabD
       : tab.multiMode === 'same'
         ? (tab.provider === 'bigquery' ? 'query-bigquery' : 'query-tsql')
         : kind.icon
+    const dialect = tabDialect(tab)
     const item: TabDocumentItem = {
       id: tab.id,
       name: tab.name,
@@ -213,6 +213,7 @@ function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost): TabD
       pinned: tab.pinned,
       icon: tabIcon,
       iconLabel: kind.label,
+      ...dialect ? { dialect } : {},
       tooltip: tabTooltip(tab),
       ...overflow,
       canPin: isTextDocument(tab),
@@ -282,6 +283,7 @@ function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost): TabD
     popoutRootAttributes: windowId => ({ 'data-query-popout': windowId }),
     renderPanel: (_id, { api }) => <DocumentPanel api={api} />,
     renderTab: (_id, { props }) => <DocumentTab {...props} />,
+    useTabMarks: useSqlTabMarks,
     renderGroupActions: (group, windowId) => <SqlNewQueryButton group={group} windowId={windowId} />,
     renderWatermark: ({ group, windowId, restored }) => <EmptyEditor group={group} windowId={windowId} restored={restored} />,
     renderPaneOverlay: (root, windowId) => <ServerDropLayer root={root} windowId={windowId} />,
@@ -298,15 +300,6 @@ export function EditorAreaPane({ controller, windowId, localStatus }: {
   readonly windowId?: string
   readonly localStatus?: EditorStatusService
 }) {
-  const { settings } = useWorkbench()
-  const tabKey = useServiceSelector(settings, snapshot => {
-    const v = snapshot.values
-    return `${v['textEditor.editorTab.activeTabEmphasis']}|${v['textEditor.editorTab.indicatorColorMode']}|${v['textEditor.editorTab.indicatorCustomColor']}|${v['textEditor.editorTab.indicatorThicknessPx']}|${v['textEditor.editorTab.activeWashOpacity']}|${v['textEditor.editorTab.activeFrameOpacity']}|${v['textEditor.editorTab.inactiveTabOpacity']}|${v['textEditor.editorTab.inactiveConnectionStripeOpacity']}|${v['textEditor.editorTab.unfocusedSplitEmphasis']}|${v['textEditor.editorTab.showDialectIcons']}|${v['textEditor.editorTab.dialectIconColoring']}`
-  })
-  const tabPresentation = useMemo(
-    () => tabEmphasisPresentation(tabEmphasisInputFromSettings(settings.getSnapshot().values)),
-    [settings, tabKey]
-  )
   const [paneVersion, setPaneVersion] = useState(0)
   const sqlHost = sqlHosts.get(controller)
   const paneArea = useMemo<Area>(() => ({
@@ -315,7 +308,7 @@ export function EditorAreaPane({ controller, windowId, localStatus }: {
     syncStatus: () => { sqlHost?.followStatus() }
   }), [sqlHost, windowId, paneVersion])
   return <AreaContext.Provider value={paneArea}>
-    <WorkbenchEditorPane controller={controller} adapter={controller.adapter} windowId={windowId} localStatus={localStatus} onPaneVersion={setPaneVersion} tabPresentation={tabPresentation} />
+    <WorkbenchEditorPane controller={controller} adapter={controller.adapter} windowId={windowId} localStatus={localStatus} onPaneVersion={setPaneVersion} />
   </AreaContext.Provider>
 }
 

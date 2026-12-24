@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { OpenTransactionChip, formatElapsedMmSs } from '../src/renderer/src/OpenTransactionPopover'
 import { CommandService } from '../src/renderer/src/core/commands'
+import { windows } from '../src/renderer/src/core/windows'
 import { EventBus } from '../src/renderer/src/core/events'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import { commandCatalog } from '../src/shared/commands/catalog'
@@ -338,6 +340,11 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     expect(popover.textContent).toContain('AdventureWorks')
     expect(popover.textContent).toContain('58')
 
+    // The query bar's chip can be anywhere in the bar: its popover starts under it, and covers no more of the bar's start.
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({ left: 300, right: 372, top: 80, bottom: 100, width: 72, height: 20 } as DOMRect)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect((popover as HTMLElement).style.left).toBe('300px')
+
     // Copy ROLLBACK
     const copyBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Copy ROLLBACK'))!
     act(() => { copyBtn.click() })
@@ -362,6 +369,119 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     act(() => { copyBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.body.querySelector('.state-chip-popover.query-txn-popover')).toBeNull()
     expect(document.activeElement).toBe(trigger)
+  })
+
+  it('keeps focus in the query through a press, gives it back after a key press ends the transaction, and to the button when that fails', async () => {
+    let settle: (error: string | undefined) => void = () => {}
+    const onAction = vi.fn(() => new Promise<string | undefined>(resolve => { settle = resolve })), onReturnFocus = vi.fn()
+    const txn: TransactionIndicatorState = { connectionId: 'conn-1', tranCount: 2, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() }
+    const chip = (patch: Partial<TransactionIndicatorState> = {}) => createElement(OpenTransactionChip, {
+      transaction: { ...txn, ...patch }, provider: 'sqlserver', running: false, placement: 'below',
+      onInspect: vi.fn(async () => {}), onAction, onCopyRollback: vi.fn(), onReturnFocus
+    })
+    const { host, root } = mountChip(chip())
+    const open = () => act(async () => { host.querySelector<HTMLButtonElement>('button.query-txn-chip')!.click() })
+    const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('.query-txn-actions button')].find(b => b.textContent!.trim() === text)!
+    const loseFocus = () => { (document.activeElement as HTMLElement).blur() }
+
+    await open()
+    for (const text of ['Commit', 'Commit All (2)', 'Roll Back', 'Copy ROLLBACK']) {
+      const press = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+      button(text).dispatchEvent(press)
+      expect(press.defaultPrevented, text).toBe(true)
+    }
+
+    // Failed from the keyboard: Chromium drops the focus of the button the action disabled; it comes back with the button.
+    const commit = button('Commit')
+    await act(async () => { commit.focus(); commit.click(); root.render(chip({ actionInFlight: 'commit' })) })
+    loseFocus()
+    await act(async () => { settle('Timed out'); root.render(chip({ actionError: 'Timed out' })) })
+    expect(document.activeElement).toBe(button('Commit'))
+    expect(onReturnFocus).not.toHaveBeenCalled()
+
+    // Another action clicked while a key press had left the focus on Commit: it goes back there, or, where Commit is no longer
+    // offered, to the first action that is.
+    for (const [after, target] of [[{}, 'Commit'], [{ tranState: 'uncommittable' }, 'Roll Back']] as const) {
+      button('Commit').focus()
+      await act(async () => { button('Commit All (2)').click(); root.render(chip({ actionInFlight: 'commitAll' })) })
+      loseFocus()
+      await act(async () => { settle('Timed out'); root.render(chip({ actionError: 'Timed out', ...after })) })
+      expect(document.activeElement).toBe(button(target))
+    }
+    act(() => { root.render(chip()) })
+    loseFocus()
+
+    // Done: the popover goes, and the query has focus again.
+    await act(async () => { button('Commit').click() })
+    await act(async () => { settle(undefined) })
+    expect(document.querySelector('.query-txn-popover')).toBeNull()
+    expect(onReturnFocus).toHaveBeenCalledOnce()
+
+    // Failed because the session is gone: the popover goes with it, and the query has the focus, not a button that is no more.
+    onReturnFocus.mockClear()
+    await open()
+    await act(async () => { button('Commit').focus(); button('Commit').click(); root.render(chip({ actionInFlight: 'commit' })) })
+    loseFocus()
+    await act(async () => { root.render(chip({ tranState: 'none', tranCount: 0 })); settle('The session is gone.') })
+    expect(document.querySelector('.query-txn-popover, .query-txn-chip')).toBeNull()
+    expect(onReturnFocus).toHaveBeenCalledOnce()
+    act(() => { root.render(chip()) })
+
+    // The user went elsewhere meanwhile: focus stays there.
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    await open()
+    await act(async () => { button('Roll Back').click() })
+    elsewhere.focus()
+    await act(async () => { settle(undefined) })
+    expect(document.activeElement).toBe(elsewhere)
+    expect(onReturnFocus).toHaveBeenCalledOnce()
+    // To another window: this one keeps no focus of its own, and the query has it only as they come back.
+    elsewhere.remove()
+    await open()
+    await act(async () => { button('Roll Back').focus(); button('Roll Back').click() })
+    loseFocus()
+    const active = vi.spyOn(windows, 'active').mockReturnValue({} as Window)
+    await act(async () => { settle(undefined) })
+    expect(onReturnFocus).toHaveBeenCalledOnce()
+    active.mockRestore()
+    window.dispatchEvent(new Event('focus'))
+    expect(onReturnFocus).toHaveBeenCalledTimes(2)
+    // Once only.
+    window.dispatchEvent(new Event('focus'))
+    expect(onReturnFocus).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['below', 'above'] as const)('keeps its actions in place while one runs and after it fails, opening %s its chip', async placement => {
+    const txn: TransactionIndicatorState = { connectionId: 'conn-1', tranCount: 2, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() }
+    const chip = (patch: Partial<TransactionIndicatorState> = {}) => createElement(OpenTransactionChip, {
+      transaction: { ...txn, ...patch }, provider: 'sqlserver', running: false, placement, onInspect: vi.fn(async () => {}), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
+    })
+    const { host, root } = mountChip(chip())
+    await act(async () => { host.querySelector<HTMLButtonElement>('button.query-txn-chip')!.click() })
+    const popover = document.querySelector('.query-txn-popover')!, actions = popover.querySelector('.query-txn-actions')!
+    // What takes room in the popover, in order: hidden text and a spinner inside a button take none.
+    const parts = () => [...popover.children].filter(part => !part.classList.contains('visually-hidden')).map(part => part.className)
+    const resting = parts()
+    act(() => { root.render(chip({ actionInFlight: 'commitAll' })) })
+    expect(parts()).toEqual(resting)
+    const busy = [...actions.querySelectorAll('[data-busy]')]
+    expect(busy.map(button => button.textContent)).toEqual(['Commit All (2)'])
+    expect(busy[0].querySelector('[data-icon="loading"], .codicon-loading')).not.toBeNull()
+    expect(popover.querySelector('[role="status"]')!.textContent).toBe('Committing transaction…')
+    // The popover grows away from its chip, so the error goes on that side of the actions.
+    act(() => { root.render(chip({ actionError: 'Timed out' })) })
+    expect(parts()).toEqual(placement === 'below' ? [...resting, 'query-txn-error'] : [...resting.slice(0, -1), 'query-txn-error', resting.at(-1)])
+    // "Copied" keeps its button's width, and an error wraps in the popover's.
+    expect(actions.querySelector('.query-txn-copy')!.getAttribute('data-room')).toBe('Copy ROLLBACK')
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/^\.query-txn-copy::after \{ content: attr\(data-room\);/m)
+    expect(css).toMatch(/^\.query-txn-error \{ width: 0; min-width: 100%;/m)
+    // The spinner lies over the label, which is unseen but keeps its room.
+    expect(css).toMatch(/^\.query-txn-actions \[data-busy\] \{ position: relative; \}/m)
+    expect(css).toMatch(/^\.query-txn-actions \[data-busy\] \.codicon \{ position: absolute; inset: 0;/m)
+    expect(css).toMatch(/^\.query-txn-actions \[data-busy\] \.query-txn-action-label \{ opacity: 0; \}/m)
+    // At 360px Copy ROLLBACK goes to a second row beside Commit All.
+    expect(css).toMatch(/^\.state-chip-popover\.query-txn-popover \{ min-width: 260px; max-width: min\(400px, calc\(100vw - 16px\)\);/m)
   })
 
   it('hides Commit All on BigQuery and exposes CommandService enablement via activeTabHasOpenTransaction', async () => {

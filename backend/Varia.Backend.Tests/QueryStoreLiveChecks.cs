@@ -129,8 +129,23 @@ internal static class QueryStoreLiveChecks
             View: "topResource", Window: "1h", Metric: "duration", Statistic: "avg", Top: 50));
         var sampleRow = topRes.Rows?.FirstOrDefault(r => r.SqlPreview.Contains("MAX(Payload)", StringComparison.OrdinalIgnoreCase));
         check(topRes.Error is null && sampleRow is not null && sampleRow.Executions == 2 && sampleRow.MetricValue > 0,
-            $"topResource reports exact execution count (expected 2, got {sampleRow?.Executions}) and positive duration ({sampleRow?.MetricValue:F3} ms)");
+            $"topResource reports exact execution count (expected 2, got {sampleRow?.Executions}) and positive duration ({sampleRow?.MetricValue:F3} ms; {topRes.Rows?.Count} rows, {topRes.Error?.Code ?? "no error"})");
         if (sampleRow is null) return;
+
+        // The windows follow the server's clock, not this machine's. A time just before the newest execution stands in for one
+        // read from a clock a moment behind Query Store's, which used to leave that execution out.
+        service.QueryStore.Clock = () => DateTimeOffset.Parse(sampleRow.LastExecutionTime!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).AddMilliseconds(-200);
+        try
+        {
+            var behind = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "ranked",
+                View: "topResource", Window: "1h", Metric: "duration", Statistic: "avg", Top: 50));
+            check(behind.Error is null && behind.Rows!.Any(r => r.QueryId == sampleRow.QueryId && r.Executions == 2),
+                "a window measured from a clock slightly behind Query Store's keeps the queries that ran last");
+        }
+        finally
+        {
+            service.QueryStore.Clock = null;
+        }
 
         var trackedById = await client.Query(new QueryStoreQueryArgs(info.Id, Guid.NewGuid().ToString(), db, "ranked",
             View: "tracked", Window: "1h", Metric: "duration", Statistic: "avg", QueryId: sampleRow.QueryId));
@@ -388,7 +403,7 @@ internal static class QueryStoreLiveChecks
         }
         finally
         {
-            service.QueryStore.Clock = static () => DateTimeOffset.UtcNow;
+            service.QueryStore.Clock = null;
         }
 
         // 10. Timing budgets across views/metrics/statistics/windows (including wait-heavy unflushed topResource and regressed waitTime).

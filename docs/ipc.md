@@ -345,9 +345,9 @@ noted where it matters.
 | `ssisStudio.scripts.detach` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Copies a linked shared script into a collision-safe package-local folder (`scripts/<Package>/<Task>/`) with a fresh `VSTAProjectName`, local `varia.script.json` (`isShared: false`), and local `*.g.cs` wrappers, clearing `IsLinked` on only that package. |
 | `ssisStudio.getProjectParams` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Reads `Project.params` and `.dtproj` protection level; **never** returns decrypted `SSIS:Sensitive="1"` values (`{ hasValue, sensitive: true, value: null }` only). |
 | `ssisStudio.saveProjectParams` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Saves `Project.params` (and optional `.dtproj` protection level), preserving unchanged secrets in backend memory and consuming write-only edits from `ssisStudio.setSecret` (refuses non-null `value` on sensitive items). |
-| `ssisStudio.getPackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Reads scoped package variables (Package, Container, Data Flow, Event Handler), read-only `System::` metadata, redacted parameter refs, and live evaluated previews. |
+| `ssisStudio.getPackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Reads scoped package variables (Package, Container, Data Flow, Event Handler), read-only `System::` metadata, redacted parameter refs, and live evaluated previews. Each scope also carries the DTSID of its container (`dtsId`, null when the file has none), which tells it from others after a rename or a move that is not saved yet. |
 | `ssisStudio.savePackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Persists scoped package variables canonically in `.dtsx`, refusing `System::` writes and sensitive plaintext payloads. |
-| `ssisStudio.evaluateExpression` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 10 s. Lexes, parses, type-checks, and evaluates an SSIS expression (`Varia.Ssis.Core.Expressions`) with optional temporary test overrides, token spans, and diagnostics; sensitive items without overrides are masked. |
+| `ssisStudio.evaluateExpression` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 10 s. Lexes, parses, type-checks, and evaluates an SSIS expression (`Varia.Ssis.Core.Expressions`) with optional temporary test overrides, token spans, and diagnostics; sensitive items without overrides are masked. An assignment such as `@[User::X] = 1` is an error unless `allowAssignment` is set, as for an Expression Task and a For Loop's initial and assign expressions. `scopeId` names a scope of the saved package whose variables the expression sees, with those of the containers around it. `parentScopeIds` gives these containers as the open designer has them now, innermost first (at most 128), in place of the saved ones; the package itself always counts. A scope the saved package does not have is refused with `INVALID_PARAMS`. |
 | `ssisStudio.listConnections` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Lists project `.conmgr` and package `<DTS:ConnectionManagers>` with scrubbed connection strings, `hasPassword` flags only, and `PropertyExpression` metadata. |
 | `ssisStudio.saveConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Saves a project `.conmgr` or package connection manager, merging any staged `connectionPassword` write-only secret slot in backend memory under the project's `ProtectionLevel`. |
 | `ssisStudio.deleteConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Deletes a project `.conmgr` or package connection manager and scrubs its session secret slot. |
@@ -497,7 +497,7 @@ managed identity cache; Azure.Identity credentials), never on disk or IPC.
 - Authority hosts and resources the server names must be on an allowlist (public, US Government and China clouds; SQL
   audiences) before any token is requested. It does not limit which server receives the token: as in SSMS, silent modes (cached MFA, Integrated,
   Managed Identity, Default) send it to the named server with no prompt, so a hostile server could replay it until it
-  expires (60 to 90 minutes). Main does not gate this, by the owner's decision.
+  expires (60 to 90 minutes). Main does not gate this.
 - Every connect and Load databases gives up its open as soon as its token is cancelled, so Stop answers at once.
 
 **Cancellation channels.** Cancellable requests carry a renderer `requestId`; main maps it to its REQUEST frame and a
@@ -1192,7 +1192,9 @@ gets Cancel.
 - Running queries are asked first, in a box of their own, **Cancel Query and Close** or **Keep Running** (default and
   Escape); transaction prompts follow only after Cancel Query and Close. Nothing is cancelled
   until all prompts are answered. A running query is cancelled (up to 15 s), never committed. (A request mixing both lists the
-  running queries under "Still executing" and defaults to Cancel.) Then `query.session.close` runs with the chosen
+  running queries under "Still executing" and defaults to Cancel.) A run still in its checks or prompts has sent nothing, so
+  it is stopped without this box and its session is read like an idle one's; if it is sent before the answers are in, the
+  questions start again and count it as running. Then `query.session.close` runs with the chosen
   `transaction`; a failed commit stops the flow. Close All and Disconnect All Queries leave running queries alone; one
   that finished after the prompt opened is read then, and if it may hold a transaction it stays open and is reported. A
   run that settles after its tab closed still has its results released. Wording details: `src/shared/sessions.ts`.
@@ -2618,6 +2620,13 @@ and the "n new rows" button.
   with `track` (sent only when the list changes), `linger` counting the selected keys, and maps rows to where the backend says their keys went; an unanswered
   selected key stays pinned until a revision places it. A view at the very top stays at the top. Departed rows are muted for
   their one revision. A disposed grid sends an empty list.
+- **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors). No first cell is selected on its own. A
+  revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
+  there: one that left, muted or not, leaves the selection instead of passing it to a neighbour. A refused read is tried again, and a
+  revision gone before its keys were read is skipped, so neither unpicks a row; a newer revision waits for the one being read. A
+  remount places them the same way before it builds the grid. When the grid gets shorter (a form or drawer opens under it), the view
+  moves up to keep the active row in it, and back once the room returns, unless it was scrolled meanwhile.
+- **Column widths.** Columns the user has not sized widen when rows come with longer values (`GridViewOptions.growColumns`); they never shrink.
 - **Tones.** Each row takes `tone-error`, `tone-warning`, `tone-running` or `tone-muted` (theme keys
   `resultsGrid.row{Error,Warning,Running,Muted}{Background,Foreground}`); `toneLabel` names tones for screen readers.
 - **Append segments.** At the last row the view follows; scrolled up it stays and counts new rows ("n new rows · Jump to

@@ -5,11 +5,12 @@
 Every command, keybinding, and menu placement is declared in `src/shared/commands/catalog.ts`. A condition after a key
 limits where the key works; for example, `editorFocus` means the query editor has focus. Keys marked * belong to the
 editor, the browser engine, or Electron (zoom, full screen, quit), or are Varia's own editor chords (bridge keybindings),
-which the editor dispatches: menus show them, but Varia's key dispatcher does not.
+which the editor dispatches: menus show them, but Varia's key dispatcher does not run them. The exception is Select
+All, whose key Varia takes where the browser engine would select the text of the whole window.
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (703)
+## Commands (705)
 
 ### File
 
@@ -116,9 +117,9 @@ keys it uses are listed below.
 | Toggle Results Pane | `view.toggleResultsPane` | Ctrl+R | Ctrl+R | ⌘R | `activeDocumentIsQuery`; checked when `outputPaneVisible` | Window › Show Results Pane |
 | Toggle Output Position | `view.toggleOutputPosition` | — | — | — | `activeDocumentIsQuery` | Window › Toggle Output Position |
 | Switch Between Query and Results | `window.switchPane` | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), ⇧F6 (`!activityMonitorFocus`) | `activeDocumentIsQuery` | — |
-| Save Layout… | `layout.save` | — | — | — | Always | View › Save Layout…; Window › Save Window Layout… |
-| Load Layout… | `layout.load` | — | — | — | Always | View › Load Layout…; Window › Load Window Layout… |
-| Reset Layout | `layout.reset` | — | — | — | Always | View › Reset Layout; Window › Reset Window Layout |
+| Save Window Layout… | `layout.save` | — | — | — | Always | View › Save Window Layout…; Window › Save Window Layout… |
+| Load Window Layout… | `layout.load` | — | — | — | Always | View › Load Window Layout…; Window › Load Window Layout… |
+| Reset Window Layout | `layout.reset` | — | — | — | Always | View › Reset Window Layout; Window › Reset Window Layout |
 | Switch to SQL Workbench | `workspace.switchSql` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'sql'` | View › SQL Workbench |
 | Switch to SSIS Studio | `workspace.switchSsis` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'ssis'` | View › SSIS Studio |
 | Toggle SQL Workbench / SSIS Studio | `workspace.toggle` | Ctrl+Shift+W (`ssisStudioEnabled`) | Ctrl+Shift+W (`ssisStudioEnabled`) | ⇧⌘W (`ssisStudioEnabled`) | `ssisStudioEnabled` | — |
@@ -196,6 +197,8 @@ keys it uses are listed below.
 | Move into New Window (not in the palette) | `pane.moveToNewWindow` | — | — | — | Always | Panel tab context menu › Move into New Window; Object Explorer header › More actions › Move into New Window |
 | Move Back into Main Window (not in the palette) | `pane.moveToMainWindow` | — | — | — | Always | Panel tab context menu › Move Back into Main Window; Object Explorer header › More actions › Move Back into Main Window |
 | Close (not in the palette) | `pane.close` | — | — | — | Always | Panel tab context menu › Close; Object Explorer header › More actions › Close |
+| Close Query Editor Panel (not in the palette) | `pane.closeEditor` | — | — | — | Always | Panel tab context menu › Close Query Editor Panel |
+| Close SSIS Editor Panel (not in the palette) | `pane.closeSsisEditor` | — | — | — | Always | Panel tab context menu › Close SSIS Editor Panel |
 | Toggle Panel Tabs | `window.togglePanelTabs` | — | — | — | Always; checked when `panelTabsVisible` | Window › Panel Tabs; Panel tab context menu › Show Panel Tabs; Object Explorer header › More actions › Show Panel Tabs |
 | Show Solution Explorer | `ssisWindow.solutionExplorer` | — | — | — | Always | Window › Solution Explorer |
 | Show Variables | `ssisWindow.variables` | — | — | — | Always | Window › Variables |
@@ -677,18 +680,18 @@ keys it uses are listed below.
 | --- | --- | --- | --- | --- | --- | --- |
 | Job Activity Monitor | `agent.jobActivity` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Job Activity Monitor; View › Job Activity Monitor |
 | Refresh Jobs | `agent.refreshJobs` | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Refresh |
-| Start Jobs | `agent.startJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Start Job |
-| Stop Jobs | `agent.stopJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Stop Job |
-| Enable Jobs | `agent.enableJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Enable Job |
-| Disable Jobs | `agent.disableJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Disable Job |
-| Script Job as CREATE | `agent.scriptJob` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Script Job as CREATE |
-| Change Job Owner… | `agent.changeJobOwner` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
-| Attach Schedule to Jobs… | `agent.attachJobSchedule` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
+| Start Jobs | `agent.startJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Start Job |
+| Stop Jobs | `agent.stopJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Stop Job |
+| Enable Jobs | `agent.enableJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Enable Job |
+| Disable Jobs | `agent.disableJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Disable Job |
+| Script Job as CREATE | `agent.scriptJob` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Script Job as CREATE |
+| Change Job Owner… | `agent.changeJobOwner` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | — |
+| Attach Schedule to Jobs… | `agent.attachJobSchedule` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | — |
 | Fleet Job Activity Monitor | `agent.fleetJobActivity` | — | — | — | `backendReady && hasConnection` | View › Fleet Job Activity Monitor; Object Explorer context menu › Open Fleet Job Activity… |
-| Refresh Fleet Jobs | `agent.refreshFleetJobs` | — | — | — | `backendReady && activeDocumentIsFleetJobActivity` | — |
-| Suspend Jobs… | `agent.suspendJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Suspend Jobs… |
+| Refresh Fleet Jobs | `agent.refreshFleetJobs` | F5 (`activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsFleetJobActivity` | Job Activity Monitor context menu › Refresh |
+| Suspend Jobs… | `agent.suspendJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Suspend Jobs… |
 | Manage Maintenance Suspend Snapshots… | `agent.manageSuspendSnapshots` | — | — | — | `backendReady` | — |
-| Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Change Category… |
+| Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Change Category… |
 | Change Category… (not in the palette) | `explorer.changeJobCategory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Change Category… |
 | Open Job… | `agent.openJob` | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobActivity && liveGridFocus`) | `backendReady && hasConnection` | Job Activity Monitor context menu › Open |
 | New Job… | `agent.newJob` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Job… |
@@ -762,7 +765,7 @@ keys it uses are listed below.
 | Copy Job ID | `bigquery.copyJobId` | — | — | — | `activeDocumentIsJobHistory && jobHistoryJobSelected` | BigQuery Job History context menu › Copy Job ID |
 | Copy Console Link | `bigquery.copyJobLink` | — | — | — | `activeDocumentIsJobHistory && jobHistoryJobSelected` | BigQuery Job History context menu › Copy Console Link |
 | Job Details | `bigquery.jobDetails` | Enter (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | `activeDocumentIsJobHistory && jobHistoryJobSelected` | BigQuery Job History context menu › Details |
-| Refresh Job History | `bigquery.refreshJobs` | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsJobHistory && jobHistoryRefreshable` | BigQuery Job History context menu › Refresh |
+| Refresh Job History | `bigquery.refreshJobs` | F5 (`activeDocumentIsJobHistory && !activeDocumentIsFleetJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsFleetJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsFleetJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsJobHistory && jobHistoryRefreshable` | BigQuery Job History context menu › Refresh |
 | Pause Job History | `bigquery.pauseJobs` | — | — | — | `activeDocumentIsJobHistory && jobHistoryPausable`; checked when `jobHistoryPaused` | BigQuery Job History context menu › Pause |
 | Save Results to BigQuery Table… | `bigquery.saveResultsToTable` | — | — | — | `backendReady && hasResults` | Results toolbar › More results tools › Save Results to BigQuery Table… |
 | Star a Project… | `bigquery.starProjectPrompt` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Star a Project… |
@@ -942,9 +945,9 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **Q**uery History | `view.queryHistory` | Always |
 | `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
 | `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
-| `1_layout` | **S**ave Layout… | `layout.save` | Always |
-| `1_layout` | **L**oad Layout… | `layout.load` | Always |
-| `1_layout` | **R**eset Layout | `layout.reset` | Always |
+| `1_layout` | **S**ave Window Layout… | `layout.save` | Always |
+| `1_layout` | **L**oad Window Layout… | `layout.load` | Always |
+| `1_layout` | **R**eset Window Layout | `layout.reset` | Always |
 | `2_monitor` | Activity **M**onitor | `activity.open` | Always |
 | `2_monitor` | I**n**tegration Services Operations | `ssis.allOperations` | Always |
 | `2_monitor` | View Recent Deadloc**k**s… | `deadlocks.recent` | Always |
@@ -1126,7 +1129,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `0_new` | **N**ew Login… | `explorer.newLogin` | `((explorerNode == 'folder' && explorerFolder == 'logins') \|\| explorerNode == 'login') && !explorerServerLost && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `0_new` | **N**ew Operator… | `agent.newOperator` | `((explorerNode == 'folder' && explorerFolder == 'agentOperators') \|\| explorerNode == 'agentOperator') && !explorerServerLost` |
 | `0_new` | **N**ew Proxy… | `agent.newProxy` | `((explorerNode == 'folder' && (explorerFolder == 'agentProxies' \|\| explorerFolder == 'agentUnassignedProxies')) \|\| explorerNode == 'agentProxySubsystem' \|\| explorerNode == 'agentProxy') && !explorerServerLost` |
-| `0_new` | Add **R**ecommended Alerts… | `agent.addRecommendedAlerts` | `explorerNode == 'folder' && explorerFolder == 'agentAlerts' && agentRole == 'sysadmin' && !explorerServerLost` |
+| `0_new` | Add **R**ecommended Alerts… | `agent.addRecommendedAlerts` | `explorerNode == 'folder' && explorerFolder == 'agentAlerts' && !explorerServerLost` |
 | `0_new` | **A**ttach… | `explorer.attachDatabase` | `explorerActionAttach != '' && explorerNode == 'folder'` |
 | `0_new` | Crea**t**e Catalog… | `explorer.createCatalog` | `explorerNode == 'folder' && explorerFolder == 'integrationServicesCatalogs' && !explorerServerLost` |
 | `0_new` | **C**reate Job Like This… | `agent.createJobLike` | `explorerNode == 'agentJob' && !explorerServerLost` |
@@ -1179,7 +1182,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_parameters` | Edit Parameter **B**inding… | `ssis.editParameterBinding` | `(explorerNode == 'ssisProject' \|\| explorerNode == 'ssisPackage') && !explorerServerLost` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
-| `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost` |
+| `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && explorerNode != 'agentJob' && !explorerMultiSelected && !explorerServerLost` |
 | `2_service` | **S**tart | `explorer.startAgent` | `explorerActionStartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | S**t**op | `explorer.stopAgent` | `explorerActionStopAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | R**e**start | `explorer.restartAgent` | `explorerActionRestartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
@@ -1220,8 +1223,8 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_security` | **L**ogin… | `explorer.newLoginOnSecurity` | `explorerFolder == 'serverSecurity' && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `1_table` | **T**able… | `explorer.newTable` | `explorerFolder == 'tables'` |
 | `2_agent` | **J**ob… | `agent.newJobOnAgent` | `explorerNode == 'agent' && !explorerServerLost` |
-| `2_agent` | **A**lert… | `agent.newAlertOnAgent` | `explorerNode == 'agent' && agentRole == 'sysadmin' && explorerServerEngine == 'box' && !explorerServerLinux && !explorerServerLost` |
-| `2_agent` | **O**perator… | `agent.newOperatorOnAgent` | `explorerNode == 'agent' && agentRole == 'sysadmin' && !explorerServerLost` |
+| `2_agent` | **A**lert… | `agent.newAlertOnAgent` | `explorerNode == 'agent' && explorerServerEngine == 'box' && !explorerServerLinux && !explorerServerLost` |
+| `2_agent` | **O**perator… | `agent.newOperatorOnAgent` | `explorerNode == 'agent' && !explorerServerLost` |
 | `2_agent` | **P**roxy… | `agent.newProxyOnAgent` | `explorerNode == 'agent' && explorerServerEngine == 'box'` |
 | `2_agent` | **S**chedule… | `agent.newSchedule` | `explorerNode == 'agent' && !explorerServerLost` |
 
@@ -1513,7 +1516,9 @@ Right-click a panel tab or press Shift+F10 or the context-menu key on a focused 
 | `0_tab` | Tab with Column Linea**g**e | `pane.tabWithColumnLineage` | `pane != 'columnLineage'` |
 | `1_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `pane != 'editor' && !panePopout` |
 | `1_dock` | Move B**a**ck into Main Window | `pane.moveToMainWindow` | `panePopout` |
-| `2_close` | **C**lose | `pane.close` | Always |
+| `2_close` | **C**lose | `pane.close` | `pane != 'editor'` |
+| `2_close` | **C**lose Query Editor Panel | `pane.closeEditor` | `pane == 'editor'` |
+| `2_close` | **C**lose SSIS Editor Panel | `pane.closeSsisEditor` | `pane == 'editor'` |
 | `3_tabs` | **S**how Panel Tabs | `window.togglePanelTabs` | Always |
 
 #### Text field context menu (`input.context`)
@@ -1658,7 +1663,7 @@ Right-click a Search Objects result (in the Search Objects tab or Object Explore
 | `1_query` | Select Top 1000 Ro**w**s | `explorer.selectTopRows` | `explorerActionSelectTop != ''` |
 | `1_query` | Modif**y** | `explorer.modify` | `explorerSelectionModifiable` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != ''` |
-| `2_script` | Co**m**pare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled'` |
+| `2_script` | Co**m**pare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerSelectionKind != 'agentJob'` |
 | `5_copy` | **C**opy › | Submenu: Search Objects result context menu › Copy | Always |
 
 #### Search Objects result context menu › Copy
@@ -1765,7 +1770,7 @@ Right-click the execution plan's Properties pane, or press Shift+F10 or the cont
 
 #### Job Activity Monitor context menu (`agent.jobs.context`)
 
-Right-click a job in Job Activity Monitor's list (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor's bar runs them, View History on the selected jobs, and Refresh.
+Right-click a job in the list of Job Activity Monitor or Fleet Job Activity Monitor (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor's bar runs them, View History on the selected jobs, and Refresh. In Fleet each job is reached on its own server, and an item that takes the jobs of one server is greyed and says so when more are selected.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1781,7 +1786,8 @@ Right-click a job in Job Activity Monitor's list (a right-click outside the sele
 | `3_state` | S**u**spend Jobs… | `agent.suspendJobs` | Always |
 | `4_script` | Sc**r**ipt Job as CREATE | `agent.scriptJob` | Always |
 | `5_history` | View **H**istory | `agent.viewHistory` | Always |
-| `9_view` | Re**f**resh | `agent.refreshJobs` | Always |
+| `9_view` | Re**f**resh | `agent.refreshJobs` | `activeDocumentIsJobActivity` |
+| `9_view` | Re**f**resh | `agent.refreshFleetJobs` | `activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity` |
 
 #### Job step context menu (Steps › Flow) (`agent.steps.context`)
 
@@ -1845,7 +1851,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (261)
+## Context keys (259)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -2026,7 +2032,6 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerSelectionModifiable` | boolean | state | The selected Object Explorer node offers Modify: a T-SQL stored procedure, function, or trigger. |
 | `explorerSelectionPeekable` | boolean | state | The selected Object Explorer node is of a kind Peek describes (`peekKinds` in `src/shared/explorer/peek.ts` or `bigQueryPropertyKinds` in `src/shared/bigquery/objects.ts`). |
 | `explorerSelectionDependencies` | boolean | state | The selected Object Explorer node offers View Dependencies (`dependencyKinds` in `src/shared/explorer/dependencies.ts`). |
-| `explorerSelectionAgentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | state | The login's SQL Server Agent role on the server of the selected Object Explorer node, when that node is an Agent node (`agentRoleOf` in `src/shared/agent/profile.ts`): 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' while `agent.profile` is being read, or 'profileFailed' when it failed; '' for any other node. Keep it out of keybinding `when` clauses. |
 | `explorerActionSelectTop` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Select Top 1000 Rows: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
 | `explorerActionRename` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Rename: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
 | `explorerActionDelete` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Delete: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
@@ -2075,7 +2080,6 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object that is currently pinned to Server Favorites. |
 | `explorerPinnedFolder` | boolean | target | The menu is for the synthetic ★ Pinned (N) folder under a connected server. |
 | `explorerConnectionFolder` | boolean | target | The menu is for a Connection Folder group header in Object Explorer. |
-| `agentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | target | The login's SQL Server Agent role on the server of the Object Explorer node the menu is for, when that node is an Agent node: 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' (not read yet) or 'profileFailed'; '' for any other node. |
 | `outputView` | `'grid'`, `'messages'`, `'live'`, `''` | target | The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list). |
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |
 | `outputGridBare` | boolean | target | The menu is for a results grid drawn bare (Peek's rows): Pivot, Compare and the close commands are not offered for it. |

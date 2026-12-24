@@ -1,4 +1,5 @@
 import { vi } from 'vitest'
+import { documentLossKey, documentToastKey } from '../../src/renderer/src/agent/document-feedback'
 import type { BackendState, ConnectionInfo, ConnectionOptions, ExplorerChildrenResult, ExplorerNode as WireNode, QueryResult, RecentFile, RecoveredDocument, RecoveryEntry, RecoveryWrite, VariaApi } from '../../src/shared/contracts'
 import { folderSpecs, kindSpecs, type FolderId } from '../../src/shared/explorer/catalog'
 import type { ExplorerChildrenParams, ObjectRef } from '../../src/shared/explorer/refs'
@@ -10,6 +11,7 @@ import { InputModeService, type InputModeName, type MonacoInputMode } from '../.
 import { KeybindingService } from '../../src/renderer/src/core/keybindings'
 import type { Timers } from '../../src/renderer/src/core/timers'
 import { ConnectionService } from '../../src/renderer/src/services/connections'
+import { EditorSelectionService } from '../../src/renderer/src/services/editor-status'
 import { ConnectionTargetService } from '../../src/renderer/src/services/connection-targets'
 import { StartupReconnectService } from '../../src/renderer/src/services/startup-reconnect'
 import { bindStartupReconnect } from '../../src/renderer/src/services/connection-startup'
@@ -24,6 +26,7 @@ import { FileService } from '../../src/renderer/src/services/files'
 import { keptSession } from '../../src/renderer/src/services/session'
 import { RecentFilesService } from '../../src/renderer/src/services/recent-files'
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
+import { UnsavedReviewService } from '../../src/renderer/src/services/unsaved-review'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
 import { SqlFormattingService } from '../../src/renderer/src/services/sql-formatting'
 import type { StatementPreviewService } from '../../src/renderer/src/editor/statement-preview'
@@ -81,7 +84,7 @@ import { menusContribution } from '../../src/renderer/src/contributions/menus'
 import { filesContribution } from '../../src/renderer/src/contributions/files'
 import { paletteContribution } from '../../src/renderer/src/contributions/palette'
 import { queryContribution } from '../../src/renderer/src/contributions/query'
-import { shellContribution, windowCloseContribution, type LayoutCloseHost, type ShellHost } from '../../src/renderer/src/contributions/shell'
+import { shellContribution, windowCloseContribution, type LayoutCloseHost, type ShellHost, type SsisShellHost } from '../../src/renderer/src/contributions/shell'
 import { themeContribution, type ThemeController } from '../../src/renderer/src/contributions/theme'
 import { backendContribution } from '../../src/renderer/src/contributions/backend'
 import { helpContribution } from '../../src/renderer/src/contributions/help'
@@ -331,7 +334,7 @@ export function updatesApi(initial: UpdateState = { status: 'idle', currentVersi
  * The renderer's services and every command contribution, wired as createWorkbench does but with fake IPC and a fake
  * shell host, so command enablement can be tested in Node.
  */
-export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService; holds?: (tabId: string) => boolean } = {}) {
+export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService; holds?: (tabId: string) => boolean } = {}) {
   // Settings apply to documents as createWorkbench applies them; `settings` exists before the first document does.
   const doc = documentFixture({ ...settingsDocumentOptions(() => settings.getSnapshot().values), target: id => targets.targetForConnection(id), server: id => connections.get(id)?.server,
     provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
@@ -498,6 +501,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const settings = new SettingsService(api, { ...defaultSettings, ...options.settings })
   settings.subscribe(() => documents.refreshOptions())
   const connectionTargets = new ConnectionTargetService(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService()
+  const editorSelections = new EditorSelectionService(callback => { callback() })
   const bookmarks = new BookmarkService(documents, events), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
   const editorGroups = new EditorGroupService(documents)
   // Monaco's command and keybinding registries, for the editor chords the bridge registers.
@@ -531,7 +535,9 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const sampleDialog = new SampleDialogService(results)
   const resultsSearch = new ResultsSearchService({ results, timers: options.timers ?? browserTimers })
   const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values)
+  const unsavedReview = new UnsavedReviewService()
   const files = new FileService(documents, queries, api, {
+    reviewUnsaved: unsavedReview.ask,
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     hotExit: (final = true) => api.hotExit ? keptSession(documents, id => connections.get(id)?.server, {
       pinnedOnly: !settings.get('environment.documents.hotExit'), connectionTargets, assertConnectionsReady: () => connections.assertCheckpointReady(final)
@@ -617,18 +623,18 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
   })
   const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications })
-  const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, ...(options.timers ? { timers: options.timers } : {}) })
-  const agentObjectOptions = { api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
+  const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, notices: notifications, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, ...(options.timers ? { timers: options.timers } : {}) })
+  const agentObjectOptions = { api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
   const alertDocuments = new AlertOperatorDocumentService(alertSpec, agentObjectOptions)
   const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, agentObjectOptions)
   const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, agentObjectOptions)
-  const schedules = new SchedulesService({ api, documents, connections, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) } })
-  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
-  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
+  const schedules = new SchedulesService({ api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) } })
+  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
+  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerServerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerAgentProperties = vi.fn<(connectionId: string) => void>()
-  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
+  const logViewer = new LogViewerService({ api, documents, panes, live, connections, notices: notifications, targetIdOf, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
   const overviewFixes = {
     failedJobs: vi.fn<AgentOverviewFixes['failedJobs']>(), jobsView: vi.fn<NonNullable<AgentOverviewFixes['jobsView']>>(),
     alerts: vi.fn<NonNullable<AgentOverviewFixes['alerts']>>(), changeOwner: vi.fn<AgentOverviewFixes['changeOwner']>(),
@@ -636,7 +642,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     recommendedAlerts: vi.fn<AgentOverviewFixes['recommendedAlerts']>(), schedules: vi.fn<AgentOverviewFixes['schedules']>(),
     startAgent: vi.fn<AgentOverviewFixes['startAgent']>()
   }
-  const agentOverview = new AgentOverviewService({ documents, panes, live, connections, targetIdOf, fixes: overviewFixes, focus: focusAgentOverview })
+  const agentOverview = new AgentOverviewService({ documents, panes, live, connections, notices: notifications, targetIdOf, fixes: overviewFixes, focus: focusAgentOverview })
   const ssisExplorer = new SsisExplorerStatusService({ connections, live, settings, events, visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe } })
   const ssisWatched = new SsisWatchedService({ launchCapacity, api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
   const ssisExecute = new SsisExecutePackageService({
@@ -794,8 +800,10 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     shellOptions,
     bookmarks,
     editorDialogs,
+    unsavedReview,
     inputMode,
     tabRename,
+    editorSelections,
     editorGroups,
     connections,
     backend,
@@ -904,7 +912,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     loadSampleContribution(workbench),
     plansContribution(workbench, api),
     windowCloseContribution(workbench, () => host),
-    shellContribution(workbench, host),
+    shellContribution(workbench, host, () => options.ssisHost),
     paletteContribution(workbench, history),
     themeContribution(workbench, api, options.timers),
     backendContribution(workbench),
@@ -938,6 +946,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   /** Connects a server as the Connect dialog would. */
   const connect = (info: ConnectionInfo) => connections.add(info, connectionOptions)
   const dispose = () => {
+    editorSelections.dispose()
     unbindOutput()
     queryPlans.dispose()
     stopConnectionBindings()
@@ -1012,6 +1021,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     inspector.dispose()
     bookmarks.dispose()
     editorDialogs.dispose()
+    unsavedReview.dispose()
     shellOptions.dispose()
     settings.dispose()
     ssisWatched.dispose()
@@ -1053,12 +1063,14 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     startupReconnect,
     disconnectPrompts,
     disconnectCoordinator,
+    editorSelections,
     editorGroups,
     ssisDocuments,
     ssisEditorGroups,
     shellOptions,
     bookmarks,
     editorDialogs,
+    unsavedReview,
     monaco,
     panes,
     output,
@@ -1168,3 +1180,10 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
 }
 /** The contract name sibling tests use: the workbench fixture, with `settings` seeding the stored values. */
 export const createTestWorkbench = workbenchFixture
+
+/** What an Agent document's toast says now, if one shows. */
+export const documentToast = (notifications: Pick<NotificationService, 'getSnapshot'>, id: string): string | undefined =>
+  notifications.getSnapshot().visible.find(toast => toast.key === documentToastKey(id))?.message
+/** What it says beside that about unsaved changes a read dropped. */
+export const documentLoss = (notifications: Pick<NotificationService, 'getSnapshot'>, id: string): string | undefined =>
+  notifications.getSnapshot().visible.find(toast => toast.key === documentLossKey(id))?.message

@@ -7,6 +7,9 @@ import { WindowRegistry, windows } from '../src/renderer/src/core/windows'
 import { observeWorkspaceFocusChanges } from '../src/renderer/src/core/workbench'
 import { editContribution } from '../src/renderer/src/contributions/edit'
 import { shellContribution, type SsisShellHost } from '../src/renderer/src/contributions/shell'
+import { contextRecord } from '../src/shared/commands/context-keys'
+import { KeybindingService } from '../src/renderer/src/core/keybindings'
+import { handlesSelectAll, selectsOwnText } from '../src/renderer/src/menus/targets'
 import { MenuService } from '../src/renderer/src/menus/MenuService'
 import { WorkspaceService } from '../src/renderer/src/services/workspace'
 import { popoutLimits } from '../src/shared/popouts'
@@ -305,6 +308,104 @@ describe('Workspace-scoped ContextKeyService, CommandService, MenuService, and M
     await commands.execute('edit.selectAll', undefined, 'menu')
     expect(runRole).not.toHaveBeenCalled()
     expect(triggerSpy).not.toHaveBeenCalled()
+  })
+
+  it('selects the active query from the SQL workspace\'s bars, a field\'s own text in a field, and never the whole page', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose, () => document.body.replaceChildren())
+    document.body.innerHTML = '<div class="query-bar"><button></button></div><div class="explorer-tree" tabindex="0"></div><input type="text"><input type="checkbox"><div class="host"></div>'
+    const host = document.querySelector<HTMLElement>('.host')!, trigger = vi.fn(), focus = vi.fn()
+    host.checkVisibility = () => true
+    const editor = { getContainerDomNode: () => host, hasTextFocus: () => false, focus, trigger }
+    const fakeDocuments = { boundEditor: editor, activeEditors: () => [editor], editorOf: (id: string) => id === 'q1' ? editor : undefined, getSnapshot: () => ({ documents: [{ id: 'q1' }], activeId: 'q1', busy: false }) }
+    vi.spyOn(windows, 'activeDocument').mockReturnValue(document)
+    const runRole = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const commands = new CommandService({ state: ws => f.context.getState(ws) })
+    const registered = editContribution({ commands, documents: fakeDocuments as unknown as typeof f.documents, menuTargets: f.menuTargets, workspace: { active: 'sql' } }, { runRole })
+    cleanups.push(() => { registered.dispose(); commands.dispose() })
+    const from = async (selector: string, command: 'edit.selectAll' | 'edit.delete' = 'edit.selectAll') => {
+      (document.activeElement as HTMLElement | null)?.blur()
+      if (selector) document.querySelector<HTMLElement>(selector)!.focus()
+      trigger.mockClear(); runRole.mockClear()
+      await commands.execute(command, undefined, 'keybinding')
+      return [trigger.mock.calls.map(call => call[1]), runRole.mock.calls.length]
+    }
+    expect(await from('')).toEqual([['editor.action.selectAll'], 0])
+    expect(await from('.query-bar button')).toEqual([['editor.action.selectAll'], 0])
+    expect(focus).toHaveBeenCalledTimes(2)
+    for (const elsewhere of ['.explorer-tree', '[type="checkbox"]']) expect(await from(elsewhere), elsewhere).toEqual([[], 0])
+    expect(await from('', 'edit.delete')).toEqual([[], 0])
+    expect(await from('[type="text"]')).toEqual([[], 1])
+    // A pane of read-only text (release notes, a message) selects that text alone, from the pane or a control in the text. One
+    // with a field or an editor in it, or a list, selects nothing: the selection would run over what is not its text.
+    const selected = () => document.getSelection()!.toString()
+    const pane = document.createElement('div')
+    pane.innerHTML = `<section class="notes" tabindex="-1"><h2>Versions</h2><div class="text" style="user-select: text">Steadier <a href="#" style="user-select: text">bars</a><button></button></div></section>
+      <pre class="message" tabindex="0" style="user-select: text">Step failed</pre>
+      <form class="form" tabindex="-1"><input><p style="user-select: text">Read only</p></form>
+      <div class="list" role="listbox" tabindex="0"><p style="user-select: text">Row</p></div>`
+    document.body.append(pane)
+    for (const [selector, text] of [['.notes', 'VersionsSteadier bars'], ['.notes a', 'Steadier bars'], ['.notes button', 'Steadier bars'], ['.message', 'Step failed'], ['.form', ''], ['.list', '']] as const) {
+      document.getSelection()!.removeAllRanges()
+      expect(await from(selector), selector).toEqual([[], 0])
+      expect(selected(), selector).toBe(text)
+    }
+    pane.remove()
+    // Behind its own unanswered prompt, which takes the focus instead, the query is left alone.
+    const split = document.createElement('div'), layer = document.createElement('div')
+    split.className = 'query-split'
+    split.inert = true
+    layer.className = 'document-prompt-layer'
+    host.replaceWith(split)
+    split.append(host)
+    const around = document.createElement('div')
+    around.className = 'query-split-host'
+    split.replaceWith(around)
+    around.append(split, layer)
+    focus.mockClear()
+    expect(await from('')).toEqual([[], 0])
+    expect(focus).not.toHaveBeenCalled()
+    layer.remove()
+    split.inert = false
+    expect(await from('')).toEqual([['editor.action.selectAll'], 0])
+    // Hidden behind a full-height output, or behind a dialog, the query is not changed unseen.
+    host.checkVisibility = () => false
+    expect(await from('')).toEqual([[], 0])
+    host.checkVisibility = () => true
+    document.body.insertAdjacentHTML('beforeend', '<div aria-modal="true"></div>')
+    expect(await from('')).toEqual([[], 0])
+    // The failure screen is all text the user may want to copy, so the whole page is what Select All means there.
+    document.body.innerHTML = '<main class="shell-failure"><button class="primary"></button></main>'
+    expect(await from('.shell-failure button')).toEqual([[], 1])
+  })
+
+  it('takes the browser\'s Select All before a dialog or a query\'s prompt stops its key, but not before a surface that handles it', () => {
+    const page = document
+    page.body.innerHTML = `<form><button></button><input type="radio"><input type="text"><div role="listbox" tabindex="0"></div>
+      <div role="listbox" aria-multiselectable="true" class="many" tabindex="0"></div><div class="results-grid" tabindex="0"><button class="retry"></button></div>
+      <div class="monaco-editor"><div class="edit" tabindex="0"></div></div><canvas data-takes-keys tabindex="0"></canvas></form><div class="open results-grid" tabindex="0"></div>`
+    const execute = vi.fn<CommandService['execute']>(async () => true)
+    const keybindings = new KeybindingService({ platform: 'win32', commands: { execute }, context: { get: () => contextRecord('win32', {}) }, modalOpen: () => false, editorHasTextFocus: () => false,
+      browserSelectsAll: () => selectsOwnText(page.activeElement), surfaceSelectsAll: () => handlesSelectAll(page.activeElement) })
+    const attached = keybindings.attach(window)
+    page.querySelector('form')!.addEventListener('keydown', event => { event.stopPropagation() })
+    const press = (selector: string) => {
+      execute.mockClear()
+      const element = page.querySelector<HTMLElement>(selector)!, event = new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true })
+      element.focus()
+      expect(page.activeElement, selector).toBe(element)
+      element.dispatchEvent(event)
+      return [event.defaultPrevented, execute.mock.calls.length]
+    }
+    try {
+      for (const selector of ['form > button', '[type="radio"]', '[role="listbox"]', '.retry']) expect(press(selector), selector).toEqual([true, 1])
+      for (const selector of ['[type="text"]', '.many', 'form .results-grid', '.edit', 'canvas']) expect(press(selector), selector).toEqual([false, 0])
+      // A surface that let the key pass (a grid that could not be drawn) does not hand it to the browser either.
+      expect(press('.open')).toEqual([true, 1])
+    } finally {
+      attached.dispose()
+      page.body.replaceChildren()
+    }
   })
 
   it('notifies CommandService when Main switches sql -> ssis and then a sql popout gains focus', () => {

@@ -15,9 +15,9 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
 - Ctrl+scroll down over a shelf adds rows, up removes them; **Increase Tab Stack Height** and **Decrease Tab Stack
   Height** (tab menu, palette) do the same. A one-row shelf scrolls horizontally; taller shelves list hidden tabs under
   **… N more**. Each shelf and group keeps its requested height with the saved layout.
-- A query tab's second line shows its environment and SID badge: `SID n` once execution has a session, a dash with no
-  known live session, and **Disconnected** with the server name for a restored query. Restored queries start
-  disconnected.
+- A query tab's second line shows its environment and SID badge: `SID n` once execution has a session, no
+  badge before that, and for a restored query, which starts disconnected, its connection's name with an unplugged icon
+  ([disconnected queries](editor-groups.md)).
 - View › Reload Window keeps the same tabs a close would (all eligible text tabs with restore on, only pinned ones with
   it off), using the text as the page unloads, edits made during a pending reload included. Queries reopen disconnected
   before eligible targets reconnect.
@@ -72,13 +72,13 @@ query, following the setting and the pinned shelf as a query does; a clean one i
   characters; a larger document is not kept and asks). A credential's or proxy's password is never kept: a document with a
   password typed is not kept, so the close asks about it as before (AutoRecover keeps
   only its last copy from before the password was typed).
-- **Reopening.** The tab reopens with its changes and its unsaved mark, disconnected, saying the changes were kept and
-  that its server must connect. When that target connects (at start, by Connect, or by reconnecting), the document reads
+- **Reopening.** The tab reopens with its changes and its unsaved mark, disconnected, with a **Kept from last session** chip in its header whose
+  popover says that its server must connect. When that target connects (at start, by Connect, or by reconnecting), the document reads
   the object again and puts the changes on top, saying so. Where the object was also changed on the server, the
   document's own values win and the notice asks to check them before saving; a job changed since opens the job document's
   field-by-field comparison, with Reload and keep my changes.
-  If that read fails, the changes stay on last session's read: a proxy's, credential's, alert's or operator's Save waits
-  until a later connection reads the object again, and a job's or schedule's save is still refused if the object changed. A schedule draft whose schedule was deleted on the server is dropped, and the notice says so.
+  If that read fails, a notification says why, the chip stays, and the changes stay on last session's read: a proxy's, credential's, alert's or operator's Save waits
+  until a later connection reads the object again, and a job's or schedule's save is still refused if the object changed. Refresh in Schedules reads them at once and keeps the drafts. A schedule draft whose schedule was deleted on the server is dropped by the first read that lands (the reconnect's, a Refresh or the one after a save), and a warning of its own says so.
   A Create Job Like This copy comes back as a New Job with its changes; its link to the source job (Changes from
   source, Compare with source) is not kept. A Create several jobs table is not kept, so closing it asks; a row's full
   editor is clean while its row takes its edits, and comes back as a New Job only once it is a copy of its own.
@@ -146,7 +146,7 @@ copies kept. A critical end is not held. `session-end` asks once more for AutoRe
 
 ## Connections
 
-Reopened queries show their remembered server and **Disconnected**, environment still visible. The connection workspace
+Reopened queries show their connection's name with an unplugged icon (the tab's tooltip says Disconnected), environment still visible. The connection workspace
 restores before the queries, with each server's place in Object Explorer and the nodes it had expanded
 ([server order and expansion](connections-explorer.md#server-order-and-expansion)). Automatic reconnect uses the global setting and each target's override, respects explicit
 Disconnect, never runs a query or opens browser sign-in. Missing credentials or a required sign-in leave the target for an

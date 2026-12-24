@@ -12,8 +12,6 @@ connection rather than half-working, through the catalogues' `providers` and the
 Provider gating): Activity Monitor, Integration Services, SQL Server Agent, Table Designer, object actions other than
 Properties, SQL Server execution plans (Estimated, Actual and Live), client statistics and Toggle Brackets. Object Explorer's live status chips
 have a BigQuery chip of their own ([Object Explorer](#object-explorer), Running jobs). A BigQuery connection's icon is Varia's own (a magnifier over bars), not Google's logo.
-[docs/mockups/bigquery-ui.html](mockups/bigquery-ui.html) mocks the BigQuery screens on Varia's own renderer; where it and
-this page differ, this page describes what ships.
 
 ## Editor hints
 
@@ -336,11 +334,11 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   or `<no default dataset>` when Varia sends none) with **Reset**, which runs `SET @@dataset_project_id = NULL` and
   `SET @@dataset_id = NULL` in the session and reads them back
   (`bigquery.resetSessionDefaults`; also BigQuery: Reset Session Default Project and Dataset in the palette); the status
-  bar's Dataset segment follows. The **Session chip** beside the estimate counts what the session holds that a fresh run
-  would not (another project, a dataset, each temp table, an open or unknown transaction); its popover lists them, holds
-  the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped run can set the defaults
-  without Varia reading them. Reset after a stopped run first waits for the stopped job to finish, as the next Execute
-  would.
+  bar's Dataset segment follows. The **Session chip** beside the estimate counts, in place of its icon, what the session
+  holds that a fresh run would not (another project, a dataset, each temp table, an open or unknown transaction); its
+  popover lists them, holds the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped
+  run can set the defaults without Varia reading them. Reset after a stopped run first waits for the stopped job to
+  finish, as the next Execute would.
 - **Fresh each run.** A tab in this mode sends `noSession` with each Execute and Preview Rows: the job runs with no session id and creates
   none, so its SET, temp tables, variables and transaction last for that run only, as in the BigQuery console; its dry
   runs go without the session too. Switching a tab to it (the Session chip, or BigQuery: Toggle Session Mode) ends the
@@ -812,7 +810,7 @@ Messages).
   script `DECLARE` variables are referenced bare without `@`, so `@x` is always treated as a query parameter) or
   positional `?` placeholders, a **`Parameters (N)`** chip appears in the query bar (or open it from the Command Palette
   with **BigQuery: Open Query Parameters**). In narrow panes the Parameters and Session chips show icons to leave
-  room for the project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
+  room for the estimate, project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
   `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`),
   `ARRAY<T>` lists (requiring at least one item or an explicit empty-array `[]` confirmation), an explicit empty string
   (`''`), or `NULL`. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty

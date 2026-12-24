@@ -100,6 +100,8 @@ async function fromCatalog(server, item) {
 try {
   step = 'open'
   await expect(statusBar(page)).toContainText(/Ready/, { timeout: 30000 })
+  // A small display (a Windows runner's) opens the window narrow, where the filters are folded away.
+  await size(1600, 1000)
   // Samples every second, so the suite sees several within its waits.
   expect(await page.evaluate(() => window.varia.updateSettings({ 'integrationServices.operationsRefreshSeconds': 1 }))).toMatchObject({ ok: true })
   await connect('server-a')
@@ -143,6 +145,8 @@ try {
   step = 'stop'
   // Stop Operation from the grid's menu asks first; Escape keeps it running and sends nothing.
   await selectOperation('108')
+  const gridTop = async () => Math.round((await grid().boundingBox()).y)
+  const restingTop = await gridTop()
   // The grid's active row is read back before the verb offers itself: a running execution can be stopped.
   await expect(verb('Stop Operation')).toBeEnabled()
   await grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^108$/ }) }).locator(gridPart.cell).nth(2).click({ button: 'right' })
@@ -155,6 +159,8 @@ try {
   await expect(question).toContainText('server-a')
   await expect(question).toContainText('Execution #108')
   await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
+  // The question floats over the page: the rows stay where they are.
+  expect(await gridTop()).toBe(restingTop)
   await page.keyboard.press('Escape')
   await expect(question).toHaveCount(0)
   expect(await calls('ssis.execute')).toEqual([])
@@ -167,6 +173,7 @@ try {
   }])
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status ?? 'gone').toBe('Stopping')
   expect((await rows()).find(row => row.id === '108')).toMatchObject({ tone: 'warning' })
+  expect(await gridTop()).toBe(restingTop)
   await expect(verb('Stop Operation')).toBeDisabled()
   await page.screenshot({ path: 'artifacts/ssis-operations-stopping.png' })
   await expect.poll(async () => (await rows()).some(row => row.id === '108'), { timeout: 20000 }).toBe(false)
@@ -180,9 +187,12 @@ try {
   await expect(frame()).toContainText('All Operations')
   await expect.poll(async () => (await rows()).some(row => row.id === '101')).toBe(true)
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status).toBe('Canceled')
-  // A kind chip reads the window again: only the deployment.
+  // A kind chip reads the window again: only the deployment. Chosen, it is checked, and no chip moves, nor its row's label.
+  const chipBoxes = () => frame().getByRole('group', { name: 'Filters', exact: true }).evaluate(filters => [...filters.querySelectorAll('button[aria-pressed], :has(+ [role="group"])')].map(item => { const { x, y, width, height } = item.getBoundingClientRect(); return [x, y, width, height] }))
+  const chipsAt = await chipBoxes()
   await chip('Kind', 'Deployments').click()
   await expect(chip('Kind', 'Deployments')).toHaveAttribute('aria-pressed', 'true')
+  expect(await chipBoxes()).toEqual(chipsAt)
   await expect.poll(async () => (await rows()).map(row => row.type)).toEqual(['Deploy project'])
   expect((await operationsUpdates()).at(-1)?.args).toEqual({ kinds: ['deploy'], windowHours: 24, limit: 1000 })
   await chip('Kind', 'Deployments').click()
@@ -217,6 +227,9 @@ try {
   await expect(frame()).toContainText(/Live · every 1 min/)
   const ids = async () => (await rows()).map(row => row.id).join(',')
   await chip('Kind', 'Executions').click()
+  // The first chip of a row is the one its label stands beside.
+  await expect(chip('Kind', 'Executions')).toHaveAttribute('aria-pressed', 'true')
+  expect(await chipBoxes()).toEqual(chipsAt)
   await expect.poll(async () => { const shown = await rows(); return shown.length >= 4 && shown.every(row => row.type === 'Create and start execution') }, { timeout: 10000 }).toBe(true)
   await frame().getByLabel('Package', { exact: true }).fill('Daily.dtsx')
   await page.keyboard.press('Enter')
@@ -308,8 +321,13 @@ try {
     return scrolling
   })).toEqual([])
   await events.getByRole('button', { name: /^All/ }).click()
+  // A task narrows the messages with a tag after the chips: the grid under them, and the chips, stay where they are.
+  const eventBoxes = () => events.getByRole('button').evaluateAll(items => items.map(item => { const { x, y, width } = item.getBoundingClientRect(); return [x, y, width] }))
+  const eventsAt = await eventBoxes(), messagesAt = (await messages.boundingBox()).y
   await execution.getByRole('table', { name: 'Tasks', exact: true }).getByRole('button', { name: 'Load facts', exact: true }).click()
-  await expect(events.getByRole('button', { name: 'Task: Load facts' })).toBeVisible()
+  await expect(execution.getByRole('button', { name: 'Task: Load facts', exact: true })).toBeVisible()
+  expect(await eventBoxes()).toEqual(eventsAt)
+  expect((await messages.boundingBox()).y).toBe(messagesAt)
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 4 rows, 7 columns$/)
   expect((await calls('ssis.execution')).length).toBe(execReadsAfterOpen)
   // Details shows the run's facts and the parameters it used in place of the messages, without reading again.
@@ -318,24 +336,31 @@ try {
   await runView.getByRole('tab', { name: 'Details' }).click()
   await expect(localGrid(page, 'Parameters used')).toHaveAttribute('aria-label', /^Parameters used, 2 rows, /)
   await expect(execution.getByLabel('Details', { exact: true })).toContainText('SERVER-A')
+  // Only the page scrolls: nothing around the document can be scrolled, which would take its header out of the frame.
+  expect(await execution.evaluate(frame => {
+    const past = []
+    for (let around = frame.parentElement; around; around = around.parentElement) if (around.scrollHeight > around.clientHeight + 1 && around.clientHeight > 0) past.push(around.className)
+    return past
+  })).toEqual([])
   expect((await calls('ssis.execution')).length).toBe(readsBefore)
   await runView.getByRole('tab', { name: /^Messages/ }).click()
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 4 rows, 7 columns$/)
   // This run against the package's runs before it: a bar per run, this one marked; hovering a bar shows its card.
-  const runHistory = execution.getByRole('region', { name: 'This run against the last 2 runs', exact: true })
-  const runBars = runHistory.getByRole('group', { name: 'This run against the last 2 runs of Daily.dtsx', exact: true }).getByRole('button')
+  const runHistory = execution.getByRole('region', { name: 'This run and the one before it', exact: true })
+  const runBars = runHistory.getByRole('group', { name: 'This run of Daily.dtsx and the one before it', exact: true }).getByRole('button')
   await expect(runBars).toHaveCount(2)
   await expect(runBars.nth(1)).toHaveAttribute('aria-current', 'true')
-  // This run is named in words over its bar, inside the plot, and the bar's accessible name stays its run's description.
+  // This run is named in words over the plot, where no bar reaches, and within its width, and the bar's accessible name stays its run's description.
   const thisRun = runBars.nth(1).getByText('This run', { exact: true })
   await expect(thisRun).toBeVisible()
   await expect(runBars.nth(1)).toHaveAccessibleName(/^Execution 103 \(this run\): Failed/)
-  const [labelBox, barBox, plotBox] = await Promise.all([thisRun.boundingBox(), runBars.nth(1).boundingBox(), runHistory.getByRole('group', { name: /runs of Daily\.dtsx$/ }).boundingBox()])
-  expect(labelBox.y + labelBox.height).toBeLessThanOrEqual(barBox.y + 1)
+  const [labelBox, barBox, plotBox] = await Promise.all([thisRun.boundingBox(), runBars.nth(1).boundingBox(), runHistory.getByRole('group', { name: /^This run of Daily\.dtsx/ }).boundingBox()])
+  expect(labelBox.y + labelBox.height).toBeLessThanOrEqual(plotBox.y + 1)
+  expect(labelBox.x + labelBox.width).toBeGreaterThanOrEqual(barBox.x)
   expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(plotBox.x + plotBox.width + 1)
-  // Two runs leave the plot's right end empty: the median's label stays there, clear of the bars.
-  const medianLabel = runHistory.getByText(/^median /)
-  expect((await medianLabel.boundingBox()).x).toBeGreaterThan(barBox.x + barBox.width)
+  // The median's value is in the legend, over the plot and the marks.
+  const medianLabel = await runHistory.getByText('Median 00:00:03', { exact: true }).boundingBox()
+  expect(medianLabel.y + medianLabel.height).toBeLessThanOrEqual(labelBox.y)
   await runBars.nth(0).hover()
   await expect(runHistory.getByRole('tooltip')).toContainText('Execution 102')
   await expect(runHistory).toContainText('Failed after 00:00:06, +100% against the median 00:00:03')
@@ -373,14 +398,14 @@ try {
 
   step = 'compare'
   // Compare with Previous Succeeded opens in place using the already-loaded run + one lean summaryOnly read,
-  // shows the Header Delta Strip (with Refresh and Swap Sides), swaps offline in memory, and Back returns to Execution 103.
+  // shows the summary (its header has Refresh, the summary Swap Sides), swaps offline in memory, and Back returns to Execution 103.
   const compareReadsBefore = (await calls('ssis.execution')).length
   await execution.getByRole('button', { name: 'Compare with Previous Succeeded', exact: true }).click()
   const compareFrame = documentFrame(page, 'Compare #102 vs #103')
   await expect(compareFrame).toBeVisible()
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Compare #102 vs #103'])
-  await expect(compareFrame).toContainText('Execution #102 vs #103')
-  await expect(compareFrame.getByRole('toolbar', { name: 'Comparison actions', exact: true }).getByRole('button', { name: 'Refresh', exact: true })).toBeVisible()
+  await expect(compareFrame.getByRole('group', { name: 'What changed', exact: true })).toContainText(/^Status changed/)
+  await expect(compareFrame.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(1)
   // Only execution 102 should be fetched (with summaryOnly: true), reusing the already-loaded finished execution 103.
   await expect.poll(async () => (await calls('ssis.execution')).slice(compareReadsBefore)).toEqual([
     expect.objectContaining({ executionId: 102, summaryOnly: true })
@@ -388,11 +413,10 @@ try {
   await compareFrame.getByRole('button', { name: 'Swap Sides', exact: true }).click()
   const swappedFrame = documentFrame(page, 'Compare #103 vs #102')
   await expect(swappedFrame).toBeVisible()
-  await expect(swappedFrame).toContainText('Execution #103 vs #102')
   expect((await calls('ssis.execution')).length).toBe(compareReadsBefore + 1)
   await history().getByRole('button', { name: 'Back', exact: true }).click()
   await expect(documentFrame(page, 'Execution 103')).toBeVisible()
-  console.log('Compare passed: Compare with Previous Succeeded reuses loaded run with one lean read, renders strip + Refresh, swaps in place, and Back returns.')
+  console.log('Compare passed: Compare with Previous Succeeded reuses loaded run with one lean read, renders the summary, swaps in place, and Back returns.')
 
   step = 'history'
   // Back returns to the list as it was, Forward to the run without reading it again; the mouse's back button steps too.
@@ -403,7 +427,7 @@ try {
   await expect(history()).toContainText('1 of 3')
   await history().getByRole('button', { name: 'Forward', exact: true }).click()
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Execution 103'])
-  await expect(events.getByRole('button', { name: 'Task: Load facts' })).toBeVisible()
+  await expect(execution.getByRole('button', { name: 'Task: Load facts', exact: true })).toBeVisible()
   expect((await calls('ssis.execution')).length).toBe(reads)
   await execution.getByRole('region', { name: 'Tasks', exact: true }).dispatchEvent('mouseup', { button: 3, bubbles: true })
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB'])
@@ -430,10 +454,28 @@ try {
   await expect(runsShown.getByRole('radio', { name: 'All 4', exact: true })).toHaveAttribute('aria-checked', 'true')
   const packageBars = packageHistory.getByRole('group', { name: 'The last 4 runs of Daily.dtsx', exact: true }).getByRole('button')
   await expect(packageBars).toHaveCount(4)
+  // Two runs picked to compare are numbered over the plot, and picking them moves no bar.
+  const barBoxes = () => packageBars.evaluateAll(bars => bars.map(bar => { const { x, y, width, height } = bar.getBoundingClientRect(); return [x, y, width, height] }))
+  const barsAt = await barBoxes()
+  await packageHistory.getByRole('button', { name: 'Select 2 Runs', exact: true }).click()
+  await packageBars.nth(2).click()
+  await packageBars.nth(1).click()
+  await expect(packageBars).toHaveText(['', '1', '2', ''])
+  expect(await barBoxes()).toEqual(barsAt)
+  expect(await packageBars.nth(1).evaluate(bar => bar.firstElementChild.getBoundingClientRect().bottom <= bar.parentElement.getBoundingClientRect().top + 1)).toBe(true)
+  await packageHistory.getByRole('button', { name: 'Cancel Pick', exact: true }).click()
+  await expect(packageBars).toHaveText(['', '', '', ''])
   // A hovered bar keeps its outcome's colour (the buttons' hover background does not replace it).
   const resting = await packageBars.nth(1).evaluate(bar => getComputedStyle(bar).backgroundColor)
   await packageBars.nth(1).hover()
   await expect.poll(() => packageBars.nth(1).evaluate(bar => getComputedStyle(bar).backgroundColor)).toBe(resting)
+  // A run is pointed at, and opened, from anywhere in its column: here well over the shortest bar.
+  const columns = await packageBars.evaluateAll(bars => bars.map(bar => { const { x, y, width, bottom } = bar.getBoundingClientRect(); return { x: x + width / 2, y, bottom } }))
+  const lowest = columns.reduce((low, bar) => bar.y > low.y ? bar : low), highest = Math.min(...columns.map(bar => bar.y))
+  expect(lowest.y - highest).toBeGreaterThan(8)
+  await page.mouse.move(lowest.x, highest + 2)
+  await expect(packageHistory.getByRole('tooltip')).toBeVisible()
+  expect(await packageBars.nth(columns.indexOf(lowest)).evaluate((bar, [x, y]) => document.elementFromPoint(x, y) === bar, [lowest.x, highest + 2])).toBe(true)
   await page.mouse.move(0, 0)
   // In a short document the page scrolls as one and the grid keeps a usable height instead of being cut off.
   await size(1600, 560)
@@ -497,6 +539,9 @@ try {
   step = 'independent execution tabs'
   await selectOperation('103')
   await verb('Open in tab').click()
+  // The run takes the focus once it is read, wherever its tab is placed.
+  const runMessages = localGrid(page, 'Messages')
+  await expect(runMessages).toBeFocused()
   const runTab = documentTab(page, 'Daily.dtsx #103 - server-a')
   await expect(runTab).toHaveAttribute('aria-selected', 'true')
   await expect(documentFrame(page, 'Execution 103')).toContainText('Failed at Load facts')
@@ -505,6 +550,7 @@ try {
   await verb('Open beside').click()
   await expect(documentFrame(page, 'Execution 103')).toBeVisible()
   await expect(frame()).toBeVisible()
+  await expect(runMessages).toBeFocused()
   await expect(runTab).toHaveCount(1)
   await page.getByRole('button', { name: 'Close Daily.dtsx #103 - server-a', exact: true }).click()
   await expect(runTab).toHaveCount(0)
@@ -514,16 +560,41 @@ try {
   step = 'execution preview and compact picker'
   await size(1610, 940)
   await fromCatalog('server-a', 'All Executions')
+  // The preview's place is kept from the start: the row pressed first is still under the pointer when a slow double-click's
+  // second press comes, and it opens the run.
+  await expect(page.getByRole('region', { name: 'Execution preview', exact: true })).toContainText('No preview open')
+  const pressed = grid().locator(gridPart.cell, { hasText: /^102$/ })
+  // The list is the executions' own once its first read is in, and a cell is drawn again as rows come and go.
+  await expect.poll(async () => { const shown = await rows(); return shown.length > 0 && shown.every(row => row.type === 'Create and start execution') }).toBe(true)
+  let target
+  await expect.poll(async () => { const last = target; target = await pressed.boundingBox(); return !!target && JSON.stringify(target) === JSON.stringify(last) }).toBe(true)
+  const at = [target.x + target.width / 2, target.y + target.height / 2]
+  await page.mouse.click(...at)
+  await expect(page.getByRole('region', { name: 'Preview of execution 102', exact: true })).toContainText('Load facts')
+  expect(await pressed.boundingBox()).toEqual(target)
+  await page.mouse.move(...at)
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  await expect(documentFrame(page, 'Execution 102')).toBeVisible()
+  // The page led to has the focus on its rows, and so has the list on the way back.
+  await expect(documentFrame(page, 'Execution 102').getByRole('grid', { name: /^Messages/ })).toBeFocused()
+  await page.keyboard.press('Alt+ArrowLeft')
+  await expect(grid()).toBeFocused()
   await selectOperation('103')
   const preview = page.getByRole('region', { name: 'Preview of execution 103', exact: true })
   await expect(preview).toContainText('Failed at Load facts')
   await expect(preview.getByRole('button', { name: 'Open in SSIS Studio', exact: true }).first()).toBeEnabled()
   await expect(preview.getByRole('button', { name: 'Open in tab', exact: true })).toBeEnabled()
-  await expect(preview.getByRole('button', { name: 'Stop Operation', exact: true })).toBeDisabled()
+  // The preview's verbs are the run page's: a finished run has nothing to stop. Close stays at the pane's top right.
+  await expect(preview.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+  await expect(preview.getByRole('button', { name: 'Stop Operation', exact: true })).toHaveCount(0)
+  const paneBox = await preview.boundingBox(), closeAt = await preview.getByRole('button', { name: 'Close preview', exact: true }).boundingBox()
+  expect(paneBox.x + paneBox.width - closeAt.x - closeAt.width).toBeLessThan(32)
+  expect(closeAt.y - paneBox.y).toBeLessThan(32)
   await expect(frame()).toBeVisible()
   await page.screenshot({ path: 'artifacts/ssis-execution-preview.png' })
   await preview.getByRole('button', { name: 'Compare with Previous Succeeded', exact: true }).click()
-  await expect(compareFrame).toContainText('Execution #102 vs #103')
+  await expect(compareFrame).toBeVisible()
   await history().getByRole('button', { name: 'Back', exact: true }).click()
   await expect(frame()).toBeVisible()
   await selectOperation('103')
@@ -554,7 +625,101 @@ try {
   }).toBe(true)
   await preview.getByRole('button', { name: 'Close preview' }).click()
   await expect(frame()).toBeVisible()
+  // In a narrow, short window the rows have most of the page: the filters fold, and nothing leads back to a preview not open.
+  await size(1024, 700)
+  await expect(page.getByRole('button', { name: /^(?:Choose another execution|Select an execution)/ })).toHaveCount(0)
+  await expect.poll(async () => (await grid().boundingBox())?.height ?? 0).toBeGreaterThan(300)
+  const rowsBox = await grid().boundingBox()
+  await page.getByRole('button', { name: 'Filters, 1 on', exact: true }).click()
+  const folded = page.getByRole('dialog', { name: 'Filters', exact: true })
+  await expect(folded.getByRole('combobox', { name: 'Window', exact: true })).toBeVisible()
+  expect(await grid().boundingBox()).toEqual(rowsBox)
+  await page.keyboard.press('Escape')
+  await expect(folded).toHaveCount(0)
   await size(1440, 900)
+
+  step = 'stop on a run page'
+  // A running run's title is whole beside its live controls, and asking, stopping and ending move nothing on the page.
+  await mkdir(resolve(control, 'ssis'), { recursive: true })
+  await writeFile(resolve(control, 'ssis', 'running'), '')
+  const runningId = (await rows()).find(row => row.status === 'Running').id
+  await selectOperation(runningId)
+  const runningPreview = page.getByRole('region', { name: `Preview of execution ${runningId}`, exact: true })
+  await expect(runningPreview.getByRole('button', { name: 'Stop Operation', exact: true })).toBeEnabled()
+  // Stop Operation's question stays at its button when the tab turns narrow, where the preview has the list's place, and wide again.
+  const previewStop = runningPreview.getByRole('button', { name: 'Stop Operation', exact: true })
+  await previewStop.click()
+  const besideStop = async () => { const [asked, button] = await Promise.all([question.boundingBox(), previewStop.boundingBox()]); return !!asked && !!button && Math.abs(asked.x - button.x) <= 1 && Math.abs(asked.y - button.y - button.height - 6) <= 1 }
+  await expect.poll(besideStop).toBe(true)
+  const wideAt = (await previewStop.boundingBox()).x
+  await size(1024, 700)
+  await expect.poll(async () => (await previewStop.boundingBox()).x).toBeLessThan(wideAt - 100)
+  await expect.poll(besideStop).toBe(true)
+  await size(1440, 900)
+  await expect.poll(async () => (await previewStop.boundingBox()).x).toBe(wideAt)
+  await expect.poll(besideStop).toBe(true)
+  await question.getByRole('button', { name: 'Keep running', exact: true }).click()
+  await expect(question).toHaveCount(0)
+  // At a laptop's width the list beside the preview is narrow: what its header holds before a stop, for the check below.
+  await size(1330, 800)
+  const listLayout = async () => (await Promise.all([frame().getByRole('heading', { level: 1 }), frame().getByText(/^Live · every/), grid()].map(item => item.boundingBox()))).map(({ x, y }) => [Math.round(x), Math.round(y)])
+  const listed = await listLayout()
+  await size(1440, 900)
+  await grid().focus()
+  await page.keyboard.press('Enter')
+  await expect(runningPreview).toHaveCount(0)
+  const runningRun = documentFrame(page, `Execution ${runningId}`)
+  const stop = runningRun.getByRole('button', { name: 'Stop Operation', exact: true })
+  await expect(stop).toBeEnabled()
+  const runTitle = runningRun.getByRole('heading', { level: 1 })
+  expect(await runTitle.evaluate(heading => heading.scrollWidth <= heading.clientWidth)).toBe(true)
+  const layout = async () => (await Promise.all([runTitle, stop, runningRun.getByRole('button', { name: 'Refresh', exact: true }), runningRun.getByRole('region', { name: 'Tasks', exact: true })]
+    .map(item => item.boundingBox()))).map(({ x, y }) => [Math.round(x), Math.round(y)])
+  const settled = await layout()
+  await mkdir(resolve(control, 'hold'), { recursive: true })
+  await writeFile(resolve(control, 'hold', 'ssis.execute'), '')
+  await stop.click()
+  await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
+  expect(await layout()).toEqual(settled)
+  // Another tab in front takes the question back rather than leaving it pending, and the verb asks again.
+  await page.keyboard.press('Control+Tab')
+  await expect(runningRun).toHaveCount(0)
+  await expect(question).toHaveCount(0)
+  await documentTab(page, 'Operations - server-a').click()
+  await expect(stop).toBeEnabled()
+  await expect(question).toHaveCount(0)
+  await stop.click()
+  // So does SSIS Studio over it.
+  await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
+  await page.keyboard.press(`${mod}+Shift+W`)
+  await expect(question).toHaveCount(0)
+  await page.keyboard.press(`${mod}+Shift+W`)
+  await expect(stop).toBeEnabled()
+  await stop.click()
+  await question.getByRole('button', { name: 'Stop Operation', exact: true }).click()
+  await expect(runningRun.getByRole('button', { name: `Stopping operation ${runningId}…`, exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('grid')
+  expect(await layout()).toEqual(settled)
+  // The list's header shows it too, and its rows stay where they were.
+  await history().getByRole('button', { name: 'Back', exact: true }).click()
+  await size(1330, 800)
+  await expect(frame().getByRole('button', { name: `Stopping operation ${runningId}…`, exact: true })).toBeVisible()
+  expect(await listLayout()).toEqual(listed)
+  await size(1440, 900)
+  await history().getByRole('button', { name: 'Forward', exact: true }).click()
+  await expect(runningRun).toBeVisible()
+  await rm(resolve(control, 'ssis', 'running'))
+  await rm(resolve(control, 'hold', 'ssis.execute'))
+  await expect(runningRun.getByRole('button', { name: `Stopping operation ${runningId}…`, exact: true })).toHaveCount(0)
+  await runningRun.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(documentState(runningRun)).toHaveText('Failed')
+  await expect(stop).toBeDisabled()
+  // A finished run's page may put its verdict above the chart, which only the run's end brings.
+  expect((await layout()).slice(0, 3)).toEqual(settled.slice(0, 3))
+  await history().getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(frame()).toBeVisible()
+  console.log('Stop on a run page passed: the title is whole, and asking, stopping and ending move nothing.')
+
   step = 'light'
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
   await page.screenshot({ path: 'artifacts/ssis-operations-light.png' })

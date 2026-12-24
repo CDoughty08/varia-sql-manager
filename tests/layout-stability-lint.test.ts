@@ -54,7 +54,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     const split = read('src', 'renderer', 'src', 'results', 'QuerySplit.tsx')
     expect(split).toContain('const shown = useServiceSelector(output, () => output.get(tabId).shown)')
     expect(split).toMatch(/\{shown && <div ref=\{sash\} className="output-sash"/)
-    expect(split).toMatch(/\{shown && <div className="query-output-slot">\s*\{visible && <OutputPane/)
+    expect(split).toMatch(/\{shown && <div className="query-output-slot">\s*\{visible && outputReady && <OutputPane/)
     expect(split).not.toMatch(/\{visible && <div className="query-(?:split|output-slot)/)
     const css = read('src', 'renderer', 'src', 'styles.css')
     expect(css).toMatch(/^\.query-bar \{[^}]*\bheight: var\(--varia-bar\);[^}]*\bflex-shrink: 0;/m)
@@ -168,6 +168,26 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     }
   })
 
+  it('mounts no question, stop or read problem in flow above the tiles, history or grids in SsisOperations.tsx', () => {
+    const src = read('src', 'renderer', 'src', 'ssis', 'SsisOperations.tsx')
+    expect(src).not.toMatch(/className="[^"]*ssis-(?:confirm|notice)|state\.notice/)
+    expect(src).toContain('<StateChipPopover')
+    const above = /role="alert"|role="status"|InlineError|ReadProblem|\{problem\}|StoppingChip|StopQuestion/
+    for (const [start, end, label] of [
+      ['<div ref={page} className="ssis-operations">', '<div className="ssis-operations-grid"', 'the operations list'],
+      ['className="ssis-monitor" data-preview', '<div className="ssis-monitor-body">', 'the monitor'],
+      ['className="ssis-page ssis-run"', '<div className="ssis-run-summary">', 'a run'],
+      ['<PackageRunHistory', '<GrownGrid', 'a package']
+    ] as const) expect(sliceBetween(src, start, end, 'SsisOperations.tsx').replace(/<CatalogProblem [^>]*>/, ''), `${label}: nothing in flow above its grid`).not.toMatch(above)
+    // A read problem fills a page only while the page has nothing else to show.
+    expect(src.match(/\{!model && problem\}/g)).toHaveLength(1)
+    // A run's live controls grey when it ends instead of leaving the header.
+    expect(src).toMatch(/\.\.\.wasLive \? \[\{ command: 'ssis\.stopOperation'/)
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    // What a page places absolutely scrolls and clips with it, never the dock's view around it.
+    expect(css).toMatch(/\n\.ssis-page \{ position: relative;/)
+  })
+
   it('surfaces loaded preset secret/environment notices via StateChipPopover rather than an in-flow banner in SsisExecutePackage.tsx', () => {
     const src = read('src', 'renderer', 'src', 'ssis', 'SsisExecutePackage.tsx')
     const banner = sliceBetween(src, 'const banner = <>', 'const frame: FrameState', 'SsisExecutePackage.tsx banner')
@@ -225,9 +245,10 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(page).toContain('state={<span className="ssis-exec-state">{headerState}</span>}')
     expect(css).toMatch(/@container \(max-width: 640px\) \{\s*\.document-frame\[data-ssis-execute\] \.document-heading, \.ssis-exec-state \{ flex: 1 0 100%; min-width: 0; \}/)
     // Where the path and the longest state do not both fit, the state goes below them and the path keeps the room; and the
-    // path gives way without taking a fraction of the title's last letter with it.
-    expect(css).toMatch(/@container \(640px < width <= 960px\) \{[^@]*\.document-heading:has\(> \.ssis-exec-state\) \{ position: relative; padding-bottom: [^@]*\.ssis-exec-state \{ position: absolute; bottom: 0; left: 0; \}/)
-    expect(css).toMatch(/\n\.document-crumbs \{ flex: 0 1000000 auto;/)
+    // path gives way without taking a fraction of the title's last letter with it. The state is placed by way of the heading, or
+    // the rule that moves what follows a path would outrank it and leave it in the row.
+    expect(css).toMatch(/@container \(640px < width <= 960px\) \{[^@]*\.document-heading:has\(> \.ssis-exec-state\) \{ position: relative; padding-bottom: [^@]*\n  \.document-heading > \.ssis-exec-state \{ position: absolute; bottom: 0; left: 0; \}/)
+    expect(css).toMatch(/\n\.document-crumbs \{ flex: 0 1e15 auto;/)
     expect(css).toMatch(/\n\.ssis-exec-state \{ flex: 0 10 \d+px;[^}]*min-width: max-content;/)
     expect(sliceBetween(page, 'const facts: Fact[]', '] : []', 'SsisExecutePackage.tsx').trimEnd()).toMatch(/\{ label: 'Overrides', value: `\$\{overrideCount\}` \}$/)
     expect(css).toMatch(/\.document-frame\[data-ssis-execute\] \.document-facts > :last-child dd \{ min-width: \dch; \}/)

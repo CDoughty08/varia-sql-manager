@@ -1,4 +1,4 @@
-// The job document's Schedules section (AG-6c, docs/agent-ui-rethink.md › rx-job-schedules, rx-schedule-pick, rx-schedule-remove): the
+// The job document's Schedules section (docs/sql-server-agent.md › Schedules section): the
 // job's schedules on the left with Add (search the shared schedules by name or by when, or New schedule), and beside them the selected
 // schedule edited in place, a shared schedule's preview with Attach, or a removed one's detach or delete choice with Undo. Nothing reaches
 // the server until the job is saved. JobDocumentService keeps every state; this only draws it.

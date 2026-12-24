@@ -1644,7 +1644,7 @@ async function environmentLabels() {
   const tabFit = () => documentTab(page, connected).evaluate((tab, part) => {
     const box = element => element.getBoundingClientRect(), em = parseFloat(getComputedStyle(tab).fontSize)
     const outer = box(tab), sid = box(tab.querySelector(part.tabSid)), name = box(tab.querySelector(part.tabName)), label = box(tab.querySelector(`${part.environmentTag} ${part.statusPill}`))
-    const buttons = [...tab.querySelectorAll('button')].map(box)
+    const buttons = [...tab.querySelectorAll('button')].filter(button => button.checkVisibility()).map(box)
     const clip = box(tab.querySelector(part.tabSid).parentElement)
     return {
       sid: sid.width > 0 && sid.left >= clip.left - 0.5 && sid.right <= clip.right + 0.5 && buttons.every(button => sid.right <= button.left + 0.5),

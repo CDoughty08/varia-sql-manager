@@ -9,7 +9,7 @@ import {
   groupFleetSelection, serverHasIssue,
   type FleetBulkPlan, type FleetJobRow, type FleetOutcomeFilter, type FleetServerState
 } from '../../../shared/agent/fleet'
-import { agentBulkTitles, type AgentBulkVerb } from '../../../shared/agent/jobs'
+import { agentBulkCommands, agentBulkFormVerbs, agentBulkTitles, type AgentBulkVerb } from '../../../shared/agent/jobs'
 import { environmentTag } from '../../../shared/environments'
 import { maxClipboardText, type ResultDescriptor } from '../../../shared/contracts'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
@@ -26,7 +26,7 @@ import type { GridView, HeaderSortKey } from '../grid/GridView'
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from '../grid/local-source'
 import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, overlappingSelectionMessage, type GridSelection } from '../grid/selection'
 import { cycleSortKeys, sortKeysBy } from '../grid/sort-keys'
-import { remapSelection } from '../grid/swap'
+import { pickedSelection } from '../grid/swap'
 import Icon from '../Icon'
 import SubDialog from '../dialogs/SubDialog'
 import DocumentFrame from '../kit/DocumentFrame'
@@ -34,14 +34,18 @@ import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
 import Tile, { failureTone, tileName } from '../kit/Tile'
 import SearchField from '../kit/SearchField'
-import { registerLiveOutput, type LiveOutput } from '../menus/targets'
+import { onGridHeader, registerLiveOutput, type LiveOutput } from '../menus/targets'
+import { useMenuTarget } from '../menus/useMenuTarget'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
-import { selectionRows, type SelectedJob } from './JobActivityService'
-import { FleetSuspendSnapshotsChip, SuspendJobsDialog } from './SuspendSnapshotChip'
+import { selectionRows } from './JobActivityService'
+import { bulkIcon, foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
+import { FleetSuspendSnapshotsChip, SuspendJobsDialog, warns } from './SuspendSnapshotChip'
 
 const maxSortKeys = 4
+/** The toolbar widths under which Suspend Jobs… and View run, then Enable / Disable move into More actions, then the right end takes a row of its own. */
+const toolbarWidths = [1220, 1010, 880] as const
 const localCopyBytes = Math.min(maxClipboardText, wire.jobs.copyBytes)
 const unsorted: readonly LocalSortKey[] = []
 const toneWords: Partial<Record<LiveTone, string>> = { error: 'last run failed', running: 'running', warning: 'between retries', muted: 'disabled' }
@@ -76,22 +80,10 @@ function fleetDescriptor(table: LocalTableData, truncatedCells = 0): ResultDescr
 function buildFleetTable(rows: readonly FleetJobRow[]): LocalTableData {
   return {
     columns: fleetColumns,
+    // A value the server has none of reads NULL, as in Job Activity Monitor's list.
     rows: rows.map(row => [
-      row.serverLabel,
-      row.name,
-      row.enabled,
-      row.status,
-      row.step,
-      row.lastOutcome,
-      row.lastRun,
-      row.elapsed,
-      row.nextRun,
-      row.category,
-      row.runnable,
-      row.scheduled,
-      row.owner,
-      row.jobId,
-      row.created,
+      row.serverLabel, row.name,
+      ...[row.enabled, row.status, row.step, row.lastOutcome, row.lastRun, row.elapsed, row.nextRun, row.category, row.runnable, row.scheduled, row.owner, row.jobId, row.created].map(value => value || null),
       row.tone
     ])
   }
@@ -130,10 +122,16 @@ export function buildBoundedFleetTable(rows: readonly FleetJobRow[]): BoundedFle
   return { bound, displayedRows, totalRows: rows.length, hiddenRows, hiddenByServer }
 }
 
+/** What the service keeps of the grid across remounts, with the rows it last showed: a grid built again over newer rows keeps
+ *  exactly the picked jobs. */
+export interface FleetGridState extends GridViewState {
+  shown?: { readonly source: LocalSource; readonly rows: readonly FleetJobRow[] }
+}
+
 interface FleetGridProps {
   readonly bound: ReturnType<typeof boundTable>
   readonly rows: readonly FleetJobRow[]
-  readonly state: GridViewState
+  readonly state: FleetGridState
   readonly onSelection: (selected: readonly FleetJobRow[]) => void
   readonly onActivate: (row: FleetJobRow) => void
 }
@@ -209,9 +207,13 @@ function FleetGridBody({ bound, rows, state, onSelection, onActivate }: FleetGri
   }, [])
 
   const mount = (create: (spec: GridSpec) => GridView) => {
-    if (state.selection) state.selection = remapSelection(state.selection, row => row, bound.rows.length, visibleColumns)
     const source = new LocalSource(bound, sortOrder(bound, keys), bound.cutCells, bound.cut)
-    dataRef.current = { source, rows }
+    const { shown } = state
+    if (state.selection) {
+      state.selection = shown && pickedSelection(state.selection, buildFleetRowRemap(shown.rows, row => shown.source.rowOf(row), rows, row => source.rowOf(row), false), shown.rows.length, rows.length, visibleColumns)
+      state.drawnSelection = undefined
+    }
+    dataRef.current = state.shown = { source, rows }
     sourceKeys.current = keys
     const view = create({
       handle: source,
@@ -224,6 +226,8 @@ function FleetGridBody({ bound, rows, state, onSelection, onActivate }: FleetGri
       showTypes: false,
       clipboardKeys: false,
       sortable: true,
+      pickedRows: true,
+      growColumns: true,
       toneLabel,
       cellDecorator: decorateCell,
       onSelection: selection => reportSelection(dataRef.current.source, dataRef.current.rows, selection),
@@ -243,10 +247,10 @@ function FleetGridBody({ bound, rows, state, onSelection, onActivate }: FleetGri
     sourceKeys.current = keys
     const next = new LocalSource(bound, order, bound.cutCells, bound.cut)
     const mapRow = buildFleetRowRemap(oldRows, row => old.rowOf(row), rows, row => next.rowOf(row), sameTable)
-    dataRef.current = { source: next, rows }
+    dataRef.current = state.shown = { source: next, rows }
     view.swap(next, fleetDescriptor(bound, bound.cutCells), mapRow)
     reportSelection(next, rows, view.currentSelection())
-  }, [bound, keys, rows, reportSelection])
+  }, [bound, keys, rows, state, reportSelection])
 
   const sortBy = useCallback((column: number | undefined, descending = false, add = false) =>
     setKeys(current => column === undefined ? unsorted : sortKeysBy(current, column, descending ? 'descending' : 'ascending', add, maxSortKeys, desc => ({ column, descending: desc }))), [])
@@ -408,13 +412,13 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   const workbench = useWorkbench()
   const service = workbench.fleetJobActivity
   const state = useServiceSnapshot(service)
+  const { ref: toolbar, fold } = useToolbarFold(toolbarWidths)
   const [capOpen, setCapOpen] = useState(false)
   const [truncOpen, setTruncOpen] = useState(false)
   const [configOpen, setConfigOpen] = useState(false)
   const [searchDraft, setSearchDraft] = useState(state.filter.text)
-  // Snapshot modal targets at open time so live ticks cannot mutate targets underneath an open confirmation dialog.
-  const [pendingProdBulk, setPendingProdBulk] = useState<{ readonly verb: AgentBulkVerb; readonly plan: FleetBulkPlan; readonly cancel: () => void; readonly confirm: () => Promise<void> } | undefined>(undefined)
-  const [pendingSuspend, setPendingSuspend] = useState<{ readonly serverLabel: string; readonly isProduction: boolean; readonly jobs: readonly FleetJobRow[]; readonly selected: readonly SelectedJob[] } | undefined>(undefined)
+  // The list's row menu: Job Activity Monitor's, on the jobs selected here. A column's header keeps the grid's own.
+  const menuTarget = useMenuTarget<HTMLDivElement>((_list, from) => onGridHeader(from) ? undefined : ({ kind: 'jobActivity', tabId: documentId, fleet: true }))
   const searchId = useId()
   const outcomeId = useId()
 
@@ -451,54 +455,57 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   const bulkPlan = groupFleetSelection(state.selectedRows)
   const bulkWhy = service.bulkUnavailable()
   const singleSelected = state.selectedRows.length === 1 ? state.selectedRows[0] : undefined
-  const singleServerGroup = bulkPlan.groups.length === 1 ? bulkPlan.groups[0] : undefined
+  const suspendWhy = service.suspendUnavailable()
   const activeFilterCount = (state.filter.view !== 'all' ? 1 : 0) + (state.filter.serverIds.length > 0 ? 1 : 0) + (state.filter.outcome ? 1 : 0) + (state.filter.text.trim() ? 1 : 0)
   const pollSeconds = Math.round(state.pollIntervalMs / 1000)
 
-  const triggerBulk = (verb: AgentBulkVerb) => {
-    if (service.bulkUnavailable(verb)) return
-    const rowsSnapshot = [...state.selectedRows]
-    const planSnapshot = groupFleetSelection(rowsSnapshot)
-    if (planSnapshot.productionServers.length > 0) {
-      setPendingProdBulk({ verb, plan: planSnapshot, ...service.prepareBulk(verb, rowsSnapshot) })
-      return
-    }
-    void service.runBulk(verb, rowsSnapshot)
+  const request = state.request
+  const suspendRequest = request?.kind === 'suspend' ? request : undefined
+  const run = (command: Parameters<typeof workbench.commands.execute>[0]) => () => void workbench.commands.execute(command, { tabId: documentId }, 'toolbar')
+  /** Closed first, so the focus is back in the list before the dialog's answer is acted on. */
+  const answer = (confirmed: boolean) => { service.closeRequest(confirmed); service.focus(documentId) }
+
+  const openRunActivity = () => {
+    if (!singleSelected) return
+    try { workbench.jobActivity.viewRunActivity(singleSelected.connectionId, singleSelected.jobId, singleSelected.name) }
+    catch (error) { workbench.commands.reportError(error instanceof Error ? error.message : 'Could not open job activity.') }
   }
 
-  const closeProductionBulk = () => {
-    setPendingProdBulk(undefined)
-    service.focus(documentId)
-  }
-
-  const openSelectedHistory = () => {
-    if (!singleServerGroup) return
-    try {
-      workbench.logViewer.open(singleServerGroup.connectionId, { jobs: singleServerGroup.jobs.map(job => job.jobId) })
-    } catch (error) {
-      workbench.commands.reportError(error instanceof Error ? error.message : 'The Log File Viewer could not open.')
-    }
-  }
-
-  const openSuspendModal = () => {
-    if (!singleServerGroup || bulkWhy) return
-    const jobsSnapshot = [...singleServerGroup.jobs]
-    const selectedSnapshot: SelectedJob[] = jobsSnapshot.map(row => ({
-      id: row.jobId,
-      name: row.name,
-      enabled: row.enabled === 'Yes',
-      status: row.status,
-      lastRun: row.lastRun,
-      owner: row.owner,
-      category: row.category
-    }))
-    setPendingSuspend({
-      serverLabel: singleServerGroup.serverLabel,
-      isProduction: singleServerGroup.isProduction,
-      jobs: jobsSnapshot,
-      selected: selectedSnapshot
-    })
-  }
+  const selection = bulkPlan.totalJobs > 0
+    ? `${formatCount(bulkPlan.totalJobs)} ${plural(bulkPlan.totalJobs, 'job')} across ${formatCount(bulkPlan.groups.length)} ${plural(bulkPlan.groups.length, 'server')}`
+    : 'Select jobs'
+  const enableMenuItems: JobMenuItem[] = (['enable', 'disable'] as const).map(verb => ({
+    id: verb, label: agentBulkTitles[verb].button, icon: bulkIcon(verb), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles[verb].dialog, onSelect: () => void service.askBulk(verb)
+  }))
+  const runVerbs: JobToolbarVerb[] = [
+    { id: 'startJob', label: agentBulkTitles.startJob.button, icon: bulkIcon('startJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.startJob.dialog, onSelect: () => void service.askBulk('startJob') },
+    { id: 'stopJob', label: agentBulkTitles.stopJob.button, icon: bulkIcon('stopJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.stopJob.dialog, onSelect: () => void service.askBulk('stopJob') }
+  ]
+  const oneJobVerbs: JobToolbarVerb[] = [
+    { id: 'suspendJobs', label: 'Suspend Jobs…', icon: 'circle-slash', folds: 1, disabled: !!suspendWhy, title: suspendWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot', onSelect: () => service.askSuspend() },
+    { id: 'viewRun', label: 'View run', icon: 'agent-activity', folds: 1, disabled: !singleSelected, title: singleSelected ? 'Show the current or last run in Job Activity Monitor' : 'Select one job to see its run', onSelect: openRunActivity }
+  ]
+  const folded: JobMenuItem[] = [...fold >= 2 ? enableMenuItems : [], ...foldedVerbs(oneJobVerbs, fold)]
+  const historyWhy = workbench.commands.unavailableReason('agent.viewHistory', { tabId: documentId })
+  const moreMenuItems: JobMenuItem[] = [
+    ...folded,
+    // Job Activity Monitor's forms, which open there, on the jobs' server.
+    ...agentBulkFormVerbs.map((verb, at): JobMenuItem => {
+      const why = workbench.commands.unavailableReason(agentBulkCommands[verb], { tabId: documentId })
+      return { id: verb, label: agentBulkTitles[verb].button, icon: bulkIcon(verb), separatorBefore: at === 0 && folded.length > 0, disabled: !!why, title: why ?? agentBulkTitles[verb].dialog, onSelect: run(agentBulkCommands[verb]) }
+    }),
+    { id: 'openJob', label: 'Open Job', icon: 'go-to-file', separatorBefore: true, disabled: !singleSelected, title: singleSelected ? `Open ${singleSelected.name} on ${singleSelected.serverLabel}` : 'Select one job to open its properties', onSelect: run('agent.openJob') },
+    { id: 'viewHistory', label: 'View History', icon: 'history', disabled: !!historyWhy, title: historyWhy ?? 'Open the Log File Viewer with the selected jobs checked', onSelect: run('agent.viewHistory') },
+    { id: 'createJobLike', label: 'Create Job Like This…', icon: 'copy', disabled: !singleSelected, title: singleSelected ? `Create a job like ${singleSelected.name}` : 'Select one job to create a job like it', onSelect: run('agent.createJobLike') },
+    {
+      id: 'compareJob', label: 'Compare Job…', icon: 'git-compare', disabled: state.selectedRows.length !== 1 && state.selectedRows.length !== 2,
+      title: state.selectedRows.length === 2
+        ? `Compare ${state.selectedRows[0]!.name} (${state.selectedRows[0]!.serverLabel}) with ${state.selectedRows[1]!.name} (${state.selectedRows[1]!.serverLabel})`
+        : singleSelected ? `Compare ${singleSelected.name} across connected Agent servers` : 'Select one job to pick a comparison target, or two jobs to compare directly',
+      onSelect: run('agent.compareJob')
+    },
+    { id: 'copyJobToServer', label: 'Copy Job to Server…', icon: 'export', disabled: !singleSelected, title: singleSelected ? `Copy ${singleSelected.name} to another Agent server with destination preflight` : 'Select one job to copy to another server', onSelect: run('agent.copyJobToServer') }
+  ]
 
   const scoped = !!state.scopedIds?.length
   const allPaused = state.servers.length > 0 && state.servers.every(server => server.status === 'paused')
@@ -507,7 +514,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     <span>{state.servers.length > 0 ? `${formatCount(state.servers.length)} ${plural(state.servers.length, 'server')} · ${pollSeconds}s` : 'No Agent servers'}</span>
   </span>
 
-  const verbs = [{ command: 'agent.refreshFleetJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
+  const headerVerbs = [{ command: 'agent.refreshFleetJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
 
   return <DocumentFrame
     id={`agent-fleet-${documentId}`}
@@ -515,7 +522,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     subtitle="SQL Server Agent"
     crumbs={[{ label: 'Fleet' }, { label: 'SQL Server Agent' }]}
     state={pill}
-    verbs={verbs}
+    verbs={headerVerbs}
     attributes={{ 'data-agent-fleet': documentId }}
   >
     <div className="agent-jobs fleet-jobs">
@@ -586,7 +593,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         )}
       </div>}
 
-      <div className="agent-jobs-toolbar" role="toolbar" aria-label="Fleet job actions">
+      <div ref={toolbar} className="agent-jobs-toolbar" data-fleet="" data-stacked={fold > 2 || undefined} role="toolbar" aria-label="Fleet job actions">
         <SearchField id={searchId} className="activity-filter-box" label="Filter fleet jobs" spellCheck={false} placeholder="Filter fleet jobs" maxLength={128}
           value={searchDraft}
           onChange={next => {
@@ -610,61 +617,12 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         </button>
 
         <span className="agent-jobs-toolbar-sep" aria-hidden="true" />
-        <span className="agent-bulk-count">
-          {bulkPlan.totalJobs > 0
-            ? `${formatCount(bulkPlan.totalJobs)} ${plural(bulkPlan.totalJobs, 'job')} across ${formatCount(bulkPlan.groups.length)} ${plural(bulkPlan.groups.length, 'server')}`
-            : 'Select jobs'}
-        </span>
-        <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Start selected jobs'}
-          onClick={() => triggerBulk('startJob')}><Icon name="play" />Start</button>
-        <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Stop selected jobs'}
-          onClick={() => triggerBulk('stopJob')}><Icon name="debug-stop" />Stop</button>
-        <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable selected jobs'}
-          onClick={() => triggerBulk('enable')}><Icon name="check" />Enable</button>
-        <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Disable selected jobs'}
-          onClick={() => triggerBulk('disable')}><Icon name="circle-slash" />Disable</button>
-        <button type="button" className="activity-tool"
-          disabled={!singleServerGroup || !!bulkWhy}
-          title={singleServerGroup ? `Suspend enabled jobs on ${singleServerGroup.serverLabel} with a restore snapshot` : 'Select jobs from a single server to record a maintenance suspend snapshot'}
-          onClick={openSuspendModal}>
-          <Icon name="circle-slash" />Suspend Jobs…
-        </button>
-        <button type="button" className="activity-tool" disabled={!singleSelected}
-          title={singleSelected ? `Open ${singleSelected.name} on ${singleSelected.serverLabel}` : 'Select one job to open its properties'}
-          onClick={() => { if (singleSelected) handleActivate(singleSelected) }}>
-          <Icon name="go-to-file" />Open Job
-        </button>
-        <button type="button" className="activity-tool" disabled={!singleSelected}
-          title="Inspect current or last run in Job Activity Monitor"
-          onClick={() => {
-            if (!singleSelected) return
-            try { workbench.jobActivity.viewRunActivity(singleSelected.connectionId, singleSelected.jobId, singleSelected.name) }
-            catch (error) { workbench.commands.reportError(error instanceof Error ? error.message : 'Could not open job activity.') }
-          }}>
-          <Icon name="agent-activity" />View run
-        </button>
-        <button type="button" className="activity-tool" disabled={state.selectedRows.length !== 1 && state.selectedRows.length !== 2}
-          title={state.selectedRows.length === 2
-            ? `Compare ${state.selectedRows[0]!.name} (${state.selectedRows[0]!.serverLabel}) with ${state.selectedRows[1]!.name} (${state.selectedRows[1]!.serverLabel})`
-            : singleSelected
-              ? `Compare ${singleSelected.name} across connected Agent servers`
-              : 'Select one job to pick a comparison target, or two jobs to compare directly'}
-          onClick={() => void workbench.commands.execute('agent.compareJob', { tabId: documentId }, 'toolbar')}>
-          <Icon name="git-compare" />Compare…
-        </button>
-        <button type="button" className="activity-tool" disabled={!singleSelected}
-          title={singleSelected ? `Copy ${singleSelected.name} to another Agent server with destination preflight` : 'Select one job to copy to another server'}
-          onClick={() => void workbench.commands.execute('agent.copyJobToServer', { tabId: documentId }, 'toolbar')}>
-          <Icon name="export" />Copy to Server…
-        </button>
-        <button type="button" className="activity-tool" disabled={!singleServerGroup}
-          title={singleServerGroup ? `Open Log File Viewer on ${singleServerGroup.serverLabel}` : 'Select jobs from one server to view history'}
-          onClick={openSelectedHistory}>
-          <Icon name="history" />History
-        </button>
+        <JobToolbarVerbs verbs={runVerbs} fold={fold} />
+        {fold < 2 && <JobToolbarMenu label="Enable / Disable" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable or disable selected jobs'} items={enableMenuItems} />}
+        <JobToolbarVerbs verbs={oneJobVerbs} fold={fold} />
+        <JobToolbarMenu label="More actions" disabled={!state.selectedRows.length} title={state.selectedRows.length ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
 
-        <span className="fleet-toolbar-spacer" aria-hidden="true" />
-
+        <JobToolbarEnd selection={selection}>
         <FleetSuspendSnapshotsChip />
 
         {(fleetTable.hiddenRows > 0 || truncatedServers.length > 0) && <StateChipPopover
@@ -682,7 +640,8 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
             : `${truncatedServers.length} servers truncated at 5,000 jobs`}
           popoverClassName="fleet-cap-popover"
           popoverAriaLabel="Fleet row truncation"
-          triggerContent={<><Icon name="warning" /><span>{fleetTable.hiddenRows > 0 ? `Showing ${formatCount(fleetTable.displayedRows.length)} of ${formatCount(fleetTable.totalRows)}` : `${truncatedServers.length} truncated`}</span></>}
+          triggerContent={<><Icon name="warning" /><span className="chip-text">{fleetTable.hiddenRows > 0 ? <><span className="chip-word">Showing </span>{`${formatCount(fleetTable.displayedRows.length)} of ${formatCount(fleetTable.totalRows)}`}</> : <>{truncatedServers.length}<span className="chip-word"> truncated</span></>}</span></>}
+          triggerDataAttributes={warns}
         >
           <div className="agent-suspend-pop-head">
             <Icon name="warning" className="state-chip-popover-icon" />
@@ -724,20 +683,22 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           placement="below"
           align="end"
           triggerClassName="fleet-cap-chip"
-          triggerTitle={`${state.overflowServers.length} additional Agent-capable ${plural(state.overflowServers.length, 'server')} waiting past the active fleet cap (${state.maxServers})`}
+          triggerTitle={`${state.overflowServers.length} additional Agent-capable ${plural(state.overflowServers.length, 'server')} not read: Varia reads ${state.maxServers} at once`}
           popoverClassName="fleet-cap-popover"
-          popoverAriaLabel="Fleet server cap"
-          triggerContent={<><Icon name="warning" /><span>Cap: {state.servers.length} of {state.servers.length + state.overflowServers.length}</span></>}
+          popoverAriaLabel="Servers not read"
+          triggerContent={<><Icon name="warning" /><span className="chip-text">{state.servers.length} of {state.servers.length + state.overflowServers.length}<span className="chip-word"> servers</span></span></>}
+          triggerAriaLabel={`${state.servers.length} of ${state.servers.length + state.overflowServers.length} servers`}
+          triggerDataAttributes={warns}
         >
           <div className="agent-suspend-pop-head">
             <Icon name="warning" className="state-chip-popover-icon" />
             <div className="agent-suspend-pop-title">
-              <strong>Fleet subscription cap active</strong>
+              <strong>Some servers are not read</strong>
               <span>Showing {state.servers.length} of {state.servers.length + state.overflowServers.length} connected Agent servers</span>
             </div>
           </div>
           <p className="agent-suspend-pop-summary">
-            Active Fleet subscriptions are capped at {state.maxServers} (maximum {fleetLimits.maxServersCap}) with a {pollSeconds} s poll interval to protect Varia's live-stream budget.
+            Varia reads {state.maxServers} {plural(state.maxServers, 'server')} at once, every {pollSeconds} seconds{state.maxServers < fleetLimits.maxServersCap ? `. It can read up to ${fleetLimits.maxServersCap}.` : ', which is the most it can read.'}
           </p>
           <div className="agent-suspend-list-block">
             <div className="agent-suspend-list-title">Waiting servers ({state.overflowServers.length})</div>
@@ -747,7 +708,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           </div>
           {state.maxServers < fleetLimits.maxServersCap && <div className="agent-suspend-pop-actions">
             <button type="button" className="primary" onClick={() => { service.setMaxServers(fleetLimits.maxServersCap); setCapOpen(false) }}>
-              Raise cap to {fleetLimits.maxServersCap}
+              Read {fleetLimits.maxServersCap} at once
             </button>
           </div>}
         </StateChipPopover>}
@@ -759,23 +720,21 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           placement="below"
           align="end"
           triggerClassName="fleet-config-chip"
-          triggerTitle="Configure Fleet poll interval (minimum 15 s) and active server cap (maximum 24)"
+          triggerTitle="How often each server is read, and how many servers are read at once"
           popoverClassName="fleet-config-popover"
-          popoverAriaLabel="Fleet polling settings"
-          triggerContent={<><Icon name="settings-gear" /><span>{pollSeconds}s · max {state.maxServers}</span></>}
+          popoverAriaLabel="Fleet refresh settings"
+          triggerContent={<><Icon name="settings-gear" /><span className="chip-text">{pollSeconds}s · max {state.maxServers}</span></>}
+          triggerAriaLabel={`${pollSeconds}s · max ${state.maxServers}`}
         >
-          <div className="agent-suspend-pop-title">
-            <strong>Fleet live budget</strong>
-            <span>Protected against live stream starvation</span>
-          </div>
+          <div className="agent-suspend-pop-title"><strong>Fleet refresh</strong></div>
           <label className="fleet-config-row">
-            <span>Poll interval (≥ 15 s)</span>
+            <span>Refresh every</span>
             <select value={state.pollIntervalMs} onChange={event => service.setPollIntervalMs(Number(event.target.value))}>
               {pollChoices.map(ms => <option key={ms} value={ms}>{Math.round(ms / 1000)} seconds</option>)}
             </select>
           </label>
           <label className="fleet-config-row">
-            <span>Max active servers (≤ 24)</span>
+            <span>Servers read at once</span>
             <select value={state.maxServers} onChange={event => service.setMaxServers(Number(event.target.value))}>
               {maxServerChoices.map(cap => <option key={cap} value={cap}>{cap} {plural(cap, 'server')}</option>)}
             </select>
@@ -784,9 +743,10 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
             {formatCount(state.excludedCount)} connected non-Agent {plural(state.excludedCount, 'server')} (Express, Azure SQL DB, Synapse, Fabric, or BigQuery) excluded automatically.
           </p>}
         </StateChipPopover>
+        </JobToolbarEnd>
       </div>
 
-      <div className="agent-jobs-grid">
+      <div className="agent-jobs-grid" ref={menuTarget}>
         {state.servers.length === 0 ? (
           scoped ? <EmptyState icon="agent-activity" title="The selected servers are not connected"
             detail="Reconnect them to see their jobs here, or choose Include all servers." />
@@ -813,35 +773,30 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
 
       <AgentBulkResults bulk={state.bulk} onStop={() => service.stopBulk()} onClose={() => service.closeBulk()} />
 
-      {pendingProdBulk && <ProductionBulkModal
-        verb={pendingProdBulk.verb}
-        plan={pendingProdBulk.plan}
-        onCancel={() => { pendingProdBulk.cancel(); closeProductionBulk() }}
-        onConfirm={() => { closeProductionBulk(); void pendingProdBulk.confirm() }}
-      />}
+      {request?.kind === 'bulk' && <ProductionBulkModal verb={request.verb} plan={request.plan} onCancel={() => answer(false)} onConfirm={() => answer(true)} />}
 
-      {pendingSuspend && <SuspendJobsDialog
+      {suspendRequest && <SuspendJobsDialog
         open
-        serverLabel={pendingSuspend.serverLabel}
-        isProduction={pendingSuspend.isProduction}
-        selected={pendingSuspend.selected}
-        onCancel={() => { setPendingSuspend(undefined); service.focus(documentId) }}
+        serverLabel={suspendRequest.group.serverLabel}
+        isProduction={suspendRequest.group.isProduction}
+        selected={suspendRequest.selected}
+        onCancel={() => answer(false)}
         onConfirm={async label => {
-          const confirmed = pendingSuspend
-          setPendingSuspend(undefined)
+          const { group } = suspendRequest
+          service.closeRequest(true)
           try {
-            const outcome = await service.suspendSingleServerSelection(label, confirmed.jobs)
+            const outcome = await service.suspendSingleServerSelection(label, group.jobs)
             if (outcome.error) {
               workbench.notifications.notify({ severity: outcome.disabledCount > 0 || outcome.uncertainCount > 0 ? 'warning' : 'error', message: outcome.error })
             } else if (outcome.failedCount > 0 || outcome.skippedCount > 0 || outcome.uncertainCount > 0) {
-              const parts: string[] = [`Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} on ${confirmed.serverLabel} in snapshot "${outcome.snapshot?.label ?? label}"`]
+              const parts: string[] = [`Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} on ${group.serverLabel} in snapshot "${outcome.snapshot?.label ?? label}"`]
               if (outcome.uncertainCount > 0) parts.push(`${outcome.uncertainCount} uncertain (recorded for restore check)`)
               if (outcome.failedCount > 0) parts.push(`${outcome.failedCount} failed`)
               if (outcome.skippedCount > 0) parts.push(`${outcome.skippedCount} not sent`)
               workbench.notifications.notify({ severity: 'warning', message: `${parts.join('; ')}.` })
             } else {
               const extra = outcome.alreadyDisabledCount > 0 ? ` (${outcome.alreadyDisabledCount} already disabled, untouched)` : ''
-              workbench.notifications.notify({ severity: 'info', message: `Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} on ${confirmed.serverLabel} in snapshot "${outcome.snapshot?.label ?? label}"${extra}.` })
+              workbench.notifications.notify({ severity: 'info', message: `Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} on ${group.serverLabel} in snapshot "${outcome.snapshot?.label ?? label}"${extra}.` })
             }
           } catch (error) {
             workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Could not suspend selected jobs.' })

@@ -467,7 +467,7 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
   </div>
 }
 
-/** List | Flow: the same draft as a list beside the step's editor, or as a graph (Flow, Later in docs/agent-ui-rethink.md). Every document
+/** List | Flow: the same draft as a list beside the step's editor, or as a graph (docs/sql-server-agent.md › Steps › Flow). Every document
  *  opens on List. Forced colours replace the graph's colours, so Flow is then unavailable and says why. */
 // List draws the switch in its header and Flow in its toolbar, so the arrow keys' switch unmounts: the document whose switch the keyboard
 // moved, for the new one to take focus as it mounts.

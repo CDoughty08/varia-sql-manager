@@ -83,6 +83,12 @@ describe('disconnect dialog', () => {
     await act(async () => { void view.service.request({ servers: [production, development] }); view.button('Cancel').click() })
     expect(view.dialog().querySelector('h2')?.textContent).toBe('Disconnect 2 connections?')
   })
+  it('says that a query which waits at a prompt is not sent yet, not that it runs', async () => {
+    const view = await mount({ servers: [{ ...production, tabs: [{ id: 'query-a', name: 'Deployment.sql', dirty: false, running: false, unsent: true }] }] }), text = view.dialog().textContent!
+    expect(text).toContain('Deployment.sql — not sent yet')
+    expect(text).toContain('nothing of them runs')
+    expect(text).not.toContain('running')
+  })
   it.each(['Escape', 'Enter'])('focuses Cancel, cancels safely on %s and restores origin focus', async key => {
     const view = await mount()
     expect(document.activeElement).toBe(view.button('Cancel'))

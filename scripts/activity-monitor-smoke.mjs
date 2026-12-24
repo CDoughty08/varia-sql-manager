@@ -140,6 +140,8 @@ try {
 
   step = 'open without a connection'
   // With no server connected, the monitor asks for one, then opens on it: no query tab comes with it.
+  // The first query opens after the backend is ready, so wait for it before noting the tabs.
+  await expect(queryTabs()).toHaveText(['SQLQuery1.sql'])
   const before = await queryTabs().allTextContents()
   await menu('activity.open')
   await connect('activity-server')

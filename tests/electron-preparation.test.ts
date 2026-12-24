@@ -95,6 +95,12 @@ describe('verified Electron preparation', () => {
     expect(download).toHaveBeenCalledOnce()
   })
 
+  it('names a binary for tests that load the electron package, so no worker installs one', () => {
+    // Without the override the package installs a missing binary as it loads, and two workers at once break each other's install.
+    expect(createRequire(import.meta.url)('electron')).toContain(resolve('node_modules/electron/dist'))
+    expect(process.env.ELECTRON_OVERRIDE_DIST_PATH).toBe(resolve('node_modules/electron/dist'))
+  })
+
   it('prepares host smoke binaries and exact packaging targets before normal builder extraction', async () => {
     const pkg = JSON.parse(await readFile('package.json', 'utf8')), hook = await readFile('build/before-pack.cjs', 'utf8')
     const { steps } = await import('../scripts/check.mjs')

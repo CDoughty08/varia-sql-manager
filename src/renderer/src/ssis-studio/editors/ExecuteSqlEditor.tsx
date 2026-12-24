@@ -2,7 +2,7 @@
 // Embeds Varia's Monaco T-SQL editor, PR 2C Connection Manager picker & SQL Workbench jump,
 // Parameter Mapping & Result Set Mapping grids, and PR 2B Expression Editor `fx` hooks.
 import { useMemo, useState } from 'react'
-import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
+import { connectionByReference, type SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import {
   parseExecuteSqlConfigResult,
   serializeExecuteSqlConfig,
@@ -73,18 +73,10 @@ export default function ExecuteSqlEditor({
   const [newExprProp, setNewExprProp] = useState<string>('SqlStatementSource')
   const xmlReadOnly = !parseResult.ok || !!executable.hasProtectedObjectData
 
-  const matchedConnection = useMemo(() => {
-    const raw = config.connection.trim()
-    if (!raw) return undefined
-    const lower = raw.toLowerCase()
-    return connections.find(c =>
-      c.dtsId.toLowerCase() === lower
-      || c.name.toLowerCase() === lower
-      || c.id.toLowerCase() === lower
-      || `Package.ConnectionManagers[${c.name}]`.toLowerCase() === lower
-      || `Project.ConnectionManagers[${c.name}]`.toLowerCase() === lower
-    )
-  }, [config.connection, connections])
+  const matchedConnection = useMemo(
+    () => connectionByReference(config.connection, connections) ?? undefined,
+    [config.connection, connections]
+  )
 
   const exprFor = (propName: string): string =>
     propertyExpressions.find(pe => pe.name.toLowerCase() === propName.toLowerCase())?.expression ?? ''
@@ -102,6 +94,7 @@ export default function ExecuteSqlEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: executable.refId,
       targetLabel: objectName.trim() || executable.objectName,
       propertyName: propName,
       initialExpression: exprFor(propName)

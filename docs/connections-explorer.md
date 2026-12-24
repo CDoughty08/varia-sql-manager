@@ -113,9 +113,9 @@ password in both versions, remove it in each one. Treat both copies as private w
   will do: the old and new server, the database, and the server's environment tag. Over the editor, the whole editor is
   the target, with the same details in the middle.
 - Holding Ctrl (⌥ on macOS) over the editor inserts the name at the caret instead, as dragging a table does.
-- Refused drops say why on the card: the query is executing (stop it first; it is never stopped for you), it is already
-  on that server, or the document is not a query (Activity Monitor, Table Designer, Properties and the like keep the
-  server they were opened for).
+- Refused drops say why on the card: the query is executing (stop it first; it is never stopped for you), is being checked
+  or waits for your answer to a safety, Run Mode or cost question, it is already on that server, or the document is not a
+  query (Activity Monitor, Table Designer, Properties and the like keep the server they were opened for).
 - Dropped on a tab strip's empty space, the server opens a new query in that editor group.
 - Dragging a server that is part of Object Explorer's multi-selection drags the whole selection. On a single-server
   query it replaces the query's server with the selected ones, making it a multi-server query; on a tab strip's empty
@@ -304,7 +304,8 @@ details confirmation still decides whether an existing target adopts it). Reset 
 
 Right-click any scriptable object in Object Explorer or a Search Objects result and choose **Compare With…** (or run
 `Object Explorer: Compare With…` from the Command Palette) to diff its DDL against another object in an in-workbench
-Monaco Diff Editor tab:
+Monaco Diff Editor tab. A SQL Server Agent job is compared with [**Compare Job…**](sql-server-agent.md) instead, on the
+job in Object Explorer and in the job monitors:
 
 - **Smart Quick-Picker:** Defaults to matching objects with the same name on other connected servers and databases using
   the Search Objects index (`language.lookup`), prioritizing other connected servers first. Type any name to search and

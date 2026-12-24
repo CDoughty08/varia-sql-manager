@@ -205,7 +205,7 @@ vi.mock('pixi.js', () => {
     Text,
     TextStyle,
     Texture,
-    CanvasTextMetrics: { measureText: (value: string) => ({ width: value.length * 7 }) },
+    CanvasTextMetrics: { measureText: (value: string) => ({ width: value.length * 7, fontProperties: { ascent: 11 } }) },
     TexturePool: { clear: () => { gpu.texturePoolClearCalls++ } }
   }
 })

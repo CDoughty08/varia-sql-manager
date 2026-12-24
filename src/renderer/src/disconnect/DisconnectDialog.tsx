@@ -12,7 +12,7 @@ export default function DisconnectDialog({ service }: { readonly service: Discon
 }
 
 function Tabs({ server, label }: { readonly server: DisconnectPromptServer; readonly label: string }) {
-  return <ul aria-label={label}>{server.tabs.map(tab => <li key={tab.id}>{tab.name}{tab.dirty ? ' — unsaved changes' : ''}{tab.running ? ' — running' : ''}</li>)}</ul>
+  return <ul aria-label={label}>{server.tabs.map(tab => <li key={tab.id}>{tab.name}{tab.dirty ? ' — unsaved changes' : ''}{tab.running ? ' — running' : tab.unsent ? ' — not sent yet' : ''}</li>)}</ul>
 }
 
 function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonly answer: (choice: DisconnectChoice) => void }) {
@@ -30,6 +30,7 @@ function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonl
   }
   const { servers, folder } = prompt, only = servers.length === 1 ? servers[0]! : undefined
   const running = servers.some(server => server.tabs.some(tab => tab.running))
+  const unsent = servers.some(server => server.tabs.some(tab => tab.unsent))
   return createPortal(<div className="modal-backdrop"><div className="connection-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} tabIndex={-1} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id={titleId}>Disconnect {only ? only.name : `${servers.length} connections${folder ? ` in ${folder}` : ''}`}?</h2></div>
     <div className="connection-scroll" id={descriptionId}>
@@ -40,6 +41,7 @@ function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonl
       <p><strong>Keep Tabs</strong> leaves query tabs open with their text and results.</p>
       <p><strong>Close Query Tabs</strong> asks about unsaved changes first.</p>
       {running && <p>Running queries are canceled once you confirm. Statements that already completed may have taken effect.</p>}
+      {unsent && <p>Queries that are not sent yet are stopped, so nothing of them runs.</p>}
       <p>You will be asked about open transactions.</p>
     </div>
     <DialogFooter wrap trailing={<>

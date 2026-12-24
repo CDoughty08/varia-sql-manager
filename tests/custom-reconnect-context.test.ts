@@ -111,7 +111,6 @@ describe('custom document reconnect context', () => {
     await pending.promise
     await Promise.resolve()
     expect(f.operations.get(operations)).toMatchObject({ connectionId: id(51), stopping: [] })
-    expect(f.operations.get(operations)?.notice).toBeUndefined()
     expect(f.operations.get(operations)?.confirm).toBeUndefined()
     expect((f.operations.handle(operations) as unknown as { refreshes: number }).refreshes).toBe(0)
   })

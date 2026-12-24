@@ -17,9 +17,6 @@ namespace Varia.Ssis.Engine.DataFlow;
 /// </summary>
 internal static class ScriptComponentHostHelper
 {
-    /// <summary>Optional test hook notified whenever a Script Component collectible ALC is created and unloaded.</summary>
-    internal static Action<string, WeakReference>? OnAlcUnloadedForTest;
-
     public static (string AssemblyPath, string? TempDir, List<string> ReadOnlyVars, List<string> ReadWriteVars)
         ResolveAssemblyAndBindings(PipelineOperatorContext context)
     {
@@ -205,7 +202,7 @@ internal static class ScriptComponentHostHelper
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static (Type ComponentType, Type RowType, TierBScriptLoadContext Alc, WeakReference WeakRef)
-        LoadComponentType(string assemblyPath, string componentName, Type openGenericBaseType)
+        LoadComponentType(string assemblyPath, string componentName, Type openGenericBaseType, Action<string, WeakReference>? unloadHook)
     {
         var fullPath = Path.GetFullPath(assemblyPath);
         if (!File.Exists(fullPath))
@@ -241,7 +238,7 @@ internal static class ScriptComponentHostHelper
         catch
         {
             alc.Unload();
-            OnAlcUnloadedForTest?.Invoke(componentName, weakRef);
+            unloadHook?.Invoke(componentName, weakRef);
             throw;
         }
     }

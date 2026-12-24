@@ -10,6 +10,7 @@ import type { AgentProxyDocumentModel, CredentialDocumentModel } from '../src/sh
 import AlertDocument from '../src/renderer/src/agent/AlertDocument'
 import CredentialDocument from '../src/renderer/src/agent/CredentialDocument'
 import OperatorDocument from '../src/renderer/src/agent/OperatorDocument'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
 import ProxyDocument from '../src/renderer/src/agent/ProxyDocument'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -113,6 +114,9 @@ describe('AP-5 inspector and properties rendering', () => {
     const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
     expect(tabs.map(tab => tab.querySelector('.inspector-tab-label')?.textContent)).toEqual(['Alerts Matrix', 'Jobs Notifying Operators'])
     expect(tabs.map(tab => tab.querySelector('.inspector-tab-count')?.textContent)).toEqual(['1', '1'])
+
+    // Named as their commands are in the menus and Agent Overview.
+    expect([...host.querySelectorAll('.agent-operators-tools button')].map(button => button.textContent)).toEqual([commandDescriptor('agent.addRecommendedAlerts').title, 'New Operator'])
 
     const separator = host.querySelector<HTMLElement>('[role="separator"]')!
     expect(separator).not.toBeNull()

@@ -7,6 +7,7 @@ import { descriptor } from './fixtures/results'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import type { Platform } from '../src/shared/commands/keybindings'
 import { KeybindingService, type KeyDownEvent } from '../src/renderer/src/core/keybindings'
+import type { SsisShellHost } from '../src/renderer/src/contributions/shell'
 import type { CommandArgs } from '../src/renderer/src/core/types'
 import { selectAll, type GridSelection } from '../src/renderer/src/grid/selection'
 import { argsFor, outputTarget, type ExplorerMenuNode, type InputTarget, type LiveOutput, type OutputTarget, type OutputView } from '../src/renderer/src/menus/targets'
@@ -150,7 +151,7 @@ describe('query output commands', () => {
 
 describe('connection and document commands', () => {
   it('disconnect the active query, or every query that is not running', async () => {
-    const { commands, documents, connections, api, context, startQuery, files } = setup()
+    const { commands, documents, connections, api, context, startQuery, files, queries } = setup()
     connections.add(connectionInfo('server-a'), connectionOptions)
     connections.add(connectionInfo('server-b'), connectionOptions)
     const idle = documents.create('idle.sql', 'SELECT 2', 'master', 'server-b')
@@ -170,6 +171,11 @@ describe('connection and document commands', () => {
     expect(documents.getSnapshot().documents.filter(document => document.connectionId).map(document => document.id)).toEqual([idle.id])
     expect(api.closeQuerySession).toHaveBeenCalledOnce()
     expect(files.getSnapshot().error).toBe('1 query is still running and stayed connected.')
+    // One that only waits at a prompt was not sent, so it is not called running.
+    const gated = vi.spyOn(queries, 'isGated').mockImplementation(id => id === idle.id)
+    await commands.execute('query.disconnectAll', undefined, 'menu')
+    expect(files.getSnapshot().error).toBe('1 query is being checked or waits for your answer and stayed connected.')
+    gated.mockRestore()
     expect(documents.get(offline.id)?.connectionId).toBeUndefined()
     await running.finish()
     expect(context.getState().anyDocumentConnected).toBe(true)
@@ -251,6 +257,17 @@ describe('context menu commands', () => {
     expect(commands.isEnabled('file.closeOthers')).toBe(false)
     expect(documents.get(two.id)).toBeUndefined()
   })
+  it('keep pinned queries when closing every query but one, and have nothing to close when only they are left', async () => {
+    const { commands, documents } = setup()
+    const one = documents.create('one.sql', '', 'master'), pinned = documents.create('pinned.sql', '', 'master'), three = documents.create('three.sql', '', 'master')
+    documents.setPinned(pinned.id, true)
+    const open = () => documents.getSnapshot().documents.map(document => document.id).sort()
+    expect(await commands.execute('file.closeOthers', { tabId: one.id }, 'menu')).toBe(true)
+    expect(open()).toEqual([one.id, pinned.id].sort())
+    expect(documents.get(three.id)).toBeUndefined()
+    expect(commands.isEnabled('file.closeOthers', { tabId: one.id })).toBe(false)
+    expect(commands.isEnabled('file.closeOthers', { tabId: pinned.id })).toBe(true)
+  })
   it('copy a saved query\'s path and show it in its folder through main, and stay disabled for an unsaved one', async () => {
     const { commands, documents, api } = setup()
     const saved = documents.create('saved.sql', '', 'master', undefined, false, { id: '6f0c9a77-0d3b-4c39-9a2e-36c4a1f5e6a1', name: 'saved.sql', path: '/queries/saved.sql', encoding: 'utf8', readOnly: false })
@@ -271,18 +288,28 @@ describe('context menu commands', () => {
   it('moves Explorer to a window, docks it back and closes either SQL panel by its tab', async () => {
     const { commands, host } = setup()
     const tab = (pane: 'explorer' | 'editor'): CommandArgs => ({ target: { kind: 'dockTab', pane, popout: false } })
-    const enabled = (args?: CommandArgs) => (['pane.moveToNewWindow', 'pane.moveToMainWindow', 'pane.close'] as const).filter(id => commands.isEnabled(id, args))
-    expect(enabled(tab('explorer'))).toEqual(['pane.moveToNewWindow', 'pane.close'])
-    expect(enabled(tab('editor'))).toEqual(['pane.close'])
+    const enabled = (args?: CommandArgs) => (['pane.moveToNewWindow', 'pane.moveToMainWindow', 'pane.close', 'pane.closeEditor'] as const).filter(id => commands.isEnabled(id, args))
+    expect(enabled(tab('explorer'))).toEqual(['pane.moveToNewWindow', 'pane.close', 'pane.closeEditor'])
+    expect(enabled(tab('editor'))).toEqual(['pane.close', 'pane.closeEditor'])
     expect(enabled()).toEqual([])
     await commands.execute('pane.moveToNewWindow', tab('explorer'), 'menu')
     vi.mocked(host.paneLocation).mockImplementation(pane => pane === 'explorer' ? 'window' : 'grid')
-    expect(enabled(tab('explorer'))).toEqual(['pane.moveToMainWindow', 'pane.close'])
+    expect(enabled(tab('explorer'))).toEqual(['pane.moveToMainWindow', 'pane.close', 'pane.closeEditor'])
     await commands.execute('pane.moveToMainWindow', tab('explorer'), 'menu')
-    await commands.execute('pane.close', tab('editor'), 'menu')
+    await commands.execute('pane.closeEditor', tab('editor'), 'menu')
     expect([vi.mocked(host.movePaneToWindow).mock.calls, vi.mocked(host.movePaneToMainWindow).mock.calls, vi.mocked(host.closePane).mock.calls]).toEqual([[['explorer']], [['explorer']], [['editor']]])
     vi.mocked(host.paneLocation).mockReturnValue('closed')
     expect(enabled(tab('explorer'))).toEqual([])
+  })
+  it('closes SSIS Studio\'s editor panel from its own menu, and leaves SQL Workbench\'s alone', async () => {
+    const ssisHost = { paneLocation: vi.fn(() => 'grid' as const), closePane: vi.fn() }
+    const { commands, host, menus, workspace } = setup({ ssisHost: ssisHost as unknown as SsisShellHost })
+    workspace.switchTo('ssis')
+    const target = { kind: 'dockTab', pane: 'editor', workspace: 'ssis', popout: false } as const
+    expect(menus.resolve('dockTab.context', target).flatMap(item => item.kind === 'command' && item.title.startsWith('Close') ? [item.title] : [])).toEqual(['Close SSIS Editor Panel'])
+    expect(await commands.execute('pane.closeSsisEditor', { target }, 'menu')).toBe(true)
+    expect(ssisHost.closePane.mock.calls).toEqual([['editor']])
+    expect(host.closePane).not.toHaveBeenCalled()
   })
   it('docks SQL panels together only when both are present', async () => {
     const { commands, host, menus } = setup()

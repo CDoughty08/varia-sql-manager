@@ -1,5 +1,5 @@
 // Shared controlled SSIS Property Grid for the docked Properties pane and SsisEditorModal.
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   MULTI_VALUE_PLACEHOLDER,
   canResetProperty,
@@ -19,12 +19,16 @@ import Segmented from '../../kit/Segmented'
 import type { SsisPropertyGridProps } from './grid-types'
 import './ssis-properties.css'
 
+/** A longer name does not fit the usual name column. */
+const longNameChars = 26
+
 export default function SsisPropertyGrid({
   descriptors,
   targetKey,
   ariaLabel = 'Properties',
   readOnly = false,
-  onChange,
+  onChange: applyValue,
+  checkValue,
   onEditExpression,
   onAddCustom,
   onRemoveCustom,
@@ -42,6 +46,9 @@ export default function SsisPropertyGrid({
   const [newCustomKey, setNewCustomKey] = useState('')
   const [newCustomValue, setNewCustomValue] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
+  // The last value that is not taken, until the next one is.
+  const [problem, setProblem] = useState<{ readonly id: string; readonly text: string } | null>(null)
+  const problemId = useId()
 
   const prevTargetKeyRef = useRef(targetKey)
   const onFocusDescriptorRef = useRef(onFocusDescriptor)
@@ -54,6 +61,7 @@ export default function SsisPropertyGrid({
     setNewCustomKey('')
     setNewCustomValue('')
     setAddError(null)
+    setProblem(null)
     onFocusDescriptorRef.current?.(null)
   }, [targetKey])
 
@@ -78,6 +86,8 @@ export default function SsisPropertyGrid({
     [descriptors, addCustomLabel]
   )
   const customCategoryName = isProjectCustom ? 'Custom Project Properties' : 'Custom Attributes'
+  // Counted over all rows, so filtering moves nothing.
+  const longNames = useMemo(() => descriptors.some(d => !d.isCustom && d.label.length > longNameChars), [descriptors])
   const canAddCustom = Boolean(addCustomLabel && onAddCustom && !readOnly)
   const trimmedQuery = query.trim().toLowerCase()
   const showEmptyCustomCategory = Boolean(addCustomLabel && onAddCustom)
@@ -96,6 +106,23 @@ export default function SsisPropertyGrid({
     }
     onFocusDescriptor?.(descriptor)
   }
+
+  const check = (descriptorId: string, nextValue: string | undefined): boolean => {
+    const text = checkValue?.(descriptorId, nextValue) ?? null
+    setProblem(text === null ? null : { id: descriptorId, text })
+    return text === null
+  }
+  const onChange = (descriptorId: string, nextValue: string | undefined): boolean => {
+    if (!check(descriptorId, nextValue)) return false
+    applyValue(descriptorId, nextValue)
+    return true
+  }
+  const editExpression = async (descriptor: SsisPropertyDescriptor) => {
+    const text = await onEditExpression?.(descriptor)
+    if (text !== undefined) setProblem(text === null ? null : { id: descriptor.id, text })
+  }
+  const problemLabel = problem ? descriptors.find(item => item.id === problem.id)?.label : undefined
+  const descShown = !descCollapsed || problem !== null
 
   const toggleCategory = (category: string) => {
     setCollapsedCategories(prev => {
@@ -220,7 +247,7 @@ export default function SsisPropertyGrid({
             aria-label={`Edit expression for ${descriptor.label}`}
             title={exprActive ? `Edit expression: ${descriptor.expression}` : `Edit expression for ${descriptor.label}`}
             disabled={readOnly}
-            onClick={() => onEditExpression(descriptor)}
+            onClick={() => { void editExpression(descriptor) }}
           >
             fx
           </button>}
@@ -232,6 +259,8 @@ export default function SsisPropertyGrid({
             targetKey={targetKey}
             gridReadOnly={readOnly}
             exprActive={exprActive}
+            problemId={problem?.id === descriptor.id ? problemId : undefined}
+            onCheck={check}
             onChange={onChange}
           />
           {showReset && <button
@@ -260,14 +289,14 @@ export default function SsisPropertyGrid({
         className="ssis-props-fx-strip"
         disabled={readOnly || !onEditExpression}
         title={`Edit expression for ${descriptor.label}`}
-        onClick={() => onEditExpression?.(descriptor)}
+        onClick={() => { void editExpression(descriptor) }}
       >
         <code className="ssis-props-fx-strip-code">{`fx = ${descriptor.expression}`}</code>
       </button>}
     </div>
   }
 
-  return <div className={`ssis-props-root is-${variant}`} aria-label={ariaLabel}>
+  return <div className={`ssis-props-root is-${variant}${longNames ? ' has-long-names' : ''}`} aria-label={ariaLabel}>
     <div className="ssis-props-toolbar">
       <div className="ssis-props-sort-group" role="group" aria-label="Sort properties">
         <button
@@ -365,10 +394,10 @@ export default function SsisPropertyGrid({
         <button
           type="button"
           className="ssis-props-desc-toggle"
-          aria-expanded={!descCollapsed}
-          onClick={() => setDescCollapsed(v => !v)}
+          aria-expanded={descShown}
+          onClick={() => { setDescCollapsed(descShown); setProblem(null) }}
         >
-          <Icon name={descCollapsed ? 'chevron-right' : 'chevron-down'} />
+          <Icon name={descShown ? 'chevron-down' : 'chevron-right'} />
           <span className="ssis-props-desc-toggle-label">
             {focusedDescriptor ? focusedDescriptor.label : 'Property Description'}
           </span>
@@ -383,7 +412,11 @@ export default function SsisPropertyGrid({
         )}
       </div>
 
-      {!descCollapsed && <div className="ssis-props-desc-body">
+      {descShown && <div className="ssis-props-desc-body">
+        {problem && <p id={problemId} className="ssis-props-desc-warn is-error" role="alert">
+          <Icon name="error" />
+          <span>{problemLabel ? `${problemLabel}: ${problem.text}` : problem.text}</span>
+        </p>}
         {focusedDescriptor ? <>
           <p className="ssis-props-desc-text">{focusedDescriptor.description}</p>
           {focusedDescriptor.warning && <p className="ssis-props-desc-warn">
@@ -398,12 +431,18 @@ export default function SsisPropertyGrid({
   </div>
 }
 
+const unixLines = (text: string) => text.replace(/\r\n?/g, '\n')
+
 interface PropertyValueEditorProps {
   readonly descriptor: SsisPropertyDescriptor
   readonly targetKey: string
   readonly gridReadOnly: boolean
   readonly exprActive: boolean
-  readonly onChange: (descriptorId: string, nextValue: string | undefined) => void
+  /** The message about this property's last value, when that is not taken. */
+  readonly problemId?: string
+  readonly onCheck: (descriptorId: string, nextValue: string | undefined) => boolean
+  /** Whether the value was taken. */
+  readonly onChange: (descriptorId: string, nextValue: string | undefined) => boolean
 }
 
 function PropertyValueEditor({
@@ -411,6 +450,8 @@ function PropertyValueEditor({
   targetKey,
   gridReadOnly,
   exprActive,
+  problemId,
+  onCheck,
   onChange
 }: PropertyValueEditorProps) {
   const locked = Boolean(gridReadOnly || descriptor.readOnly || exprActive)
@@ -487,10 +528,11 @@ function PropertyValueEditor({
   if (descriptor.type === 'enum') {
     const options = descriptor.options ?? []
     const current = descriptor.isMixed ? '' : descriptor.value
-    const hasCustomValue = Boolean(current) && !options.some(opt => opt.value === current)
+    const selected = options.find(opt => opt.value === current)
     return <select
       className="ssis-props-select"
       aria-label={descriptor.label}
+      title={selected?.label}
       disabled={locked}
       value={current}
       onChange={event => {
@@ -500,7 +542,7 @@ function PropertyValueEditor({
     >
       {descriptor.isMixed && <option value="" disabled>{MULTI_VALUE_PLACEHOLDER}</option>}
       {options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-      {hasCustomValue && <option value={current}>{current}</option>}
+      {current && !selected && <option value={current}>{current}</option>}
     </select>
   }
 
@@ -553,13 +595,63 @@ function PropertyValueEditor({
     />
   }
 
+  // A one-line field drops the line breaks of its value. A text area reads every line break as \n; the value keeps its own kind.
+  const multiline = Boolean(descriptor.multiline || /[\r\n]/.test(committedText))
+  const valueOf = (text: string) => multiline && !/(?:^|[^\r])\n/.test(descriptor.value) ? unixLines(text).replaceAll('\n', '\r\n') : text
+  const editString = (text: string) => {
+    if (locked) return
+    setDraft(text)
+    setEdited(true)
+    onCheck(descriptor.id, valueOf(text))
+  }
   const commitString = () => {
     if (locked || !edited) return
     setEdited(false)
-    if (descriptor.isMixed || draft !== descriptor.value) {
-      onChange(descriptor.id, draft)
+    if (!descriptor.isMixed && draft === (multiline ? unixLines(descriptor.value) : descriptor.value)) return
+    if (!onChange(descriptor.id, valueOf(draft))) setDraft(committedText)
+  }
+  const revertOnEscape = (event: KeyboardEvent) => {
+    const hadEdits = edited
+    setDraft(committedText)
+    setEdited(false)
+    if (hadEdits) {
+      onCheck(descriptor.id, descriptor.value)
+      event.preventDefault()
+      event.stopPropagation()
     }
   }
+  // A tooltip over text being typed would cover it.
+  const text = { title: edited ? undefined : committedText || undefined, spellCheck: false }
+  const shown = multiline ? unixLines(draft) : draft
+  const invalid = { 'aria-invalid': edited && problemId ? true : undefined, 'aria-describedby': problemId }
+
+  // One line high until it has the focus, then it lies over the rows below, so nothing moves.
+  if (multiline) return <>
+    {/* A text area at rest would show its first line alone, as if that were all. */}
+    {shown.includes('\n') && <span className="ssis-props-lines" aria-hidden="true">{shown}</span>}
+    <textarea
+      className="ssis-props-input ssis-props-textarea"
+      aria-label={descriptor.label}
+      placeholder={descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : undefined}
+      readOnly={locked}
+      rows={1}
+      value={shown}
+      onFocus={event => event.currentTarget.scrollIntoView?.({ block: 'nearest' })}
+      {...text}
+      {...invalid}
+      onChange={event => editString(event.target.value)}
+      onBlur={event => {
+        event.currentTarget.scrollTop = 0
+        commitString()
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault()
+          commitString()
+        } else if (event.key === 'Escape') revertOnEscape(event)
+      }}
+    />
+  </>
 
   return <input
     type="text"
@@ -567,26 +659,16 @@ function PropertyValueEditor({
     aria-label={descriptor.label}
     placeholder={descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : undefined}
     readOnly={locked}
-    value={draft}
-    onChange={event => {
-      if (locked) return
-      setDraft(event.target.value)
-      setEdited(true)
-    }}
+    value={shown}
+    {...text}
+    {...invalid}
+    onChange={event => editString(event.target.value)}
     onBlur={commitString}
     onKeyDown={event => {
       if (event.key === 'Enter') {
         event.preventDefault()
         commitString()
-      } else if (event.key === 'Escape') {
-        const hadEdits = edited
-        setDraft(committedText)
-        setEdited(false)
-        if (hadEdits) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-      }
+      } else if (event.key === 'Escape') revertOnEscape(event)
     }}
   />
 }

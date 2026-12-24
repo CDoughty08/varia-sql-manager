@@ -72,6 +72,8 @@ const groups = {
     'icon.foreground': ['V', '$icon', 'Default glyph color.', 'css monaco'],
     'widget.shadow': ['V', '$shadow', 'Shadow of dialogs and editor widgets.', 'css monaco'],
     'widget.border': ['V', '@editorWidget.border', 'Border of popovers and widgets.', 'css monaco'],
+    'textLink.foreground': ['V', '$accent', 'Links in the editor\'s hovers and problem panel, such as View Problem.', 'monaco'],
+    'textLink.activeForeground': ['V', '@textLink.foreground', 'Links in the editor\'s hovers and problem panel, when hovered.', 'monaco'],
     'textPreformat.foreground': ['V', '$textSecondary', 'Preformatted text in the editor.', 'monaco'],
     'sash.hoverBorder': ['V', '$focus', 'Dock splitter while it is hovered or dragged.', 'css'],
     'scrollbarSlider.background': ['V', '$textMuted/40', 'Scrollbar thumb.', 'css monaco'],

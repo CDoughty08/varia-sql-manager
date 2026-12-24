@@ -372,6 +372,21 @@ describe('toast stack', () => {
     notifications.setTucked(true)
     expect(renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))).not.toContain('toast-stack-header')
   })
+  it('keeps the end of a sentence too long to show in its tooltip and for Copy details', () => {
+    const { notifications } = service()
+    const long = (end: string) => `${'The step failed. '.repeat(50)}${end}`
+    const message = long('Completed before the failure: Rename. The rest was rolled back.')
+    notifications.notify({ severity: 'error', message, report: { code: 'SQL_ERROR' } })
+    const [toast] = notifications.getSnapshot().visible
+    expect(toast!.message).toHaveLength(notificationLimits.message)
+    expect(toast!.full).toBe(message)
+    // Two that differ only past the cut are two; what is kept has a bound too.
+    notifications.notify({ severity: 'error', message: long('Nothing was changed.'), report: { code: 'SQL_ERROR' } })
+    expect(notifications.getSnapshot().visible).toHaveLength(2)
+    notifications.notify({ severity: 'error', message: 'x'.repeat(100_000) })
+    expect(notifications.getSnapshot().visible.at(-1)!.full).toHaveLength(notificationLimits.fullMessage)
+    expect(renderToStaticMarkup(createElement(Toasts, { snapshot: { visible: [toast!], queued: 0, tucked: false }, notifications: noop }))).toContain(`title="${message}"`)
+  })
   it('counts a repeated error up with its Copy details button, and keeps errors with different details apart', () => {
     const { notifications } = service()
     const fail = (number: number) => notifications.notify({ severity: 'error', message: 'Invalid object name.', report: { code: 'SQL_ERROR', details: { number } } })

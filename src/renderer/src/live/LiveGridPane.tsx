@@ -6,6 +6,7 @@ import { useWorkbench } from '../core/WorkbenchContext'
 import { beginCopy } from '../grid/copy-generation'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridSpec } from '../grid/GridShell'
 import type { GridView } from '../grid/GridView'
+import type { StartMost } from '../grid/measure'
 import { registerLiveOutput, type LiveOutput, type LiveRowActions } from '../menus/targets'
 import { formatCount, plural } from '../results/status'
 import { liveFilterSource, type LiveValueFilter } from './live-filter'
@@ -58,8 +59,21 @@ export interface LiveGridPaneProps {
   readonly contextMenu?: boolean
   /** False for a table whose order is its meaning (Blocking's chains in tree order): no header sort, no Sort items. */
   readonly sortable?: boolean
+  /** By catalogue column id, a text the column's first width always has room for (the longest of a fixed set of words, a whole
+   *  time): the first sample sizes the columns, and may hold only short ones. Read when the grid is built. */
+  readonly widest?: Readonly<Record<string, string>>
+  /** By catalogue column id, the most a column's first width takes, as LocalGrid's. */
+  readonly startMost?: Readonly<Record<string, StartMost>>
+  /** The rows are what the owner's commands act on (Job Activity Monitor): none is picked but by the user, and a picked row
+   *  that leaves leaves the selection (LiveGridOptions). Read when the grid is built. */
+  readonly pickedRows?: boolean
+  /** The column (its index in the probe's table) that takes the room the others leave: a log's message. Read when the grid is built. */
+  readonly fillColumn?: number
   /** Find in Results (Ctrl+F) in this grid: the owner's own filter box, since a live view has no Find. */
   onFind?(): void
+  /** Why the owner's view reads nothing, once it knows (its server is disconnected): shown in place of the rows, in the
+   *  owner's words instead of the grid's. */
+  readonly stopped?: string
   /** The owner's actions on the active row, offered in Query Output's menu and by their commands (an Activity Monitor
    *  pane's Details and Kill Process). Its presence and kind are read when the grid is built. */
   readonly rows?: LiveRowActions
@@ -82,7 +96,7 @@ const indexesOf = (ids: readonly string[], columns: readonly { readonly id: stri
  * the source's args, and the grid says so when its rows are gone. This adds the "n new rows" button. Until the view's
  * first sample the grid area is empty.
  */
-function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, onFind, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
+function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, pickedRows = false, fillColumn, widest, startMost, onFind, stopped, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
   const { commands, settings } = useWorkbench()
   const columns = liveProbes[probe]?.tables?.[table]?.columns ?? []
   const [grid, setGrid] = useState<LiveGrid>()
@@ -96,14 +110,16 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
   const mount = (create: (spec: GridSpec) => GridView) => {
     const own: LiveGridState = state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
     const created: LiveGrid = new LiveGrid({
-      live, probe, table, state: own, api: window.varia,
+      live, probe, table, state: own, api: window.varia, pickedRows,
       createView: (first, hooks) => create({
         handle: first.handle, descriptor: first.descriptor, state: own,
         // No SQL type hints: a live catalogue's columns name a type without its length, so a header would invent one
         // ("nvarchar(max)"), and live views follow SSMS's monitors, whose headers are names alone.
         entry: 'live', resultNumber: 1, resultCount: 1, label, followTail: first.mode === 'append', showTypes: false,
+        ...widest ? { widest: columns.map(column => Object.hasOwn(widest, column.id) ? widest[column.id] : undefined) } : {},
+        ...startMost ? { startMost: columns.map(column => Object.hasOwn(startMost, column.id) ? startMost[column.id] : undefined) } : {},
         // With Query Output's menu its keys are the catalogue's (outputGridFocus); without, the grid serves its own.
-        clipboardKeys: !contextMenu,
+        clipboardKeys: !contextMenu, pickedRows, growColumns: true, fillColumn,
         // The header sorts a snapshot table as a results grid's does; the backend sorts each sample (the probe's sort).
         sortable: sortable && first.mode === 'snapshot',
         onSelection: hooks.onSelection, onViewport: hooks.onViewport,
@@ -196,7 +212,7 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
     funnelOpener.current?.(api ? columnId => { const column = columns.findIndex(item => item.id === columnId); if (column >= 0) apiRef.current?.openFunnel(column) } : undefined)
   }, [columns])
   // The grid can no longer read its rows: say why, rather than leave cells that read as loading.
-  const gone = snapshot.lost ? liveGridText.lost : snapshot.released ? liveGridText[snapshot.released] : undefined
+  const gone = stopped ?? (snapshot.lost ? liveGridText.lost : snapshot.released ? liveGridText[snapshot.released] : undefined)
   return <GridShell mountKey={`${probe}|${table}|${instanceKey(live)}|${state ? instanceKey(state) : 0}`} mount={mount} onApi={onApi} contents="rows"
     frameProps={{ className: 'live-grid', 'data-live-probe': probe, 'data-live-table': table }}
     rootProps={{ 'aria-label': label, ...contextMenu ? { 'data-output-view': 'live' } : {} }} rootRef={setRoot}

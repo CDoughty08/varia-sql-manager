@@ -245,22 +245,29 @@ try {
   await expect(queryPlanMenu(page)).toBeVisible()
   await expect(queryPlanOption(page, 'Include Actual Plan')).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(planTrigger).toBeFocused()
+  // A choice leaves the keyboard in the query, so the bar is entered again for the next one.
+  await expect(editorTextbox(page)).toBeFocused()
   await expect(planTrigger).toHaveText('Actual Plan')
+  await planTrigger.focus()
   await page.keyboard.press('ArrowDown')
   await expect(queryPlanOption(page, 'Include Actual Plan')).toHaveAttribute('aria-checked', 'true')
   await page.keyboard.press('Enter')
   await expect(planTrigger).toHaveText('Plan')
+  await expect(editorTextbox(page)).toBeFocused()
+  await planTrigger.focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await expect(queryPlanOption(page, 'Include Live Plan')).toBeFocused()
   await page.keyboard.press('Space')
-  await expect(planTrigger).toBeFocused()
+  await expect(editorTextbox(page)).toBeFocused()
   await expect(planTrigger).toHaveText('Live Plan')
+  await planTrigger.focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Space')
   await expect(planTrigger).toHaveText('Plan')
+  await expect(editorTextbox(page)).toBeFocused()
+  await planTrigger.focus()
   await page.keyboard.press('ArrowLeft')
   await expect(queryBarButton(page, 'Execute')).toBeFocused()
   await page.keyboard.press('ArrowRight')
@@ -378,8 +385,35 @@ try {
   await expect(editorTextbox(page)).toBeFocused()
   await activeDocument(page).focus()
   await page.keyboard.press('Space')
-  // The keyboard focus ring is a 2 px inset outline: the strip would clip the default ring, and forced colors drop box shadows.
-  expect(await activeDocument(page).evaluate(element => { const style = getComputedStyle(element); return [style.outlineStyle, style.outlineWidth, style.outlineOffset, style.boxShadow] })).toEqual(['solid', '2px', '-2px', 'none'])
+  // The keyboard focus ring is a 2 px inset outline drawn over the tab, whose fill would cover one behind it: the strip would clip the default ring, and forced
+  // colors drop box shadows. On the first tab of the strip it is clear of the divider beside Object Explorer, which paints over the tab's edge.
+  const tabRing = async tab => {
+    const drawn = await tab.evaluate(ringOf)
+    // Nothing paints over the ring's foot either, such as the line under the strip: hit testing misses a pseudo-element without pointer events.
+    const box = await tab.boundingBox(), image = await page.screenshot({ scale: 'css', clip: { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height) - 2, width: 1, height: 2 } })
+    const foot = await page.evaluate(async ([image, color]) => {
+      const context = new OffscreenCanvas(1, 3).getContext('2d')
+      context.drawImage(await createImageBitmap(new Blob([Uint8Array.from(atob(image), char => char.charCodeAt(0))])), 0, 0)
+      context.fillStyle = color
+      context.fillRect(0, 2, 1, 1)
+      const pixels = [0, 1, 2].map(y => [...context.getImageData(0, y, 1, 1).data])
+      return pixels.slice(0, 2).map(pixel => pixel.every((value, index) => Math.abs(value - pixels[2][index]) <= 2))
+    }, [image.toString('base64'), drawn.color])
+    return { ring: drawn.ring, covered: drawn.covered, foot }
+  }
+  const ringOf = tab => {
+    tab.focus()
+    const style = getComputedStyle(tab, '::after'), box = tab.getBoundingClientRect(), left = box.left + parseFloat(style.left) + 1, top = box.top + parseFloat(style.top) + 1
+    const middle = [box.left + box.width / 2, box.top + box.height / 2]
+    const covered = [[left, middle[1]], [box.right - 1, middle[1]], [middle[0], top], [middle[0], box.bottom - 1]].filter(([x, y]) => !tab.contains(document.elementFromPoint(x, y)))
+    return { ring: [style.outlineStyle, style.outlineWidth, style.outlineOffset, getComputedStyle(tab).boxShadow], covered, color: style.outlineColor }
+  }
+  const wholeRing = { ring: ['solid', '2px', '-2px', 'none'], covered: [], foot: [true, true] }
+  const ringed = documentTab(page, await activeDocument(page).getAttribute('aria-label'))
+  expect(await tabRing(documentTabs(page).locator(part.tabByDivider).first())).toEqual(wholeRing)
+  // The focus selects a tab, so this one comes last.
+  expect(await tabRing(ringed)).toEqual(wholeRing)
+  await expect(ringed).toHaveAttribute('aria-selected', 'true')
   await menu('file.save')
   await expect(unsavedMark(activeDocument(page))).toHaveCount(1)
   const originalName = await activeDocument(page).getAttribute('aria-label')
@@ -1030,6 +1064,10 @@ try {
   await selectOpenDocument(page, tabB)
   await expect(queryServer(page).getByRole('option', { selected: true })).toHaveText('server-b Disconnected')
   await expect(queryServer(page).getByRole('option', { selected: true })).toBeDisabled()
+  // The status bar says so once, beside a neutral dot for the backend.
+  await expect.poll(async () => (await queryStatus(page).innerText()).match(/Disconnected/g)?.length).toBe(1)
+  await expect(queryStatus(page)).toContainText('server-b')
+  await expect(backendReady(page, 'fake').locator(part.statusOnlineDot)).toHaveCount(0)
   // A disconnected query's Execute connects it first.
   await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))

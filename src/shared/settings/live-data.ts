@@ -32,15 +32,15 @@ export const liveDataSettings = [
     description: 'How far back each live view\'s charts reach. History is kept in memory only (at most 7,200 samples a chart, 4 MiB a view and 32 MiB in all; the newest samples are kept), never on disk, and is lost when the window reloads.'
   },
   {
-    key: 'liveData.fleetMaxServers', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Max active servers', type: 'integer',
+    key: 'liveData.fleetMaxServers', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Servers read at once', type: 'integer',
     min: fleetLimits.minMaxServers, max: fleetLimits.maxServersCap, default: fleetLimits.defaultMaxServers, unit: 'servers',
-    keywords: ['live', 'agent', 'fleet', 'jobs', 'servers', 'cap', 'limit', 'budget'],
-    description: 'Maximum number of connected Agent-capable SQL Servers that Fleet Job Activity Monitor subscribes to at once (1 to 24, default 16). Additional eligible servers wait as overflow so the live-stream budget stays protected.'
+    keywords: ['live', 'agent', 'fleet', 'jobs', 'servers', 'cap', 'limit', 'max', 'active', 'budget'],
+    description: 'How many connected servers Fleet Job Activity Monitor reads at once (1 to 24, default 16). It lists the servers it does not read.'
   },
   {
-    key: 'liveData.fleetPollIntervalSeconds', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Poll interval', type: 'integer',
+    key: 'liveData.fleetPollIntervalSeconds', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Refresh every', type: 'integer',
     min: fleetLimits.minPollIntervalMs / 1_000, max: fleetLimits.maxPollIntervalMs / 1_000, default: fleetLimits.defaultPollIntervalMs / 1_000, unit: 'seconds',
     keywords: ['live', 'agent', 'fleet', 'jobs', 'poll', 'interval', 'refresh', 'seconds'],
-    description: 'How often Fleet Job Activity Monitor samples each active server\'s jobs (15 to 300 seconds, default 15 seconds). The Agent service probe polls at 30 seconds or slower.'
+    description: 'How often Fleet Job Activity Monitor reads each server\'s jobs (15 to 300 seconds, default 15 seconds). Whether SQL Server Agent runs is read every 30 seconds or slower.'
   }
 ] as const satisfies readonly SettingDef[]

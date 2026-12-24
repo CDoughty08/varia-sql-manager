@@ -8,7 +8,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, explorerRow, expandExplorerPath } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentVerb, inspectorTab, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentVerb, inspectorTab, seeToast, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -62,7 +62,7 @@ try {
   await page.screenshot({ path: 'artifacts/agent-proxy-dark.png' })
   await documentVerb(proxy, 'ExportRunner', 'Create').click()
   await expect(documentTab(page, 'Proxy Account Properties - ExportRunner')).toHaveAttribute('aria-selected', 'true')
-  await expect(documentFrame(page, 'ExportRunner').getByRole('status').filter({ hasText: 'The proxy was created, and its credential with it' })).toBeVisible()
+  await seeToast(page, 'The proxy was created, and its credential with it')
   expect((await saves('agentProxy')).at(-1)).toMatchObject({ target: { kind: 'agent' }, secrets: { secret: '<redacted>' },
     agentProxy: { name: 'ExportRunner', newCredential: { name: 'ExportRunnerCred', identity: 'CONTOSO\\svc-export' }, grantSubsystems: [12] } })
   // The password reached the backend once and nowhere else: not the call log, not a script request, not the page after Save.
@@ -86,7 +86,7 @@ try {
   await inspectorTab(existing, 'Principals').click()
   await existing.getByRole('button', { name: 'Remove CONTOSO\\etl', exact: true }).click()
   await documentVerb(existing, 'FileShareWriter', 'Save · 2 changes').click()
-  await expect(existing.getByRole('status').filter({ hasText: 'The proxy was saved.' })).toBeVisible()
+  await seeToast(page, 'The proxy was saved.')
   expect((await saves('agentProxy')).at(-1)).toMatchObject({ target: { kind: 'agentProxy', name: 'FileShareWriter' }, proxyId: 1, agentProxy: { description: 'Writes the nightly extracts.', revokePrincipals: ['CONTOSO\\etl'] } })
   expect((await saves('agentProxy')).at(-1)).not.toHaveProperty('secrets')
   console.log('Properties passed: a proxy opens its document with its references, and Save sends only the changes under its id.')
@@ -106,7 +106,7 @@ try {
   await credential.getByLabel('Password', { exact: true }).fill(typed)
   await credential.getByLabel('Confirm password', { exact: true }).fill(typed)
   await documentVerb(credential, 'FileShareWriterCred', 'Save · 1 change').click()
-  await expect(credential.getByRole('status').filter({ hasText: 'The credential was saved' })).toBeVisible()
+  await seeToast(page, 'The credential was saved')
   expect((await saves('credential')).at(-1)).toMatchObject({ target: { kind: 'credential', name: 'FileShareWriterCred' }, secrets: { secret: '<redacted>' },
     credential: { id: 65536, modified: '2026-11-08T16:02:11.123', identity: 'CONTOSO\\svc-fswriter' } })
   expect((await callLog()).includes(typed)).toBe(false)

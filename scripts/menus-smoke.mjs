@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { dialogLifecycle, longRunRefusals, rendererWatchdog } from './fixtures/dialog-lifecycle.mjs'
 import { sessionPrompts } from './fixtures/session-prompts.mjs'
-import { activeDocumentName, activeMenuItem, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -277,13 +277,28 @@ try {
   await page.keyboard.type('q')
   await expect(openMenus()).toHaveCount(0)
   await expect.poll(editorText).toBe('xyzq')
-  // With no query open, leaving the menubar has nowhere to take focus back to, so the button lets it go.
+  // Closing several unsaved queries asks once, and Cancel keeps them all.
+  await choose('File', 'New Query')
+  await textbox().focus()
+  await page.keyboard.type('z')
+  const openTabs = await tabs().count()
   await choose('Window', 'Close All Documents')
+  await expect(unsavedDocuments(page).getByRole('checkbox', { name: /^Save / })).toHaveCount(2)
+  await expect(unsavedDocuments(page).getByRole('button', { name: 'Save Selected', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(unsavedDocuments(page)).toHaveCount(0)
+  await expect(tabs()).toHaveCount(openTabs)
+  await expect(textbox()).toBeFocused()
+  await choose('Window', 'Close All Documents')
+  await closeWithoutSaving(page)
   await expect(tabs()).toHaveCount(0)
+  // With no query open the empty editor's first action has the keyboard, and gets it back from the menubar.
+  const emptyNewQuery = page.getByRole('button', { name: 'New query', exact: true }).filter({ hasText: 'New query' })
+  await expect(emptyNewQuery).toBeFocused()
   await page.keyboard.press('F10')
   await expect(menubarItem('File')).toBeFocused()
   await page.keyboard.press('Escape')
-  await expect.poll(() => page.evaluate(() => !document.activeElement?.closest('[role="menubar"]'))).toBe(true)
+  await expect(emptyNewQuery).toBeFocused()
   await choose('File', 'New Query')
   await choose('File', 'New Query')
   await expect(tabs()).toHaveCount(2)
@@ -661,7 +676,7 @@ try {
   const panelMenu = menu('Panel tab'), editorButton = paneMenuButton(page, 'editor'), explorerTab = paneTab(page, 'explorer')
   await expect(editorButton).toHaveAttribute('aria-expanded', 'false')
   await editorButton.click()
-  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Close', 'Show Panel Tabs'])
+  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Close Query Editor Panel', 'Show Panel Tabs'])
   await expect(editorButton).toHaveAttribute('aria-expanded', 'true')
   await expect(activeMenuItem(page)).toHaveCount(0)
   await expect(page.locator(part.menuLayer)).toHaveAttribute('data-mnemonics', 'hidden')

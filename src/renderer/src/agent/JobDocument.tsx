@@ -7,7 +7,6 @@ import {
   agentJobFieldLabels, agentJobFieldSection, agentJobFields, agentJobText, changedAgentJobFields, gateClosedText, initialAgentJobDraft, notificationGates, uncategorizedCategory,
   type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobProblem, type AgentNotifyLevel
 } from '../../../shared/actions/agent-job.ts'
-import { jobErrorField } from '../../../shared/actions/schema.ts'
 import { agentLimits, notifyLevels } from '../../../shared/agent/catalog.ts'
 import { createFromText } from '../../../shared/agent/create-from.ts'
 import { createSeveralText } from '../../../shared/agent/create-several.ts'
@@ -26,7 +25,9 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
-import CreateSeveral, { SeveralBanner } from './CreateSeveral'
+import { errorInDocument } from './document-feedback'
+import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import CreateSeveral, { SeveralBanner, SeveralState } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
 import { jobCopySection, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
 import JobHistory from './JobHistory'
@@ -295,14 +296,19 @@ function StaleCompare({ state, service }: { readonly state: JobDocumentState; re
   </div>
 }
 
+/** The job was created but is not read since: it is on the server, and only a read shows it. */
+const createdUnread = (state: JobDocumentState) => !!state.unread && !state.model?.job
 /** The header's live state: running (its step), idle with its last outcome, or a job msdb no longer has. */
 function LiveState({ state }: { readonly state: JobDocumentState }) {
   const live = state.live, job = state.model?.job
-  if (!job) return state.model ? <StatusPill tone="neutral" label="Not saved yet" /> : null
+  if (!job) return state.model ? <StatusPill tone="neutral" label={createdUnread(state) ? 'Not read yet' : 'Not saved yet'} /> : null
   if (live?.gone) return <StatusPill tone="critical" label="Deleted" />
-  if (live?.running) return <StatusPill tone="running" label={`${live.retrying ? 'Between retries' : 'Running'}${live.step ? ` · step ${live.step}${live.steps ? ` of ${live.steps}` : ''}` : ''}`} />
-  const outcome = live?.lastOutcome ?? job.lastOutcome
-  return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={job.enabled ? `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` : 'Disabled'} />
+  if (live?.running) {
+    const running = `${live.retrying ? 'Between retries' : 'Running'}${live.step ? ` · step ${live.step}${live.steps ? ` of ${live.steps}` : ''}` : ''}`
+    return <StatusPill tone="running" label={running} />
+  }
+  const outcome = live?.lastOutcome ?? job.lastOutcome, label = job.enabled ? `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` : 'Disabled'
+  return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={label} />
 }
 
 /** Start with its step menu (Start once at step), Stop, and Cross-Server Compare / Copy actions. */
@@ -312,11 +318,11 @@ function StartTools({ state, service }: { readonly state: JobDocumentState; read
   if (!state.model?.job) return null
   const startable = service.canStart(state.id), connected = service.live(state.id), steps = state.model.steps.length
   return <>
-    <button type="button" disabled={!connected} onClick={() => void commands.execute('agent.compareJob', { tabId: state.id }, 'toolbar')} title="Compare this job across connected Agent servers">
-      <Icon name="git-compare" />Compare…
+    <button type="button" className="agent-job-tool" disabled={!connected} onClick={() => void commands.execute('agent.compareJob', { tabId: state.id }, 'toolbar')} title="Compare this job across connected Agent servers">
+      <Icon name="git-compare" /><span className="agent-job-tool-label">Compare…</span>
     </button>
-    <button type="button" disabled={!connected} onClick={() => void commands.execute('agent.copyJobToServer', { tabId: state.id }, 'toolbar')} title="Copy this job to another Agent server with destination preflight">
-      <Icon name="export" />Copy to Server…
+    <button type="button" className="agent-job-tool" disabled={!connected} onClick={() => void commands.execute('agent.copyJobToServer', { tabId: state.id }, 'toolbar')} title="Copy this job to another Agent server with destination preflight">
+      <Icon name="export" /><span className="agent-job-tool-label">Copy to Server…</span>
     </button>
     <span className="agent-job-start-split">
       {state.live?.running
@@ -395,7 +401,7 @@ function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSel
     ...usualSeconds !== undefined ? [{ id: 'usual', label: 'Usual time', value: durationWords(usualSeconds), mono: true }] : []
   ]
   const identityFacts: FactItem[] = [
-    { id: 'jobId', label: 'Job ID', value: job?.jobId ?? 'Not saved yet', mono: !!job, copyable: !!job },
+    { id: 'jobId', label: 'Job ID', value: job?.jobId ?? (createdUnread(state) ? '—' : 'Not saved yet'), mono: !!job, copyable: !!job },
     { id: 'startStep', label: agentJobText.startStep, value: startLabel },
     { id: 'created', label: 'Created', value: job ? job.created.replace('T', ' ') : '—', mono: !!job, copyable: !!job },
     { id: 'modified', label: 'Modified', value: job ? job.modified.replace('T', ' ').slice(0, 19) : '—', mono: !!job, copyable: !!job }
@@ -433,53 +439,54 @@ function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSel
  * Hero KPI strip, Ctrl+1..N tabs), STALE compare banner, New Job start panel, Create several full-height table, and Script drawer.
  */
 export default function JobDocument({ documentId }: { documentId: string }) {
-  const { jobDocuments } = useWorkbench()
+  const { jobDocuments, connections } = useWorkbench()
   const { documents } = useServiceSnapshot(jobDocuments)
+  // What needs the server follows it at once, as a lost connection changes nothing of the document's own.
+  useServiceSnapshot(connections)
   const { documents: historyDocs } = useServiceSnapshot(jobDocuments.history)
   const state = documents[documentId]
   if (!state) return <div className="agent-job-document" />
   const { model, draft } = state
   const editable = jobDocuments.canEdit(state.id), problems = jobDocuments.problems(state.id), problemSections = jobDocuments.problemSections(state.id)
   const args = { tabId: state.id }
-  const saveLabel = model?.job ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
+  const saveLabel = model?.job || createdUnread(state) ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
   const verbs: Verb[] = state.phase === 'choosing' ? [] : [{ command: 'agentJob.reload', args, label: 'Reload' }, { command: 'agentJob.save', args, label: saveLabel, emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the job…' : state.phase === 'saving' ? 'Saving the job…' : state.verb === 'starting' ? 'Starting the job…' : state.verb === 'stopping' ? 'Stopping the job…' : undefined
   const frameId = `agent-job-${state.id}`
-  const name = model?.job?.name ?? (draft?.name || 'New Job')
+  const name = jobDocuments.jobName(state.id) ?? 'New Job'
 
   // Create several (AG-6f): the copy turned into a table owns the tab through DocumentFrame's full-bleed `body` slot.
   if (state.several) return <DocumentFrame id={frameId} title={createSeveralText.tab} subtitle={state.source ? `New jobs like ${state.source.base.name}` : 'New jobs'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }]}
-    banner={<>{state.error && <InlineError message={state.error.message} code={state.error.code} context={`Create several jobs on ${state.server}`} />}<SeveralBanner state={state} service={jobDocuments} /></>}
+    state={<SeveralState state={state} service={jobDocuments} />}
+    banner={<SeveralBanner state={state} />}
     attributes={{ 'data-agent-job': state.id, 'data-agent-several': '' }}
     body={<CreateSeveral state={state} service={jobDocuments} />} />
 
   const rowAt = state.row ? jobDocuments.rowNumber(state.id) : undefined, rowLinked = state.row ? jobDocuments.rowLinked(state.id) : false
   const recovery = state.phase === 'loadFailed' || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => jobDocuments.reload(state.id) }] : []
+  const failure = errorInDocument(state)
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
     {state.stale ? <StaleCompare state={state} service={jobDocuments} />
-      : state.error && !state.error.field && <InlineError message={state.error.message} code={state.error.code} context={`Job ${name} on ${state.server}`} actions={recovery} />}
-    {jobErrorField(state.error) && !state.stale && <p className="property-field-error" role="alert"><Icon name="error" />{`Not saved: ${agentJobFieldLabels[jobErrorField(state.error)!]}. Nothing was changed; your changes are kept.`}</p>}
-    {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
+      : failure && <InlineError message={failure.message} code={failure.code} context={`Job ${name} on ${state.server}`} actions={recovery} />}
     {state.row && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{rowLinked && rowAt ? jobDocuments.rowPaused(state.id) ? createSeveralText.editorPaused(rowAt) : createSeveralText.editorBanner(rowAt) : createSeveralText.editorOrphan}</span>
       {rowLinked && <button type="button" className="link-button" onClick={() => jobDocuments.backToTable(state.id)}>{createSeveralText.backToTable}</button>}</div>}
-    {state.source && !state.row && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{state.promote
+    {state.source && !state.row && !createdUnread(state) && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{state.promote
       ? state.promote.mode === 'update'
         ? `Updating "${model?.job?.name ?? draft?.name ?? state.promote.sourceJobName}" on ${state.server} from "${state.promote.sourceJobName}" (${state.promote.sourceServer}). Review Destination Preflight before saving.`
         : `Copying "${state.promote.sourceJobName}" from ${state.promote.sourceServer} to ${state.server}. Review Destination Preflight before creating.`
       : createFromText.banner(state.source.base.name)}</span>
-      <button type="button" className="link-button" aria-expanded={!!state.compareOpen} onClick={() => jobDocuments.toggleCompare(state.id)}>{state.compareOpen ? createFromText.compareHide : createFromText.compare}</button></div>}
-    {state.source && state.compareOpen && <CopyCompare state={state} service={jobDocuments} />}
+      <CopyCompare state={state} service={jobDocuments} /></div>}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.job ? agentJobText.readOnly(model.job.owner) : model.readOnly}</p>}
   </>
-  const header = { title: name, subtitle: state.promote ? (state.promote.mode === 'update' ? `Update from ${state.promote.sourceServer}` : `Copy from ${state.promote.sourceServer}`) : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.phase !== 'choosing' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
-  if (state.phase === 'choosing') return <DocumentFrame id={frameId} {...header} banner={banner} attributes={{ 'data-agent-job': state.id }}>
+  const header = { title: name, subtitle: createdUnread(state) ? 'Job Properties' : state.promote ? (state.promote.mode === 'update' ? `Update from ${state.promote.sourceServer}` : `Copy from ${state.promote.sourceServer}`) : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.phase !== 'choosing' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
+  if (state.phase === 'choosing') return <DocumentFrame id={frameId} {...header} state={<DocumentState progress={phaseLabel} />} banner={banner} attributes={{ 'data-agent-job': state.id }}>
     <StartPanel state={state} service={jobDocuments} />
   </DocumentFrame>
 
   const historyView = historyDocs[state.id]
-  const baseDraft = model ? initialAgentJobDraft(model) : undefined
+  // What was saved is no change of the draft's, though the read it is compared with is from before.
+  const baseDraft = model && !state.unread ? initialAgentJobDraft(model) : undefined
   const changedFields = baseDraft && draft ? new Set<AgentJobField>(changedAgentJobFields(baseDraft, draft)) : new Set<AgentJobField>()
   const generalModified = (['name', 'owner', 'category', 'description', 'enabled'] as const).some(field => changedFields.has(field))
   const notifyModified = (['email', 'page', 'netSend', 'eventLog', 'delete', 'alerts'] as const).some(field => changedFields.has(field))
@@ -568,7 +575,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       label: 'Last Run',
       value: state.live?.gone ? 'Deleted'
         : state.live?.running ? (state.live.retrying ? 'Between retries' : 'Running')
-          : model.job ? (shortOutcomeWords[lastOutcome ?? 5] ?? 'Unknown') : 'Not saved yet',
+          : model.job ? (shortOutcomeWords[lastOutcome ?? 5] ?? 'Unknown') : createdUnread(state) ? '—' : 'Not saved yet',
       ...(state.live?.running && state.live.step ? { sub: `Step ${state.live.step}${state.live.steps ? ` of ${state.live.steps}` : ''}` }
         : !state.live?.running && model.job && lastRunStamp ? { sub: lastRunStamp } : {})
     },
@@ -600,7 +607,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id={frameId}
       {...header}
       surface="full"
-      state={<LiveState state={state} />}
+      state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'job', jobDocuments.live(state.id))}><LiveState state={state} /></DocumentState>}
       tools={<StartTools state={state} service={jobDocuments} />}
       verbs={verbs}
       kpis={kpis}

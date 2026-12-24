@@ -125,9 +125,9 @@ How Varia SQL Manager finds, downloads and installs new releases.
 
 ### Environment › Live Data
 
-Live views, such as the Activity Monitor and Fleet Job Activity: when they pause while hidden, how much chart history they keep, and Fleet polling bounds.
+Live views, such as the Activity Monitor and Fleet Job Activity: when they pause while hidden, how much chart history they keep, and how Fleet Job Activity Monitor reads its servers.
 
-Sections: **Hidden views** (Live views in tabs that are not shown, or in a minimized window), **Object Explorer**, **Charts**, **Fleet Job Activity** (Live-subscription cap and polling interval for Fleet Job Activity Monitor).
+Sections: **Hidden views** (Live views in tabs that are not shown, or in a minimized window), **Object Explorer**, **Charts**, **Fleet Job Activity** (How many servers Fleet Job Activity Monitor reads at once, and how often).
 
 | Section | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -136,8 +136,8 @@ Sections: **Hidden views** (Live views in tabs that are not shown, or in a minim
 | Hidden views | `liveData.stopAfterHiddenMinutes` | Stop after hidden for | Integer 1–60 minutes | 5 minutes | All | At once | How long a paused, hidden live view keeps its subscription before it ends it and frees what the backend holds for it. Showing the view again starts a new subscription; its history is kept. Greyed while `liveData.pauseWhenHidden` is False. |
 | Object Explorer | `liveData.explorerStatus` | Show live status in Object Explorer | Boolean | True | All | At once | While Object Explorer shows, reads each connected server's database states, restore progress, running SQL Server Agent jobs and availability group health every few seconds, on one session of its own per server, and each BigQuery connection's running jobs (a free job listing, never a query), and shows them as chips on the nodes. It pauses while Object Explorer or the window is hidden, and never reloads the tree. While it is False, nodes show only what their list said when it loaded. |
 | Charts | `liveData.historyMinutes` | Keep chart history for | Integer 5–120 minutes | 60 minutes | All | At once | How far back each live view's charts reach. History is kept in memory only (at most 7,200 samples a chart, 4 MiB a view and 32 MiB in all; the newest samples are kept), never on disk, and is lost when the window reloads. |
-| Fleet Job Activity | `liveData.fleetMaxServers` | Max active servers | Integer 1–24 servers | 16 servers | All | At once | Maximum number of connected Agent-capable SQL Servers that Fleet Job Activity Monitor subscribes to at once (1 to 24, default 16). Additional eligible servers wait as overflow so the live-stream budget stays protected. |
-| Fleet Job Activity | `liveData.fleetPollIntervalSeconds` | Poll interval | Integer 15–300 seconds | 15 seconds | All | At once | How often Fleet Job Activity Monitor samples each active server's jobs (15 to 300 seconds, default 15 seconds). The Agent service probe polls at 30 seconds or slower. |
+| Fleet Job Activity | `liveData.fleetMaxServers` | Servers read at once | Integer 1–24 servers | 16 servers | All | At once | How many connected servers Fleet Job Activity Monitor reads at once (1 to 24, default 16). It lists the servers it does not read. |
+| Fleet Job Activity | `liveData.fleetPollIntervalSeconds` | Refresh every | Integer 15–300 seconds | 15 seconds | All | At once | How often Fleet Job Activity Monitor reads each server's jobs (15 to 300 seconds, default 15 seconds). Whether SQL Server Agent runs is read every 30 seconds or slower. |
 
 ### Environment › Object Explorer
 
@@ -215,7 +215,7 @@ Active tab emphasis, query dialect icons, and the query window's status bar. A p
 | `textEditor.editorTab.indicatorThicknessPx` | Indicator thickness | One of `1.5` (1.5 px), `2` (2 px), `2.5` (2.5 px), `3` (3 px), `3.5` (3.5 px), `4` (4 px) | 2.5 px | All | At once | Thickness in pixels of the active tab focus indicator bar. |
 | `textEditor.editorTab.activeWashOpacity` | Active tab wash opacity | Integer 0–30 % | 13 % | All | At once | Tint opacity blended onto the active tab background, capped at 30% to preserve text contrast. Shown after the field: max 30% for contrast. |
 | `textEditor.editorTab.activeFrameOpacity` | Active frame opacity | Integer 0–80 % | 36 % | All | At once | Opacity of the active tab side hairlines or floating pill outline ring. |
-| `textEditor.editorTab.inactiveTabOpacity` | Inactive tab opacity | Integer 45–100 % | 74 % | All | At once | Opacity of inactive editor tabs relative to the active tab. |
+| `textEditor.editorTab.inactiveTabOpacity` | Inactive tab opacity | Integer 45–100 % | 90 % | All | At once | Opacity of inactive editor tabs relative to the active tab. |
 | `textEditor.editorTab.inactiveConnectionStripeOpacity` | Inactive connection stripe opacity | Integer 0–100 % | 32 % | All | At once | Opacity of the connection color stripe on inactive tabs. |
 | `textEditor.editorTab.unfocusedSplitEmphasis` | Unfocused split group emphasis | One of `muted` (Muted), `minimal` (Minimal), `matchActive` (Match Active) | Muted | All | At once | How the active tab in an unfocused split editor group is emphasized relative to the focused group. |
 | `textEditor.editorTab.showDialectIcons` | Show dialect icons on query tabs | Boolean | True | All | At once | Show distinct SQL Server, BigQuery, and Cross-Engine dialect icons on query tabs. |

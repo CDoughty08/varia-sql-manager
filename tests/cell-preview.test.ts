@@ -868,6 +868,39 @@ describe('CellPreviewPanel component', () => {
     expect(create).toHaveBeenCalledOnce()
   })
 
+  it('keeps room in the gutter for the last line number before a fill starts, so no chunk widens it and wraps every line again', async () => {
+    const log: string[] = [], frames: FrameRequestCallback[] = []
+    const instance = { updateOptions: (options: { lineNumbersMinChars?: number }) => { if (options.lineNumbersMinChars) log.push('gutter ' + options.lineNumbersMinChars) },
+      setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
+    const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback))
+    cleanups.push(() => { create.mockRestore(); frame.mockRestore() })
+    const model = {
+      updateOptions: vi.fn(), setValue: () => { log.push('first chunk') }, applyEdits: () => { log.push('chunk') }, dispose: vi.fn(), isDisposed: () => false,
+      getLanguageId: () => 'plaintext', getEOL: () => '\n', onDidChangeOptions: vi.fn(), getLineCount: () => 1, getLineMaxColumn: () => 1
+    }
+    let changeOptions = () => {}
+    const panel = previewFixture({ editor: { createModel: () => model, setModelLanguage: vi.fn() } }, undefined, undefined, {
+      monacoOptions: () => ({ guides: { bracketPairs: 'active' } }),
+      subscribe: (notify: () => void) => { changeOptions = notify; return () => {} }
+    })
+    panel.render(true)
+    log.length = 0
+    // A long JSON value is read twice, the second time formatted; this one is not JSON, so it shows as stored.
+    const text = 'abcdefghi\n'.repeat(12_000)
+    await panel.answer(0, text)
+    await panel.answer(1, text)
+    expect(log).toEqual(['first chunk', 'gutter 5'])
+    while (frames.length) frames.shift()!(0)
+    expect(log).toEqual(['first chunk', 'gutter 5', 'chunk'])
+    // Changing Tools › Options applies the panel's own options again.
+    changeOptions()
+    expect(log.at(-1)).toBe('gutter 5')
+    panel.render(true, 1)
+    await panel.answer(2, 'one line')
+    expect(log.slice(-2)).toEqual(['first chunk', 'gutter 3'])
+  })
+
   it('releases the Monaco model and cancels a pending fill on hide, then rebuilds from the pin without a read', async () => {
     const instance = { updateOptions: vi.fn(), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
     const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)

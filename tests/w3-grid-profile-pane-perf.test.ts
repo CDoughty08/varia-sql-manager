@@ -700,7 +700,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
   })
 
   /** The query popout `pop-1` of the fixture's editor groups. */
-  async function mountPopout(f: ReturnType<typeof workbenchFixture>): Promise<HTMLElement> {
+  async function mountPopout(f: ReturnType<typeof workbenchFixture>, title: QueryPopoutRecord['title'] = () => {}): Promise<HTMLElement> {
     const status = new EditorStatusService()
     const record: QueryPopoutRecord = {
       id: 'pop-1',
@@ -709,7 +709,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
       root: document.body,
       status,
       bounds: { x: 0, y: 0, width: 800, height: 600 },
-      title: () => {},
+      title,
       dispose: () => {}
     }
     const controller = {
@@ -749,8 +749,9 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     })
 
     const appearanceSpy = vi.spyOn(statusBarAppearanceModule, 'statusBarAppearance')
-    const host = await mountPopout(f)
-    expect(host.querySelector('.query-popout-title')?.textContent).toBe('Popout.sql')
+    const titleSpy = vi.fn()
+    await mountPopout(f, titleSpy)
+    expect(titleSpy).toHaveBeenLastCalledWith('Popout.sql — Varia SQL Manager')
     appearanceSpy.mockClear()
 
     // Unrelated updates on mainTab / c3 must NOT re-render QueryPopoutWindow.
@@ -761,7 +762,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     // Updating the popout's own tab DOES update the popout title reactively.
     await act(async () => { f.documents.rename(popoutTab.id, 'PopoutRenamed.sql') })
     expect(appearanceSpy).toHaveBeenCalledTimes(1)
-    expect(host.querySelector('.query-popout-title')?.textContent).toBe('PopoutRenamed.sql')
+    expect(titleSpy).toHaveBeenLastCalledWith('PopoutRenamed.sql — Varia SQL Manager')
 
     // Updating a status-bar field (e.g., database via rehome) on the popout's active single connection DOES propagate.
     appearanceSpy.mockClear()

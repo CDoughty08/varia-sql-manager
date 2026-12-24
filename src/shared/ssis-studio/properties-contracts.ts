@@ -567,19 +567,21 @@ export type SsisPropertyCategory =
   | 'Debugging'
   | 'Task Properties'
   | 'Component Properties'
+  | 'Input & Output Properties'
   | 'Custom Attributes'
   | 'Custom Project Properties'
 
 export const ssisPropertyCategoryOrder: readonly SsisPropertyCategory[] = [
   'General',
+  'Task Properties',
+  'Component Properties',
+  'Input & Output Properties',
   'Build & Target',
   'Execution',
   'Evaluation',
   'Transactions',
   'Security',
-  'Task Properties',
   'Connection',
-  'Component Properties',
   'Debugging',
   'Custom Attributes',
   'Custom Project Properties'
@@ -608,6 +610,10 @@ export interface SsisPropertyDescriptor {
   readonly supportsExpression?: boolean
   /** True for value properties (such as a precedence constraint's Expression) that open the Expression Editor directly without a `<DTS:PropertyExpression>` override. */
   readonly expressionEditor?: boolean
+  /** True when the value is text of several lines, such as a mail message. */
+  readonly multiline?: boolean
+  /** True when the value may assign a variable (`@[User::X] = ...`), as an Expression Task's does. */
+  readonly expressionAssigns?: boolean
   readonly expressionName?: string
   readonly expression?: string
   readonly isMixed?: boolean

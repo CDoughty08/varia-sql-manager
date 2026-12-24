@@ -78,7 +78,7 @@ function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toa
   const messageId = useId()
   const countId = useId()
   const severity = toastSeverities[toast.severity]
-  const details = toast.report && toast.severity === 'error' ? errorDetailsText({ ...toast.report, message: toast.message }) : undefined
+  const details = toast.report && toast.severity === 'error' ? errorDetailsText({ ...toast.report, message: toast.full ?? toast.message }) : undefined
   // Focus leaves a dismissed toast for its neighbour, or for where it came from, before the toast goes.
   const dismiss = () => { leave(box.current); notifications.dismiss(toast.id) }
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -99,7 +99,7 @@ function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toa
     onFocus={() => notifications.hold(toast.id, true)} onBlur={blur}>
     <Icon name={severity.icon} className="toast-icon" />
     <div className="toast-body">
-      <p id={messageId} className="toast-message">{toast.message}</p>
+      <p id={messageId} className="toast-message" title={toast.full}>{toast.message}</p>
       {(!!toast.actions?.length || details !== undefined) && <div className="toast-actions">
         {toast.actions?.map(action => <button key={action.label} type="button" onClick={() => { leave(box.current); notifications.run(toast.id, action) }}>{action.label}</button>)}
         {details !== undefined && <button type="button" onClick={() => { void copyText(writeClipboard, details).then(setCopied) }}>Copy details</button>}

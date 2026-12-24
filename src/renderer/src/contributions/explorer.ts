@@ -43,6 +43,8 @@ export function explorerContribution({ commands, documents, connections, explore
   api: Pick<VariaApi, 'writeClipboardText'> & Partial<Pick<VariaApi, 'bigQueryConnectionProjects' | 'explorerChildren' | 'explorerCancel' | 'loadConnectionLibrary' | 'connect' | 'acceptConnectionRequest' | 'cancelConnectionRequests'>>): Disposable {
   const nodeOf = (args?: CommandArgs): ExplorerMenuNode | undefined => args?.target && args.target.kind !== 'explorerTools' ? explorerNodeOf(args) : explorer.menuNode(explorer.getSnapshot().selected)
   const live = (node: ExplorerMenuNode | undefined): node is ExplorerMenuNode => !!node && !node.lost && connections.isLive(node.connectionId)
+  const comparedNode = (args?: CommandArgs) => args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
+  const isAgentJob = (node: Pick<ExplorerMenuNode, 'kind'> | undefined): boolean => node?.kind === 'agentJob'
   const queryNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && (node.kind === 'server' || node.kind === 'database') ? node : undefined }
   // A BigQuery Search Objects result: New Query opens on its connection.
   const bigQueryHit = (args?: CommandArgs) => {
@@ -423,14 +425,10 @@ export function explorerContribution({ commands, documents, connections, explore
     }),
     // 1-Click Object / Schema Diff across connected servers/databases (QOL-14).
     commands.register('explorer.compareWith', {
-      when: args => {
-        const target = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
-        return !!objectDiff?.canCompare(target)
-      },
-      run: args => {
-        const target = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
-        objectDiff?.pickAndCompare(target)
-      }
+      when: args => !isAgentJob(comparedNode(args)) && !!objectDiff?.canCompare(comparedNode(args)),
+      // A job has a comparison of its own, Compare Job…, so a second entry with the same icon is left out.
+      unavailable: args => isAgentJob(comparedNode(args)) ? 'Choose Compare Job… to compare a SQL Server Agent job.' : undefined,
+      run: args => { objectDiff?.pickAndCompare(comparedNode(args)) }
     }),
     // Star a Project…: lists accessible projects on the BigQuery handle AND accepts typing any valid project ID (e.g. bigquery-public-data).
     commands.register('bigquery.starProjectPrompt', {

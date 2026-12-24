@@ -240,6 +240,15 @@ describe('Monaco runtime keybinding rules', () => {
     .filter(item => item.command === command && item.resolvedKeybinding).map(item => item.resolvedKeybinding!.getUserSettingsLabel()).sort()
   const editor = { editorFocus: true, editorTextFocus: true, textInputFocus: true }
 
+  it('draws the workbench\'s icons without an editor: Monaco writes their glyph rules only for its first one', async () => {
+    const { drawMonacoIcons } = await import('../src/renderer/src/core/monaco-icons')
+    drawMonacoIcons()
+    drawMonacoIcons()
+    const rules = document.querySelectorAll('style.monaco-colors')
+    expect(rules).toHaveLength(1)
+    expect(rules[0].textContent).toMatch(/\.codicon-close:before\s*{\s*content:/)
+  })
+
   it('starts from the defaults', () => {
     const { KeyMod, KeyCode } = loaded.monaco
     expect(press(KeyMod.CtrlCmd | KeyCode.KeyF, editor)).toBe('actions.find')

@@ -115,6 +115,7 @@ public sealed class SsisEngineExecutor
             DataViewerSpecs = effectiveOptions.DataViewerSpecs,
             DataViewerController = effectiveOptions.DataViewerController,
             DataViewerSensitiveBufferZeroHook = effectiveOptions.DataViewerSensitiveBufferZeroHook,
+            ScriptComponentUnloadHook = effectiveOptions.ScriptComponentUnloadHook,
             SpillDiskQuotaBytes = effectiveOptions.SpillDiskQuotaBytes,
             SpillMemoryBudgetBytes = effectiveOptions.SpillMemoryBudgetBytes,
             WorkspaceTrusted = effectiveOptions.WorkspaceTrusted,

@@ -1,7 +1,9 @@
 // Pure live property source adapter for open SSIS Package designers (Control Flow + Event Handlers).
 // Consumes the shared property engine in src/shared/ssis-studio/properties.ts and commits edits into
 // ControlFlowHistory as single undoable logical steps.
+import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import { constraintScopeId, scopeItemsAround } from '../../../../shared/ssis-studio/expression-scope'
 import {
   toolboxItemForKind,
   type SsisCanvasLayoutDto,
@@ -23,6 +25,7 @@ import {
   applyMultiExecutablePropertyChange,
   applyPackageExpressionChange,
   applyPackagePropertyChange,
+  executablePropertyProblem,
   buildConstraintPropertyDescriptors,
   buildEventHandlerPropertyDescriptors,
   buildExecutablePropertyDescriptors,
@@ -307,6 +310,8 @@ export interface PackageLivePropertySourceDeps {
   readonly getGraphMeta: () => PackageGraphMeta | null
   readonly getAuthoritativeDataFlows: () => SsisLayoutSidecarDto['dataFlows']
   readonly getProjectProtectionLevel: () => SsisProtectionLevel | undefined
+  /** The connection managers the package's tasks can refer to. */
+  readonly getConnections?: () => readonly SsisConnectionManagerView[]
   readonly getRevision: () => number
   readonly subscribe: (listener: () => void) => () => void
   readonly commitModel: (nextModel: PackageDesignerModel, rekeyedDataFlows?: boolean) => void
@@ -370,7 +375,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
         }
         case 'executable': {
           const found = findExecutableAnywhere(model, target.executableId)
-          return found ? buildExecutablePropertyDescriptors(found.executable) : null
+          return found ? buildExecutablePropertyDescriptors(found.executable, deps.getConnections?.()) : null
         }
         case 'multiExecutable': {
           const execs: SsisExecutableDto[] = []
@@ -510,6 +515,12 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
       }
     },
 
+    valueProblem(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): string | null {
+      const model = deps.getModel()
+      const found = model && target.kind === 'executable' ? findExecutableAnywhere(model, target.executableId) : undefined
+      return found ? executablePropertyProblem(found.executable, descriptorId, nextValue) : null
+    },
+
     applyExpression(target: SsisPropertyTarget, expressionName: string, expression: string | undefined): boolean {
       const model = deps.getModel()
       const meta = deps.getGraphMeta()
@@ -627,9 +638,17 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
     },
 
     expressionScopeId(target: SsisPropertyTarget): string | undefined {
-      if (target.kind === 'executable') return target.executableId
-      if (target.kind === 'eventHandler') return target.eventHandlerId
+      const model = deps.getModel(), meta = deps.getGraphMeta()
+      if (!model || !meta) return undefined
+      if (target.kind === 'executable') return findExecutableAnywhere(model, target.executableId)?.executable.refId
+      if (target.kind === 'eventHandler') return findEventHandlerInModel(model, target.eventHandlerId, meta.packageName)?.handler.refId
+      if (target.kind === 'constraint') return constraintScopeId(findConstraintAnywhere(model, target.constraintId)?.constraint.refId ?? '')
       return undefined
+    },
+
+    scopeItems(refId: string | undefined) {
+      const model = deps.getModel()
+      return model ? scopeItemsAround(model, refId) : []
     }
   }
 }

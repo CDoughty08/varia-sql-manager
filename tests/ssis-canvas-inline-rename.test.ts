@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { SsisExecutableDto } from '../src/shared/ssis-studio/graph'
 import type { Camera } from '../src/renderer/src/plans/geometry'
-import type { ControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { CONTAINER_TITLE_LEFT, type ControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import CanvasInlineRename, { type CanvasInlineRenameTarget } from '../src/renderer/src/ssis-studio/canvas/CanvasInlineRename'
@@ -402,6 +402,9 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
 
     // Inline rename renders on both expanded and collapsed containers, and engine.update receives renamingNodeId.
     expect(host.querySelector<HTMLInputElement>('input[aria-label="Executable name"]')?.value).toBe('Outer Container')
+    // The box starts at the title, after the collapse button and the icon, give or take its border and padding.
+    const left = Number(/translate3d\(([-\d.]+)px/.exec(host.querySelector<HTMLElement>('.canvas-inline-rename-wrap')!.style.transform)![1])
+    expect(left - engineTracker.cameraSets.at(-1)!.x - 80).toBe(CONTAINER_TITLE_LEFT - 2)
     await act(async () => {
       root.render(renderView({ collapsed: true, renamingNodeId: 'c1', active: true }))
     })

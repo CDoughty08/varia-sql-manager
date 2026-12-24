@@ -19,13 +19,13 @@ import { gridKeyAction, pageStep } from './keyboard'
 import { cellKey, type GridMarks } from './marks'
 import { ColumnLayout, frozenColumn, hitTest, rowHeaderWidth, visibleRange, type ColumnAxis, type VisibleRange } from './layout'
 import { UniformLayout } from './uniform-layout'
-import { fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, typeHintChars } from './measure'
+import { displayColumns, fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, startMostWidth, typeHintChars, type StartMost } from './measure'
 import { freshRing, ringStep, rotation, slotOf, type RowRing } from './ring'
 import { RowSizes } from './row-sizes'
 import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, topRowOf, type ScrollModel } from './scroll'
 import { columnSelection, columnTitle, covered, dragSelection, navigate, pressButton, pressSelection, rotateSelection, selectAll, windowRanges, type CellRange, type GridHit, type GridSelection, withinCap } from './selection'
 import type { GridStats } from './stats'
-import { remapSelection, remapTop, sameSelection, type RowMap } from './swap'
+import { pickedSelection, remapSelection, remapTop, sameSelection, type RowMap } from './swap'
 import { colorAt, highlightColors, type RowHighlights } from './highlights'
 import { tableTiles, tileKey, transposedTiles, type TileShape } from './tiles'
 import { whitespaceRuns, type WhitespaceMode } from './whitespace'
@@ -188,6 +188,12 @@ export interface GridViewOptions {
   readonly stats?: GridStats
   /** Whether headers show each column's SQL type after its name (Tools › Options › Query Results › Results to Grid). */
   readonly showTypes?: boolean
+  /** By column, a text its first width always has room for: the longest word of a fixed set, a whole time. The first rows may
+   *  hold none of them, and they size the columns once. */
+  readonly widest?: readonly (string | undefined)[]
+  /** By column, the most its first width takes, under the usual 400 px: a long name must not push the column that matters out
+   *  of view. Dragging or fitting the column widens it as any other. */
+  readonly startMost?: readonly (StartMost | undefined)[]
   /** How cells show spaces, tabs and line breaks (queryResults.grid.whitespace); `none` by default. */
   readonly whitespace?: WhitespaceMode
   /** A bar behind each row number shows the row's bytes (queryResults.grid.rowSize); off by default. */
@@ -216,6 +222,20 @@ export interface GridViewOptions {
   onOpenValue?(row: number, column: number): void
   /** Previews any cell (double-click on a data cell) in the Cell Preview side panel. */
   onPreviewCell?(row: number, column: number): void
+  /**
+   * The rows are what the owner's commands act on (a job monitor's Start, Disable): only a press or a key picks one. No
+   * first cell becomes current on its own, and a swap keeps exactly the picked rows still there (swap.ts, pickedSelection)
+   * where another grid moves on to a neighbour of a row that left. No column is selected whole, from its header or with
+   * Ctrl+Space: that would pick every row, which only Select All and the corner do.
+   */
+  readonly pickedRows?: boolean
+  /** The rows change while the grid is open (a live table): a column the user has not sized grows when rows come with wider
+   *  values, up to the width a first measure gives. It never shrinks, so samples do not make columns jump. A value still cut
+   *  ends with an ellipsis. */
+  readonly growColumns?: boolean
+  /** The descriptor column (a log's message) that takes the width the others leave free, and never less than its values ask
+   *  for. A width the user gives it stays. */
+  readonly fillColumn?: number
   /** A live table's log (LiveGrid): when the view is at the last row as rows arrive, it stays at the last row. */
   readonly followTail?: boolean
   /** A fitted grid sized to all its rows inside an ancestor scroll container: virtualizes painted rows against the
@@ -270,8 +290,9 @@ export interface GridViewOptions {
  * view. Rows and cells live in slots reused by index (row r in slot r mod n); a cell's look is one class string and its
  * text a persistent Text node, written only when they change. Up to the scroll cap the scroller is native; past it the
  * view maps a cap-tall scroller onto the rows (scroll.ts). Exactly one animation frame is pending at a time; a frame
- * reads the scroller first and writes after. Widths live in the grid's saved state: the first rows size the columns
- * once, and after that only the user does, by dragging a header's border or double-clicking it to fit. Every frame and
+ * reads the scroller first and writes after. Widths live in the grid's saved state: the first rows (and the
+ * owner's `widest` texts) size the columns once, and after that only the user does, by dragging a header's border or
+ * double-clicking it to fit, but for a live list's, which grow for wider values (`growColumns`). Every frame and
  * listener is contained: after 3 failures in a row the grid stops and its shell offers Retry.
  */
 export class GridView {
@@ -394,6 +415,9 @@ export class GridView {
   /** A match chosen before layout returns. Keep the cell until a frame can measure its viewport. */
   private pendingMatch?: { row: number; column: number }
   private pendingTop: number | undefined
+  /** The height the last frame painted, and with `pickedRows` where the view was before a shorter one moved it to the picked row. */
+  private paintedHeight = 0
+  private lifted: { readonly from: number; readonly to: number; readonly height: number } | undefined
   private pendingLeft: number | undefined
   /** Whether a scroll event came since the last frame, and the scroller's offsets that frame left (offsetsDropped). */
   private scrolled = false
@@ -435,6 +459,8 @@ export class GridView {
   private resultCount: number
   private measuring: AbortController | undefined
   private measureRetry: ReturnType<typeof setTimeout> | undefined
+  /** `growColumns`: how many rows of the result shown have been measured for wider values. */
+  private grownTo = 0
   /** The click count of the last press (a double-click's second press opens no second value tab). */
   private clicks = 0
   private status: GridStatus = {}
@@ -456,6 +482,7 @@ export class GridView {
     // The gutter's look (styles.css): a comparison's row headers draw its kind bar and mark.
     if (this.diff) o.root.dataset.gutter = 'diff'
     else delete o.root.dataset.gutter
+    o.root.toggleAttribute('data-grow-columns', o.growColumns === true || o.fillColumn !== undefined)
     this.resultCount = o.resultCount
     // A follow-tail grid built over a kept state that had left the tail opens where it was, not at the newest rows.
     this.atEnd = o.state.following ?? true
@@ -489,11 +516,12 @@ export class GridView {
     } else {
       // Widths belong to the grid's saved state; they are allocated on first mount, from the declared types.
       if (!o.state.widths || o.state.widths.length !== this.columns) {
-        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth))
+        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth, startMostWidth(o.startMost?.[index], undefined)))
         o.state.sized = false
+        delete o.state.fillBase
       } else if (o.state.widths.some(Number.isNaN)) {
         // A rebuilt Pivot keeps the widths of the columns it shares with the old one by name; the rest start as new.
-        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth) : width)
+        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth, startMostWidth(o.startMost?.[index], undefined)) : width)
       }
       this.offsets = o.state
       const maxTotal = this.cap - rowHeaderWidth(0, this.charWidth)
@@ -568,11 +596,21 @@ export class GridView {
           return true
         }
         default: {
+          // As a press on a column's header: a whole column would be every row.
+          if (this.o.pickedRows && action.type === 'selectColumns') return true
           // The keys move over what is drawn: in a transposed grid Right is the result's next row, and Ctrl+End the last
           // column's value in the last row drawn.
           const rows = this.drawnRows(), columns = this.drawnColumns()
           if (rows <= 0 || columns <= 0) return true
-          const current = this.selection() ?? firstCell(this.o.entry)
+          const chosen = this.selection()
+          if (!chosen && this.o.pickedRows && action.type === 'move' && ['up', 'down', 'left', 'right'].includes(action.move)) {
+            // Nothing is picked: the first arrow picks the first row in view rather than the one after it.
+            const row = Math.min(this.viewport?.firstRow ?? 0, rows - 1)
+            this.select(cellSelection(this.o.entry, row, 0))
+            this.reveal(row, 0)
+            return true
+          }
+          const current = chosen ?? firstCell(this.o.entry)
           const pageHeight = this.o.outerScroll && this.outerViewportHeight > 0 ? Math.min(this.viewportHeight, this.outerViewportHeight) : this.viewportHeight
           const next = navigate(current, action, { rows, columns, pageRows: pageStep(pageHeight - g.headerHeight) })
           this.select(next)
@@ -971,11 +1009,14 @@ export class GridView {
     this.fitting = undefined
     this.cancelMeasure()
     this.measureShort = 0
+    this.unmeasured = undefined
     this.stopHandle()
     this.pendingMatch = undefined
     this.data.dispose()
+    const before = this.handle.getSnapshot().rowsAvailable
     this.handle = handle
     this.descriptor = descriptor
+    this.grownTo = 0
     this.types = descriptor.columns.map(sqlTypeLabel)
     this.links = this.linksOf(descriptor)
     this.numeric = this.numericOf(descriptor)
@@ -987,12 +1028,13 @@ export class GridView {
     const selection = this.sourceSelection()
     if (selection) {
       const nextRows = handle.getSnapshot().rowsAvailable
+      const moved = (from: GridSelection | undefined, columns: number) => this.o.pickedRows ? pickedSelection(from, mapRow, before, nextRows, columns) : remapSelection(from, mapRow, nextRows, columns)
       if (!this.rotated && !this.columnView.isDefault && state.drawnSelection?.entry === this.o.entry) {
-        const remappedDrawn = remapSelection(state.drawnSelection, mapRow, nextRows, this.columnView.visibleCount)
+        const remappedDrawn = moved(state.drawnSelection, this.columnView.visibleCount)
         state.drawnSelection = remappedDrawn
         state.selection = remappedDrawn ? mapSelectionToDescriptor(remappedDrawn, this.columnView) : undefined
       } else {
-        state.selection = remapSelection(selection, mapRow, nextRows, this.columns)
+        state.selection = moved(selection, this.columns)
         state.drawnSelection = undefined
       }
       // The owner hears of a moved or cleared selection as of any other (CellPreviewPanel, details pane, Kill, the active row's key).
@@ -1205,6 +1247,26 @@ export class GridView {
     } else this.reveal(row, column)
   }
 
+  /** `pickedRows`: a form or panel opening under the grid takes its lower rows, and with them the row it is about: the view moves
+   *  up just enough to keep the active row, and back once the room is there again, unless it was scrolled meanwhile. */
+  private keepPickedInView(height: number): void {
+    const before = this.paintedHeight
+    this.paintedHeight = height
+    if (!this.o.pickedRows || this.rotated || this.o.outerScroll || !before || before === height) return
+    const top = this.pendingTop ?? this.offsets.virtualTop, row = this.selection()?.active.row
+    const kept = this.lifted && Math.abs(top - this.lifted.to) < 1 ? this.lifted : undefined
+    const from = kept?.from ?? top, full = kept?.height ?? before, body = (of: number) => of - g.headerHeight
+    this.lifted = undefined
+    let to = from
+    if (row !== undefined) {
+      const rowTop = row * g.rowHeight, rowEnd = rowTop + g.rowHeight
+      if (!kept && (rowEnd <= top || rowTop >= top + body(before))) return
+      to = Math.max(from, Math.min(rowTop, rowEnd - body(height)))
+    }
+    if (to !== top) this.pendingTop = to
+    if (height < full) this.lifted = { from, to, height: full }
+  }
+
   private offsetsFor(row: number, column: number, rowHeader: number) {
     return ensureVisible({
       virtualTop: this.pendingTop ?? this.offsets.virtualTop, scrollLeft: this.pendingLeft ?? this.offsets.scrollLeft, viewportWidth: this.viewportWidth,
@@ -1338,14 +1400,15 @@ export class GridView {
   }
 
   /**
-   * What a keyboard-opened menu opens below: the active cell, else the first cell in view, else the header row. A frame
-   * still pending (a click or key just moved the active cell) is painted first.
+   * What a keyboard-opened menu opens below: the active cell, else the first cell in view, else the header row. With
+   * `pickedRows` and none picked, the header row: the menu is about no row. A frame still pending (a click or key just moved
+   * the active cell) is painted first.
    */
   private menuAnchor(): Element {
     this.flushFrame()
     if (this.activeEl) return this.activeEl
     const range = this.lastRange
-    if (range && this.rowSlots.length > 0 && this.ring) {
+    if (range && this.rowSlots.length > 0 && this.ring && !this.o.pickedRows) {
       const slot = this.rowSlots[slotOf(this.ring, range.firstRow, this.rowSlots.length)]
       const first = slot.shown && slot.row === range.firstRow
         ? (slot.pinnedCells?.find(cell => cell.shown) ?? slot.cells.find(cell => cell.shown && cell.column === range.firstColumn))
@@ -1515,6 +1578,8 @@ export class GridView {
       // A right-press on a border is a press on its column, which the menu then acts on (on the corner, for the name column's).
       hit = hit.column === frozenColumn ? { kind: 'corner' } : { kind: 'column', column: hit.column }
     }
+    // Where the rows are what commands act on, a column's header is not every row, and a menu asked for on the corner picks none.
+    if (this.o.pickedRows && (hit.kind === 'column' || (hit.kind === 'corner' && press !== 'primary'))) return
     const add = press === 'primary' && this.gestures.matches('grid.addToSelection', event), shift = this.gestures.matches('grid.extendSelection', event)
     this.select(pressSelection(this.selection(), hit, { entry: this.o.entry, shift, right: press === 'secondary', add, rows: this.drawnRows(), columns: this.drawnColumns() }))
     if (press !== 'primary' || hit.kind === 'corner') return
@@ -2061,7 +2126,8 @@ export class GridView {
   /** The first frame after rows arrive sizes columns the user has not sized, or one shared width when transposed. */
   private measureColumns(rows: number, revision: number | undefined): void {
     const state = this.o.state, kept = this.rotated ? state.transposed! : state
-    if (kept.sized || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
+    if (kept.sized && this.o.growColumns && !this.rotated) { this.growWidths(rows); return }
+    if (kept.sized || this.unmeasured === kept || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
     const abort = new AbortController()
     this.measuring = abort
     const current = () => {
@@ -2083,24 +2149,84 @@ export class GridView {
         for (let index = 0; index < widths.length; index++) chars = Math.max(chars, widths[index])
         this.uniform.setShared(this.sharedWidth(chars))
       } else {
-        for (let column = 0; column < this.columns; column++) {
+        const { viewportWidth, rowHeader } = this.pinMetrics()
+        // What the columns before this one leave in view.
+        let room = viewportWidth - rowHeader
+        for (let column = 0; column < this.columns; room -= state.widths![column]!, column++) {
           if (state.userSized?.has(column)) continue
           const extra = this.decorationExtraChars(column, measured)
-          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious((widths[column] ?? 0) + extra, widths[this.previousOf(column)] ?? 0), this.charWidth)
+          const chars = Math.max(widths[column] ?? 0, displayColumns(this.o.widest?.[column] ?? ''))
+          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
           if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
           else this.layout.setWidth(column, nextWidth)
         }
       }
       kept.sized = true
+      delete state.fillBase
       this.schedule()
     }, error => {
       if (!current()) return
       // A full results port has room again shortly.
       if (portBusy(error)) { this.measureShortly(); return }
-      // The type hints stay; a released or lost result is shown as such by its shell.
-      kept.sized = true
+      // The type hints stay until another result swaps in (a live view that had stopped starts again), whose rows size the
+      // columns; a released or lost result is shown as such by its shell.
+      this.unmeasured = kept
       if ((error as Error)?.name !== 'AbortError') this.schedule()
     })
+  }
+
+  /** The state whose first measure the shown result refused: it is not asked again. */
+  private unmeasured: object | undefined
+
+  /** `growColumns`: measures the rows not measured yet, at most a first measure's worth (of a long list, those in view on), and
+   *  widens the columns the user has not sized whose values need it. */
+  private growWidths(rows: number): void {
+    if (rows <= this.grownTo || this.measuring || this.measureRetry !== undefined || this.columns === 0) return
+    const last = Math.max(0, rows - g.measureInitialRows)
+    const from = this.grownTo > 0 ? Math.max(this.grownTo, last) : Math.min(this.viewport?.firstRow ?? 0, last)
+    const abort = new AbortController()
+    this.measuring = abort
+    const current = () => {
+      if (this.measuring !== abort) return false
+      this.measuring = undefined
+      return !abort.signal.aborted && !this.disposed
+    }
+    this.handle.measure(from, Math.min(g.measureInitialRows, rows - from), 0, this.columns, abort.signal).then(({ rows: measured, widths }) => {
+      if (!current()) return
+      this.grownTo = rows
+      const state = this.o.state
+      const { viewportWidth, rowHeader } = this.pinMetrics()
+      let grew = false, room = viewportWidth - rowHeader
+      for (let column = 0; column < this.columns; room -= state.widths![column]!, column++) {
+        const display = this.displayCol(column)
+        if (display < 0 || state.userSized?.has(column)) continue
+        const width = initialWidth(this.headerTextWidth(column), (widths[column] ?? 0) + this.decorationExtraChars(column, from + measured, from), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
+        const fills = column === this.o.fillColumn
+        if (width <= ((fills ? state.fillBase : undefined) ?? this.layout.width(display))) continue
+        if (fills) state.fillBase = width
+        this.layout.setWidth(display, Math.max(width, this.layout.width(display)))
+        grew = true
+      }
+      // The next frame lays the columns out again, and measures the rows that came meanwhile.
+      if (grew || this.rows() > rows) this.schedule()
+    }, error => {
+      if (!current()) return
+      if (portBusy(error)) { this.measureShortly(); return }
+      // A lost or released result is shown as such by its shell; the widths stay.
+      this.grownTo = rows
+    })
+  }
+
+  /** `fillColumn`: gives the column the room the others leave in this frame's viewport. True when its width changed. */
+  private fillWidth(rowHeader: number, viewportWidth: number): boolean {
+    const column = this.o.fillColumn, state = this.o.state
+    if (column === undefined || this.rotated || !state.sized || state.userSized?.has(column)) return false
+    const display = this.displayCol(column)
+    if (display < 0) return false
+    const width = this.layout.width(display)
+    state.fillBase ??= width
+    const free = Math.floor(viewportWidth - rowHeader - (this.layout.total - width))
+    return this.layout.setWidth(display, Math.max(state.fillBase, free)) !== width
   }
 
   /** First measures that read no rows so far (bounded by g.measureRetries). */
@@ -2179,6 +2305,7 @@ export class GridView {
     const width = this.viewportWidth, height = this.viewportHeight
     // A scroller can also lose its size without the host changing views.
     if (width <= 0 || height <= 0) { this.suspendReads(); return }
+    this.keepPickedInView(height)
     // The overview strip sits between the header and the horizontal scroll bar, left of the vertical one (read here, with
     // the other offsets; written after the paint).
     const bars = this.overview ? { right: Math.max(0, this.outerWidth - width), bottom: Math.max(0, this.scroller.offsetHeight - height) } : undefined
@@ -2218,6 +2345,7 @@ export class GridView {
     this.resizeStep()
     // A name column sized in a wider pane still leaves a drawn column in view in this one; the saved width is kept.
     const rowHeader = this.rowHeaderFor(rows, width)
+    let columnsMoved = this.fillWidth(rowHeader, width)
     if (this.pendingMatch) {
       const target = this.offsetsFor(this.pendingMatch.row, this.pendingMatch.column, rowHeader)
       this.pendingMatch = undefined
@@ -2240,7 +2368,6 @@ export class GridView {
     this.pendingTop = undefined
 
     // Then writes: sizes, scroll offsets, the row container.
-    let columnsMoved = false
     if (rowHeader !== this.rowHeader) {
       this.rowHeader = rowHeader
       this.root.style.setProperty('--rg-rhw', rowHeader + 'px')
@@ -2313,7 +2440,7 @@ export class GridView {
     const pinnedSpan = nextPinnedCount > 0 ? { count: nextPinnedCount, width: nextPinnedWidth } : undefined
     // SSMS's current cell: once rows arrive, the first cell is selected until another is chosen, so Copy, Shift+click
     // and the keys start from it and screen readers hear it. It is not announced as a selection change.
-    if (drawnRows > 0 && drawnColumns > 0 && !this.sourceSelection()) {
+    if (drawnRows > 0 && drawnColumns > 0 && !this.o.pickedRows && !this.sourceSelection()) {
       const initial = firstCell(this.o.entry)
       if (!this.rotated && !this.columnView.isDefault) {
         state.drawnSelection = initial
@@ -2820,12 +2947,12 @@ export class GridView {
     }
   }
   /** Extra character cells reserved for cellDecorator's dot and/or badge so short labels do not clip. */
-  private decorationExtraChars(column: number, rowCount: number): number {
+  private decorationExtraChars(column: number, rowCount: number, first = 0): number {
     const decorator = this.o.cellDecorator
     if (!decorator || rowCount <= 0) return 0
-    const limit = Math.min(rowCount, g.measureInitialRows)
+    const limit = Math.min(rowCount, first + g.measureInitialRows)
     let extra = 0
-    for (let row = 0; row < limit; row++) {
+    for (let row = first; row < limit; row++) {
       const decor = decorator(row, column)
       if (!decor) continue
       const needed = (decor.dotColor ? 2 : 0) + (decor.badgeText ? decor.badgeText.length + 2 : 0)

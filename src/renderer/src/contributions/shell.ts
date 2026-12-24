@@ -277,6 +277,18 @@ export function shellContribution(
       if (ssis && pane) ssis.tabPaneWith(pane, other)
     }
   })
+  const closePane = {
+    when: open,
+    run: (args?: CommandArgs) => {
+      if (isSsisTarget(args)) {
+        const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+        if (ssis && pane) ssis.closePane(pane)
+        return
+      }
+      const pane = sqlPaneOf(args)
+      if (pane) host.closePane(pane)
+    }
+  }
   const offline = (connection: ReturnType<typeof connections.get>) => !!connection?.lost && (!connection.lifecycle || connection.lifecycle.state === 'disconnected' || connection.lifecycle.state === 'lost')
   const connected = (connection: ReturnType<typeof connections.get>) => !!connection && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected')
   /** The lost server a menu was opened for (undefined without one); null when the menu's node is not one, or no longer. */
@@ -409,18 +421,9 @@ export function shellContribution(
         if (pane) host.movePaneToMainWindow(pane)
       }
     }),
-    commands.register('pane.close', {
-      when: open,
-      run: args => {
-        if (isSsisTarget(args)) {
-          const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
-          if (ssis && pane) ssis.closePane(pane)
-          return
-        }
-        const pane = sqlPaneOf(args)
-        if (pane) host.closePane(pane)
-      }
-    }),
+    commands.register('pane.close', closePane),
+    commands.register('pane.closeEditor', closePane),
+    commands.register('pane.closeSsisEditor', closePane),
     commands.register('pane.dockLeft', dockAt('left')),
     commands.register('pane.dockRight', dockAt('right')),
     commands.register('pane.dockTop', dockAt('top')),

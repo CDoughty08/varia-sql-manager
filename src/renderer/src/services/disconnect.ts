@@ -25,6 +25,8 @@ export interface DisconnectDocument {
   readonly dirty: boolean
   readonly query: boolean
   readonly running: boolean
+  /** Its run is still in its checks or prompts: nothing of it was sent. */
+  readonly unsent?: boolean
   readonly multiMode?: 'same' | 'cross'
   readonly multiTargets?: readonly DisconnectMultiTarget[]
   readonly runningConnectionIds?: readonly string[]
@@ -258,7 +260,7 @@ export class DisconnectCoordinator {
         const queries = idsOf(leaving.flatMap(item => item.queries))
         const multi = new Set(idsOf(leaving.flatMap(item => item.runningMulti)))
         const choice = queries.length ? await host.confirm({
-          servers: leaving.map(({ targetId, name, queries }) => ({ targetId, name, tabs: queries.map(({ id, name, dirty, running }) => ({ id, name, dirty, running })) })),
+          servers: leaving.map(({ targetId, name, queries }) => ({ targetId, name, tabs: queries.map(({ id, name, dirty, running, unsent }) => ({ id, name, dirty, running: running && !unsent, ...unsent ? { unsent: true as const } : {} })) })),
           ...folder !== undefined ? { folder } : {}
         }) : 'keep-tabs'
         if (choice === 'cancel') { all({ status: 'cancelled' }); return }

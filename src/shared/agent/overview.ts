@@ -191,7 +191,7 @@ export function serviceCheck(facts: OverviewFacts): OverviewCheck | undefined {
   // A failed state read says nothing about Agent: the check says it was not read rather than that Agent is down.
   if (!readOk(facts, 'state')) return unread('service', facts, 'state', 'SQL Server Agent\'s state')
   const canStart = facts.sysadmin === true && facts.platform === 'windows' && facts.startupType !== startupDisabled
-  const banner = agentBanner(availability, facts, canStart, facts.platform === 'linux')
+  const banner = agentBanner(availability, facts, canStart, facts.platform === 'linux', 'overview')
   return {
     id: 'service', severity: 'error', title: availability === 'stopped' ? 'SQL Server Agent is not running' : 'SQL Server Agent cannot run jobs now', detail: banner?.text ?? '', objects: [],
     ...banner?.start ? { fix: { label: 'Start SQL Server Agent…', action: { kind: 'startAgent' } } } : {}
@@ -237,7 +237,7 @@ export function ownerCheck(facts: OverviewFacts): OverviewCheck {
     + (bad.length > 3 ? ` And ${bad.length - 3} more.` : '') + ' A job whose owner cannot log in fails when it starts.'
   return {
     id: 'owners', severity: 'warning', title, detail, objects: bad.map(job => ({ kind: 'job', name: job.name })),
-    fix: { label: 'Change owner…', action: { kind: 'changeOwner', jobs: bad.map(job => ({ id: job.id, name: job.name, owner: job.owner })) } }
+    fix: { label: 'Change Owner…', action: { kind: 'changeOwner', jobs: bad.map(job => ({ id: job.id, name: job.name, owner: job.owner })) } }
   }
 }
 
@@ -252,7 +252,7 @@ export function notifyCheck(facts: OverviewFacts): OverviewCheck {
   return {
     id: 'notify', severity: 'warning', title: `${count(silent.length, 'job notifies', 'jobs notify')} no one when ${silent.length === 1 ? 'it fails' : 'they fail'}`,
     detail: `${namesText(silent.map(job => job.name), 5)}.`, objects: silent.map(job => ({ kind: 'job', name: job.name })),
-    fix: { label: 'Set notifications…', action: { kind: 'notifications', job: silent[0]!.name } }
+    fix: { label: 'Set Notifications…', action: { kind: 'notifications', job: silent[0]!.name } }
   }
 }
 
@@ -289,7 +289,7 @@ export function historyCheck(facts: OverviewFacts): OverviewCheck {
   const title = short.length === 1 ? `History keeps only ${spanText(first.coveredMs)} for ${first.job.name}` : `History keeps less than a week for ${count(short.length, 'job', 'jobs')}`
   const detail = `${caps} ${first.job.name} writes about ${count(first.rowsPerRun, 'row', 'rows')} a run, so its history covers ${spanText(first.coveredMs)}.`
     + (short.length > 1 ? ` Also ${namesText(short.slice(1).map(item => item.job.name))}.` : '')
-  return { id: 'history', severity: 'warning', title, detail, objects: short.map(item => ({ kind: 'job', name: item.job.name })), fix: { label: 'History settings…', action: { kind: 'agentProperties' } } }
+  return { id: 'history', severity: 'warning', title, detail, objects: short.map(item => ({ kind: 'job', name: item.job.name })), fix: { label: 'History Settings…', action: { kind: 'agentProperties' } } }
 }
 
 const raisedText = (entries: readonly { readonly messageId: number; readonly severity: number }[]): string => {
@@ -313,7 +313,7 @@ export function alertsCheck(facts: OverviewFacts): OverviewCheck {
   const text = raisedText(missing)
   const detail = `Missing: ${text}.${present.length ? ` ${raisedText(present).replace(/^./, first => first.toUpperCase())} ${present.length === 1 ? 'exists' : 'exist'}.` : ''}`
     + disabledText + (facts.sysadmin ? '' : ' A sysadmin adds them.')
-  return { id: 'alerts', severity: 'warning', title: 'Recommended alerts are missing', detail, objects: [], ...facts.sysadmin ? { fix: { label: 'Add recommended alerts…', action: { kind: 'recommendedAlerts' } } } : {} }
+  return { id: 'alerts', severity: 'warning', title: 'Recommended alerts are missing', detail, objects: [], ...facts.sysadmin ? { fix: { label: 'Add Recommended Alerts…', action: { kind: 'recommendedAlerts' } } } : {} }
 }
 
 /** Agent's Database Mail (sysadmin): the job document's mail problem, plus a profile Agent names that no longer exists. A warning while a job

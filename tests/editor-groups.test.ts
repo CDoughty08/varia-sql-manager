@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDockview, type IContentRenderer, type SerializedDockview } from 'dockview-react'
 import { captureEditorGroups, editorGroupLimits, editorGroupsLayoutSchema, layoutViews, parseWindowGroupId, remapEditorGroups, restoreEditorGroups, restoreEditorLayout, windowGroupId, type EditorGroupsLayout, type EditorPopoutWindow } from '../src/shared/editor-groups'
+import { groupColumns, groupMinimumWidth } from '../src/renderer/src/editor-groups/layout-bounds'
 import { EditorGroupService, type EditorGroupHost, type EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
 
 const cleanups: (() => void)[] = []
@@ -24,6 +25,32 @@ function mountDockview(layout: SerializedDockview, width: number, height: number
 const leaf = (views: number[], active?: number) => ({ type: 'leaf' as const, views, ...active !== undefined ? { active } : {} })
 const split = (...children: EditorGroupsLayout['root'][]) => ({ type: 'branch' as const, children })
 const layout = (root: EditorGroupsLayout['root'], extra: Partial<EditorGroupsLayout> = {}): EditorGroupsLayout => ({ root, orientation: 'HORIZONTAL', width: 800, height: 600, ...extra })
+
+describe('the least width of an editor group', () => {
+  it('counts the groups side by side, also through nested splits', () => {
+    const documents = Array.from({ length: 5 }, (_, index) => `doc-${index}`)
+    const columns = (root: EditorGroupsLayout['root'], orientation: 'HORIZONTAL' | 'VERTICAL') => {
+      const restored = restoreEditorLayout(layout(root, { orientation }), place => documents[place], id => ({ id, contentComponent: 'document' }))!
+      return groupColumns(mountDockview(restored.main!, 1200, 800).toJSON())
+    }
+    expect(columns(split(leaf([0])), 'HORIZONTAL')).toBe(1)
+    expect(columns(split(leaf([0]), leaf([1]), leaf([2])), 'HORIZONTAL')).toBe(3)
+    expect(columns(split(leaf([0]), leaf([1]), leaf([2])), 'VERTICAL')).toBe(1)
+    // A column of two beside a column whose lower half is split again.
+    expect(columns(split(split(leaf([0]), leaf([1])), split(leaf([2]), split(leaf([3]), leaf([4])))), 'HORIZONTAL')).toBe(3)
+  })
+
+  it('leaves room for a tab name beside the strip\'s buttons, and slack to move the dividers in a pane too narrow for that', () => {
+    expect(groupMinimumWidth(1160, 2)).toBe(240)
+    // The least window beside Object Explorer, or the whole of it: every number of groups down to Dockview's minimum can move.
+    for (const [pane, columns] of [[746, 3], [746, 4], [1024, 4], [1024, 5]] as const) {
+      const least = groupMinimumWidth(pane, columns)
+      expect(least).toBeGreaterThan(100)
+      expect(pane - least * columns, `${columns} groups in ${pane}px`).toBeGreaterThan(100)
+    }
+    expect(groupMinimumWidth(200, 4)).toBe(100)
+  })
+})
 
 describe('the kept editor groups layout', () => {
   it('accepts requested shelf heights beyond the kept tab count and rejects invalid or unknown row fields', () => {

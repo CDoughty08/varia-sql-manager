@@ -5,7 +5,7 @@ import type { SsisColumnTraceDto } from '../../../../shared/ssis-studio/dataflow
 import { windowOf, windows } from '../../core/windows'
 import { viewport, type Camera } from '../../plans/geometry'
 import type { ControlFlowScene } from './ControlFlowGraph'
-import { buildLineageHighlightSets, type DataFlowScene } from './DataFlowGraph'
+import { buildLineageHighlightSets, lineageDims, type DataFlowScene } from './DataFlowGraph'
 import type { SsisCanvasColors } from './SsisCanvasEngine'
 import { registerVisibleMinimap } from './minimap-visibility'
 
@@ -152,7 +152,7 @@ const Minimap = memo(function Minimap({
       for (const edge of p.dataFlowScene.paths) {
         const lit = lineageSets ? lineageSets.paths.has(edge.id) : false
         ctx.strokeStyle = lit ? p.colors.accent : edge.path.isErrorOutput ? p.colors.error : p.colors.teal
-        ctx.globalAlpha = lineageSets && !lit ? 0.18 : 0.85
+        ctx.globalAlpha = lineageDims(lineageSets, lit, false) ? 0.18 : 0.85
         ctx.setLineDash(edge.path.isErrorOutput ? [3, 2] : [])
         ctx.beginPath()
         if (edge.routedViaSamples && edge.samples.length >= 2) {
@@ -181,7 +181,7 @@ const Minimap = memo(function Minimap({
             : comp.component.role === 'Destination'
               ? p.colors.success
               : p.colors.purple
-        ctx.globalAlpha = lineageSets && !lit ? 0.25 : 0.88
+        ctx.globalAlpha = lineageDims(lineageSets, lit, p.selectedNodes.has(comp.id)) ? 0.25 : 0.88
         ctx.fillRect(toX(comp.x), toY(comp.y), Math.max(3, comp.width * scale), Math.max(2.5, comp.height * scale))
       }
     } else if (p.scene) {

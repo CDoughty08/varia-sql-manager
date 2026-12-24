@@ -489,6 +489,7 @@ explorer.context, for a login
 explorer.context, for the SQL Server Agent node
   &New >
     &Job…  -+++
+    &Operator…  -+++
     &Schedule…  -+++
   ---
   &Job Activity Monitor  -+++
@@ -527,7 +528,6 @@ explorer.context, for a SQL Server Agent job
       &New Query Editor Window  -++-
       &File…  -++-
       C&lipboard  -+++
-  &Compare With…  -+++
   ---
   Copy N&ame  -+++
   ---

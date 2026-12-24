@@ -12,7 +12,7 @@ import { commandDescriptor } from '../src/shared/commands/catalog'
 import type { ApiResult } from '../src/shared/contracts'
 import { jobCopySection } from '../src/renderer/src/agent/JobDocumentService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
@@ -167,7 +167,7 @@ function opened(first = model()) {
 
 describe('Create Job Like This: the document', () => {
   it('opens New Job filled from the job with Changes from source first, and creates it through New Job\'s save', async () => {
-    const { jobDocuments, documents, executes } = opened()
+    const { jobDocuments, documents, executes, notifications } = opened()
     const id = jobDocuments.createLike('c1', 'ETL – Load Sales')
     expect(documents.get(id)?.name).toBe('New Job')
     expect(jobDocuments.get(id)?.copying).toBe('ETL – Load Sales')
@@ -184,7 +184,8 @@ describe('Create Job Like This: the document', () => {
     expect(preview.chosen).toHaveLength(preview.matches.length)
     jobDocuments.toggleReplaceMatch(id, preview.matches.find(match => match.field === 'stepOutput')!.id)
     jobDocuments.applyReplace(id)
-    expect(jobDocuments.get(id)).toMatchObject({ draft: { name: 'Copy of ETL – Load HR' }, notice: createFromText.applied(preview.matches.length - 1) })
+    expect(jobDocuments.get(id)).toMatchObject({ draft: { name: 'Copy of ETL – Load HR' } })
+    expect(documentToast(notifications, id)).toContain(createFromText.applied(preview.matches.length - 1))
     expect(jobDocuments.get(id)?.replace?.preview).toBeUndefined()
     // Schedules: leave the shared one out.
     jobDocuments.setCopySchedule(id, 9, 'leave')
@@ -203,7 +204,7 @@ describe('Create Job Like This: the document', () => {
     expect(jobDocuments.get(id)?.frame.section).toBe('general')
   })
   it('asks for a fresh preview when the copy changed after it, and Compare with source follows the edits', async () => {
-    const { jobDocuments } = opened()
+    const { jobDocuments, notifications } = opened()
     const id = jobDocuments.createLike('c1', 'ETL – Load Sales')
     await settled()
     jobDocuments.setReplace(id, { find: 'Sales', with: 'HR' })
@@ -211,13 +212,12 @@ describe('Create Job Like This: the document', () => {
     jobDocuments.updateDraft(id, { description: 'Edited' })
     expect(jobDocuments.replacePreviewCurrent(id)).toBe(false)
     jobDocuments.applyReplace(id)
-    expect(jobDocuments.get(id)).toMatchObject({ draft: { name: 'Copy of ETL – Load Sales' }, notice: createFromText.replaceStale })
+    expect(jobDocuments.get(id)).toMatchObject({ draft: { name: 'Copy of ETL – Load Sales' } })
+    expect(documentToast(notifications, id)).toContain(createFromText.replaceStale)
     // A change of the texts drops the preview too.
     jobDocuments.previewReplace(id)
     jobDocuments.setReplace(id, { with: 'Payroll' })
     expect(jobDocuments.get(id)?.replace?.preview).toBeUndefined()
-    jobDocuments.toggleCompare(id)
-    expect(jobDocuments.get(id)?.compareOpen).toBe(true)
     expect(jobDocuments.compareRows(id)).toContainEqual(expect.objectContaining({ field: 'Description', source: 'Loads Sales', copy: 'Edited' }))
   })
   it('refuses to save a copy whose source steps were cut, and a failed read leaves New Job reloadable', async () => {

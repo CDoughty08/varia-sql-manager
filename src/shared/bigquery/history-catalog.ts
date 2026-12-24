@@ -156,7 +156,7 @@ export function jobHistoryCommandEntries(): { readonly [K in JobHistoryCommandId
     'bigquery.refreshJobs': {
       title: 'Refresh Job History', category: 'BigQuery', icon: 'refresh', keywords: ['bigquery', 'jobs', 'reload', 'now'], precondition: 'backendReady && activeDocumentIsJobHistory && jobHistoryRefreshable',
       unavailableHint: openHistory, providers: bigquery,
-      keybindings: [{ key: 'f5', when: "activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus" }],
+      keybindings: [{ key: 'f5', when: "activeDocumentIsJobHistory && !activeDocumentIsFleetJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus" }],
       menus: [{ menu: 'bigquery.jobs.context', group: '8_view', order: 1, title: 'Refresh', mnemonic: 'f' }]
     },
     'bigquery.pauseJobs': {
