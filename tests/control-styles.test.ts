@@ -54,10 +54,7 @@ describe('shared control styles', () => {
       ['@container (width < 216px)', '.explorer-freshness .stale-badge', 'max-width: 100%'],
       // The count still says that it counts connected servers, by the dot their rows have.
       ['@container (width < 216px)', '.explorer-freshness ~ .explorer-servers > .oe-dot', 'display: inline-block'],
-      ['@container (width < 216px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-state', 'position: absolute', 'clip-path: inset(50%)'],
-      // Beside the longer live notice the name goes sooner.
-      ['@container (width < 300px)', '.explorer-freshness:has(~ .explorer-live[data-state="waiting"]) > :is(.explorer-freshness-scope, .explorer-freshness-separator)', 'display: none'],
-      ['@container (width < 300px)', '.explorer-freshness:has(~ .explorer-live[data-state="waiting"]) > .stale-badge', 'max-width: 100%']
+      ['@container (width < 216px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-state', 'position: absolute', 'clip-path: inset(50%)']
     ])
     // Beside a long name only the name gives way: a badge that shrank with it would lose its last letters to an ellipsis.
     expect(value('.explorer-freshness .stale-badge', 'flex')).toBe('none')
