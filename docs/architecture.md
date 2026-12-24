@@ -1499,23 +1499,24 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
     (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
     Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
-    running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip appears
-    in it, so a transaction moves no button either. A bar without that room (700 px or less) draws the chip after its
-    buttons (`order`), at the cost of the lists: no rule sizes or hides a control by whether the chip is there, or Execute
-    would change under the pointer that pressed it, and the arrow keys follow the order drawn. A label that does not fit beside the chip wraps out of sight, so it is whole or gone, and no rule may shrink the room
-    below the chip: a BigQuery estimate gives way first. The room is a container of its own, so a width rule for what is
-    in it names the container it means (`query-bar`, `query-scope`). Wherever the scope label may be hidden, a ring on
-    Execute (`data-selection`) says that only the selection runs, and every group's bar reads its own editor's selection
+    running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
+    appears in it, so a transaction moves no button either. A bar without that room (700 px or less) draws the chip after
+    its buttons (`order`), at the cost of the lists: no rule sizes or hides a control by whether the chip is there, or
+    Execute would change under the pointer that pressed it, and the arrow keys follow the order drawn. A label that does
+    not fit beside the chip wraps out of sight, so it is whole or gone, and no rule may shrink the room below the chip: a
+    BigQuery estimate gives way first. The room is a container of its own, so a width rule for what is in it names the
+    container it means (`query-bar`, `query-scope`). Wherever the scope label may be hidden, a ring on Execute
+    (`data-selection`) says that only the selection runs, and every group's bar reads its own editor's selection
     (`EditorSelectionService`), not the active one's. In a status bar the transaction chip appears on the side of the
-    facts that has room; its popover's actions hold their place while one runs and after it fails, and an action that
-    ends with the session gone gives focus to the query. Select All never reaches Chromium's page-wide command, which
-    highlights the window's labels: from a bar, or with nothing focused, it takes the active query (`focusOnChrome`),
-    from a pane of read-only text (`readOnlyText`: release notes, a message) that text, and from any other pane that has
-    none of its own, nothing. A refused run moves the caret to the statement it refused only while the user is still with
-    that query (`QueryService.followUser`, asked as the run starts): in it, or idle since, wherever Execute left the focus.
-    Until a run is sent, while it is checked or waits at a question, it shows no running color or time (`useUnsentRunWaiting`, from `RunningQuery.gated`); one
-    update ends the gate and starts its time. What gives focus back after a wait (a commit) does so only in the window the
-    user is in, or as they return to it, and raises none.
+    facts that has room; its popover's actions hold their place while one runs and after it fails, and an action that ends
+    with the session gone gives focus to the query. Select All never reaches Chromium's page-wide command, which
+    highlights the window's labels: from a bar, or with nothing focused, it takes the active query (`focusOnChrome`), from
+    a pane of read-only text (`readOnlyText`: release notes, a message) that text, and from any other pane that has none
+    of its own, nothing. A refused run moves the caret to the statement it refused only while the user is still with that
+    query (`QueryService.followUser`, asked as the run starts): in it, or idle since, wherever Execute left the focus.
+    Until a run is sent, while it is checked or waits at a question, it shows no running color or time
+    (`useUnsentRunWaiting`, from `RunningQuery.gated`); one update ends the gate and starts its time. What gives focus
+    back after a wait (a commit) does so only in the window the user is in, or as they return to it, and raises none.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.
