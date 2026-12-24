@@ -2,7 +2,6 @@
 import { act, createElement, Profiler, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { GridView, type GridViewOptions } from '../src/renderer/src/grid/GridView'
@@ -648,47 +647,23 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(dialog()).toBeUndefined()
   })
 
-  it('OutputPane respects the last quick toggle and drops a delayed open after newer input or Pivot', async () => {
+  it('OutputPane applies quick toggles locally and lets a later Pivot take the folded panel', async () => {
     const { host, f, tab } = outputFixture(340)
     const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
     const toggle = () => f.commands.execute('output.toggleColumnProfile', { tabId: tab.id }, 'toolbar')
-    const update = f.settings.update.bind(f.settings)
-    const pause = () => {
-      let release!: () => void
-      const ready = new Promise<void>(resolve => { release = resolve })
-      vi.spyOn(f.settings, 'update').mockImplementation(async patch => {
-        await ready
-        return update(patch)
-      })
-      return release
-    }
     await act(async () => { await f.settings.choose('queryResults.grid.columnProfile', true) })
-    const resume = pause()
-    await act(async () => {
-      const off = toggle(), on = toggle()
-      resume()
-      await Promise.all([off, on])
-    })
+    const update = vi.spyOn(f.settings, 'update')
+    await act(async () => { await Promise.all([toggle(), toggle()]) })
     expect(dialog()).toBe('Column Profile')
     await act(async () => { await toggle() })
-    const revision = vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(1)
-    const later = pause()
-    await act(async () => {
-      const opening = toggle()
-      revision.mockReturnValue(2)
-      later()
-      await opening
-    })
     expect(dialog()).toBeUndefined()
-    await act(async () => { await toggle() })
-    const last = pause()
     await act(async () => {
       const opening = toggle()
       f.pivot.open(tab.id)
-      last()
       await opening
     })
     expect(dialog()).toBe('Pivot')
+    expect(update).not.toHaveBeenCalled()
   })
 
   it('M30 OutputPane: 1 s elapsed ticker runs inside RunSummaryView without re-rendering OutputPane root while running', async () => {

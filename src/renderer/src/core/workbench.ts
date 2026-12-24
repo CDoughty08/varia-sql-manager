@@ -620,7 +620,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const remoteViews = new RemoteViews({ api, client: resultClient, estimate: (tabId, remote, signal) => bigQueryCost.beforeRemote(tabId, remote, signal),
     messages: (tabId, messages) => results.remoteMessages(tabId, messages),
     onJobSummary: (tabId, summary) => { bigQuerySpend.recordFromSummary(summary, documents.get(tabId)?.connectionId) } })
-  const results = new ResultsService({ client: resultClient, api, events, documents, retainedPlans, frame: callback => { frame(callback) }, sortText: () => settings.get('queryResults.grid.sortText'), memory: () => resultMemory.getSnapshot(),
+  const output = new QueryOutputService()
+  const results = new ResultsService({ output, client: resultClient, api, events, documents, retainedPlans, frame: callback => { frame(callback) }, sortText: () => settings.get('queryResults.grid.sortText'), memory: () => resultMemory.getSnapshot(),
     remote: remoteViews,
     cellPreview: { get: () => settings.get('queryResults.grid.cellPreview'), subscribe: settings.subscribe },
     // Sorted grids follow Sort text by as it changes, from the toolbar, the palette or Options.
@@ -640,7 +641,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     documentProvider: tabId => { const doc = documents.get(tabId); const p = doc && isQueryDocument(doc) ? documentProvider(doc) : undefined; return p || undefined }
   })
   // A shown Pivot rebuilds by itself when its Table's filters change; what is shown depends on the results' layout.
-  const output = new QueryOutputService()
   const follow = pivotFollowHost({ settings, output })
   const pivot: PivotService = new PivotService(results, {
     jobs: derivedJobs, adding: tabId => compare.adding(tabId), follow

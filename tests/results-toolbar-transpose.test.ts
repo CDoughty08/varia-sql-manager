@@ -172,8 +172,8 @@ describe('a results grid and its view\'s orientation', () => {
 })
 
 describe('results toolbar Sort text by', () => {
-  it('names its own tab when a sort elsewhere refuses it, so that tab says why', async () => {
-    const { results, tab, container, draw, settings } = await ran()
+  it('allows the toolbar to change sort mode while another tab sorts', async () => {
+    const { results, tab, container, draw, settings, output } = await ran()
     results.operations.begin('elsewhere', { kind: 'sort', target: 'Result 3', entry: 'e3' as never, cancel: () => {} })
     await draw(() => createElement(ResultsToolbar, { tabId: tab.id }))
     const trigger = container.querySelector<HTMLButtonElement>('button[aria-label^="Sort text by:"]')!
@@ -181,6 +181,7 @@ describe('results toolbar Sort text by', () => {
     const chars = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Sort text by"] [role="menuitemradio"]')].find(button => button.textContent?.startsWith('Chars'))!
     await act(async () => { chars.click() })
     expect(settings.getSnapshot().values['queryResults.grid.sortText']).toBe('value')
-    expect(results.operations.getSnapshot()[tab.id]?.announcement).toBe('Sorting Result 3. Sort Text By waits until it finishes.')
+    expect(output.get(tab.id).grid?.sortText).toBe('chars')
+    expect(results.operations.getSnapshot()[tab.id]?.announcement).toBeUndefined()
   })
 })

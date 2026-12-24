@@ -43,8 +43,8 @@ nothing touches the grid's paint path.
 - **Without a known total** the bar slides and the ring spins until the backend reports a percentage.
 - **Fast operations** that finish within 300 ms normally show no progress. Once shown, progress stays visible for
   at least 500 ms to avoid flicker (`operationShowDelayMs` and `operationMinShownMs`).
-- **Sort Text By** sorts each grid already sorted by a text column. The progress panel lists active operations
-  separately. A filter chip shows its progress alongside the ring.
+- **Sort Text By** re-sorts affected in-memory grids in that query tab. The progress panel lists active
+  operations separately. A filter chip shows its progress alongside the ring.
 - **Profile**, **Pivot** and **Compare** share the progress panel. Profile and Pivot also use the grid’s bar.
   The previous Pivot stays readable while the builder’s fields are unavailable and Build turns into Cancel.
   A new comparison shows progress in place of its rows.
@@ -58,7 +58,9 @@ nothing touches the grid's paint path.
 While a sort or filter runs, the following controls wait for that grid only.
 
 - Sort buttons, column header sorting, filter funnels and filter commands in menus and the palette.
-- Keep Selected Rows, Sort Text By, Save Results As, and Pivot Build and Update from that grid.
+- Keep Selected Rows, Save Results As, and Pivot Build and Update from that grid.
+
+**Sort Text By** waits for all sorts and filters in its own query tab.
 
 These controls stay focusable with `aria-disabled` and an explanation. A click shows progress immediately and
 explains why the action must wait. It never queues another request. Otherwise the controls dim only after 300 ms.

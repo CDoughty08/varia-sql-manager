@@ -64,8 +64,9 @@ the Measurements below with the new baseline.
   placement in short panels and at viewport edges. `language-diagnostics-smoke.mjs` runs in the regular shards (rendered
   squiggles, messages, issue navigation, foreground scheduling with preserved markers, stale-result cleanup); the SQL
   language live suite validates real syntax and binding issues, qualified joined completions and diagnostic cache
-  refresh against marked fixtures. `grouped-results-smoke.mjs` covers the results' Tabs layout in its own launch because
-  `results-smoke.mjs` is near the split guideline; the other results suites pin the Stacked layout by setting.
+  refresh against marked fixtures. `grouped-results-smoke.mjs` covers the results' Tabs layout, and the output each query
+  keeps across groups and query windows, in its own launch because `results-smoke.mjs` is near the split guideline; the
+  other results suites pin the Stacked layout by setting.
   `query-popout-smoke.mjs` covers OS query popout editing, Dockview splits, Cross-Engine auto-stacking, popped-out
   Results coordination, and each query's cost, safety and Run Mode prompts in its own window in one fast stubbed
   launch beside `popout-smoke.mjs` and `hot-exit-smoke.mjs`.
