@@ -140,3 +140,24 @@ describe('The end of a job toolbar', () => {
     expect(winner(bar(false, 3), '.chip-word', 'display')).toBeUndefined()
   })
 })
+
+describe('States that must neither move a row nor go unseen', () => {
+  const at = (query: string, selector: string) => new Map(rules.filter(rule => rule.at.join() === query && rule.selector === selector).flatMap(rule => rule.declarations).map(item => [item.property, item.value]))
+  it('keeps the room of what comes and goes in a schedule\'s editor and beside it', () => {
+    expect(at('', '.agent-schedule-row[data-kept]').get('min-height')).toBe('calc(2 * var(--varia-control) + var(--varia-space-2))')
+    expect(at('', '.agent-schedule-row > .chip-group').get('flex')).toBe('1 0 100%')
+    for (const scroller of ['.agent-schedules-detail-body', '.agent-job-schedules-fill .agent-job-schedules-main']) expect(at('', scroller).get('scrollbar-gutter'), scroller).toBe('stable')
+    // Narrow: the names above their fields, and what is said about a field under it.
+    const narrow = '@container schedule-editor (max-width: 460px)'
+    expect(at(narrow, '.agent-schedule-editor .property-field').get('grid-template-columns')).toBe('minmax(0, 1fr)')
+    expect(at(narrow, '.agent-schedule-editor .property-field-note, .agent-schedule-editor .property-field-error').get('grid-column')).toBe('1')
+  })
+  it('centers a verb\'s own words over the room for its longest, and draws an unavailable primary verb as one', () => {
+    expect([at('', '.document-verb[data-reserve] > .codicon').get('grid-column'), at('', '.document-verb[data-reserve] > .document-verb-label').get('grid-column')]).toEqual(['2', '3'])
+    expect(at('', '.document-verb.primary[aria-disabled="true"], .document-verb.primary[aria-disabled="true"]:hover:not(:disabled)').get('background')).toBe('var(--varia-button-background)')
+  })
+  it('outlines a field with an error until the focus ring takes its place, and never boxes a value that is only text', () => {
+    expect(at('', ':is(.property-input, .password-field)[aria-invalid="true"]:not(:focus-visible)').get('border-color')).toBe('var(--varia-errorForeground)')
+    expect(at('', 'input.property-input[data-fixed]:not(:focus-visible)').get('outline')).toBe('none')
+  })
+})

@@ -249,7 +249,7 @@ describe('forced colors', () => {
   /** The state a selector's last element is in and the class that names the element, its own or its nearest ancestor's. */
   const stateOf = (selector: string) => {
     const elements = selector.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').replaceAll("'", '"').split(/[\s>+~]+/).filter(Boolean)
-    const state = /\.(?:is-(?:selected|active|pressed|current|open|on|following)|active|selected|current)(?![\w-])|\[(?:aria-(?:selected|pressed|checked)="true"|aria-current(?:="\w+")?|data-selected)\]/.exec(elements.at(-1) ?? '')?.[0]
+    const state = /\.(?:is-(?:selected|active|pressed|current|open|on|following)|active|selected|current)(?![\w-])|\[(?:aria-(?:selected|pressed|checked)="true"|aria-current(?:="\w+")?|data-(?:holds-)?selected)\]/.exec(elements.at(-1) ?? '')?.[0]
     if (!state) return []
     const classes = (element: string) => element.replace(state, '').match(/\.[\w-]+/g) ?? []
     const own = classes(elements.at(-1)!), names = own.length ? own : elements.slice(0, -1).flatMap(classes).slice(-1)

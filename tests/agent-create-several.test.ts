@@ -138,6 +138,17 @@ describe('Create several: the table', () => {
     // Few columns: the lines and the selected row still reach the frame, with Check at its edge.
     expect(value('.agent-several-scroll > .agent-several-table', 'min-width')).toBe('100%')
     expect(value('.agent-several-scroll > .agent-several-table > thead .agent-several-check', 'width')).toBe('100%')
+    // The cell bounds what a long message asks for, and nothing its pill: it takes the width the cell gets.
+    expect(value('.agent-several-table > tbody .agent-several-check', 'max-width')).toBe('min(316px, 40cqi)')
+    expect(stylesheetRules().filter(rule => rule.selector.includes('.agent-several') && rule.selector.includes('.status-pill'))).toEqual([])
+    // Over the columns that scroll under it, the pinned cell of the chosen row is opaque and as marked as the rest of the row.
+    expect(value('.agent-several-table tr[aria-selected="true"] > .agent-several-check', 'background')).toBe('linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)), var(--varia-editor-background)')
+    expect(value('.agent-several-table thead .agent-several-check', 'z-index')).toBe('1')
+    expect(value('.agent-several-cell[data-error]', 'box-shadow')).toBe('inset 2px 0 0 var(--varia-errorForeground)')
+    const forced = stylesheetRules().filter(rule => rule.at.join() === '@media (forced-colors: active)')
+    for (const [selector, line] of [['.agent-several-cell', '2px solid Canvas'], ['.agent-several-cell[data-error]', '2px dashed CanvasText'], ['.agent-several-table .agent-several-check', '1px solid CanvasText']] as const) {
+      expect(forced.find(rule => rule.selector === selector)?.declarations, selector).toContainEqual({ property: 'border-left', value: line })
+    }
   })
 
   it('fills names from a pattern with the row\'s package, database, number and source, skipping created rows', () => {

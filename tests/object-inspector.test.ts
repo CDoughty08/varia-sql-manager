@@ -15,6 +15,7 @@ import {
 import { contrastPairs } from '../src/shared/theme/contrast-pairs'
 import PropertyField, { FieldHints, FieldHintStrip } from '../src/renderer/src/kit/PropertyField'
 import RatioBar, { ratioShares } from '../src/renderer/src/kit/RatioBar'
+import { selectorParts } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { dropDisabledFocus } from './fixtures/focus'
 import { workbenchFixture } from './fixtures/workbench'
@@ -430,6 +431,10 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(button('Schedules').textContent).toContain('(needs attention)')
     const rules = stylesheetRules(), value = (selector: string, property: string) =>
       rules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    // The digit of a held key takes the mark's place; the two are never drawn over each other.
+    expect(value('.inspector-tab-mark > *', 'grid-area')).toBe('1 / 1')
+    expect(value('.inspector-frame[data-mod-held] .inspector-tab-idx + .codicon', 'visibility')).toBe('hidden')
+    for (const problem of ['error', 'warning']) expect(value(`:is(.inspector-tab-mark, .inspector-tab-menu-problem)[data-problem="${problem}"] > .codicon`, 'color')).toBe(`var(--varia-${problem}Foreground)`)
     // Nothing that comes and goes on a tab takes part in the strip's layout.
     expect(value('.inspector-tab > .inspector-tab-dot', 'position')).toBe('absolute')
     expect(value('.inspector-tab-mark', 'position')).toBe('absolute')
@@ -819,6 +824,10 @@ describe('FactGrid, CapabilityChips, RatioBar and FieldHintStrip clearing', () =
     expect(paired('chip.activeForeground')).toContain('panelTitle.background > chip.activeBackground')
     expect(decls('.inspector-vitals-rail, .inspector-vitals-sash, .inspector-vitals-toggle', '@container inspector-frame (max-width: 680px)').find(d => d.property === 'display')?.value).toBe('none')
     expect(decls('.page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled)', '@media (forced-colors: active)').find(d => d.property === 'background')?.value).toBe('Highlight')
+    // On the filled chosen tab the count and the problem mark take its text color, and the badges with a ground of their own keep theirs.
+    const forced = (part: string) => rules.filter(r => r.at.join() === '@media (forced-colors: active)' && selectorParts(r.selector).includes(part)).flatMap(r => r.declarations)
+    for (const part of ['.page-tab[aria-selected="true"] > .inspector-tab-count', '.page-tab[aria-selected="true"] > .inspector-tab-mark > .codicon']) expect(forced(part), part).toContainEqual({ property: 'color', value: 'inherit' })
+    expect(forced('.page-tab[aria-selected="true"] .inspector-tab-idx')).toContainEqual({ property: 'forced-color-adjust', value: 'auto' })
     expect(decls('.ratio-bar-seg, .ratio-bar-swatch', '@media (forced-colors: active)').find(d => d.property === 'forced-color-adjust')?.value).toBe('none')
     expect(decls('.ratio-bar-seg[data-series="2"], .ratio-bar-swatch[data-series="2"]', '@media (forced-colors: active)').some(d => d.property === 'background')).toBe(true)
   })

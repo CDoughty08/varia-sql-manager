@@ -22,6 +22,7 @@ import OperatorDocument from '../src/renderer/src/agent/OperatorDocument'
 import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
 import ProxyDocument from '../src/renderer/src/agent/ProxyDocument'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
+import { newScheduleKey } from '../src/renderer/src/agent/SchedulesService'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -139,6 +140,9 @@ describe('a new object\'s document', () => {
     // The room for the error is kept, so leaving the field moves no row.
     const row = rowOf(host, 'Name')
     expect(row.querySelector('.property-field-reserve')?.getAttribute('data-reserve')).toBe(name)
+    const room = (selector: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations)
+    expect(room('.property-field-reserve::before')).toContainEqual({ property: 'content', value: 'attr(data-reserve)' })
+    expect(room('.property-field-reserve').filter(({ property }) => property === 'visibility' || property === 'display')).toEqual([{ property: 'visibility', value: 'hidden' }])
     // Going to another window leaves no field: it still has the document's focus.
     await act(async () => { const field = row.querySelector('input')!; field.focus(); field.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null })); await settled() })
     expect(errors(host)).toEqual([])
@@ -176,6 +180,27 @@ describe('a new object\'s document', () => {
     // Going to another schedule leaves this one's name too; the one shown now has not been left.
     fixture.jobDocuments.newSchedule(job)
     expect(fixture.jobDocuments.shownProblems(job).filter(problem => problem.severity === 'error').map(problem => problem.required)).toEqual([scheduleNameField(key)])
+  })
+  it('picking another schedule leaves the one shown, in Schedules and in a job', async () => {
+    const listed: AgentScheduleRecord = { ...defaultSchedule(20261122, 'Nightly 02:00'), id: 1, owner: 'sa', version: 1, jobCount: 0, modified: '2026-11-08T16:02:11.123' }
+    const fixture = workbench({ agentSchedules: { ...schedulesModel, schedules: [listed] } })
+    const id = fixture.schedules.open('c1', true)
+    await settled()
+    const required = (problems: readonly { readonly required?: string }[]) => problems.flatMap(problem => problem.required ?? [])
+    expect([fixture.schedules.get(id)!.selected, required(fixture.schedules.shownProblems(id))]).toEqual([newScheduleKey, []])
+    fixture.schedules.select(id, '1')
+    expect(fixture.schedules.get(id)!.selected).toBe('1')
+    fixture.schedules.select(id, newScheduleKey)
+    expect(required(fixture.schedules.shownProblems(id))).toEqual(['name'])
+
+    const job = fixture.jobDocuments.newJob('c1')
+    await settled()
+    fixture.jobDocuments.startBlank(job)
+    fixture.jobDocuments.newSchedule(job)
+    const key = fixture.jobDocuments.get(job)!.draft!.schedules[0]!.key
+    expect(required(fixture.jobDocuments.shownProblems(job))).not.toContain(scheduleNameField(key))
+    fixture.jobDocuments.selectSchedule(job, 'pick:1')
+    expect(required(fixture.jobDocuments.shownProblems(job))).toContain(scheduleNameField(key))
   })
   it('Save with nothing to save does nothing, so a password asked for later is not an error yet', async () => {
     const credential = { id: 9, name: 'Cred', identity: 'CONTOSO\\svc', created: '2025-03-02T10:20:00', modified: '2026-11-08T16:02:11.123' }

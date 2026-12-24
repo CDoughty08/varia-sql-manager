@@ -15,6 +15,7 @@ import JobDiffDocument from '../src/renderer/src/agent/JobDiffDocument'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
 import { connectionInfo, manualTimers, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -474,6 +475,16 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     await act(async () => { options[1]!.click(); await settled() })
     expect(options.map(option => option.getAttribute('aria-checked'))).toEqual(['false', 'true'])
     expect(updates.at(-1)).toMatchObject({ renderSideBySide: false })
+    const rules = stylesheetRules()
+    expect(rules.find(rule => rule.selector === '.object-diff-monaco-host[data-fits] .diffOverview .diffViewport')?.declarations).toEqual([{ property: 'visibility', value: 'hidden' }])
+  })
+
+  it('shows only the icons of the verbs beside the writing one in a narrow comparison, their names still read out', () => {
+    const verb = '.agent-job-diff-document .document-verb:not(.outline)', narrow = stylesheetRules().filter(rule => rule.at.join() === '@container (max-width: 860px)')
+    expect(narrow.find(rule => rule.selector === verb)?.declarations).toEqual(expect.arrayContaining([{ property: 'width', value: 'var(--varia-control)' }, { property: 'padding', value: '0' }]))
+    const label = narrow.find(rule => rule.selector === `${verb} > .document-verb-label`)?.declarations
+    expect(label).toEqual(expect.arrayContaining([{ property: 'position', value: 'absolute' }, { property: 'width', value: '1px' }, { property: 'clip-path', value: 'inset(50%)' }]))
+    expect(label!.some(({ property }) => property === 'display' || property === 'visibility')).toBe(false)
   })
 
   it('enables Copy Job to Right Server when right job is notFound and creates a new job on destination', async () => {

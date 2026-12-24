@@ -5613,7 +5613,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .agent-several-table .agent-several-check { position: sticky; right: 0; background: var(--varia-editor-background); box-shadow: inset 1px 0 0 var(--varia-widget-border); padding-inline: var(--varia-space-2); }
 .agent-several-table thead .agent-several-check { z-index: 1; }
 .agent-several-table tr[aria-selected="true"] > .agent-several-check { background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)), var(--varia-editor-background); }
-.agent-several-check > .status-pill { max-width: min(300px, 40cqi); }
+/* A long message asks for no more than this, so the pinned cell stays narrow over a wide table; its pill still fills what width the cell gets. */
+.agent-several-table > tbody .agent-several-check { max-width: min(316px, 40cqi); }
 .agent-several-cell .property-input { width: 14em; min-width: 8em; }
 .agent-several-cell textarea.property-input { width: 20em; }
 .agent-several-cell[data-inherited] select.property-input { color: var(--varia-descriptionForeground); }
