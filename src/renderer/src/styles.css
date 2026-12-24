@@ -7547,12 +7547,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 @container ssis-eh-view (max-width: 599px) {
   .ssis-eh-field { min-width: 100px; }
   .ssis-eh-bar:has(> .ssis-eh-delete:not([data-overflowed])) > .ssis-eh-field { min-width: 130px; }
-  .ssis-eh-field > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-eh-field > span, .ssis-eh-empty-event { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @container ssis-eh-view (max-width: 399px) {
   .ssis-eh-bar { gap: var(--varia-space-1); padding: 0 var(--varia-space-1); }
   .ssis-eh-field { min-width: 48px; }
-  .ssis-eh-create > span:not(.codicon), .ssis-eh-count-unit, .ssis-eh-empty-event { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-eh-create > span:not(.codicon), .ssis-eh-count-unit { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .ssis-eh-empty { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); place-items: safe center; overflow: auto; padding: var(--varia-space-5); background: var(--varia-editor-background); }
 .ssis-eh-empty-card { min-width: 0; max-width: min(440px, 100%); overflow-wrap: anywhere; padding: var(--varia-space-5); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); border: 1px solid var(--varia-tile-border); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--varia-space-3); }
