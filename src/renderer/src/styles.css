@@ -1164,8 +1164,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups .query-shelves > .dv-tab[data-tab-overflow] { opacity: 0; pointer-events: none; }
 /* The tab under a dragging pointer copies the tab's style, inline, and would let what it passes show through. */
 .dv-tab-ghost-drag:has(.query-tab) { background: var(--varia-documentTabs-background) !important; }
-/* In a shelf's last row the fill of a pinned tab, or of one under the pointer, ends above the line. */
-.editor-groups .dv-tab[data-shelf-foot] .query-tab:not(.active) { clip-path: inset(0 0 1px); }
+/* In a shelf's last row the fill of a pinned tab, or of one under the pointer, ends above the line. The border around a tab a
+   server is dragged over stays whole, and so does the color rule a drop draws 2 px above its tab. */
+.editor-groups .dv-tab[data-shelf-foot]:not([data-server-drop]) .query-tab:not(.active) { clip-path: inset(-2px 0 1px); }
 .query-shelf { position: absolute; left: 0; right: 0; pointer-events: none; }
 .query-shelf-more { position: absolute; height: var(--varia-documentTab); box-sizing: border-box; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; color: var(--varia-documentTabs-inactiveForeground); background: var(--varia-documentTabs-background); border: 0 solid var(--varia-documentTabs-border); border-width: 0 1px 1px 0; border-radius: 0; pointer-events: auto; }
 .query-shelf-more:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }

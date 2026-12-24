@@ -79,7 +79,12 @@ describe('shared control styles', () => {
 
   it('lets the line under a shelf show along its tabs: no fill of Dockview\'s, and a tab\'s own ends above it', () => {
     for (const group of ['activegroup', 'inactivegroup']) for (const panel of ['visiblepanel', 'hiddenpanel']) expect(value('.varia-dock.editor-groups', `--dv-${group}-${panel}-tab-background-color`)).toBe('transparent')
-    expect(value('.editor-groups .dv-tab[data-shelf-foot] .query-tab:not(.active)', 'clip-path')).toBe('inset(0 0 1px)')
+    // Not while a server is dragged over the tab, whose border would lose its bottom edge; and the rule a drop draws above the tab stays in view.
+    const clips = rules.filter(({ selector, declarations }) => selector.includes('[data-shelf-foot]') && declarations.some(({ property }) => property === 'clip-path')).map(({ selector }) => selector)
+    const clipped = '.editor-groups .dv-tab[data-shelf-foot]:not([data-server-drop]) .query-tab:not(.active)'
+    expect(clips).toEqual([clipped, '.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab'])
+    expect(value('.editor-groups .dv-tab[data-server-landing] .query-tab::before', 'top')).toBe('-2px')
+    expect(value(clipped, 'clip-path')).toBe('inset(-2px 0 1px)')
     // A pill ends above the line by itself, and a stripe at a tab's foot moves up instead of losing half of its height.
     expect(value('.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab', 'clip-path')).toBe('none')
     expect(value('.editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab:not(.active)::after', 'bottom')).toBe('1px')
