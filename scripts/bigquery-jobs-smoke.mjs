@@ -517,15 +517,15 @@ try {
     await expect.poll(async () => (await explorerSash(page).boundingBox()).x).toBeGreaterThan(divider.x + wider / 2)
     await expect.poll(() => queryTransactionChipGap(page), { message: `chip beside the estimate, Object Explorer ${wider}px wider` }).toBeGreaterThan(0)
   }
-  // Beside the Parameters button a bar over 800px has the label's room, a narrower one none: neither moves the button as a transaction starts.
+  // Beside the Parameters button a bar over 860px has the label's room, a narrower one none: neither moves the button as a transaction starts.
   const parameterQuery = 'SELECT order_id, region FROM sales.orders WHERE region = @region'
   const wideStarts = async () => {
     await setQuery(parameterQuery)
     await expect(queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ })).toBeVisible({ timeout: 20000 })
     await expect(queryBar(page).getByRole('status', { name: /^Estimate: Set parameters/ })).toBeVisible({ timeout: 20000 })
-    if (!await queryTransactionChip(page).count()) expect(await queryEstimateCutWidths(page, '≈ 10.00 MiB · < $0.01', [705, 900])).toEqual([])
+    if (!await queryTransactionChip(page).count()) expect(await queryEstimateCutWidths(page, '≈ 10.00 MiB · < $0.01', [760, 1020])).toEqual([])
     const starts = []
-    for (const width of [1120, 1200]) {
+    for (const width of [1120, 1240]) {
       await resizeContent(app, page, width, 700)
       const bar = (await queryBar(page).boundingBox()).width
       expect(bar).toBeGreaterThan(700)

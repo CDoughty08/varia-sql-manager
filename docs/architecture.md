@@ -1500,7 +1500,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
     Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
     running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
-    appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 800 px beside
+    appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside
     BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or
     hides a control by whether the chip is there, or Execute would change under the pointer that pressed it, and the arrow
     keys follow the order drawn. A label that does not fit beside the chip wraps out of sight, so it is whole or gone, and

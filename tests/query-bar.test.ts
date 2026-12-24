@@ -470,9 +470,9 @@ describe('query bar', () => {
     // The Parameters button takes a wider BigQuery bar's room for the label: the same rules, all of them, reach further there.
     const crowded = '.query-bar[data-bigquery]:has(.bigquery-params-chip) '
     const roomless = (at: string, own: (selector: string) => boolean) => rules.filter(rule => rule.at.join(' ') === at && own(rule.selector)).map(rule => rule.declarations.map(item => `${item.property}: ${item.value}`).join('; '))
-    expect(roomless('@container query-bar (max-width: 800px)', selector => selector.startsWith(crowded))).toEqual(roomless('@container query-bar (max-width: 700px)', () => true))
-    expect(roomless('@container query-bar (max-width: 800px)', selector => !selector.startsWith(crowded))).toEqual([])
-    expect(value('.bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label', 'display', ['@container query-bar (max-width: 920px)'])).toBe('none')
+    expect(roomless('@container query-bar (max-width: 860px)', selector => selector.startsWith(crowded))).toEqual(roomless('@container query-bar (max-width: 700px)', () => true))
+    expect(roomless('@container query-bar (max-width: 860px)', selector => !selector.startsWith(crowded))).toEqual([])
+    expect(value('.bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label', 'display', ['@container query-bar (max-width: 980px)'])).toBe('none')
     // A BigQuery estimate, which shortens for it, stands between them, so no button is after what changes its width.
     const estimate = '.query-bar :is(.bigquery-cost-chip, .bigquery-cost-group)'
     expect(rules.filter(rule => /\.query-bar|\.query-scope|bigquery-cost/.test(rule.selector) && !rule.selector.startsWith(crowded)).flatMap(rule => rule.declarations.filter(item => item.property === 'order').map(item => [rule.at.join(' '), rule.selector, item.value])))
@@ -483,9 +483,9 @@ describe('query bar', () => {
     // Wherever a bar hides its scope label, a ring on Execute says that only the selection runs. It lies over the button and takes no room.
     const shows = (part: string, display: string) => rules.filter(rule => rule.declarations.some(item => item.property === 'display' && item.value === display)).flatMap(rule => rule.selector.split(/,\s*(?=\.query)/).filter(item => item.endsWith(part)).map(item => [rule.at.join(' '), item.slice(0, -part.length)]))
     const narrow = '@container query-bar (max-width: 700px)'
-    expect(shows('.query-scope', 'none').filter(([at]) => at !== '@container query-bar (max-width: 800px)').map(([at, bar]) => [at, bar.trim()])).toEqual([[narrow, '.query-bar']])
+    expect(shows('.query-scope', 'none').filter(([at]) => at !== '@container query-bar (max-width: 860px)').map(([at, bar]) => [at, bar.trim()])).toEqual([[narrow, '.query-bar']])
     // With an open transaction the label may give its room to the chip at any width.
-    expect(shows('.query-run[data-selection]::after', 'block').map(([at, bar]) => [at, bar.trim()])).toEqual([['', '.query-bar:has(.query-txn-chip)'], [narrow, ''], ['@container query-bar (max-width: 800px)', crowded.trim()]])
+    expect(shows('.query-run[data-selection]::after', 'block').map(([at, bar]) => [at, bar.trim()])).toEqual([['', '.query-bar:has(.query-txn-chip)'], [narrow, ''], ['@container query-bar (max-width: 860px)', crowded.trim()]])
     expect([value('.query-run[data-selection]::after', 'display'), value('.query-run[data-selection]::after', 'position'), value('.query-run[data-selection]::after', 'border')])
       .toEqual(['none', 'absolute', '2px solid var(--varia-warningForeground)'])
     expect(value('.query-run kbd', 'display', ['@container (max-width: 960px)'])).toBe('none')
