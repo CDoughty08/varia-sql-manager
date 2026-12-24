@@ -7,6 +7,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { connectionPresets } from '../src/shared/theme/connection-colors'
 import { connectionDetailsSchema, type ConnectionDetails } from '../src/shared/connection-targets'
+import { stylesheetRules } from './fixtures/css-rules'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const themeState = {}
@@ -47,6 +48,11 @@ describe('connection details confirmation', () => {
     }
     expect(await cells(preset.stored, '#abcdef')).toEqual([[preset.label, '#123456'], ['#abcdef', '#123456']])
     expect(await cells(undefined, preset.stored)).toEqual([['Default', 'var(--varia-connection-default)'], [preset.label, '#123456']])
+  })
+  it('keeps a color on its row\'s line, level with the label', () => {
+    // On the baseline, an inline flex box leaves room under it: the row grows and its label sits lower than the color's name.
+    const color = stylesheetRules().filter(rule => rule.selector === '.connection-details-color').flatMap(rule => rule.declarations)
+    expect(color.filter(({ property }) => property === 'display' || property === 'vertical-align').map(({ property, value }) => [property, value])).toEqual([['display', 'inline-flex'], ['vertical-align', 'top']])
   })
   it.each([['Use Selected Details', 'selected'], ['Keep Current Details', 'current'], ['Cancel', 'cancel']] as const)('returns %s without submitting the connection picker', async (button, choice) => {
     const view = await mount(current, { ...current, environment: 'Staging' })

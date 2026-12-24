@@ -374,7 +374,7 @@ try {
   recorded = await calls()
   expect(recorded.filter(call => call.method === 'query.execute').map(call => call.generation)).toEqual([1, 2])
   await backendReady(page, 'fake').click()
-  await expect(banner()).toContainText('nothing was re-run. These connections no longer need reconnecting.')
+  await expect(banner()).toContainText('nothing was re-run. This connection no longer needs reconnecting.')
   await expect(banner().getByRole('button', { name: 'Reconnect…', exact: true })).toHaveCount(0)
   const besideBackend = () => statusBar().evaluate(bar => bar.children[1].getBoundingClientRect().left)
   const beside = await besideBackend()
