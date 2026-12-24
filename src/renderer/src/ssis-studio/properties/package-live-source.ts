@@ -1,6 +1,7 @@
 // Pure live property source adapter for open SSIS Package designers (Control Flow + Event Handlers).
 // Consumes the shared property engine in src/shared/ssis-studio/properties.ts and commits edits into
 // ControlFlowHistory as single undoable logical steps.
+import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
 import {
   toolboxItemForKind,
@@ -307,6 +308,8 @@ export interface PackageLivePropertySourceDeps {
   readonly getGraphMeta: () => PackageGraphMeta | null
   readonly getAuthoritativeDataFlows: () => SsisLayoutSidecarDto['dataFlows']
   readonly getProjectProtectionLevel: () => SsisProtectionLevel | undefined
+  /** The connection managers the package's tasks can refer to. */
+  readonly getConnections?: () => readonly SsisConnectionManagerView[]
   readonly getRevision: () => number
   readonly subscribe: (listener: () => void) => () => void
   readonly commitModel: (nextModel: PackageDesignerModel, rekeyedDataFlows?: boolean) => void
@@ -370,7 +373,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
         }
         case 'executable': {
           const found = findExecutableAnywhere(model, target.executableId)
-          return found ? buildExecutablePropertyDescriptors(found.executable) : null
+          return found ? buildExecutablePropertyDescriptors(found.executable, deps.getConnections?.()) : null
         }
         case 'multiExecutable': {
           const execs: SsisExecutableDto[] = []

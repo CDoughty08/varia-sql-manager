@@ -216,7 +216,7 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     })
 
     // Container body hit away from children
-    expect(hitTestScene(scene, placedSeq.x + 8, placedSeq.y + 8)).toEqual({
+    expect(hitTestScene(scene, placedSeq.x + placedSeq.width - 8, placedSeq.y + 8)).toEqual({
       kind: 'node',
       nodeId: '{SEQ1}',
       isContainer: true
@@ -233,6 +233,26 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     expect(hits).toContain('{T1}')
     expect(hits).toContain('{SEQ1}')
     expect(hits).not.toContain('{T2}')
+  })
+
+  it('keeps the collapse toggle under the pointer when a container collapses and expands', () => {
+    const wide = makeTask('{T1}', 'Far Right', 'ExecuteSql', 'Package\\Batch')
+    const seq = makeContainer('{SEQ1}', 'Batch', 'Sequence', [wide])
+    // The children reach further than the saved box on every side, so the box on screen is not the saved one.
+    const saved: SsisCanvasLayoutDto = { annotations: [], nodes: { [seq.refId]: { x: 200, y: 200, width: 280, height: 128 }, [wide.refId]: { x: 150, y: 170, width: 700, height: 64 } } }
+    for (const layout of [emptyLayout, saved]) {
+      const open = buildControlFlowScene([seq], [], layout), openBox = open.nodeById.get('{SEQ1}')!
+      const collapsedLayout = toggleContainerCollapsedLayoutOnly([seq], [], layout, '{SEQ1}')
+      const closed = buildControlFlowScene([seq], [], collapsedLayout), closedBox = closed.nodeById.get('{SEQ1}')!
+      expect(closedBox.collapsed).toBe(true)
+      expect(closedBox.width).toBeLessThan(openBox.width)
+      expect(closedBox.collapseButtonRect).toEqual(openBox.collapseButtonRect)
+      const button = openBox.collapseButtonRect!
+      expect(hitTestScene(closed, button.x + button.width / 2, button.y + button.height / 2)).toEqual({ kind: 'collapseButton', nodeId: '{SEQ1}' })
+      // Collapsed, the box is the header alone and the toggle is in its middle.
+      expect(button.y + button.height / 2 - closedBox.y).toBe(closedBox.height / 2)
+      expect(buildControlFlowScene([seq], [], toggleContainerCollapsedLayoutOnly([seq], [], collapsedLayout, '{SEQ1}')).nodeById.get('{SEQ1}')!.collapseButtonRect).toEqual(button)
+    }
   })
 
   it('moves container descendants rigidly on layout-only drag and cascades refIds on rename', () => {

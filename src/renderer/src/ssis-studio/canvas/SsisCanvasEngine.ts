@@ -34,6 +34,8 @@ import { LabelPool } from '../../plans/labels'
 import { computeFitCamera, needsRefit, type CanvasCamera } from './canvas-overlays'
 import {
   CONTAINER_HEADER_HEIGHT,
+  CONTAINER_ICON_LEFT,
+  CONTAINER_TITLE_LEFT,
   PORT_RADIUS,
   collectDescendantIds,
   hitTestScene,
@@ -2283,7 +2285,7 @@ export class SsisCanvasEngine {
     const iconPath = iconPaths.get(spec.icon)
     if (iconPath) {
       g.context.save()
-        .setTransform(0.95, 0, 0, 0.95, node.x + 10, node.y + Math.round((hdrH - 15) / 2) + 1)
+        .setTransform(0.95, 0, 0, 0.95, node.x + CONTAINER_ICON_LEFT, node.y + Math.round((hdrH - 15) / 2) + 1)
         .path(iconPath)
         .stroke({ color: accent, width: iconStroke / 0.95, alpha })
         .restore()
@@ -2309,9 +2311,9 @@ export class SsisCanvasEngine {
     }
 
     // P2-11 & M-23: Prioritize & budget right-side header badges using exact measured widths.
-    const titleLeft = node.x + 32
+    const titleLeft = node.x + CONTAINER_TITLE_LEFT
     const minRightCursor = titleLeft + minCardTitleWidth
-    let rightCursor = (node.collapseButtonRect?.x ?? (node.x + node.width - 10)) - 6
+    let rightCursor = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
     if (diffOverlay) {
       rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)

@@ -104,6 +104,12 @@
 - **Quieter save state:** Moving around a canvas no longer flashes "Saving", and the save state keeps its width so the buttons beside it stay put.
 - **Your side pane comes back:** Column Lineage still opens with a Data Flow, and leaving it brings back Properties, or whichever tab was there, unless you chose a tab yourself.
 - **The minimap keeps out of the way:** It hides on a canvas too small for it instead of covering the zoom buttons, and Zoom to Fit keeps the content clear of it.
+- **Toolbox filters that match what you see:** Filtering the SSIS Toolbox no longer lists items for a hidden type name, the box has one clear button, and clearing it keeps the keyboard in the box. In the Data Flow Toolbox a double-click now inserts an item, as in the SSIS Toolbox, so a single click no longer adds a component by accident.
+- **Properties show connections by name:** The connection of an Execute SQL, File System, Send Mail or Execute Package task is a list of connection managers instead of an id. Property names have more room, because the **fx** button takes its place only on the row you point at, and all values line up.
+- **Containers collapse in place:** The collapse button is at the start of a container's header and stays under the pointer when the container collapses or expands.
+- **More of Package Variables in view:** **Add Variable** is always in the toolbar, each scope is shown once, and at the default window size the whole table fits, including the Delete buttons.
+- **One icon per action in SSIS Studio:** A pencil means Edit, a list means Properties, and the canvas has a pointer for Select and arrows for Pan, in the menus and the toolbars alike. The star is only for favorites.
+- **Full-height window buttons in SSIS editors:** Maximize and Close fill the title bar, as in other windows.
 
 <!-- ui-fixes:ssisrun -->
 

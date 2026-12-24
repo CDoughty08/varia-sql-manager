@@ -2142,7 +2142,7 @@ export const commandCatalog = {
     menus: [{ menu: 'window', group: '1_panes', order: 3, title: 'Find in Solution', mnemonic: 'f' }]
   },
   'ssisWindow.properties': {
-    title: 'Show Properties', category: 'View', icon: 'settings-gear', keywords: ['ssis', 'properties', 'inspector', 'attributes', 'expressions'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Show Properties', category: 'View', icon: 'list-flat', keywords: ['ssis', 'properties', 'inspector', 'attributes', 'expressions'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     keybindings: [{ key: 'f4' }, { key: 'alt+enter', when: '!editorFocus && !textInputFocus' }],
     menus: [{ menu: 'window', group: '1_panes', order: 4, title: 'Properties', mnemonic: 'e' }]
   },
@@ -2353,7 +2353,7 @@ export const commandCatalog = {
   },
   'ssisStudio.setStartupProject': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Set as Startup Project', category: 'Integration Services', icon: 'star-full', palette: false,
+    title: 'Set as Startup Project', category: 'Integration Services', icon: 'target', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
     menus: [{ menu: 'ssisExplorer.context', group: '2_startup', order: 1, title: 'Set as Startup Project', mnemonic: 's', when: "ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'" }]
   },
@@ -2435,7 +2435,7 @@ export const commandCatalog = {
   },
   'ssisStudio.renamePackage': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Rename SSIS Package…', category: 'Integration Services', icon: 'edit', palette: false,
+    title: 'Rename SSIS Package…', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: '2_edit', order: 1, title: 'Rename…', mnemonic: 'r', when: "ssisNodeKind == 'package' && ssisPackageHasProject" }]
   },
@@ -2453,7 +2453,7 @@ export const commandCatalog = {
   },
   'ssisStudio.setEntryPointPackage': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Set Package as Entry Point', category: 'Integration Services', icon: 'star-full', palette: false,
+    title: 'Set Package as Entry Point', category: 'Integration Services', icon: 'target', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: '3_entry', order: 1, title: 'Set as Entry Point', mnemonic: 'e', when: "ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint" }]
   },
@@ -2507,7 +2507,7 @@ export const commandCatalog = {
   },
   'ssisStudio.openProperties': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Properties', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    title: 'Properties', category: 'Integration Services', icon: 'list-flat', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 'p', when: "ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'connection'" }]
   },
@@ -2642,7 +2642,7 @@ export const commandCatalog = {
   },
   'ssisCanvas.rename': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Rename SSIS Executable', category: 'Integration Services', icon: 'edit', palette: false,
+    title: 'Rename SSIS Executable', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     keybindings: [{ key: 'f2', when: ssisCanvasKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 1, title: 'Rename', mnemonic: 'r', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" }]
@@ -2725,7 +2725,7 @@ export const commandCatalog = {
   },
   'ssisCanvas.edit': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'edit', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     keybindings: [{ key: 'enter', when: ssisCanvasSurfaceKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 2, title: 'Edit…', mnemonic: 'i', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected" }]
@@ -2738,7 +2738,7 @@ export const commandCatalog = {
   },
   'ssisCanvas.openProperties': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
-    title: 'Properties', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    title: 'Properties', category: 'Integration Services', icon: 'list-flat', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 't', when: "ssisCanvasTargetKind == 'canvas' || ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'constraint'" }]
   },

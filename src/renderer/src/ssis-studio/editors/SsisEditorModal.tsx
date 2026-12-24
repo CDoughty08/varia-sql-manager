@@ -288,6 +288,7 @@ export default function SsisEditorModal({
         key={`${targetKey}:grid`}
         mode="executable"
         executable={target.executable}
+        connections={connections}
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}

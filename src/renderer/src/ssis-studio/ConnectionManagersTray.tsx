@@ -242,7 +242,7 @@ export default function ConnectionManagersTray({
                   onInspectConnection(conn)
                 }}
               >
-                <Icon name="settings-gear" />
+                <Icon name="list-flat" />
                 <span>Properties</span>
               </button>}
 

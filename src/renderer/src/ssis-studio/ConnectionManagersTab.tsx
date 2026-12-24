@@ -15,6 +15,7 @@ import type { SsisPackageNode, SsisProjectSummary } from '../../../shared/ssis-s
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import SsisComponentIcon from './SsisComponentIcon'
+import { clearSearchBox } from './search-box'
 
 export interface ConnectionManagersTabProps {
   readonly project: SsisProjectSummary | undefined
@@ -185,7 +186,7 @@ export default function ConnectionManagersTab({
           placeholder="Filter by name, server, expression…"
           onChange={event => setQuery(event.target.value)}
         />
-        {query && <button type="button" className="ui-button icon-button ssis-search-clear" aria-label="Clear connection filter" onClick={() => setQuery('')}>
+        {query && <button type="button" className="ui-button icon-button ssis-search-clear" aria-label="Clear connection filter" onClick={event => clearSearchBox(event.currentTarget, () => setQuery(''))}>
           <Icon name="close" />
         </button>}
       </div>

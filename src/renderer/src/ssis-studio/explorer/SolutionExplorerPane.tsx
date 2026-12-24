@@ -14,6 +14,7 @@ import Icon from '../../Icon'
 import PaneMenuButton from '../../PaneMenuButton'
 import { allProjectsOf, solutionDisplayName } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
+import { clearSearchBox } from '../search-box'
 import TrustBanner from '../TrustBanner'
 import SolutionFavoritesBand from './SolutionFavoritesBand'
 import SolutionTree from './SolutionTree'
@@ -211,7 +212,7 @@ export default function SolutionExplorerPane({
             placeholder="Filter solutions, projects, packages…"
             onChange={event => onFilterChange(event.target.value)}
           />
-          {filter && <button type="button" className="ui-button icon-button ssis-search-clear" aria-label="Clear filter" onClick={() => onFilterChange('')}>
+          {filter && <button type="button" className="ui-button icon-button ssis-search-clear" aria-label="Clear filter" onClick={event => clearSearchBox(event.currentTarget, () => onFilterChange(''))}>
             <Icon name="close" />
           </button>}
         </div>

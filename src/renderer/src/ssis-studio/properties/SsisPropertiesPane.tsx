@@ -42,7 +42,7 @@ import SsisPropertyGrid from './SsisPropertyGrid'
 import './ssis-properties.css'
 
 function targetMeta(target: SsisPropertyTarget | null): { readonly kindLabel: string; readonly icon: IconId; readonly fallbackLabel: string } {
-  if (!target) return { kindLabel: '', icon: 'settings-gear', fallbackLabel: 'Nothing selected' }
+  if (!target) return { kindLabel: '', icon: 'list-flat', fallbackLabel: 'Nothing selected' }
   switch (target.kind) {
     case 'project': return { kindLabel: 'Project', icon: 'ssis-solution', fallbackLabel: target.projectName }
     case 'package': return { kindLabel: 'Package', icon: 'ssis-package', fallbackLabel: target.packageName }
@@ -543,7 +543,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       const conn = draft.value as SsisConnectionManagerView
       return {
         label: 'Edit…',
-        icon: 'settings-gear' as IconId,
+        icon: 'edit' as IconId,
         title: `Open full Connection Manager Editor for ${conn.name}`,
         onAction: () => ssisStudio.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })
       }
@@ -551,7 +551,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     if (liveSource?.editRich && (target.kind === 'executable' || target.kind === 'constraint' || target.kind === 'dfComponent')) {
       return {
         label: 'Edit…',
-        icon: 'settings-gear' as IconId,
+        icon: 'edit' as IconId,
         title: `Open rich editor for ${targetLabel}`,
         onAction: () => liveSource.editRich?.(target)
       }
@@ -586,7 +586,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     {/* 40px Flush Header */}
     <div className="ssis-props-header" role="toolbar" aria-label="Properties toolbar">
       <div className="ssis-props-header-title">
-        <Icon name="list-tree" />
+        <Icon name="list-flat" />
         <span className="ssis-props-header-lines">
           <strong>Properties</strong>
           {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
@@ -633,7 +633,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     <div className="ssis-props-body">
       {!target ? <EmptyState
         className="ssis-properties-empty"
-        icon="list-tree"
+        icon="list-flat"
         title="No object selected."
         detail="Click a project, package, canvas background, task, constraint, or connection manager to inspect its properties."
       /> : loadingKey === targetKey ? <EmptyState

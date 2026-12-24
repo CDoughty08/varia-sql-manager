@@ -28,9 +28,18 @@ export const CONTAINER_PAD_BOTTOM = 24
 export const CONTAINER_MIN_WIDTH = 280
 export const CONTAINER_MIN_HEIGHT = 128
 export const CONTAINER_COLLAPSED_WIDTH = 240
-export const CONTAINER_COLLAPSED_HEIGHT = 44
+/** A collapsed container is its header, so the toggle and the title stay where they were. */
+export const CONTAINER_COLLAPSED_HEIGHT = CONTAINER_HEADER_HEIGHT
 export const PORT_RADIUS = 6
 export const COLLAPSE_BTN_SIZE = 18
+/** Where the icon and the title of a container header start, after the collapse toggle. */
+export const CONTAINER_ICON_LEFT = 32
+export const CONTAINER_TITLE_LEFT = 54
+
+/** At the start of the header: its other end moves when the container collapses. */
+function collapseButtonRectAt(x: number, y: number): Rect {
+  return { x: x + 8, y: y + Math.round((CONTAINER_HEADER_HEIGHT - COLLAPSE_BTN_SIZE) / 2), width: COLLAPSE_BTN_SIZE, height: COLLAPSE_BTN_SIZE }
+}
 
 export interface Point {
   readonly x: number
@@ -511,13 +520,7 @@ export function buildControlFlowScene(
         y: ny,
         inputPort: { x: nx + n.width / 2, y: ny },
         outputPort: { x: nx + n.width / 2, y: ny + n.height },
-        ...(n.collapseButtonRect ? {
-          collapseButtonRect: {
-            ...n.collapseButtonRect,
-            x: nx + n.width - COLLAPSE_BTN_SIZE - 8,
-            y: ny + Math.round((CONTAINER_HEADER_HEIGHT - COLLAPSE_BTN_SIZE) / 2)
-          }
-        } : {})
+        ...(n.collapseButtonRect ? { collapseButtonRect: collapseButtonRectAt(nx, ny) } : {})
       }
       placedList[i] = updated
       nodeById.set(updated.id, updated)
@@ -716,14 +719,7 @@ export function buildControlFlowScene(
         height,
         inputPort: { x: boxX + width / 2, y: boxY },
         outputPort: { x: boxX + width / 2, y: boxY + height },
-        ...(isContainer ? {
-          collapseButtonRect: {
-            x: boxX + width - COLLAPSE_BTN_SIZE - 8,
-            y: boxY + Math.round((CONTAINER_HEADER_HEIGHT - COLLAPSE_BTN_SIZE) / 2),
-            width: COLLAPSE_BTN_SIZE,
-            height: COLLAPSE_BTN_SIZE
-          }
-        } : {})
+        ...(isContainer ? { collapseButtonRect: collapseButtonRectAt(boxX, boxY) } : {})
       }
 
       placedList[placeholderIndex] = placed
@@ -1647,13 +1643,16 @@ export function toggleContainerCollapsedLayoutOnly(
   const key = layoutKeyOf(exec)
   const existing = findGeometry(exec, layout.nodes)
   const nextCollapsed = !(existing?.collapsed ?? false)
+  // Collapsing starts from the box on screen, which can be larger than the saved one, so the toggle stays where it was clicked.
+  const shown = placed && !placed.collapsed ? placed : undefined
+  const from = nextCollapsed ? shown ?? existing : existing ?? shown
   const nextNodes: Record<string, SsisNodeGeometryDto> = {
     ...layout.nodes,
     [key]: {
-      x: Math.round(existing?.x ?? placed?.x ?? 64),
-      y: Math.round(existing?.y ?? placed?.y ?? 56),
-      width: Math.round(existing?.width ?? (placed && !placed.collapsed ? placed.width : CONTAINER_MIN_WIDTH)),
-      height: Math.round(existing?.height ?? (placed && !placed.collapsed ? placed.height : CONTAINER_MIN_HEIGHT)),
+      x: Math.round(from?.x ?? placed?.x ?? 64),
+      y: Math.round(from?.y ?? placed?.y ?? 56),
+      width: Math.round(from?.width ?? CONTAINER_MIN_WIDTH),
+      height: Math.round(from?.height ?? CONTAINER_MIN_HEIGHT),
       collapsed: nextCollapsed
     }
   }

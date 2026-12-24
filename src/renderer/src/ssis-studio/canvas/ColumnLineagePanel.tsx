@@ -9,6 +9,7 @@ import type {
   SsisSchemaPropagationPlanDto
 } from '../../../../shared/ssis-studio/dataflow'
 import Icon from '../../Icon'
+import { clearSearchBox } from '../search-box'
 
 export interface ColumnLineagePanelProps {
   readonly taskKey?: string
@@ -213,7 +214,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
             type="button"
             className="ui-button icon-button ssis-search-clear"
             aria-label="Clear column search"
-            onClick={() => setFilter('')}
+            onClick={event => clearSearchBox(event.currentTarget, () => setFilter(''))}
           >
             <Icon name="close" />
           </button>}

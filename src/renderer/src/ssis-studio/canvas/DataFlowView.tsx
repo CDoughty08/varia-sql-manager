@@ -3432,11 +3432,11 @@ export default function DataFlowView({
                     <span>Edit Script…</span>
                   </button>
                   <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
-                    <Icon name="settings-gear" />
+                    <Icon name="edit" />
                     <span>Configure…</span>
                   </button>
                 </> : <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
-                  <Icon name="settings-gear" />
+                  <Icon name="edit" />
                   <span>Edit</span>
                 </button>}
                 <button
@@ -3451,7 +3451,6 @@ export default function DataFlowView({
                   <span>Properties</span>
                 </button>
                 <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
-                  <Icon name="edit" />
                   <span>Rename</span>
                 </button>
                 <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openRefreshDrawer(selectedSingleComp.id)}>
@@ -3626,7 +3625,7 @@ export default function DataFlowView({
               aria-pressed={interactionMode === 'select'}
               onClick={() => setInteractionMode('select')}
             >
-              <Icon name="edit" />
+              <Icon name="cursor" />
             </button>
             <button
               type="button"
@@ -3635,7 +3634,7 @@ export default function DataFlowView({
               aria-pressed={interactionMode === 'pan'}
               onClick={() => setInteractionMode('pan')}
             >
-              <Icon name="arrow-swap" />
+              <Icon name="move" />
             </button>
             <span className="ssis-hud-sep" aria-hidden="true" />
             <button type="button" className="ssis-hud-btn" title="Zoom Out (Ctrl+Alt+-)" aria-label="Zoom Out" onClick={() => engineRef.current?.zoom(1 / 1.2)}>

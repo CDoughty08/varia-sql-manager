@@ -22,6 +22,7 @@ import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import { gesturesFor } from '../../core/gestures'
 import Icon from '../../Icon'
 import SsisComponentIcon from '../SsisComponentIcon'
+import { clearSearchBox, matchesShownText } from '../search-box'
 
 export const SSIS_TOOLBOX_MIME = 'application/x-varia-ssis-kind'
 export const SSIS_TOOLBOX_EXT_MIME = 'application/x-varia-ssis-ext-task'
@@ -98,18 +99,10 @@ const Toolbox = memo(function Toolbox({
   }, [openPopoverKey])
 
   const grouped = useMemo(() => {
-    const q = query.trim().toLowerCase()
     const map = new Map<SsisToolboxCategory, SsisToolboxItem[]>()
     for (const cat of categoryOrder) map.set(cat, [])
     for (const item of ssisControlFlowToolbox) {
-      if (
-        q
-        && !item.label.toLowerCase().includes(q)
-        && !item.description.toLowerCase().includes(q)
-        && !item.category.toLowerCase().includes(q)
-        && !item.creationName.toLowerCase().includes(q)
-        && !item.kind.toLowerCase().includes(q)
-      ) continue
+      if (!matchesShownText(query, item.label, item.description, item.category)) continue
       map.get(item.category)!.push(item)
     }
     return categoryOrder
@@ -117,39 +110,20 @@ const Toolbox = memo(function Toolbox({
       .filter(group => group.items.length > 0)
   }, [query])
 
-  const filteredExtensions = useMemo(() => {
-    const all = extensions?.tasks ?? []
-    const q = query.trim().toLowerCase()
-    if (!q) return all
-    return all.filter(item =>
-      item.name.toLowerCase().includes(q)
-      || (item.description ?? '').toLowerCase().includes(q)
-      || (item.vendor ?? '').toLowerCase().includes(q)
-      || item.creationName.toLowerCase().includes(q)
-    )
-  }, [extensions?.tasks, query])
+  const filteredExtensions = useMemo(
+    () => (extensions?.tasks ?? []).filter(item => matchesShownText(query, item.name, item.description, item.vendor)),
+    [extensions?.tasks, query]
+  )
 
-  const filteredSharedScripts = useMemo(() => {
-    const cfScripts = sharedScripts.filter(s => s.kind === 'scriptTask')
-    const q = query.trim().toLowerCase()
-    if (!q) return cfScripts
-    return cfScripts.filter(s =>
-      s.name.toLowerCase().includes(q)
-      || s.sourcePath.toLowerCase().includes(q)
-      || s.usageSummary.toLowerCase().includes(q)
-    )
-  }, [sharedScripts, query])
+  const filteredSharedScripts = useMemo(
+    () => sharedScripts.filter(s => s.kind === 'scriptTask' && matchesShownText(query, s.name, s.sourcePath, s.usageSummary)),
+    [sharedScripts, query]
+  )
 
-  const filteredBlueprints = useMemo(() => {
-    const cfBlueprints = blueprints.filter(b => b.kind === 'controlFlow')
-    const q = query.trim().toLowerCase()
-    if (!q) return cfBlueprints
-    return cfBlueprints.filter(b =>
-      b.name.toLowerCase().includes(q)
-      || b.description.toLowerCase().includes(q)
-      || b.version.toLowerCase().includes(q)
-    )
-  }, [blueprints, query])
+  const filteredBlueprints = useMemo(
+    () => blueprints.filter(b => b.kind === 'controlFlow' && matchesShownText(query, b.name, b.description, b.version)),
+    [blueprints, query]
+  )
 
   const toggleSection = (key: string) => {
     if (trimmedQuery) {
@@ -202,7 +176,7 @@ const Toolbox = memo(function Toolbox({
           type="button"
           className="ui-button icon-button ssis-search-clear"
           aria-label="Clear toolbox filter"
-          onClick={() => setQuery('')}
+          onClick={event => clearSearchBox(event.currentTarget, () => setQuery(''))}
         >
           <Icon name="close" />
         </button>}
@@ -271,7 +245,10 @@ const Toolbox = memo(function Toolbox({
                   event.dataTransfer.setData('text/plain', script.name)
                   event.dataTransfer.effectAllowed = 'copy'
                 }}
-                onDoubleClick={event => { if (canInsert) onInsertSharedScript!(script, gestures.matches('ssisLibrary.insertCopy', event) ? 'copy' : 'linked') }}
+                onDoubleClick={event => {
+                  if ((event.target as HTMLElement | null)?.closest('button')) return
+                  if (canInsert) onInsertSharedScript!(script, gestures.matches('ssisLibrary.insertCopy', event) ? 'copy' : 'linked')
+                }}
                 onKeyDown={event => {
                   if ((event.target as HTMLElement | null)?.closest('button')) return
                   if (canInsert && (event.key === 'Enter' || event.key === ' ')) {

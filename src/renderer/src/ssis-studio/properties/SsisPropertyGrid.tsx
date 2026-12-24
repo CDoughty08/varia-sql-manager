@@ -521,10 +521,11 @@ function PropertyValueEditor({
   if (descriptor.type === 'enum') {
     const options = descriptor.options ?? []
     const current = descriptor.isMixed ? '' : descriptor.value
-    const hasCustomValue = Boolean(current) && !options.some(opt => opt.value === current)
+    const selected = options.find(opt => opt.value === current)
     return <select
       className="ssis-props-select"
       aria-label={descriptor.label}
+      title={selected?.label}
       disabled={locked}
       value={current}
       onChange={event => {
@@ -534,7 +535,7 @@ function PropertyValueEditor({
     >
       {descriptor.isMixed && <option value="" disabled>{MULTI_VALUE_PLACEHOLDER}</option>}
       {options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-      {hasCustomValue && <option value={current}>{current}</option>}
+      {current && !selected && <option value={current}>{current}</option>}
     </select>
   }
 

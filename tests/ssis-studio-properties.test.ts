@@ -363,6 +363,33 @@ describe('SSIS Studio Unified Property Engine', () => {
     expect(mutated.attributes?.['DTS:CustomTag']).toBeUndefined()
   })
 
+  it('names the connections a task refers to and offers those that fit', () => {
+    const connection = (name: string, kind: SsisConnectionManagerView['kind'], scope: SsisConnectionManagerView['scope'] = 'project') =>
+      ({ id: `cm-${scope}-${name}`, dtsId: `{${scope}-${name}}`, name, kind, scope } as SsisConnectionManagerView)
+    const connections = [connection('Warehouse', 'oledb'), connection('Archive', 'file'), connection('Mail', 'smtp'), connection('Archive', 'file', 'package')]
+    const sqlTask = (reference: string) => makeExec({ objectDataXml: `<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" SQLTask:Connection="${reference}" SQLTask:SqlStatementSource="SELECT 1" /></DTS:ObjectData>` })
+    const find = (exec: SsisExecutableDto, label: string, list = connections) => buildExecutablePropertyDescriptors(exec, list).find(d => d.label === label)!
+    const shown = (d: { value: string; options?: readonly { value: string; label: string }[] }) => d.options?.find(o => o.value === d.value)?.label
+
+    // The value stays as the package stores it; the list shows names, with the scope only where a name repeats.
+    const connected = find(sqlTask('{PROJECT-WAREHOUSE}'), 'Connection')
+    expect(connected).toMatchObject({ type: 'enum', value: '{PROJECT-WAREHOUSE}' })
+    expect(shown(connected)).toBe('Warehouse')
+    expect(connected.options!.map(o => o.label)).toEqual(['(None)', 'Warehouse', 'Archive (Project)', 'Mail', 'Archive (Package)'])
+    expect(shown(find(sqlTask(''), 'Connection'))).toBe('(None)')
+    expect(shown(find(sqlTask('{GONE}'), 'Connection'))).toBe('{GONE} (Unresolved)')
+    expect(find(sqlTask('{GONE}'), 'Connection', [])).toMatchObject({ type: 'string', value: '{GONE}' })
+    expect(applyExecutablePropertyChange(sqlTask('{GONE}'), connected.id, '{project-Warehouse}').objectDataXml).toContain('SQLTask:Connection="{project-Warehouse}"')
+    expect(filterPropertyDescriptors(buildExecutablePropertyDescriptors(sqlTask('{PROJECT-WAREHOUSE}'), connections), { query: 'warehouse' }).map(d => d.id)).toEqual([connected.id])
+
+    // Other tasks list the kind they need, and a path held by a variable stays text.
+    const task = (kind: SsisExecutableDto['kind'], xml: string) => makeExec({ kind, objectDataXml: `<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts">${xml}</DTS:ObjectData>` })
+    const files = task('FileSystem', '<FileSystemData TaskIsSourceVariable="True" TaskSourcePath="User::File" TaskDestinationPath="Archive" />')
+    expect(find(files, 'Source')).toMatchObject({ type: 'string', value: 'User::File' })
+    expect(find(files, 'Destination').options!.map(o => o.label)).toEqual(['(None)', 'Archive (Project)', 'Archive (Package)'])
+    expect(find(task('SendMail', '<SendMailTask:SendMailTaskData SendMailTask:SMTPServer="Mail" xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" />'), 'SmtpConnection').options!.map(o => o.label)).toEqual(['(None)', 'Mail'])
+  })
+
   it('guards multi-select mixed values, mixed expressions, and placeholder/blank no-ops', () => {
     const a = makeExec({
       id: 'a',

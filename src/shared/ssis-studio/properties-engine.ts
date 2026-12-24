@@ -2,9 +2,11 @@
 // Pure TypeScript with zero DOM/Node dependencies.
 
 import {
+  connectionByReference,
   sanitizeSsisConnectionString,
   splitConnectionSegments,
   ssisConnectionExpressionProperties,
+  type SsisConnectionKind,
   type SsisConnectionManagerView,
   type SsisPropertyExpressionView
 } from './connections.ts'
@@ -874,7 +876,27 @@ const allExecutableStandardSpecs: readonly StandardExecutableAttributeSpec[] = [
   extraExecutableDisableEventHandlersSpec
 ]
 
-export function buildExecutablePropertyDescriptors(exec: SsisExecutableDto): readonly SsisPropertyDescriptor[] {
+/** A list of the connections by name instead of the id the package stores; plain text while the connections are not known. */
+function connectionValue(value: string, connections: readonly SsisConnectionManagerView[], kind?: SsisConnectionKind): Pick<SsisPropertyDescriptor, 'type' | 'options'> {
+  if (connections.length === 0) return { type: 'string' }
+  const current = connectionByReference(value, connections)
+  const ofKind = connections.filter(c => c === current || c.kind === kind)
+  const offered = kind && ofKind.some(c => c.kind === kind) ? ofKind : connections
+  const label = (c: SsisConnectionManagerView) => offered.some(other => other !== c && other.name === c.name) ? `${c.name} (${c.scope === 'project' ? 'Project' : 'Package'})` : c.name
+  return {
+    type: 'enum',
+    options: [
+      { value: '', label: '(None)' },
+      ...offered.map(c => ({ value: c === current ? value : (c.dtsId || c.name), label: label(c) })),
+      ...(value && !current ? [{ value, label: `${value} (Unresolved)` }] : [])
+    ]
+  }
+}
+
+export function buildExecutablePropertyDescriptors(
+  exec: SsisExecutableDto,
+  connections: readonly SsisConnectionManagerView[] = []
+): readonly SsisPropertyDescriptor[] {
   const handledAttrKeys: string[] = allExecutableStandardSpecs.map(s => s.key)
 
   const descriptors: SsisPropertyDescriptor[] = [
@@ -963,13 +985,13 @@ export function buildExecutablePropertyDescriptors(exec: SsisExecutableDto): rea
           xmlKey: 'SQLTask:Connection',
           label: 'Connection',
           category: 'Task Properties',
-          type: 'string',
+          ...connectionValue(cfg.connection, connections),
           value: cfg.connection,
           defaultValue: '',
           supportsExpression: true,
           expressionName: 'Connection',
           expression: findExpression(exec.propertyExpressions, 'Connection'),
-          description: 'Connection Manager name or GUID used by Execute SQL Task.'
+          description: 'Connection manager this task runs its SQL statement on.'
         },
         {
           id: 'sqlTask:sqlSourceType',
@@ -1068,6 +1090,8 @@ export function buildExecutablePropertyDescriptors(exec: SsisExecutableDto): rea
 
   const task = readTaskSettings(exec)
   for (const { spec, value } of task?.settings ?? []) {
+    const when = spec.connection?.when
+    const refersToConnection = spec.connection && (!when || task?.settings.find(s => s.spec.key === when.key)?.value.toLowerCase() === when.value.toLowerCase())
     descriptors.push({
       id: `task:${spec.key}`,
       xmlKey: spec.key,
@@ -1079,6 +1103,7 @@ export function buildExecutablePropertyDescriptors(exec: SsisExecutableDto): rea
       ...(spec.options ? { options: [...(spec.options.includes(value) ? [] : [value]), ...spec.options].map(v => ({ value: v, label: v })) } : {}),
       ...(spec.expressionName ? { supportsExpression: true, expressionName: spec.expressionName, expression: findExpression(exec.propertyExpressions, spec.expressionName) } : {}),
       ...(spec.assignment ? { expressionEditor: true, expressionAssigns: true } : {}),
+      ...(refersToConnection ? connectionValue(value, connections, spec.connection!.kind) : {}),
       description: spec.description
     })
   }
@@ -2167,6 +2192,7 @@ export function filterPropertyDescriptors(
       || d.xmlKey.toLowerCase().includes(query)
       || d.category.toLowerCase().includes(query)
       || d.value.toLowerCase().includes(query)
+      || (d.options?.find(o => o.value === d.value)?.label.toLowerCase().includes(query) ?? false)
       || (d.expression ? d.expression.toLowerCase().includes(query) : false)
       || d.description.toLowerCase().includes(query)
   })

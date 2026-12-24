@@ -2870,12 +2870,21 @@ export default function PackageDesignerTab({
     return findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
   }, [activeScope, selectedConstraints])
 
+  const availableConnections = useMemo(() => {
+    const key = projectId ?? packageId
+    const list = connectionsByProject[key]
+      ?? (solutionId ? connectionsByProject[solutionId] : undefined)
+      ?? []
+    return list.filter(c => c.scope === 'project' || !c.packageId || c.packageId === packageId)
+  }, [connectionsByProject, solutionId, projectId, packageId])
+
   // Unified Properties Pane live source + selection publishing (Control Flow & Event Handlers)
   const propSourceListenersRef = useRef(new Set<() => void>())
   const propSourceStateRef = useRef({
     model,
     graphMeta,
     revisionTick,
+    connections: availableConnections,
     projectProtectionLevel: ownerProject?.protectionLevel,
     openExecutableEditor,
     openConstraintEditor,
@@ -2885,6 +2894,7 @@ export default function PackageDesignerTab({
     model,
     graphMeta,
     revisionTick,
+    connections: availableConnections,
     projectProtectionLevel: ownerProject?.protectionLevel,
     openExecutableEditor,
     openConstraintEditor,
@@ -2893,7 +2903,7 @@ export default function PackageDesignerTab({
 
   useEffect(() => {
     for (const listener of [...propSourceListenersRef.current]) listener()
-  }, [model, graphMeta, revisionTick, ownerProject?.protectionLevel])
+  }, [model, graphMeta, revisionTick, availableConnections, ownerProject?.protectionLevel])
 
   useEffect(() => {
     if (!ssisDocuments) return
@@ -2904,6 +2914,7 @@ export default function PackageDesignerTab({
       getGraphMeta: () => propSourceStateRef.current.graphMeta,
       getAuthoritativeDataFlows: () => authoritativeLayoutRef.current?.dataFlows ?? historyRef.current?.current.layout.dataFlows ?? {},
       getProjectProtectionLevel: () => propSourceStateRef.current.projectProtectionLevel,
+      getConnections: () => propSourceStateRef.current.connections,
       getRevision: () => propSourceStateRef.current.revisionTick,
       subscribe: listener => {
         propSourceListenersRef.current.add(listener)
@@ -3056,13 +3067,6 @@ export default function PackageDesignerTab({
   }, [model])
 
   const connectionsPending = connectionsLoading && !connectionsByProject[projectId ?? packageId] && !(solutionId && connectionsByProject[solutionId])
-  const availableConnections = useMemo(() => {
-    const key = projectId ?? packageId
-    const list = connectionsByProject[key]
-      ?? (solutionId ? connectionsByProject[solutionId] : undefined)
-      ?? []
-    return list.filter(c => c.scope === 'project' || !c.packageId || c.packageId === packageId)
-  }, [connectionsByProject, solutionId, projectId, packageId])
 
   const connProjectId = workspaceKind === 'standalone'
     ? (standalonePackageId ?? solutionId ?? packageId)
@@ -3219,11 +3223,11 @@ export default function PackageDesignerTab({
           <span>Edit Script…</span>
         </button>
         <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
-          <Icon name="settings-gear" />
+          <Icon name="edit" />
           <span>Configure…</span>
         </button>
       </> : <button type="button" className="ui-button primary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
-        <Icon name="settings-gear" />
+        <Icon name="edit" />
         <span>Edit</span>
       </button>}
       {/* The bar folds from its end, so the actions used most come first. */}
@@ -3238,11 +3242,10 @@ export default function PackageDesignerTab({
         <span>Open Data Flow</span>
       </button>}
       <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget(selectedSingleExec.id)}>
-        <Icon name="list-tree" />
+        <Icon name="list-flat" />
         <span>Properties</span>
       </button>
       <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleExec.id)}>
-        <Icon name="edit" />
         <span>Rename</span>
       </button>
       <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable(selectedSingleExec.id)}>
@@ -3269,7 +3272,7 @@ export default function PackageDesignerTab({
     {selectedNodes.size > 1 && <>
       <strong className="ssis-sel-title">{selectedNodes.size} items selected</strong>
       <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget()}>
-        <Icon name="list-tree" />
+        <Icon name="list-flat" />
         <span>Properties</span>
       </button>
       <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable()}>
@@ -3291,11 +3294,11 @@ export default function PackageDesignerTab({
         {selectedSingleConstraint.value}
       </span>
       <button type="button" className="ui-button primary" onClick={() => openConstraintEditor(selectedSingleConstraint.id)}>
-        <Icon name="settings-gear" />
+        <Icon name="edit" />
         <span>Edit…</span>
       </button>
       <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget(undefined, selectedSingleConstraint.id)}>
-        <Icon name="list-tree" />
+        <Icon name="list-flat" />
         <span>Properties</span>
       </button>
       <button
@@ -3433,7 +3436,7 @@ export default function PackageDesignerTab({
           else openPropertiesForTarget()
         }}
       >
-        <Icon name="list-tree" />
+        <Icon name="list-flat" />
       </button>
 
       <button

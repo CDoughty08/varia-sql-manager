@@ -259,6 +259,7 @@
 }
 
 .ssis-props-key {
+  position: relative;
   min-width: 0;
   height: 100%;
   padding: var(--varia-space-0) var(--varia-space-1) var(--varia-space-0) var(--varia-space-2);
@@ -338,7 +339,7 @@
 .ssis-props-row:focus-within .ssis-props-fx-btn,
 .ssis-props-row.is-focused .ssis-props-fx-btn,
 .ssis-props-fx-btn:focus-visible {
-  opacity: 0.9;
+  opacity: 1;
 }
 
 .ssis-props-fx-btn:hover:not(:disabled) {
@@ -359,6 +360,22 @@
 .ssis-props-fx-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* Without an expression the button lies over the end of the name while the row is in use, so it takes no width from it. */
+.ssis-props-fx-btn:not(.has-expr) {
+  position: absolute;
+  inset-inline-end: var(--varia-space-1);
+  background: var(--varia-input-background);
+  border-color: var(--varia-input-border);
+}
+
+.ssis-props-fx-btn:not(.has-expr):hover:not(:disabled) {
+  background: linear-gradient(var(--varia-toolbar-hoverBackground), var(--varia-toolbar-hoverBackground)) var(--varia-input-background);
+}
+
+.ssis-props-fx-btn:not(.has-expr):disabled {
+  display: none;
 }
 
 /* Value cell */
@@ -385,6 +402,11 @@
   font-size: var(--varia-size-sm);
   line-height: var(--varia-line-sm);
   box-sizing: border-box;
+}
+
+/* Chromium insets a list's text by 4px itself. */
+.ssis-props-select {
+  padding-inline-start: 0;
 }
 
 .ssis-props-mono {
@@ -427,6 +449,7 @@
   flex: 1;
   min-width: 0;
   padding: 0 var(--varia-space-1);
+  border: 1px solid transparent;
   font-family: var(--varia-font-mono);
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);

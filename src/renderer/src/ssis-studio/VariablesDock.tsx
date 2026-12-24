@@ -47,15 +47,6 @@ function scopeKindLabel(kind: SsisScopeKind): string {
   }
 }
 
-function scopeTone(kind: SsisScopeKind): string {
-  switch (kind) {
-    case 'package': return 'info'
-    case 'container': return 'accent'
-    case 'dataFlow': return 'ok'
-    default: return 'neutral'
-  }
-}
-
 export default function VariablesDock({
   projectId,
   packageId,
@@ -340,7 +331,7 @@ export default function VariablesDock({
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
-        <strong className="ssis-dock-title">Package Variables</strong>
+        <strong className="ssis-dock-title" title={packageName}>Package Variables</strong>
         <span className="ssis-pill neutral">{rows.length}</span>
         <span
           className={`ssis-pill ssis-dock-pkg-name${activePackageName ? ' warn' : ''}`}
@@ -389,9 +380,9 @@ export default function VariablesDock({
 
       <div className="ssis-toolbar-grow" />
 
-      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" disabled={loading || saving || scopes.length === 0} onClick={addVariable}>
+      <button type="button" className="ui-button" data-control-variant="secondary" title="Add Variable" disabled={loading || saving || scopes.length === 0} onClick={addVariable}>
         <Icon name="add" />
-        <span>Add Variable</span>
+        <span className="ssis-vars-add-label">Add Variable</span>
       </button>
       <button
         type="button"
@@ -468,10 +459,10 @@ export default function VariablesDock({
               </td>
               <td>
                 <div className="ssis-scope-cell">
-                  <span className={`ssis-pill ${scopeTone(row.scopeKind)}`}>{scopeKindLabel(row.scopeKind)}</span>
                   <select
                     className="ui-field ssis-grid-select"
                     aria-label={`Scope for ${row.name}`}
+                    title={`${scopeKindLabel(row.scopeKind)} scope: ${scopes.find(s => s.id === row.scopeId)?.path ?? row.scopeName}`}
                     value={row.scopeId}
                     onChange={event => {
                       const nextScope = scopes.find(s => s.id === event.target.value)

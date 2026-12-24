@@ -1,5 +1,6 @@
 // Thin modal wrapper over the shared `<SsisPropertyGrid variant="modal" />` for SsisEditorModal.
 import { useMemo, useState } from 'react'
+import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
@@ -20,6 +21,7 @@ import SsisPropertyGrid from '../properties/SsisPropertyGrid'
 export interface GenericExecutablePropertyGridProps {
   readonly mode: 'executable'
   readonly executable: SsisExecutableDto
+  readonly connections?: readonly SsisConnectionManagerView[]
   readonly projectId?: string
   readonly packageId: string
   readonly onApply: (updated: SsisExecutableDto) => void
@@ -48,6 +50,7 @@ export default function GenericPropertyGrid(props: GenericPropertyGridProps) {
 
 function GenericExecutableGrid({
   executable,
+  connections,
   projectId,
   packageId,
   onApply,
@@ -57,7 +60,7 @@ function GenericExecutableGrid({
   winFormsDisabledReason
 }: GenericExecutablePropertyGridProps) {
   const [draft, setDraft] = useState<SsisExecutableDto>(executable)
-  const descriptors = useMemo(() => buildExecutablePropertyDescriptors(draft), [draft])
+  const descriptors = useMemo(() => buildExecutablePropertyDescriptors(draft, connections), [draft, connections])
 
   const handleChange = (descriptorId: string, nextValue: string | undefined) => {
     setDraft(prev => {

@@ -863,8 +863,8 @@ try {
   await expect(varsGrid).toBeVisible()
   await expect(varsGrid.getByLabel('Variable name BatchDate')).toHaveValue('BatchDate')
   await expect(varsGrid.getByLabel('Variable name RowThreshold')).toHaveValue('RowThreshold')
-  // Add Variable and Reload are only in More actions at the default window size, where the whole bar fits. In a narrower
-  // pane the bar may scroll, but never under or over More actions.
+  // The whole bar fits and Add Variable, the pane's main action, is always in it; at the default window size the grid fits
+  // too, so its last column needs no scrolling. In a narrower pane the bar may scroll, but never under or over More actions.
   const varsBar = page.getByRole('toolbar', { name: 'Package Variables toolbar' })
   for (const width of [1440, 1200]) {
     await resizeContent(application, page, width, 900)
@@ -873,9 +873,11 @@ try {
       return width === 1440 ? { width, overflow, covered } : { width, covered: covered.filter(name => name !== 'Saved') }
     }
     await expect.poll(reach, { timeout: 15_000 }).toEqual(width === 1440 ? { width, overflow: 0, covered: [] } : { width, covered: [] })
-    await varsBar.getByRole('button', { name: 'More actions', exact: true }).click()
-    await expect(page.getByRole('menu', { name: 'More actions', exact: true }).getByRole('menuitem', { name: /^Add Variable/ })).toBeVisible()
-    await page.keyboard.press('Escape')
+    await expect(varsBar.getByRole('button', { name: 'Add Variable', exact: true })).toBeInViewport({ ratio: 1 })
+    if (width === 1440) {
+      const [grid, remove] = await Promise.all([varsGrid.locator('xpath=..').boundingBox(), varsGrid.getByRole('button', { name: 'Delete variable User::BatchDate', exact: true }).boundingBox()])
+      expect(remove.x + remove.width).toBeLessThanOrEqual(grid.x + grid.width)
+    }
   }
   await resizeContent(application, page, 1600, 1000)
   // The pane says what it is for as long as that leaves Save in view.
@@ -1066,6 +1068,10 @@ try {
   await expect(execSqlDialog).toBeVisible()
   // Verify resizable/maximizable OS window titlebar controls, aligned form controls, and Monaco T-SQL field.
   await expect(execSqlWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
+  // The window buttons fill the title bar, not only its text line.
+  const editorClose = await execSqlDialog.getByRole('button', { name: 'Close Editor', exact: true }).boundingBox()
+  expect(editorClose.y).toBeLessThanOrEqual(1)
+  expect(editorClose.height).toBeGreaterThanOrEqual(32)
   await expect(execSqlDialog.getByLabel('Execute SQL Task Name', { exact: true })).toHaveValue('Renamed Smoke SQL')
   await expect(execSqlDialog.getByLabel('Connection Manager', { exact: true })).toBeVisible()
   await expect(execSqlDialog.getByLabel('SQL Source Type', { exact: true })).toBeVisible()

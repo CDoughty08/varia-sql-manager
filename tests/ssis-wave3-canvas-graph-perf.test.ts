@@ -644,7 +644,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
     act(() => root.unmount())
   })
 
-  it('M-14: Toolbox matches category/creationName, allows collapse while searching, hides Solution Library when disabled; DataFlowToolbox stops Enter/Space bubbling on script ... button', () => {
+  it('M-14: Toolbox matches category, allows collapse while searching, hides Solution Library when disabled; DataFlowToolbox stops Enter/Space bubbling on script ... button', () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
     const root = createRoot(container)
@@ -701,10 +701,10 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
     const dfContainer = document.createElement('div')
     document.body.appendChild(dfContainer)
     const dfRoot = createRoot(dfContainer)
-    const onInsertSharedScript = vi.fn()
+    const onInsertSharedScript = vi.fn(), onDataFlowInsert = vi.fn()
     act(() => {
       dfRoot.render(createElement(DataFlowToolbox, {
-        onInsert: vi.fn(),
+        onInsert: onDataFlowInsert,
         onInsertSharedScript,
         sharedScripts: [{
           name: 'CleanPhone',
@@ -727,6 +727,19 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
       moreBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
     })
     expect(onInsertSharedScript).not.toHaveBeenCalled()
+
+    // A click only selects a row; a double-click inserts it, but not from the row's own button.
+    const twice = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    const scriptRow = dfContainer.querySelector<HTMLElement>('[data-ssis-df-toolbox-shared-script]')!
+    const componentRow = dfContainer.querySelector<HTMLElement>('[data-ssis-df-toolbox-kind="OleDbSource"]')!
+    act(() => { scriptRow.click(); componentRow.click() })
+    twice(moreBtn)
+    expect(onInsertSharedScript).not.toHaveBeenCalled()
+    expect(onDataFlowInsert).not.toHaveBeenCalled()
+    twice(scriptRow)
+    twice(componentRow)
+    expect(onInsertSharedScript).toHaveBeenCalledTimes(1)
+    expect(onDataFlowInsert).toHaveBeenCalledExactlyOnceWith('OleDbSource')
     act(() => dfRoot.unmount())
   })
 

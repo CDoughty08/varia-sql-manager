@@ -18,6 +18,7 @@ import { useMenuTarget } from '../../menus/useMenuTarget'
 import type { Camera } from '../../plans/geometry'
 import {
   CONTAINER_HEADER_HEIGHT,
+  CONTAINER_TITLE_LEFT,
   buildControlFlowScene,
   findContainerAtPoint,
   findSiblingExecutableNames,
@@ -420,9 +421,9 @@ export default function ControlFlowCanvasView({
       ? (() => {
         const hdrH = node.collapsed ? node.height : CONTAINER_HEADER_HEIGHT
         return {
-          x: node.x + 30,
+          x: node.x + CONTAINER_TITLE_LEFT - 2,
           y: node.y + Math.round((hdrH - 22) / 2),
-          width: Math.max(120, (node.collapseButtonRect?.x ?? (node.x + node.width - 10)) - (node.x + 36)),
+          width: Math.max(120, node.width - CONTAINER_TITLE_LEFT - 8),
           height: 22
         }
       })()
@@ -824,7 +825,7 @@ export default function ControlFlowCanvasView({
         aria-pressed={interactionMode === 'select'}
         onClick={() => onInteractionModeChange('select')}
       >
-        <Icon name="edit" />
+        <Icon name="cursor" />
       </button>
       <button
         type="button"
@@ -833,7 +834,7 @@ export default function ControlFlowCanvasView({
         aria-pressed={interactionMode === 'pan'}
         onClick={() => onInteractionModeChange('pan')}
       >
-        <Icon name="arrow-swap" />
+        <Icon name="move" />
       </button>
       <span className="ssis-hud-sep" aria-hidden="true" />
       <button type="button" className="ssis-hud-btn" title="Zoom Out (Ctrl+Alt+-)" aria-label="Zoom Out" onClick={() => engineRef.current?.zoom(1 / 1.2)}>

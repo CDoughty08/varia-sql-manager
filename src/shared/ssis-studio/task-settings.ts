@@ -2,6 +2,7 @@
 // from and written to their <DTS:ObjectData> so that everything Varia does not know stays as it was.
 
 import { SSIS_DTS_NS, localXmlName, parseXmlElement, serializeXmlElement, type XmlElementNode } from './editor-codecs.ts'
+import type { SsisConnectionKind } from './connections.ts'
 import { ssisGraphLimits, type SsisExecutableDto, type SsisExecutableKind } from './graph.ts'
 
 export interface SsisTaskSettingSpec {
@@ -15,6 +16,8 @@ export interface SsisTaskSettingSpec {
   readonly expressionName?: string
   /** The value itself is an SSIS expression that assigns a variable. */
   readonly assignment?: boolean
+  /** The value refers to a connection manager, always or only while another setting has the given value. */
+  readonly connection?: { readonly kind: SsisConnectionKind; readonly when?: { readonly key: string; readonly value: string } }
   readonly description: string
 }
 
@@ -40,9 +43,9 @@ const taskDataSpecs: Partial<Record<SsisExecutableKind, TaskDataSpec>> = {
     settings: [
       { key: 'TaskOperationType', label: 'Operation', type: 'enum', defaultValue: 'CopyFile', options: ['CopyFile', 'MoveFile', 'RenameFile', 'DeleteFile', 'CreateDirectory', 'CopyDirectory', 'MoveDirectory', 'DeleteDirectory', 'DeleteDirectoryContent', 'SetAttributes'], expressionName: 'Operation', description: 'What the task does with the source file or folder.' },
       { key: 'TaskIsSourceVariable', label: 'IsSourcePathVariable', type: 'boolean', defaultValue: 'False', description: 'When True, Source names a variable that holds the path; otherwise it names a file connection manager.' },
-      { key: 'TaskSourcePath', label: 'Source', type: 'string', defaultValue: '', expressionName: 'Source', description: 'Source file connection manager, or the variable that holds the source path.' },
+      { key: 'TaskSourcePath', label: 'Source', type: 'string', defaultValue: '', connection: { kind: 'file', when: { key: 'TaskIsSourceVariable', value: 'False' } }, expressionName: 'Source', description: 'Source file connection manager, or the variable that holds the source path.' },
       { key: 'TaskIsDestinationVariable', label: 'IsDestinationPathVariable', type: 'boolean', defaultValue: 'False', description: 'When True, Destination names a variable that holds the path; otherwise it names a file connection manager.' },
-      { key: 'TaskDestinationPath', label: 'Destination', type: 'string', defaultValue: '', expressionName: 'Destination', description: 'Destination file connection manager, or the variable that holds the destination path. Delete and create operations do not use it.' },
+      { key: 'TaskDestinationPath', label: 'Destination', type: 'string', defaultValue: '', connection: { kind: 'file', when: { key: 'TaskIsDestinationVariable', value: 'False' } }, expressionName: 'Destination', description: 'Destination file connection manager, or the variable that holds the destination path. Delete and create operations do not use it.' },
       { key: 'TaskOverwriteDestFile', label: 'OverwriteDestination', type: 'boolean', defaultValue: 'False', expressionName: 'OverwriteDestination', description: 'Overwrites files that already exist at the destination.' }
     ]
   },
@@ -51,14 +54,14 @@ const taskDataSpecs: Partial<Record<SsisExecutableKind, TaskDataSpec>> = {
     namespace: 'www.microsoft.com/sqlserver/dts/tasks/sendmailtask',
     storage: 'attribute',
     settings: [
-      { key: 'SMTPServer', label: 'SmtpConnection', type: 'string', defaultValue: '', expressionName: 'SmtpConnection', description: 'SMTP connection manager that sends the message.' },
+      { key: 'SMTPServer', label: 'SmtpConnection', type: 'string', defaultValue: '', connection: { kind: 'smtp' }, expressionName: 'SmtpConnection', description: 'SMTP connection manager that sends the message.' },
       { key: 'From', label: 'From', type: 'string', defaultValue: '', expressionName: 'FromLine', description: 'E-mail address of the sender.' },
       { key: 'To', label: 'To', type: 'string', defaultValue: '', expressionName: 'ToLine', description: 'E-mail addresses of the recipients, separated by semicolons.' },
       { key: 'CC', label: 'Cc', type: 'string', defaultValue: '', expressionName: 'CCLine', description: 'E-mail addresses that receive a copy, separated by semicolons.' },
       { key: 'BCC', label: 'Bcc', type: 'string', defaultValue: '', expressionName: 'BCCLine', description: 'E-mail addresses that receive a blind copy, separated by semicolons.' },
       { key: 'Subject', label: 'Subject', type: 'string', defaultValue: '', expressionName: 'Subject', description: 'Subject line of the message.' },
       { key: 'MessageSourceType', label: 'MessageSourceType', type: 'enum', defaultValue: 'DirectInput', options: ['DirectInput', 'FileConnection', 'Variable'], description: 'Whether MessageSource is the text itself, a file connection manager or a variable.' },
-      { key: 'MessageSource', label: 'MessageSource', type: 'string', defaultValue: '', expressionName: 'MessageSource', description: 'Message text, or the file connection manager or variable that holds it.' },
+      { key: 'MessageSource', label: 'MessageSource', type: 'string', defaultValue: '', connection: { kind: 'file', when: { key: 'MessageSourceType', value: 'FileConnection' } }, expressionName: 'MessageSource', description: 'Message text, or the file connection manager or variable that holds it.' },
       { key: 'Priority', label: 'Priority', type: 'enum', defaultValue: 'Normal', options: ['Low', 'Normal', 'High'], expressionName: 'Priority', description: 'Priority of the message.' },
       { key: 'FileAttachments', label: 'Attachments', type: 'string', defaultValue: '', expressionName: 'FileAttachments', description: 'Files to attach, separated by vertical bars.' }
     ]
@@ -70,7 +73,7 @@ const taskDataSpecs: Partial<Record<SsisExecutableKind, TaskDataSpec>> = {
       { key: 'ExecuteOutOfProcess', label: 'ExecuteOutOfProcess', type: 'boolean', defaultValue: 'False', expressionName: 'ExecuteOutOfProcess', description: 'Runs the child package in a process of its own.' },
       { key: 'UseProjectReference', label: 'UseProjectReference', type: 'boolean', defaultValue: 'False', expressionName: 'UseProjectReference', description: 'When True, PackageName is a package of this project; otherwise the package comes from Connection.' },
       { key: 'PackageName', label: 'PackageName', type: 'string', defaultValue: '', expressionName: 'PackageName', description: 'Package to run, such as LoadDimensions.dtsx.' },
-      { key: 'Connection', label: 'Connection', type: 'string', defaultValue: '', expressionName: 'Connection', description: 'Connection manager of the package when it is not a package of this project.' }
+      { key: 'Connection', label: 'Connection', type: 'string', defaultValue: '', connection: { kind: 'file' }, expressionName: 'Connection', description: 'Connection manager of the package when it is not a package of this project.' }
     ]
   }
 }
