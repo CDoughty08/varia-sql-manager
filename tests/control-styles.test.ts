@@ -44,6 +44,20 @@ describe('shared control styles', () => {
     expect(rules.filter(({ selector }) => selector === badge).flatMap(({ at, declarations }) => declarations.map(({ property }) => [at.length, property]))).toEqual([[0, 'background'], [0, 'color'], [1, 'background'], [1, 'color'], [1, 'forced-color-adjust']])
   })
 
+  it('folds the title bar\'s toolbar with and without the workspace switcher, and the status bar before anything pushes the memory figure and the bell out', () => {
+    const folds = rules.flatMap(({ selector, at, declarations }) => {
+      const width = at.map(rule => /^@container title-bar \(max-width: (\d+)px\)$/.exec(rule)?.[1]).find(Boolean), part = / \.title-bar-actions (\[data-fold="[12]"\]|> \.header-toolbar)$/.exec(selector)?.[1]
+      return width && part && declarations.some(({ property, value }) => property === 'display' && value === 'none') ? [[selector.includes('[data-has-switcher]') ? 'with' : 'without', part, Number(width)] as const] : []
+    })
+    const widths = (kind: string) => ['[data-fold="1"]', '[data-fold="2"]', '> .header-toolbar'].map(part => folds.find(fold => fold[0] === kind && fold[1] === part)?.[2] ?? 0)
+    // What the menus, the search box and the buttons still shown need beside each other, without and with the switcher.
+    for (const [kind, needs] of [['without', [479, 414, 358]], ['with', [707, 642, 442]]] as const) widths(kind).forEach((width, index) => expect(width, `${kind} ${index}`).toBeGreaterThanOrEqual(needs[index]!))
+    // The connection's facts give way first, then the editor's, whose end is cut; what comes after them never shrinks.
+    const shrink = ['.query-status', '.editor-status'].map(part => Number(value(`.status-bar > ${part}`, 'flex-shrink')))
+    expect(shrink[0]).toBeGreaterThan(1000 * shrink[1]!)
+    expect([shrink[1], value('.status-bar > .editor-status', 'min-width'), value('.status-bar > .editor-status', 'overflow'), value('.status-bar > :not(.status-scripting)', 'flex-shrink')]).toEqual([1, '0', 'hidden', '0'])
+  })
+
   it('keeps the room of the bell\'s count and of the switcher\'s before there is anything to count', () => {
     const room = 'calc(2ch + 2 * var(--varia-space-1))'
     expect([value('.notification-bell-count', 'min-width'), value('.workspace-switch-count', 'min-width')]).toEqual([room, room])

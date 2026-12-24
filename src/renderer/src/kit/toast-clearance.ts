@@ -44,6 +44,11 @@ export function useToastClearance(ref: RefObject<HTMLElement | null>, open: bool
   }, [ref, open])
 }
 
+/** A popover's code moved it: a move at its own size, which no observer sees. */
+export function popoverMoved(doc: Document): void {
+  for (const listener of clearances.get(doc)?.listeners ?? []) listener()
+}
+
 // Layout boxes, which an appearing popover's animation does not change; both are positioned from the window.
 const boxOf = (element: HTMLElement): ToastBox => {
   const { offsetLeft: left, offsetTop: top, offsetWidth, offsetHeight } = element
@@ -60,8 +65,13 @@ export function keepToastsClear(stack: HTMLElement): () => void {
     stack.style.setProperty('--toast-up', `${moved.up}px`)
     stack.style.setProperty('--toast-left', `${moved.left}px`)
   }
-  let observer = observeResize([stack, ...popovers], place)
-  const changed = () => { observer.dispose(); observer = observeResize([stack, ...popovers], place); place() }
+  // A popover anchored to an item of the status bar goes where the items beside that one push it.
+  const watch = () => observeResize([stack, ...popovers, ...popovers.size ? stack.ownerDocument.querySelectorAll('.status-bar > *') : []], place)
+  let observer = watch(), watched = [...popovers]
+  const changed = () => {
+    if (watched.length !== popovers.size || watched.some(popover => !popovers.has(popover))) { observer.dispose(); observer = watch(); watched = [...popovers] }
+    place()
+  }
   listeners.add(changed)
   view?.addEventListener('resize', place)
   return () => {

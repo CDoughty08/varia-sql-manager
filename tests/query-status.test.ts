@@ -7,7 +7,7 @@ import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { multiTargetSummaryText, queryStatusModel, serverText, versionLabel, type QueryStatusInput } from '../src/renderer/src/results/query-status'
 import { statusLeads } from '../src/renderer/src/results/status'
 import { iconSpec } from '../src/shared/icons'
-import QueryStatusBar, { deriveMultiStatus } from '../src/renderer/src/QueryStatusBar'
+import QueryStatusBar, { deriveMultiStatus, markSqueezed } from '../src/renderer/src/QueryStatusBar'
 import EditorStatus, { sqlStatusChip } from '../src/renderer/src/EditorStatus'
 import { classifyQuerySourceHealth, extractBigQueryQuerySources, summarizeBigQueryWaves } from '../src/renderer/src/languages/IntelliSensePopover'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -497,6 +497,23 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     for (const [bar, width] of [['.status-bar', '1px'], ['.query-status-bar', '3px']]) {
       expect(on(`${bar}[data-connection-accent]::after`), bar).toMatchObject({ position: 'absolute', 'border-top': `${width} solid var(--status-accent)`, 'pointer-events': 'none' })
     }
+  })
+
+  it('marks a fact too narrow for any of its name, so that no lone separator shows, but not a short name shown whole', () => {
+    const fact = (key: string, clientWidth: number, scrollWidth: number) => {
+      const marks = new Set<string>()
+      return { classList: { contains: (name: string) => name === `query-status-${key}` }, clientWidth, scrollWidth, toggleAttribute: (name: string, on: boolean) => { if (on) marks.add(name); else marks.delete(name) }, marks }
+    }
+    const facts = [fact('server', 0, 70), fact('login', 30, 57), fact('database', 20, 20), fact('server', 40, 70), fact('login', 48, 90)]
+    markSqueezed(facts as unknown as HTMLElement[])
+    expect(facts.map(({ marks }) => [...marks])).toEqual([['data-squeezed'], ['data-squeezed'], [], [], []])
+    facts[0]!.clientWidth = 70
+    markSqueezed(facts as unknown as HTMLElement[])
+    expect([...facts[0]!.marks]).toEqual([])
+    const hidden = stylesheetRules().find(rule => rule.selector.startsWith('.query-status [data-squeezed],'))
+    expect(hidden?.selector).toContain('.query-status-server[data-squeezed] + .query-status-segment::before')
+    // Clear, not gone: nothing beside it moves, and screen readers still have it.
+    expect(hidden?.declarations).toEqual([{ property: 'opacity', value: '0' }])
   })
 
   it('leaves the same room on both sides of every separator in the status bar', () => {

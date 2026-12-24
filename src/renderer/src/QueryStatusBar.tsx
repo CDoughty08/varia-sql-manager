@@ -1,8 +1,9 @@
-import { Fragment } from 'react'
+import { Fragment, useLayoutEffect, useRef, type ReactNode } from 'react'
 import type { QueryMultiStatus } from '../../shared/contracts'
 import { documentKind, isCustomKind, kindInfo, runsFresh, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { useTicker } from './core/useTicker'
+import { observeResize } from './core/windows'
 import { environmentPreset, environmentTag } from '../../shared/environments'
 import { connectionPresets } from '../../shared/theme/connection-colors'
 import EnvironmentTag from './EnvironmentTag'
@@ -40,13 +41,35 @@ export function deriveMultiStatus(
   return query?.multiSummary?.status
 }
 
+/** The least width that still shows some of a fact's name, the separator before a login included. */
+const leastWidth = (fact: Element) => fact.classList.contains('query-status-login') ? 40 : 24
+
+/** Marks the facts squeezed down to a letter or none, so that no separator is left standing for them. */
+export function markSqueezed(facts: readonly HTMLElement[]): void {
+  const squeezed = facts.map(fact => fact.scrollWidth > fact.clientWidth && fact.clientWidth < leastWidth(fact))
+  facts.forEach((fact, index) => fact.toggleAttribute('data-squeezed', squeezed[index]))
+}
+
+/** The facts in a row. `facts` names what they show: other ones are measured anew. */
+function Segments({ facts, children }: { readonly facts: string; readonly children: ReactNode }) {
+  const row = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const segments = [...row.current!.querySelectorAll<HTMLElement>('.query-status-segment')]
+    const mark = () => markSqueezed(segments)
+    mark()
+    const observer = observeResize(segments, mark)
+    return () => observer.dispose()
+  }, [facts])
+  return <span ref={row} className="query-status-segments">{children}</span>
+}
+
 interface Props {
   readonly tab: QueryTab
   readonly connection?: LiveConnection
   /** SMO and SqlClient versions, for the tooltip. */
   readonly versions?: string
   /**
-   * 'segment' (the default): the active query's facts in the window's status bar. 'bar': SSMS's query window status bar,
+   * 'segment' (the default): the window's query's facts in its status bar. 'bar': SSMS's query window status bar,
    * below the query (or above it: Tools › Options › Text Editor › Editor Tab and Status Bar), with the connection's
    * colour as a 3px edge on the side facing the query. Without a query or value to describe it is an empty row of the same
    * height, so the editor area keeps its place.
@@ -143,7 +166,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
 
   return <div className={className} role="status" aria-label="Query status" data-tone={model.tone} data-location={location} data-compact={quietReady ? 'true' : undefined} data-multi-server={isMulti ? 'true' : undefined} {...connectionEdge(bar ? accent : undefined)} title={[model.place, versions].filter(Boolean).join('\n')}>
     <span className={quietReady ? 'query-status-state visually-hidden' : 'query-status-state'}>{!quietReady && <Icon name={model.icon} spin={model.icon === 'loading'} />}<span className="query-status-text">{model.text}</span></span>
-    <span className="query-status-segments">
+    <Segments facts={visibleSegments.map(segment => `${segment.key} ${segment.text}`).join('\n')}>
       {!isMulti && <ConnectedOpenTransactionChip tabId={tab.id} placement={bar && top ? 'below' : 'above'} variant="status" />}
       {!isMulti && connection?.providerId === 'bigquery' && <BigQuerySpendChip placement={bar && top ? 'below' : 'above'} />}
       {showBarEnvironment && <span className="query-status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={barEnvironment} place="queryStatus" about={barEnvironmentAbout} /></span>}
@@ -153,6 +176,6 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
         </span>
         {segment.room !== undefined && index < visibleSegments.length - 1 && <span className="status-spid-room" data-room={segment.room} aria-hidden="true" />}
       </Fragment>)}
-    </span>
+    </Segments>
   </div>
 }

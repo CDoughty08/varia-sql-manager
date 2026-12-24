@@ -11,7 +11,7 @@ import {
   type StatePopoverEdge,
   type StatePopoverPlacement
 } from './state-popover-coordinator'
-import { useToastClearance } from './toast-clearance'
+import { popoverMoved, useToastClearance } from './toast-clearance'
 
 export type StateChipTone = 'info' | 'success' | 'warning' | 'error'
 
@@ -158,6 +158,7 @@ export default function StateChipPopover({
       const bottom = Math.round(Math.min(Math.max(VIEWPORT_MARGIN, rawBottom), maxBottom))
       popover.style.top = ''
       popover.style.bottom = `${bottom}px`
+      popoverMoved(doc)
     } else {
       const rawTop = tr.bottom > 0 ? (tr.bottom + TRIGGER_GAP + stackOffset) : (48 + stackOffset)
       const maxTop = Math.max(VIEWPORT_MARGIN, vh - popH - VIEWPORT_MARGIN)

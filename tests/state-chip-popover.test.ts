@@ -398,6 +398,26 @@ describe('toasts beside an open popover', () => {
     act(() => { root.render(createElement(Popover, { open: false })) })
     expect(up()).toBe('0px')
   })
+  it('move with a popover that keeps its size, also when they were there before it', () => {
+    const toasts = document.body.appendChild(document.createElement('section')), rest = box(1048, 820, 380, 44)
+    const shift = (): number => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    for (const [name, at] of Object.entries({ offsetLeft: () => rest.left, offsetTop: () => rest.top - shift(), offsetWidth: () => 380, offsetHeight: () => 44 } satisfies Record<string, () => number>)) Object.defineProperty(toasts, name, { get: at })
+    // Their listener for the window's size comes first, before the popover has its new place.
+    cleanups.push(keepToastsClear(toasts))
+    const control = document.body.appendChild(document.createElement('button'))
+    let left = 383
+    control.getBoundingClientRect = () => new DOMRect(left, 878, 120, 20)
+    mountIn(document, createElement(StateChipPopover, { open: true, onOpenChange: () => {}, tone: 'warning', anchor: () => control, popoverRole: 'alertdialog', children: 'question' }))
+    const popover = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    for (const [name, at] of Object.entries<() => number>({ offsetLeft: () => parseFloat(popover.style.left), offsetTop: () => 822, offsetWidth: () => 380, offsetHeight: () => 50 })) Object.defineProperty(popover, name, { get: at })
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1440)
+    const resized = () => act(() => { window.dispatchEvent(new Event('resize')) })
+    resized()
+    expect([popover.style.left, shift()]).toEqual(['383px', 0])
+    left = 799
+    resized()
+    expect([popover.style.left, shift()]).toEqual(['799px', 864 - 814])
+  })
 })
 
 describe('NotificationBell, Toasts unmount hold, notifications.focus, and minimapVisibilityStore', () => {

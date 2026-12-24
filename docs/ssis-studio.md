@@ -16,7 +16,9 @@ The left and right arrow keys move between its two tabs and stay on them. The ti
 in SSIS Studio the **Query** menu, which has nothing to act on, is dimmed. While any query runs, also one in its own window, the dot on the
 **SQL Workbench** tab is a spinning ring; once a query in SQL Workbench itself has finished, it takes the accent color until you open SQL Workbench.
 On Windows and Linux, a title bar too narrow for everything, as in a small window zoomed in, first drops the toolbar buttons Activity Monitor and
-Save All, then Save and Open (all of them in the menus), and then shortens the tabs to **SQL** and **SSIS**.
+Save All, then Save and Open, and then shortens the tabs to **SQL** and **SSIS**. In the narrowest title bar the rest of the toolbar
+goes too (Connect and New Query, or SSIS Studio's Connect to Server and Options), and then the tabs' icons and connection count. The menus keep every one of these
+commands. With SSIS Studio turned off there are no tabs, so the toolbar keeps its buttons in a narrower title bar.
 
 Switching workspaces never destroys your work in either view:
 

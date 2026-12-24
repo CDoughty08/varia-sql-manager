@@ -1479,6 +1479,8 @@ export const environmentPill = (scope, place) => scope.locator(`${part.environme
 export const toastStack = page => page.getByRole('region', { name: 'Notifications', exact: true })
 /** The status bar's bell, by the name it has while there are notifications, and its count. */
 export const notificationBell = page => statusBar(page).getByRole('button', { name: /^(?:Hide|Show) \d+ notifications?$/ })
+/** The bell, also while there is nothing to show. */
+export const statusBell = page => statusBar(page).getByRole('button', { name: /^(?:(?:Hide|Show) \d+ notifications?|No notifications)$/ })
 export const notificationCount = page => notificationBell(page).locator(part.notificationCount)
 export const toasts = page => toastStack(page).getByRole('group')
 export const toastMessage = toast => toast.locator(part.toastMessage)

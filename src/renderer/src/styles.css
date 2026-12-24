@@ -1397,6 +1397,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-spid-room::after { content: '·'; grid-area: 1 / 1; opacity: 0.55; }
 .query-status .status-spid-room + .query-status-segment::before { content: none; }
 .query-status-database { flex-shrink: 1; }
+/* Too narrow for any of its name, a fact shows nothing, nor does the separator beside it. Its room stays, so nothing moves. */
+.query-status [data-squeezed], .query-status .query-status-server[data-squeezed] + .query-status-segment::before,
+.query-status .query-status-login[data-squeezed]:not(.query-status-server:not([data-squeezed]) + *) + .status-spid-room, .query-status .query-status-login[data-squeezed]:not(.query-status-server:not([data-squeezed]) + *) + .query-status-segment::before { opacity: 0; }
 /* A query's own bar: Execute (morphing to Cancel with live elapsed time while running), anchored Execution Scope pill,
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
    then the lists give up width, then a long environment label is cut short, and the pill never wraps. */
@@ -2911,11 +2914,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */
 .status-bar > :not(.status-scripting) { flex-shrink: 0; white-space: nowrap; }
 /* The active query's facts, after the backend's state: its run, then server, login (SPID) and database, time and rows. */
-.status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 1; min-width: 0; overflow: hidden; margin-left: 16px; }
+.status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 1000000; min-width: 0; overflow: hidden; margin-left: 16px; }
 .status-bar > .backend-status.compact + .query-status { margin-left: 6px; gap: 0; }
 .query-status .query-status-segments { margin-left: 0; }
-/* The editor's facts are short and keep their size: the query's facts give way (and ellipsize) first. */
-.status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; margin: 0 var(--varia-space-2); }
+/* The editor's facts are short and all but keep their size: the query's facts give way (and ellipsize) first. Whatever is
+   left over is cut here, never the memory figure and the bell after them. */
+.status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 1; min-width: 0; overflow: hidden; margin: 0 var(--varia-space-2); }
 .status-bar.query-popout-footer > .query-status { margin-left: 0; margin-right: auto; }
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
 .status-bar.query-popout-footer > .editor-status { margin-right: 0; }
@@ -2943,6 +2947,21 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-popout-footer .editor-status-file:not(:has(> .editor-status-readonly)), .query-popout-footer .editor-status-file > :not(.editor-status-readonly) { display: none; }
   .query-popout-footer .editor-status-file > .editor-status-readonly::before { content: none; }
 }
+/* The main window is as narrow only zoomed in. Its status bar folds in steps, so the connection, the memory figure and the bell
+   stay: the character, line endings and encoding, then the words of the size warning, then INS and the login, then the words
+   of the SQL chip. The chips keep their icons and names. */
+@media (max-width: 720px) {
+  .status-bar:not(.query-popout-footer) :is(.editor-status-character, .editor-status-file:not(:has(> .editor-status-readonly)), .editor-status-file > :not(.editor-status-readonly)) { display: none; }
+  .status-bar:not(.query-popout-footer) .editor-status-file > .editor-status-readonly::before { content: none; }
+  .status-bar:not(.query-popout-footer) > .status-scripting:not(:empty) { min-width: 10em; }
+}
+@media (max-width: 620px) { .status-bar:not(.query-popout-footer) .editor-status-size-warning > [data-icon] + span { display: none; } }
+@media (max-width: 520px) {
+  .status-bar:not(.query-popout-footer) :is(.editor-status-mode[aria-pressed="false"], .query-status-server + .query-status-login, .query-status-server + .query-status-login + .status-spid-room) { display: none; }
+  .status-bar:not(.query-popout-footer) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
+  .status-bar:not(.query-popout-footer) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
+}
+@media (max-width: 460px) { .status-bar:not(.query-popout-footer) .editor-status-sql > [data-icon] + span { display: none; } }
 .editor-status-size-warning { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-warningForeground); font-weight: 500; }
 .editor-status-size-warning[data-tone="error"] { color: var(--varia-errorForeground); }
 .editor-status-sql { anchor-name: --status-intellisense; }
@@ -7333,6 +7352,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .title-bar:not([data-platform="darwin"]) .workspace-switch-name::after { content: attr(data-short) / ''; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 }
 @container title-bar (max-width: 479px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions > .header-toolbar { display: none; } }
+@container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] :is(.title-bar-brand, .workspace-switch-btn > [data-icon], .workspace-switch-count) { display: none; } }
+/* Without the switcher (SSIS Studio turned off) there is room for the same toolbar in a narrower title bar. */
+@container title-bar (max-width: 509px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="1"] { display: none; } }
+@container title-bar (max-width: 439px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions [data-fold="2"] { display: none; } }
+@container title-bar (max-width: 389px) { .title-bar:not([data-platform="darwin"]) .title-bar-actions > .header-toolbar { display: none; } }
 
 /* Both Dockview roots stay mounted at full size; the inactive one uses visibility: hidden + pointer-events: none + inert, never display: none. */
 .workspace-stack { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: hidden; }

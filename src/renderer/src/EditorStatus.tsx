@@ -111,7 +111,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   return <span className="editor-status">
     <span className="editor-status-group editor-status-caret">
       <button type="button" className="editor-status-position editor-status-action" disabled={!canGoToLine} title={withKey('Go to line', goToLineKey)} aria-label={`Line ${caret.line}, column ${caret.column}, character ${caret.character}`}
-        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('edit.goToLine', undefined, 'toolbar') }}><span>Ln {caret.line}</span><span>Col {caret.column}</span><span>Ch {caret.character}</span></button>
+        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('edit.goToLine', undefined, 'toolbar') }}><span>Ln {caret.line}</span><span>Col {caret.column}</span><span className="editor-status-character">Ch {caret.character}</span></button>
       <button type="button" className="editor-status-mode editor-status-action" disabled={!canToggleMode} aria-pressed={mode === 'overtype'} aria-label={mode === 'insert' ? 'Switch to overtype mode' : 'Switch to insert mode'} title={mode === 'insert' ? 'Insert mode (Insert switches to overtype). Click to switch to overtype.' : 'Overtype mode (Insert switches to insert). Click to switch to insert.'}
         onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('editor.toggleOvertype', undefined, 'toolbar'); documents.focusActive() }}>{mode === 'insert' ? 'INS' : 'OVR'}</button>
     </span>
