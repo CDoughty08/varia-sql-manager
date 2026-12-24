@@ -857,6 +857,24 @@ export const toolbarReach = toolbar => toolbar.evaluate(bar => ({
     return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
   }).map(button => button.getAttribute('aria-label') ?? button.textContent)
 }))
+/** The rows of an SSIS Toolbox that reach past it or into the row below, by their text. */
+export const toolboxRowFaults = toolbox => toolbox.evaluate(pane => {
+  const { right } = pane.getBoundingClientRect()
+  const rows = [...pane.querySelectorAll('.ssis-toolbox-header, .ssis-toolbox-cat, .ssis-toolbox-subhead, .ssis-toolbox-item, .ssis-toolbox-ext-note')].filter(row => row.checkVisibility())
+  const bottom = row => Math.max(...[row, ...row.querySelectorAll('*')].map(part => part.getBoundingClientRect().bottom))
+  const isPast = row => [row, ...row.querySelectorAll('*')].some(part => { const box = part.getBoundingClientRect(); return box.width > 1 && box.right > right + 0.5 && !part.closest('.ssis-toolbox-name, .ssis-toolbox-desc') })
+  return rows.filter((row, index) => isPast(row) || (rows[index + 1] && bottom(row) > rows[index + 1].getBoundingClientRect().top + 0.5)).map(row => row.textContent)
+})
+/** Where a toolbar's visible controls start and end, and which those are. */
+export const toolbarEdges = toolbar => toolbar.evaluate(bar => [...bar.querySelectorAll('button, select')].filter(control => control.checkVisibility()).map(control => {
+  const box = control.getBoundingClientRect()
+  return [control.getAttribute('aria-label') ?? control.textContent, Math.round(box.left), Math.round(box.right)]
+}))
+/** The widest gap between two things shown side by side in a toolbar. */
+export const widestGap = toolbar => toolbar.evaluate(bar => {
+  const boxes = [...bar.children].map(item => item.getBoundingClientRect()).filter(box => box.width)
+  return Math.max(0, ...boxes.slice(1).map((box, index) => Math.round(box.left - boxes[index].right)))
+})
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))

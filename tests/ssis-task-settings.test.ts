@@ -12,7 +12,7 @@ import { readTaskSettings } from '../src/shared/ssis-studio/task-settings'
 import { applyDataFlowPropertyEditToModel } from '../src/renderer/src/ssis-studio/canvas/dataflow-properties'
 import { unlistedSettingsNote } from '../src/renderer/src/ssis-studio/editors/editor-router'
 import { ControlFlowHistory, type PackageDesignerModel } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
-import { DataFlowHistory, toComponentEdits, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { addDataFlowExtensionFromToolbox, DataFlowHistory, toComponentEdits, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import GenericPropertyGrid from '../src/renderer/src/ssis-studio/editors/GenericPropertyGrid'
 import { ForLoopEditor } from '../src/renderer/src/ssis-studio/editors/LoopEditors'
 
@@ -146,6 +146,28 @@ describe('properties of components without an editor', () => {
     expect(applyDataFlowComponentPropertyChange(component('Sort'), 'dfProp:EliminateDuplicates', 'True').properties).toEqual([{ name: 'EliminateDuplicates', dataType: 'System.Boolean', value: 'true' }])
   })
 
+  it('knows a Row Count and a Copy Column added from the installed components, in any version', () => {
+    const empty = { components: [], paths: [], layout: { nodes: {}, annotations: [] }, tracesByLineageId: {}, diagnostics: [] } satisfies DataFlowModelState
+    const add = (name: string, creationName: string) => addDataFlowExtensionFromToolbox(empty, { id: name, name, creationName, role: 'transform', isThirdParty: false }, { x: 0, y: 0 }, 'Package\\DFT').created
+    for (const creationName of ['DTSTransform.RowCount.9', 'DTSTransform.RowCount.8', 'DTSTransform.RowCount']) {
+      const count = add('Row Count', creationName)
+      expect(count).toMatchObject({ kind: 'RowCount', componentClassId: creationName, displayLabel: 'Row Count' })
+      expect(count.outputs.map(output => output.isErrorOut)).toEqual([false])
+      const variable = buildDataFlowComponentPropertyDescriptors(count).find(item => item.label === 'VariableName')!
+      expect(applyDataFlowComponentPropertyChange(count, variable.id, 'User::Rows').properties).toEqual([{ name: 'VariableName', dataType: 'System.String', value: 'User::Rows' }])
+      expect(unlistedSettingsNote({ component: count, descriptors: buildDataFlowComponentPropertyDescriptors(count) })).toBeNull()
+    }
+    const copy = add('Copy Column', 'DTSTransform.CopyMap.9')
+    expect(unlistedSettingsNote({ component: copy, descriptors: buildDataFlowComponentPropertyDescriptors(copy) })).toMatch(/columns to copy.*Visual Studio/)
+    expect(add('Pivot', 'DTSTransform.Pivot.9').kind).toBe('Other')
+  })
+
+  it('does not offer a Merge the settings of a Merge Join', () => {
+    const merge = component('MergeJoin', { componentClassId: 'Microsoft.Merge' }), listed = buildDataFlowComponentPropertyDescriptors(merge)
+    expect(listed.some(item => item.category === 'Component Properties')).toBe(false)
+    expect(unlistedSettingsNote({ component: merge, descriptors: listed })).toMatch(/inputs line up/)
+  })
+
   const aggregate = component('Aggregate', {
     outputDetails: [{
       id: 'o1', name: 'Aggregate Output 1', isErrorOut: false, properties: [{ name: 'Keys', dataType: 'System.Int32', value: '0' }], externalMetadataColumns: [],
@@ -206,7 +228,7 @@ describe('the property grid editor', () => {
     expect(note(task('SendMail', undefined, { hasProtectedObjectData: true }))).toMatch(/encrypted/)
     for (const exec of [task('SendMail'), task('Sequence', undefined, { isContainer: true }), task('ScriptTask')]) expect(note(exec)).toBeNull()
     const componentNote = (item: SsisDataFlowComponentDto) => unlistedSettingsNote({ component: item, descriptors: buildDataFlowComponentPropertyDescriptors(item) })
-    expect(componentNote(component('Multicast'))).toMatch(/common properties/)
+    expect(componentNote(component('Multicast'))).toMatch(/common properties.*Visual Studio/)
     expect(componentNote(component('Sort'))).toMatch(/Sort keys.*Visual Studio/)
     expect(componentNote(component('MergeJoin'))).toMatch(/output columns.*Visual Studio/)
     expect(componentNote(component('DataConversion'))).toMatch(/data types.*Visual Studio/)

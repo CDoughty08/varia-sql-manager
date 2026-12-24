@@ -6,6 +6,9 @@ import CanvasSelectionOverflow, { type SelectionOverflowItem } from './canvas/Ca
 
 /** Marks a toolbar button that may fold into the toolbar's More actions menu when the toolbar is too narrow. */
 export const overflowItem = { 'data-overflow-item': '' } as const
+/** Marks a toolbar text that may be cut short, and goes entirely where less than a word of it would fit. */
+export const overflowText = { 'data-overflow-text': '' } as const
+const shortestText = 56
 const overflowedAttribute = 'data-overflowed'
 // The More actions button's width (an icon button is --varia-control square), held by a probe while folding when the
 // button is not shown yet.
@@ -20,6 +23,7 @@ function overflows(bar: HTMLElement): boolean {
  * actions button fit its width; unmarked content (selects, search boxes, status chips) never folds. A folded button
  * stays mounted but not displayed, and its menu item clicks it, so its label, icon, toggle state and disabled state are
  * read from the button. It measures real layout, so a flexible spacer in the toolbar never counts as overflow.
+ * Marked text (`overflowText`) with room for less than a word goes first, leaving no gap where it was.
  * `keepTrigger`: the menu has actions of its own, so its button is there whether or not anything folds.
  */
 export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[] {
@@ -30,6 +34,9 @@ export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[]
   const slot = [...bar.querySelectorAll<HTMLElement>('[data-overflow-trigger]')].find(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar) ?? bar
   const trigger = slot === bar ? null : slot.querySelector<HTMLElement>(':scope > button')
   if (trigger && !keepTrigger) trigger.style.display = 'none'
+  for (const text of bar.querySelectorAll<HTMLElement>('[data-overflow-text]')) {
+    if (text.closest('[role="toolbar"], [data-overflow-toolbar]') === bar && text.clientWidth < Math.min(text.scrollWidth, shortestText)) text.setAttribute(overflowedAttribute, '')
+  }
   const fits = !overflows(bar)
   if (trigger) trigger.style.display = ''
   const folded: HTMLElement[] = []

@@ -31,7 +31,7 @@ describe('SSIS Studio icons', () => {
     for (const view of ['canvas/ControlFlowCanvasView.tsx', 'canvas/DataFlowView.tsx']) expect(modes(read(view)), view).toEqual(['cursor', 'move'])
 
     // The star means favorite.
-    for (const [id, command] of Object.entries(commandCatalog)) if ((command as { icon?: string }).icon?.startsWith('star-')) expect((command as { title: string }).title, id).toMatch(/Favorite|\bStar|Unstar/)
+    for (const [id, command] of Object.entries(commandCatalog)) if ((command as { icon?: string }).icon?.startsWith('star-')) expect((command as { title: string }).title, id).toMatch(/Favorite|\b(?:Star|Unstar)\b/)
     expect(buttonIcons(read('SolutionOverviewTab.tsx'), 'Set as Startup')).toEqual(['target'])
   })
 })

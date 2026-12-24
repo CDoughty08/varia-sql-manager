@@ -7393,6 +7393,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .reserved-label > span { grid-area: 1 / 1; }
 .reserved-label > [data-reserve] { visibility: hidden; }
 .reserved-label > [data-reserve]::after { content: attr(data-reserve); }
+button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-clean-git-status { display: inline-flex; align-items: center; margin-right: 4px; flex: none; }
 /* Once every button that can has moved to More actions, the design surfaces become icons, then the save state a dot (its
    border, which forced colours keep) and Save an icon. Their names stay for screen readers and in the tooltips. */
@@ -7419,10 +7420,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-sel-title { max-width: 160px; flex: none; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-selection-hud:not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-sel-title { flex: 0 1 auto; }
 .ssis-selection-hud > .ssis-sel-kind { flex-shrink: 10000; }
-/* The kind wraps out of sight where less than a word of it would fit. */
-.ssis-sel-kind { max-width: 112px; height: var(--varia-line-xs); flex: 0 1 auto; min-width: 0; margin-right: var(--varia-space-0); display: flex; flex-wrap: wrap; overflow: hidden; line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
-.ssis-sel-kind::before { content: ''; width: 0; height: 100%; }
-.ssis-sel-kind > span { flex: 1 1 56px; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-sel-kind { max-width: 112px; flex: 0 1 auto; min-width: 0; margin-right: var(--varia-space-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
 .ssis-selection-hud button[aria-expanded="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); transition: none; }
 .ssis-selection-overflow { position: fixed; z-index: 13000; min-width: 220px; max-width: min(320px, calc(100vw - 16px)); padding: var(--varia-space-1); display: flex; flex-direction: column; gap: var(--varia-space-0); border-radius: var(--varia-radius-sm); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .ssis-selection-overflow-item { display: flex; align-items: center; gap: var(--varia-space-2); width: 100%; padding: 5px var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-menu-foreground); font-size: var(--varia-size-sm); text-align: left; }

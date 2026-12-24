@@ -14,6 +14,7 @@ import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
 import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
 import type { SsisCanvasOptions } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
+import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -73,7 +74,7 @@ const flow = {
 } as SsisDataFlowGraphDto
 const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
 
-async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2) {
+async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object } = {}) {
   let width = 1000
   const height = 700, resized = new Set<() => void>()
   vi.stubGlobal('ResizeObserver', class {
@@ -91,19 +92,23 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   stub('offsetLeft', minimap(() => width - 198))
   stub('offsetTop', minimap(() => height - 152))
 
-  const snapshot = {
+  let snapshot: object = {
     workspace: { kind: 'standalone', name: 'Nightly.dtsx', displayLocation: 'Nightly.dtsx', trusted: true, projects: [], hostState: { supported: false, state: { status: 'unsupported', reason: 'windows-only' } } },
     packageReloadSeqByPackage: {}, extensions: null, extensionsTargetKey: null, extensionsLoading: false, extensionsError: '', winFormsSession: null, executionsByPackage: {}, attachedViewersByPackage: {},
     liveViewersByPackage: {}, diagnosticsByPackage: {}, executionTargets: { selectedTargetId: 'auto', targets: [] }, perfByPackage: {}, heatMapEnabledByPackage: {}, portabilityByPackage: {}, sharedScripts: [],
-    blueprints: [], connectionsByProject: { [packageId]: connections }, testResults: {}, testingConnectionIds: [], busy: false
+    blueprints: [], connectionsByProject: { [packageId]: connections }, testResults: {}, testingConnectionIds: [], busy: false, ...more.snapshot
   }
+  const studioListeners = new Set<() => void>()
   const subscribe = () => () => {}, constant = (value: unknown) => ({ getSnapshot: () => value, subscribe })
-  const studio: Record<string, unknown> = { ...constant(snapshot), loadPackageGraph: async () => graph, loadDataFlow: async () => flow, registerActiveDocumentSaveHandler: () => () => {}, registerDirtyDocument: () => ({ dispose() {} }) }
+  const studio: Record<string, unknown> = {
+    getSnapshot: () => snapshot, subscribe: (listener: () => void) => { studioListeners.add(listener); return () => { studioListeners.delete(listener) } },
+    loadPackageGraph: async () => graph, loadDataFlow: async () => flow, registerActiveDocumentSaveHandler: () => () => {}, registerDirtyDocument: () => ({ dispose() {} }), ...more.studio
+  }
   const properties = new SsisPropertiesStore()
   const menus = new Map<Element, (element: Element, from: Element) => MenuTarget | null>()
   const workbench = {
     platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
-    connections: constant([]), gestures: { ...constant({}), onGesture: subscribe }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
+    connections: constant([]), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
     ssisPanes: { ...constant({}), location: () => 'grid' }, ssisDocuments: { properties, columnLineage: new ColumnLineageStore() },
     ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) })
   } as unknown as Workbench
@@ -121,6 +126,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   })
   return {
     host, engine, properties, menus,
+    changeStudio: (change: object) => act(() => { snapshot = { ...snapshot, ...change }; for (const listener of [...studioListeners]) listener() }),
     resize: (next: number) => act(() => { width = next; for (const callback of [...resized]) callback() }),
     button: (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!,
     toolbox: () => host.querySelector<HTMLElement>('.ssis-toolbox'),
@@ -146,6 +152,38 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(added.y + camera.y + added.height).toBeLessThanOrEqual(240)
   })
 
+  it('brings an inserted shared script and an inserted blueprint into view, selected', async () => {
+    const controlFlow = designer === 'Control Flow', prefix = controlFlow ? '' : 'df-', bounds = { ...saved(3_000, 2_000) }
+    const script = { name: 'Audit', kind: controlFlow ? 'scriptTask' : 'scriptComponent', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: '', usages: [] }
+    const blueprint = { name: 'Standard', kind: controlFlow ? 'controlFlow' : 'dataFlow', version: '1.0', nodeCount: 1, edgeCount: 0, slots: { connections: [], parameters: [], variables: [], inputColumns: [] }, scripts: [] }
+    const studio = {
+      insertSharedScript: async () => ({ kind: script.kind, mode: 'copy', isLinked: false, targetId: 'script', dtsId: 'script', displayName: 'Audit', vstaProjectName: 'ST_1', sourcePath: 'scripts/Audit', tier: 'tierA' }),
+      instantiateBlueprint: async () => controlFlow
+        ? { addedExecutables: [task('print', 'Print', 'SendMail')], addedConstraints: [], addedLayoutNodes: { 'Package\\Print': bounds }, instanceRef: { memberIds: ['print'] } }
+        : { dataFlow: { ...flow, components: [...engine.items.map(item => component(item.id, 'Sort')), component('print', 'Sort')] }, addedLayoutNodes: { [`${flowRef}\\print`]: bounds }, instanceRef: { memberIds: ['print'] } }
+    }
+    const { host, engine } = await mountDesigner(designer, nightly, 2, { snapshot: { sharedScripts: [script], blueprints: [blueprint] }, studio })
+    const inView = (ids: readonly string[]) => {
+      expect([...engine.selected]).toEqual(ids)
+      const camera = engine.cameras.at(-1)!, item = engine.items.find(placed => placed.id === ids[0])!
+      expect(camera).toBeDefined()
+      expect(item.x + camera.x).toBeGreaterThanOrEqual(0)
+      expect(item.y + camera.y).toBeGreaterThanOrEqual(0)
+      expect(item.y + camera.y + item.height).toBeLessThanOrEqual(240)
+    }
+    const insert = async (kind: string) => {
+      engine.cameras.length = 0
+      await act(async () => { host.querySelector(`[data-ssis-${prefix}toolbox-${kind}]`)!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    }
+    await insert('shared-script')
+    expect(engine.items).toHaveLength(3)
+    inView([engine.items.find(item => item.id !== 'a' && item.id !== 'b')!.id])
+    await insert('blueprint')
+    await act(async () => { document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(engine.items).toHaveLength(4)
+    inView(['print'])
+  })
+
   const select = (engine: FakeEngine, id: string) => act(() => { if (designer === 'Data Flow') engine.options.dataFlow!.onSelectComponents(new Set([id])); else engine.options.onSelectNodes(new Set([id])) })
 
   it('makes a dragged item give way to what is there', async () => {
@@ -156,6 +194,18 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(at('a')).not.toEqual(start)
     const [a, b] = ['a', 'b'].map(id => engine.items.find(item => item.id === id)!)
     expect(meets(a!, b!)).toBe(false)
+  })
+
+  it('moves an item exactly as far as an arrow key says, close to another or not', async () => {
+    const { engine, host, at } = await mountDesigner(designer)
+    select(engine, 'a')
+    const start = at('a'), stood = at('b'), canvas = getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
+    // Onto its neighbour, which a drag would keep it off.
+    const down = stood.y - start.y - 30
+    await act(async () => { canvas.nudgeSelection!(8, 0) })
+    expect(at('a')).toEqual({ x: start.x + 8, y: start.y })
+    await act(async () => { canvas.nudgeSelection!(0, down) })
+    expect(at('a')).toEqual({ x: start.x + 8, y: start.y + down })
   })
 
   it('zooms to fit clear of the minimap', async () => {
@@ -225,10 +275,18 @@ describe('what the designers pass on', () => {
   })
 
   it('offers the package\'s connections in Properties', async () => {
-    const { properties } = await mountDesigner('Control Flow')
+    const { properties, changeStudio } = await mountDesigner('Control Flow')
     const target = { kind: 'executable', packageId, executableId: 'a' } as Parameters<NonNullable<ReturnType<typeof properties.liveSource>>['describe']>[0]
-    const row = properties.liveSource(liveSourceKeyForPackage(packageId))!.describe(target)!.find(item => item.label === 'Connection')!
-    expect(row.options!.map(option => option.label)).toEqual(['(None)', 'Child.dtsx'])
+    const source = properties.liveSource(liveSourceKeyForPackage(packageId))!
+    const options = () => source.describe(target)!.find(item => item.label === 'Connection')!.options!.map(option => option.label)
+    expect(options()).toEqual(['(None)', 'Child.dtsx'])
+
+    // An open pane is told when one is added, and asks again.
+    const told = vi.fn()
+    cleanups.push(source.subscribe(told))
+    changeStudio({ connectionsByProject: { [packageId]: [...connections, { ...connections[0]!, id: 'Other.dtsx', dtsId: '{Other.dtsx}', name: 'Other.dtsx' }] } })
+    expect(told).toHaveBeenCalled()
+    expect(options()).toEqual(['(None)', 'Child.dtsx', 'Other.dtsx'])
   })
 
   it('keeps Column Lineage once the user asks for it, by command or toggle, and follows their tab changes', () => {

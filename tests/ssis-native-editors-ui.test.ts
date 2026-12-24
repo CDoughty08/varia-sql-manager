@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import type { SsisExecutableDto } from '../src/shared/ssis-studio/graph'
@@ -117,6 +118,21 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable, onApply: vi.fn() }, packageId: 'pkg-1', connections, onClose: vi.fn() }))
     const list = host.querySelector<HTMLSelectElement>('select[aria-label="Connection"]')!
     expect([...list.options].map(option => option.text)).toEqual(['(None)', 'Child.dtsx'])
+  })
+
+  it.each([
+    ['a setting of a task without an editor of its own', { creationName: 'Microsoft.SendMailTask', kind: 'SendMail' }, 'Subject'],
+    ['a field of an editor', {}, 'Execute SQL Task Name']
+  ] as const)('keeps the first character typed into %s', (_name, more, label) => {
+    const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable: makeExec({ ...more, objectName: '' }), onApply: vi.fn() }, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const field = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    // For a real key press, unlike a dispatched event, React draws what the capture handlers changed before it calls the others.
+    field.addEventListener('input', () => { flushSync(() => {}) })
+    act(() => { setInputValue(field, 'a') })
+    expect(field.value).toBe('a')
+    act(() => { setInputValue(field, 'ab') })
+    expect(field.value).toBe('ab')
+    expect(host.textContent).toContain('Unsaved')
   })
 
   it('re-mounts child editor on target switch and prompts confirmation before switching view or closing when dirty', () => {

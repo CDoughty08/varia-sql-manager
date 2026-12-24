@@ -65,6 +65,14 @@ describe('making room for a container that grew', () => {
   it('pushes a column along in its order', () => {
     expect(spots(['Box'], { Box: box, First: card(0, 150), Second: card(0, 240), Third: card(0, 330), Last: card(0, 600) })).toEqual({ First: { x: 0, y: 76 }, Second: { x: 0, y: 76 }, Third: { x: 0, y: 76 } })
   })
+
+  it('looks at each pair of cards only a few times in a very long column', () => {
+    let reads = 0
+    const count = 1_500, cards = new Map<string, Rect>([['Box', box]])
+    for (let index = 0; index < count; index++) cards.set(`T${index}`, { ...card(0, 0), get y() { reads++; return 150 + index * 90 } })
+    expect(makeRoomFor(new Set(['Box']), cards, spacing).size).toBe(count)
+    expect(reads).toBeLessThan(20 * count * count)
+  })
 })
 
 describe('dropping on the Control Flow canvas', () => {
@@ -158,6 +166,21 @@ describe('dropping on the Control Flow canvas', () => {
         if (node.parentId === null && node.id !== 'Out' && (next.x !== node.x || next.y !== node.y)) expect(tops.some(other => other.id !== node.id && near(other)), `${label} ${node.id}`).toBe(true)
       }
     }
+  })
+
+  it('draws a very large package only a few times to make room', () => {
+    const tasks = Array.from({ length: 1_500 }, (_, index) => exec(`T${index}`))
+    // Drawing goes through the constraints of the package twice, to count and to route them.
+    let passes = 0
+    const precedenceConstraints: GraphScopeState['precedenceConstraints'] = Object.assign([], { *[Symbol.iterator]() { passes++ } })
+    const before = { ...scope([exec('Box', [exec('Inside', undefined, 'Package\\Box')]), ...tasks], {
+      'Package\\Box': { x: 0, y: 0, width: 280, height: 150 }, 'Package\\Box\\Inside': saved(26, 52), ...Object.fromEntries(tasks.map((task, index) => [task.refId, saved(0, 180 + index * 90)]))
+    }), precedenceConstraints }
+    const ids = new Set(['Inside']), after = { ...before, layout: moveNodesLayoutOnly(before.executables, [], before.layout, ids, 0, 100) }
+    passes = 0
+    const settled = settleDroppedNodes(before, after, ids)
+    expect(passes / 2).toBeLessThanOrEqual(4)
+    expect(places(settled)['T1499']![1]).toBeGreaterThan(180 + 1_499 * 90)
   })
 
   it('keeps a container without a saved layout as wide as its tasks', () => {

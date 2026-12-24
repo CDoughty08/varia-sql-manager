@@ -17,12 +17,13 @@ import {
   type SsisProtectionLevel,
   type SsisTargetServerVersion
 } from './contracts.ts'
-import type {
-  SsisDataFlowColumnDetailDto,
-  SsisDataFlowComponentDto,
-  SsisDataFlowComponentKind,
-  SsisDataFlowPathDto,
-  SsisDataFlowPropertyDto
+import {
+  isMergeComponent,
+  type SsisDataFlowColumnDetailDto,
+  type SsisDataFlowComponentDto,
+  type SsisDataFlowComponentKind,
+  type SsisDataFlowPathDto,
+  type SsisDataFlowPropertyDto
 } from './dataflow.ts'
 import {
   applyForLoopConfig,
@@ -1619,13 +1620,15 @@ const knownComponentProperties: Partial<Record<SsisDataFlowComponentKind, readon
   ]
 }
 
+const knownPropertiesOf = (comp: SsisDataFlowComponentDto): readonly KnownComponentProperty[] => isMergeComponent(comp) ? [] : knownComponentProperties[comp.kind] ?? []
+
 /**
  * `earlier`, a component before a known property was first set, with the default it was shown with. Saving updates the
  * properties it is given and removes none, so undoing past that point has to say what the value goes back to.
  */
 export function withDefaultsSetLater(earlier: SsisDataFlowComponentDto, later: SsisDataFlowComponentDto): SsisDataFlowComponentDto {
   const has = (comp: SsisDataFlowComponentDto, name: string) => comp.properties?.some(prop => prop.name === name) ?? false
-  const added = (knownComponentProperties[earlier.kind] ?? []).filter(item => has(later, item.name) && !has(earlier, item.name))
+  const added = knownPropertiesOf(earlier).filter(item => has(later, item.name) && !has(earlier, item.name))
   if (added.length === 0) return earlier
   return { ...earlier, properties: [...(earlier.properties ?? []), ...added.map(({ name, dataType, defaultValue }) => ({ name, dataType, value: defaultValue }))] }
 }
@@ -1755,7 +1758,7 @@ export function buildDataFlowComponentPropertyDescriptors(
     }
   ]
 
-  const known = knownComponentProperties[comp.kind] ?? []
+  const known = knownPropertiesOf(comp)
   const present = comp.properties ?? []
   const missing = known.filter(item => !present.some(prop => prop.name === item.name)).map(item => ({ name: item.name, dataType: item.dataType, value: item.defaultValue }))
   for (const prop of [...present, ...missing]) {
@@ -1805,7 +1808,7 @@ export function applyDataFlowComponentPropertyChange(
   if (descriptorId.startsWith('dfProp:')) {
     const propName = descriptorId.slice('dfProp:'.length)
     const existing = comp.properties ?? []
-    const known = knownComponentProperties[comp.kind]?.find(item => item.name === propName)
+    const known = knownPropertiesOf(comp).find(item => item.name === propName)
     if (known && !existing.some(prop => prop.name === propName)) {
       const added = withDataFlowPropertyValue({ name: known.name, dataType: known.dataType, value: known.defaultValue }, nextValue ?? known.defaultValue)
       return added.value === known.defaultValue ? comp : { ...comp, properties: [...existing, added] }

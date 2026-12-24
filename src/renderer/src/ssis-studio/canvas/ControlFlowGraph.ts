@@ -556,8 +556,8 @@ export function buildControlFlowScene(
     for (let iter = 0; iter < 8; iter++) {
       let moved = false
       for (let i = 0; i < ordered.length; i++) {
+        const a = nodeById.get(ordered[i]!)!
         for (let j = i + 1; j < ordered.length; j++) {
-          const a = nodeById.get(ordered[i]!)!
           const b = nodeById.get(ordered[j]!)!
           // Separate nodes that overlap OR were squeezed below the minimum clearance along their stacking axis
           // (e.g. SSDT 150x42 tasks expanding to Varia's 64px height collapses a 24px arrow gap to 2px).
@@ -1250,13 +1250,16 @@ function saveWhereDrawn(was: ControlFlowScene, automatic: readonly PlacedControl
  * Keeps nodes where `was` drew them. Separating compact cards starts from their saved positions and an automatic layout
  * makes room for new nodes, so a change can move nodes it is not about; one that would move is saved where it stood.
  * A node that still has to give way, to a container that grew, does so from there. `held` lists containers before their children.
+ * Returns the scene too, because building one takes a while in a large package; `drawn` is that of `after` when there is one.
  */
-function holdNodesInPlace(was: ControlFlowScene, after: GraphScopeState, held: readonly PlacedControlFlowNode[], rootScopeKey: string): GraphScopeState {
+function holdNodesInPlace(
+  was: ControlFlowScene, after: GraphScopeState, held: readonly PlacedControlFlowNode[], rootScopeKey: string, drawn?: ControlFlowScene
+): { readonly state: GraphScopeState; readonly scene: ControlFlowScene } {
   const none: Point = { x: 0, y: 0 }
   const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
   const build = () => buildControlFlowScene(after.executables, after.precedenceConstraints, { ...after.layout, nodes: { ...nodes } }, rootScopeKey)
   const wasShift = (id: string | null): Point => (id && was.shifts.get(id)) || none
-  let next = build()
+  let next = drawn ?? build()
   let changed = false
 
   const automatic = held.filter(node => !findGeometry(node.executable, nodes))
@@ -1296,7 +1299,7 @@ function holdNodesInPlace(was: ControlFlowScene, after: GraphScopeState, held: r
     changed = true
     next = build()
   }
-  return changed ? { ...after, layout: { ...after.layout, nodes } } : after
+  return { state: changed ? { ...after, layout: { ...after.layout, nodes } } : after, scene: next }
 }
 
 /**
@@ -1355,13 +1358,15 @@ export function settleDroppedNodes(
     saveWhereDrawn(was, automatic, nodes)
     changed = true
   }
-  const held = () => holdNodesInPlace(was, changed ? { ...after, layout: { ...after.layout, nodes: { ...nodes } } } : after, others, rootScopeKey)
+  const held = () => changed
+    ? holdNodesInPlace(was, { ...after, layout: { ...after.layout, nodes: { ...nodes } } }, others, rootScopeKey)
+    : holdNodesInPlace(was, after, others, rootScopeKey, now)
   let settled = held()
 
   // Only the containers around a dropped node can have grown. The innermost make room first: that can make the next ones grow.
   const around = others.filter(node => node.isContainer && !node.collapsed && [...groups.keys()].some(parentId => isAncestorInScene(now, node.id, parentId)))
   for (const depth of [...new Set(around.map(node => node.depth))].sort((a, b) => b - a)) {
-    const scene = buildControlFlowScene(settled.executables, settled.precedenceConstraints, settled.layout, rootScopeKey)
+    const { scene } = settled
     const grown = new Map<string | null, Set<string>>()
     for (const container of around) {
       const drawn = scene.nodeById.get(container.id)
@@ -1389,7 +1394,7 @@ export function settleDroppedNodes(
     changed = true
     settled = held()
   }
-  return settled
+  return settled.state
 }
 
 export interface DragReparentTarget {
@@ -1822,10 +1827,10 @@ export function toggleContainerCollapsedLayoutOnly(
   }
   // The new size can change how far that is. Then everything outside the container keeps its place, so that the toggle stays
   // under the pointer and the next click gives the same picture again.
-  const now = buildControlFlowScene(executables, constraints, toggled, rootScopeKey).nodeById.get(containerId)
+  const drawn = buildControlFlowScene(executables, constraints, toggled, rootScopeKey), now = drawn.nodeById.get(containerId)
   if (!placed || !now || (now.x === placed.x && now.y === placed.y)) return toggled
   const outside = scene.nodes.filter(node => node.id === containerId || !isAncestorInScene(scene, containerId, node.id))
-  return holdNodesInPlace(scene, { executables, precedenceConstraints: constraints, layout: toggled }, outside, rootScopeKey).layout
+  return holdNodesInPlace(scene, { executables, precedenceConstraints: constraints, layout: toggled }, outside, rootScopeKey, drawn).state.layout
 }
 
 /** Explicit collapse/expand layout-only setter (M-15). */

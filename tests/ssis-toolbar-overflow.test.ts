@@ -44,6 +44,23 @@ describe('SSIS toolbar overflow', () => {
     expect(fitToolbar(bar, true).map(item => item.textContent)).toEqual(['B'])
   })
 
+  it('takes a text with room for less than a word away before any button folds', () => {
+    const bar = toolbar(300, '<strong>Name</strong><span data-overflow-text>Execute SQL Task</span><button data-overflow-item>A</button><button data-overflow-item>B</button>')
+    const text = bar.querySelector<HTMLElement>('[data-overflow-text]')!
+    let room = 20, needs = 90
+    Object.defineProperties(text, { clientWidth: { get: () => room }, scrollWidth: { get: () => needs } })
+    expect(fitToolbar(bar)).toEqual([])
+    expect(text.hasAttribute('data-overflowed')).toBe(true)
+    // Cut short, or a short word that fits, it stays.
+    bar.dataset.width = '400'
+    for (const [width, content] of [[60, 90], [30, 30]] as const) {
+      room = width
+      needs = content
+      expect(fitToolbar(bar)).toEqual([])
+      expect(text.hasAttribute('data-overflowed')).toBe(false)
+    }
+  })
+
   it('never folds unmarked content', () => {
     const bar = toolbar(100, '<select></select><input><button>Save</button>')
     expect(fitToolbar(bar)).toEqual([])

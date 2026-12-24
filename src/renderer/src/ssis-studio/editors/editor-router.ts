@@ -4,6 +4,7 @@
 
 import {
   dataFlowToolboxItemForKind,
+  isMergeComponent,
   type SsisDataFlowComponentDto
 } from '../../../../shared/ssis-studio/dataflow.ts'
 import {
@@ -217,7 +218,7 @@ export function unlistedSettingsNote(item: {
     if (resolveDataFlowEditorRoute(component).isNativeEditor) return null
     // The grid never has a column's data type, however many columns there are.
     if (component.kind === 'DataConversion') return 'The columns to convert and their data types cannot be set here yet: set them in Visual Studio.'
-    const columnNote = descriptors.some(({ id }) => /^dfCol:(?:in|out)\d+\.\d+:/.test(id)) ? undefined : columnSettingsNotes[component.kind]
+    const columnNote = descriptors.some(({ id }) => /^dfCol:(?:in|out)\d+\.\d+:/.test(id)) ? undefined : columnSettingsNotes[isMergeComponent(component) ? 'UnionAll' : component.kind]
     if (columnNote) return columnNote
   }
   if (descriptors.some(({ category }) => category === 'Task Properties' || category === 'Component Properties' || category === 'Input & Output Properties')) return null
@@ -228,6 +229,6 @@ export function unlistedSettingsNote(item: {
       ? `The settings of this task are encrypted in the package, so only its common properties are listed.${native}`
       : `Only the common properties of this task are listed, not its own settings.${native}`
   }
-  if (component) return 'Only the common properties are listed: the package holds no other settings for this component.'
+  if (component) return 'Only the common properties of this component are listed. Settings of its own that the package does not have yet cannot be added here: set them in Visual Studio.'
   return null
 }

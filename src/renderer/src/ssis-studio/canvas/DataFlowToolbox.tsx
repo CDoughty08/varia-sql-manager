@@ -69,6 +69,9 @@ function extensionCompIcon(ext: SsisExtensionComponentView): 'cloud' | 'plug' {
   return 'plug'
 }
 
+// Shown under the name. The filter goes by what is shown: stock components all have the vendor 'SQL Server SSIS'.
+const extensionNote = (ext: SsisExtensionComponentView) => ext.description || ext.vendor || 'Installed Data Flow component'
+
 const DataFlowToolbox = memo(function DataFlowToolbox({
   disabled,
   onInsert,
@@ -122,7 +125,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
   }, [filter])
 
   const filteredExtensions = useMemo(
-    () => (extensions?.components ?? []).filter(item => matchesShownText(filter, item.name, item.description, item.vendor, item.role)),
+    () => (extensions?.components ?? []).filter(item => matchesShownText(filter, item.name, extensionNote(item), roleBadgeLabel(item.role), item.isThirdParty ? item.vendor : undefined)),
     [extensions?.components, filter]
   )
 
@@ -482,7 +485,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
               tabIndex={canInsert ? 0 : -1}
               draggable={canInsert}
               data-ssis-df-toolbox-ext={ext.creationName}
-              title={`Drag onto Data Flow canvas or double-click to add ${ext.name}${ext.description ? ` — ${ext.description}` : ''}`}
+              title={`Drag onto Data Flow canvas or double-click to add ${ext.name}${ext.isThirdParty && ext.vendor ? ` (${ext.vendor})` : ''}${ext.description ? ` — ${ext.description}` : ''}`}
               onDragStart={event => {
                 if (!canInsert) { event.preventDefault(); return }
                 const { iconDataUrl: _icon, ...dragPayload } = ext
@@ -506,7 +509,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
                   <span className="ssis-toolbox-name">{ext.name}</span>
                   <span className={`ssis-toolbox-role-badge tone-${tone}`}>{roleBadgeLabel(ext.role)}</span>
                 </span>
-                <span className="ssis-toolbox-desc">{ext.description || ext.vendor || 'Installed Data Flow component'}</span>
+                <span className="ssis-toolbox-desc">{extensionNote(ext)}</span>
               </span>
             </div>
           })}

@@ -31,6 +31,8 @@ import {
   countPropertyBadges,
   filterPropertyDescriptors,
   groupAndSortPropertyDescriptors,
+  ssisPropertyCategoryOrder,
+  type SsisPropertyCategory,
   hasActiveExpression,
   isManifestProjectPropertyKey,
   isPropertyModified,
@@ -641,6 +643,11 @@ describe('SSIS Studio Unified Property Engine', () => {
 
     const categorized = groupAndSortPropertyDescriptors(descs, { sort: 'categorized' })
     expect(categorized[0]?.category).toBe('General')
+    // What a task or component does comes before how it runs.
+    expect(ssisPropertyCategoryOrder.slice(0, 4)).toEqual(['General', 'Task Properties', 'Component Properties', 'Input & Output Properties'])
+    const item = (category: SsisPropertyCategory) => ({ ...descs[0]!, id: category, label: category, category })
+    expect(groupAndSortPropertyDescriptors([item('Execution'), item('Evaluation'), item('Task Properties'), item('General')], { sort: 'categorized' }).map(group => group.category))
+      .toEqual(['General', 'Task Properties', 'Execution', 'Evaluation'])
     expect(categorized.some(g => g.category === 'Execution')).toBe(true)
     expect(categorized.some(g => g.category === 'Custom Attributes')).toBe(true)
 

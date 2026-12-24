@@ -32,8 +32,11 @@ import {
   ssisPaneMenuButton,
   ssisPaneTab,
   ssisTreeFit,
+  toolbarEdges,
   toolbarReach,
-  toolbarAction
+  toolbarAction,
+  toolboxRowFaults,
+  widestGap
 } from './fixtures/ui.mjs'
 
 // Full end-to-end SSIS Studio Electron smoke suite against the real .NET 11 Varia.Backend,
@@ -971,8 +974,38 @@ try {
   }
   await expect(dfToolbar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
   await freePane(dfPane)
+  // The first edit moves nothing on the bar and folds nothing away, whether or not everything fits.
+  const dfToolbox = page.getByRole('complementary', { name: 'SSIS Data Flow Toolbox', exact: true }), saveDataFlow = dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true })
+  const edgesAt = async () => {
+    const edges = []
+    for (const width of [900, 720, 640]) {
+      await barsFitAt(dfPane, [dfToolbar], width)
+      edges.push(await toolbarEdges(dfToolbar))
+    }
+    return edges
+  }
+  await expect(saveDataFlow).toBeDisabled()
+  const cleanEdges = await edgesAt()
+  await dfToolbox.locator('[data-ssis-df-toolbox-kind="Sort"]').dblclick()
+  await expect(saveDataFlow).toBeEnabled()
+  await expect.poll(edgesAt, { message: 'Data Flow toolbar with unsaved changes' }).toEqual(cleanEdges)
+  await clickToolbarAction(dfToolbar, 'Undo Data Flow')
+  await expect(saveDataFlow).toBeDisabled()
+  const rowsFitAt = async (toolbox, width) => {
+    await toolbox.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+    await expect.poll(() => toolboxRowFaults(toolbox), { message: `${await toolbox.getAttribute('aria-label')} at ${width} px` }).toEqual([])
+  }
+  const dfToolboxWidth = await dfToolbox.evaluate(node => node.style.width)
+  for (const width of [220, 199, 160]) await rowsFitAt(dfToolbox, width)
+  await dfToolbox.evaluate((node, width) => { node.style.width = width }, dfToolboxWidth)
+  await freePane(dfPane)
   const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
+  const trayBar = connTray.getByRole('button', { name: 'Collapse Connection Managers Tray', exact: true }).locator('../..')
   for (const width of [340, 243, 208]) await barsFitAt(designerBar.locator('..'), designerBars, width)
+  for (const width of [600, 440, 340, 243]) {
+    await barsFitAt(designerBar.locator('..'), [designerBar], width)
+    await expect.poll(() => toolbarReach(trayBar), { message: `Connection tray at ${width} px` }).toEqual({ overflow: 0, covered: [] })
+  }
   await freePane(designerBar.locator('..'))
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
@@ -1078,6 +1111,18 @@ try {
   await expect(selectionBar).toContainText('Renamed Smoke SQL')
   await expect(cfCanvasHost).toBeFocused()
 
+  // However narrow the canvas, the bar has no hole where the task's kind did not fit.
+  const cfPane = cfToolbar.locator('..')
+  for (const width of [900, 760, 740, 720, 700, 640]) {
+    await barsFitAt(cfPane, [cfToolbar], width)
+    await expect.poll(async () => await widestGap(selectionBar) <= 12 && (await toolbarReach(selectionBar)).overflow <= 0, { message: `Selection bar at ${width} px` }).toBe(true)
+  }
+  const cfToolboxWidth = await toolbox.evaluate(node => node.style.width)
+  for (const width of [220, 199, 160]) await rowsFitAt(toolbox, width)
+  await toolbox.evaluate((node, width) => { node.style.width = width }, cfToolboxWidth)
+  await freePane(cfPane)
+  await expect.poll(async () => { const box = await cfCanvasHost.boundingBox(); return !!box && Math.abs(box.width - cfBoxAfterSelect.width) <= 1 }).toBe(true)
+
   // Deselect via Escape, verify 0px shift, then double-click directly on the unselected node to open its editor cleanly.
   await page.keyboard.press('Escape')
   await expect(selectionBar).toBeHidden()
@@ -1112,7 +1157,14 @@ try {
     await execSqlWin.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-modal-grid-dark.png') })
   }
   await modalGridDialog.getByRole('button', { name: 'Native View', exact: true }).click()
-  await clickToClose(execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }))
+  // The first key typed into the editor stays.
+  const taskName = execSqlDialog.getByLabel('Execute SQL Task Name', { exact: true })
+  await taskName.focus()
+  await execSqlWin.keyboard.press('End')
+  await execSqlWin.keyboard.type('X')
+  await expect(taskName).toHaveValue('Renamed Smoke SQLX')
+  await execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await clickToClose(execSqlWin.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(execSqlWin, /Execute SQL Task/)
 
   // Verify Multi-Select batch edit (Ctrl+A selects all tasks) as a single undoable snapshot.

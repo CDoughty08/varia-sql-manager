@@ -12,6 +12,7 @@ import {
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import PaneMenuButton from '../PaneMenuButton'
+import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import {
   VariablesSessionStore,
@@ -392,7 +393,7 @@ export default function VariablesDock({
         onClick={() => { void handleSave() }}
       >
         <Icon name="save" />
-        <span>{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</span>
+        <ReservedLabel text={saving ? 'Saving…' : dirty ? 'Save' : 'Saved'} options={['Saving…', 'Save', 'Saved']} />
       </button>
       <button type="button" {...overflowItem} className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />

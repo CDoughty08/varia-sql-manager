@@ -93,7 +93,7 @@ import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import ConnectionManagersTray from '../ConnectionManagersTray'
 import DataViewerPanel from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
-import ToolbarOverflow, { overflowItem } from '../ToolbarOverflow'
+import ToolbarOverflow, { overflowItem, overflowText } from '../ToolbarOverflow'
 import DesignerSaveState from './DesignerSaveState'
 import PortabilityDrawer from '../PortabilityDrawer'
 import type { ExecutionOutputKnownNode } from '../ExecutionOutputLog'
@@ -3222,7 +3222,7 @@ export default function PackageDesignerTab({
         />
       </span>
       <strong className="ssis-sel-title" title={`${selectedSingleExec.objectName} (${toolboxItemForKind(selectedSingleExec.kind).label})`}>{selectedSingleExec.objectName}</strong>
-      <span className="ssis-sel-kind"><span>{toolboxItemForKind(selectedSingleExec.kind).label}</span></span>
+      <span className="ssis-sel-kind" {...overflowText}>{toolboxItemForKind(selectedSingleExec.kind).label}</span>
       {selectedSingleExec.kind === 'ScriptTask' ? <>
         <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptTask(selectedSingleExec.id) }}>
           <Icon name="ssis-script" />

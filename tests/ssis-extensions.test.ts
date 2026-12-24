@@ -362,7 +362,9 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
   })
 
   it('finds extensions by the names they show, not by hidden type names, and clearing the filter keeps the keyboard in it', () => {
-    const props = { onInsert: vi.fn(), onInsertExtension: vi.fn(), extensions: sampleCatalog, onScanExtensions: vi.fn() }
+    const stock = [{ name: 'Audit', description: 'Adds audit columns' }, { name: 'Plain' }].map(item => ({ ...item, id: item.name, creationName: `Microsoft.SqlServer.${item.name}`, isThirdParty: false, vendor: 'SQL Server SSIS' }))
+    const extensions = { ...sampleCatalog, tasks: [...sampleCatalog.tasks, ...stock], components: [...sampleCatalog.components, ...stock.map(item => ({ ...item, role: 'transform' as const }))] }
+    const props = { onInsert: vi.fn(), onInsertExtension: vi.fn(), extensions, onScanExtensions: vi.fn() }
     for (const [toolbox, row, label] of [
       [createElement(Toolbox, props), '[data-ssis-toolbox-ext-task]', 'Filter SSIS Toolbox'],
       [createElement(DataFlowToolbox, props), '[data-ssis-df-toolbox-ext]', 'Filter Data Flow components']
@@ -379,6 +381,12 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
       expect(host.querySelectorAll(row).length).toBe(1)
       type('Microsoft.SqlServer')
       expect(host.querySelectorAll(row).length).toBe(0)
+      // Stock items do not show their vendor, 'SQL Server SSIS', unless they have no description. Others name it.
+      type('sql')
+      expect([...host.querySelectorAll(row)].map(item => item.querySelector('.ssis-toolbox-name')!.textContent)).toEqual(['Plain'])
+      type('azure')
+      expect(host.querySelectorAll(row).length).toBe(all - 2)
+      for (const item of host.querySelectorAll<HTMLElement>(row)) expect(`${item.textContent} ${item.title}`).toContain('Azure')
       const clear = host.querySelector<HTMLButtonElement>('.ssis-search-clear')!
       act(() => { clear.focus(); clear.click() })
       expect(input.value).toBe('')

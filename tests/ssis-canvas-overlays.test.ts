@@ -160,7 +160,7 @@ describe('the save state of a designer', () => {
     vi.useFakeTimers()
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
-    const reserved = () => [host.textContent, ...[...host.querySelectorAll('[data-reserve]')].map(item => item.getAttribute('data-reserve'))].sort()
+    const reserved = () => [...host.querySelectorAll('[data-reserve]')].map(item => item.getAttribute('data-reserve')).sort()
     const all = ['Data Flow Clean', 'Saving layout…', 'Unsaved Data Flow']
     act(() => root.render(render({})))
     expect(host.textContent).toBe('Data Flow Clean')
@@ -185,6 +185,19 @@ describe('the save state of a designer', () => {
     expect(rule('.reserved-label > span')).toContain('grid-area: 1 / 1;')
     expect(rule('.reserved-label > [data-reserve]')).toContain('visibility: hidden;')
     expect(rule('.reserved-label > [data-reserve]::after')).toContain('content: attr(data-reserve);')
+    // A button that becomes the primary one also gets heavier, which its label leaves room for from the start.
+    const weight = /font-weight: \d+;/.exec(rule('button.primary'))![0]
+    expect(rule('button > .reserved-label > [data-reserve]')).toContain(weight)
+    const studio = 'src/renderer/src/ssis-studio/'
+    for (const [file, count] of [['canvas/DataFlowView', 2], ['canvas/PackageDesignerTab', 1], ['ProjectParamsTab', 1], ['VariablesDock', 1]] as const) {
+      const toggled = readFileSync(`${studio}${file}.tsx`, 'utf8').split('<button').filter(button => /\{`ui-button\$\{\w+ \? ' primary' : ''\}`\}/.test(button) && !button.includes('isAttached'))
+      expect(toggled, file).toHaveLength(count)
+      for (const button of toggled) expect(button.slice(0, button.indexOf('</button>')), file).toContain('<ReservedLabel ')
+    }
+  })
+
+  it('keeps the Data Flow picker as wide with unsaved changes as without', () => {
+    expect(readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')).toMatch(/dataFlowTasks\.map\(task => <option key=\{`\$\{task\.id\}:widest`\} hidden disabled value="">\{`\$\{task\.objectName\}\$\{unsavedMark\}`\}<\/option>\)/)
   })
 })
 
@@ -261,10 +274,8 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-selection-hud')).toContain('flex-wrap: nowrap;')
     expect(rule('.ssis-sel-title')).toContain('flex: none;')
     expect(css).toContain('.ssis-selection-hud:not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-sel-title')
-    // A kind with room for less than a word wraps out of sight, and the tooltip of the name still has it.
-    expect(rule('.ssis-sel-kind')).toMatch(/height: var\(--varia-line-xs\);.*flex-wrap: wrap; overflow: hidden;/)
-    expect(rule('.ssis-sel-kind::before')).toContain('height: 100%;')
-    expect(rule('.ssis-sel-kind > span')).toContain('flex: 1 1 56px;')
+    expect(rule('.ssis-selection-hud > .ssis-sel-kind')).toContain('flex-shrink: 10000;')
+    expect(rule('.ssis-sel-kind')).toContain('text-overflow: ellipsis; white-space: nowrap;')
     for (const file of ['PackageDesignerTab', 'DataFlowView']) {
       const view = readFileSync(`src/renderer/src/ssis-studio/canvas/${file}.tsx`, 'utf8')
       const huds = view.split('className="ssis-selection-hud').slice(1)
@@ -273,13 +284,32 @@ describe('designer layout rules', () => {
         expect(hud.slice(0, hud.indexOf('>')), file).toContain('data-overflow-toolbar=""')
         expect(hud, file).toContain('<ToolbarOverflow')
       }
-      const kinds = [...view.matchAll(/<strong className="ssis-sel-title" title=(.*)>.*<\/strong>\n\s*<span className="ssis-sel-kind">(<span>)?/g)]
+      const kinds = [...view.matchAll(/<strong className="ssis-sel-title" title=(.*)>.*<\/strong>\n\s*<span className="ssis-sel-kind"( \{\.\.\.overflowText\})?>/g)]
       expect(kinds.length, file).toBe(view.split('"ssis-sel-kind"').length - 1)
-      for (const [, title, inner] of kinds) {
+      // A kind with room for less than a word goes, and the tooltip of the name still has it.
+      for (const [, title, goes] of kinds) {
         expect(title, file).toMatch(/^\{`\$\{.+\} \(.+\)`\}$/)
-        expect(inner, file).toBe('<span>')
+        expect(goes, file).toBeTruthy()
       }
     }
+  })
+
+  it('keeps the names in a narrow Toolbox and connection tray readable and on one line', () => {
+    const oneLine = /min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/
+    expect(rule('.ssis-toolbox')).toContain('container: ssis-toolbox / inline-size;')
+    expect(rule('.ssis-toolbox-title')).toContain('flex: none; white-space: nowrap;')
+    expect(rule('.ssis-toolbox-cat > [data-icon], .ssis-toolbox-count')).toContain('flex: none;')
+    expect(rule('.ssis-toolbox-cat > :not([data-icon], .ssis-toolbox-count)')).toMatch(oneLine)
+    expect(rule('.ssis-toolbox-ext-note > .ui-button')).toContain('max-width: 100%;')
+    expect(rule('.ssis-toolbox-ext-note > .ui-button > span:not(.codicon)')).toContain('text-overflow: ellipsis;')
+    const toolbox = inContainer('ssis-toolbox (max-width: 199px)')
+    for (const part of ['.ssis-toolbox-hint', '.ssis-toolbox-subhint', '.ssis-toolbox-vendor-badge', '.ssis-toolbox-role-badge']) expect(toolbox, part).toContain(part)
+    expect(toolbox).toContain('{ display: none; }')
+    expect(css).toContain('.ssis-conn-tray-bar { container: ssis-conn-tray / inline-size; }')
+    expect(inContainer('ssis-conn-tray (max-width: 299px)')).toContain('.ssis-conn-tray-project { display: none; }')
+    expect(inContainer('ssis-conn-tray (max-width: 519px)')).toContain('.ssis-conn-tray-actions > .ssis-tray-btn > span:not(.codicon) { position: absolute; width: 1px;')
+    expect(rule('.ssis-conn-tray-title')).toContain('min-width: 0;')
+    expect(rule('.ssis-conn-tray-actions')).toContain('flex: none;')
   })
 
   it('starts the Toolbox closed only where it would take most of the canvas', () => {
@@ -290,6 +320,15 @@ describe('designer layout rules', () => {
   it('gives names and values in the grids the room they need at the default pane widths', () => {
     const grid = readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8').replaceAll('\r\n', '\n')
     const block = (selector: string) => grid.slice(grid.indexOf(`\n${selector} {`), grid.indexOf('}', grid.indexOf(`\n${selector} {`)))
+    // Every value starts at one line: a list has padding of its own, and text to read has the border of a field.
+    expect(grid.slice(grid.indexOf('\n.ssis-props-input,\n.ssis-props-select {'))).toContain('\n.ssis-props-select {\n  padding-inline-start: 0;\n}')
+    for (const selector of ['.ssis-props-input,\n.ssis-props-select', '.ssis-props-readonly']) {
+      expect(block(selector), selector).toContain('padding: 0 var(--varia-space-1);')
+      expect(block(selector), selector).toContain('border: 1px solid transparent;')
+    }
+    // A value being typed ends before the button over it, and a button that cannot be used is not drawn over a name.
+    expect(block('.ssis-props-row:is(:hover, :focus-within, .is-focused) .ssis-props-input:not(:last-child)')).toContain('padding-inline-end: 24px;')
+    expect(block('.ssis-props-fx-btn:not(.has-expr):disabled')).toContain('display: none;')
     // Half of a 332 px pane, and never less than the names had.
     expect(block('.ssis-props-row-main')).toContain('grid-template-columns: max(120px, 44%, min(164px, 50%)) minmax(0, 1fr);')
     // Neither the mark of a changed value nor the button for an expression takes room from the name.

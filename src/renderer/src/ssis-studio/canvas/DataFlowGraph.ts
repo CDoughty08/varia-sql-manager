@@ -3,6 +3,7 @@
 
 import {
   dataFlowToolboxItemForKind,
+  installedComponentKind,
   type SsisColumnTraceDto,
   type SsisDataFlowColumnDto,
   type SsisDataFlowComponentDto,
@@ -1229,11 +1230,12 @@ export function addDataFlowExtensionFromToolbox(
     : extension.role === 'destination'
       ? 'Destination'
       : 'Transform'
-  const kind: SsisDataFlowComponentKind = role === 'Source'
+  const knownKind = installedComponentKind(extension.creationName)
+  const kind: SsisDataFlowComponentKind = knownKind ?? (role === 'Source'
     ? 'CustomSource'
     : role === 'Destination'
       ? 'CustomDestination'
-      : 'Other'
+      : 'Other')
   const baseName = extension.name.trim() || 'Custom Component'
 
   const { name, refId } = allocateUniqueComponentIdentity(state.components, baseName, taskRefId, 1)
@@ -1258,15 +1260,18 @@ export function addDataFlowExtensionFromToolbox(
       columnCount: 0
     })
   }
-  const errName = `${baseName} Error Output`
-  outputs.push({
-    id: `${refId}.Outputs[${errName}]`,
-    refId: `${refId}.Outputs[${errName}]`,
-    name: errName,
-    isErrorOut: true,
-    ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
-    columnCount: 2
-  })
+  // Row Count and Copy Column have no error output.
+  if (!knownKind) {
+    const errName = `${baseName} Error Output`
+    outputs.push({
+      id: `${refId}.Outputs[${errName}]`,
+      refId: `${refId}.Outputs[${errName}]`,
+      name: errName,
+      isErrorOut: true,
+      ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
+      columnCount: 2
+    })
+  }
 
   // Managed .NET Data Flow components (assembly-qualified type names containing ',') wrap inside Microsoft.ManagedComponentHost
   // with UserComponentTypeName so DTExec / ManagedDTS loads them natively!

@@ -56,6 +56,10 @@ function extensionIconFor(item: SsisExtensionTaskView): 'cloud' | 'plug' {
   return 'plug'
 }
 
+// What the row of an installed task shows, which is also what the filter goes by: stock tasks all have the vendor 'SQL Server SSIS'.
+const vendorBadge = (ext: SsisExtensionTaskView) => ext.isThirdParty ? ext.vendor === 'Azure Feature Pack' ? 'Azure' : ext.vendor : undefined
+const extensionNote = (ext: SsisExtensionTaskView) => ext.description || ext.vendor || 'Installed SSIS task'
+
 const Toolbox = memo(function Toolbox({
   onInsert,
   onInsertExtension,
@@ -111,7 +115,7 @@ const Toolbox = memo(function Toolbox({
   }, [query])
 
   const filteredExtensions = useMemo(
-    () => (extensions?.tasks ?? []).filter(item => matchesShownText(query, item.name, item.description, item.vendor)),
+    () => (extensions?.tasks ?? []).filter(item => matchesShownText(query, item.name, extensionNote(item), vendorBadge(item))),
     [extensions?.tasks, query]
   )
 
@@ -494,11 +498,9 @@ const Toolbox = memo(function Toolbox({
               <span className="ssis-toolbox-copy">
                 <span className="ssis-toolbox-ext-head">
                   <span className="ssis-toolbox-name">{ext.name}</span>
-                  {ext.isThirdParty && ext.vendor && <span className="ssis-toolbox-vendor-badge">
-                    {ext.vendor === 'Azure Feature Pack' ? 'Azure' : ext.vendor}
-                  </span>}
+                  {vendorBadge(ext) && <span className="ssis-toolbox-vendor-badge">{vendorBadge(ext)}</span>}
                 </span>
-                <span className="ssis-toolbox-desc">{ext.description || ext.vendor || 'Installed SSIS task'}</span>
+                <span className="ssis-toolbox-desc">{extensionNote(ext)}</span>
               </span>
             </div>
           })}

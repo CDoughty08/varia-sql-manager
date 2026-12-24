@@ -32,7 +32,7 @@ import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
 import { useFlexPanes } from '../layout/useFlexPanes'
 import Icon from '../../Icon'
 import SsisComponentIcon from '../SsisComponentIcon'
-import ToolbarOverflow, { overflowItem } from '../ToolbarOverflow'
+import ToolbarOverflow, { overflowItem, overflowText } from '../ToolbarOverflow'
 import {
   activeWorkspacesFromSnapshot,
   blueprintsForSolution,
@@ -142,6 +142,8 @@ const DF_TOOLBOX_BOUNDS: SplitSizeBounds = {
   maxShare: 0.4
 }
 
+/** After the name of a Data Flow with unsaved changes. */
+const unsavedMark = ' •'
 const emptyLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
 const dfComponentKindSet = new Set<string>(ssisDataFlowComponentKinds)
 
@@ -3059,11 +3061,12 @@ export default function DataFlowView({
         >
           {dataFlowTasks.map(task => {
             const sess = taskSessionsRef.current.get(task.id)
-            const dirtyMark = sess?.history.isLogicalDirty ? ' •' : ''
             return <option key={task.id} value={task.id}>
-              {`${task.objectName}${dirtyMark}`}
+              {`${task.objectName}${sess?.history.isLogicalDirty ? unsavedMark : ''}`}
             </option>
           })}
+          {/* The picker is as wide as its widest option, listed or not, so the first edit does not move the bar. */}
+          {dataFlowTasks.map(task => <option key={`${task.id}:widest`} hidden disabled value="">{`${task.objectName}${unsavedMark}`}</option>)}
         </select>
       </label>
 
@@ -3108,7 +3111,7 @@ export default function DataFlowView({
         }}
       >
         <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
-        <span>Refresh Metadata</span>
+        <ReservedLabel text="Refresh Metadata" options={['Refresh Metadata']} />
       </button>
 
       <span className="ssis-bar-sep" aria-hidden="true" />
@@ -3424,7 +3427,7 @@ export default function DataFlowView({
                   />
                 </span>
                 <strong className="ssis-sel-title" title={`${selectedSingleComp.name} (${selectedSingleComp.role} · ${selectedSingleComp.displayLabel})`}>{selectedSingleComp.name}</strong>
-                <span className="ssis-sel-kind"><span>{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span></span>
+                <span className="ssis-sel-kind" {...overflowText}>{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span>
                 {selectedSingleComp.kind === 'ScriptComponent' ? <>
                   <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptComponent(selectedSingleComp.id) }}>
                     <Icon name="ssis-script" />
@@ -3509,7 +3512,7 @@ export default function DataFlowView({
                   {selectedSinglePath.isErrorOutput ? 'Error Output Path' : 'Data Flow Path'}
                 </span>
                 <strong className="ssis-sel-title" title={`${selectedSinglePath.name} (${selectedSinglePath.carriedLineageIds.length} columns carried)`}>{selectedSinglePath.name}</strong>
-                <span className="ssis-sel-kind"><span>{selectedSinglePath.carriedLineageIds.length} columns carried</span></span>
+                <span className="ssis-sel-kind" {...overflowText}>{selectedSinglePath.carriedLineageIds.length} columns carried</span>
                 <button
                   type="button"
                   {...overflowItem}
