@@ -92,6 +92,10 @@
 - **BigQuery's Advanced tab matches SQL Server's:** Reset is off until something is set, and notes line up with the fields.
 - **Clear notes in Connect:** changing an expired password says what is wrong once, beside the fields, and keeps its buttons
   in view. Old messages go away once they no longer apply.
+- **Select all shows a partial choice:** in Recover Unsaved Queries, the box in the header shows a dash while only some
+  queries are selected.
+- **A steadier About Varia:** the links stay in place while an update downloads, the button no longer crowds the progress bar
+  or shows an arrow while Varia works, and the window fits its content without a scroll bar.
 
 #### Query editor
 

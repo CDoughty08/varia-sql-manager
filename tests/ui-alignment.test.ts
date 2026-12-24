@@ -91,9 +91,17 @@ describe('UI alignment', () => {
     expect(rule('.rs-splitter, .table-designer-splitter')).toContain('center / 100% 1px no-repeat')
   })
 
-  // At 460 px the About window cut off Copy Version Details and the Version details line.
+  // Its content is 579 px tall with the title bar and footer, and one line of it may wrap in a wider font.
   it('makes the About window tall enough for its content', () => {
-    expect(dialogWindowKinds.about.height).toBeGreaterThanOrEqual(530)
+    expect(dialogWindowKinds.about.height).toBeGreaterThanOrEqual(599)
+  })
+
+  // The box was 20 px shorter without a progress bar, so the links below jumped as a download started and ended.
+  it('keeps the About update box and its button in place while an update downloads', () => {
+    expect(rule('.about-update:has(> .about-update-action)')).toContain('min-height: 128px;')
+    // The dialog's column would otherwise squeeze a long error to that height, with its button outside the box.
+    expect(rule('.about-update')).toMatch(/flex: none;.*flex-direction: column; gap: var\(--varia-space-3\);/)
+    expect(rule('.about-update-action')).toContain('margin-top: auto;')
   })
 
   // Buttons default to nowrap, so the target's description widened the menu and drew a horizontal scrollbar.

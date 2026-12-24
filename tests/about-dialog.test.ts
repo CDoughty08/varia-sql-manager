@@ -108,6 +108,8 @@ describe('About dialog', () => {
     expect(view.button('Update in progress')).toBe(action)
     expect(document.activeElement).toBe(action)
     expect(action.getAttribute('aria-disabled')).toBe('true')
+    // An arrow says the button goes somewhere, which it does not while Varia works.
+    expect(action.querySelector('[data-icon]')).toBeNull()
     await act(async () => { action.click() })
     expect(view.runs['help.checkForUpdates']).not.toHaveBeenCalled()
     act(() => { view.api.pushUpdate({ ...base, status: 'downloading', version: '0.9.0', received: 42, total: 100 }) })
@@ -121,6 +123,7 @@ describe('About dialog', () => {
     expect(() => view.button('Restart to Update')).toThrow()
     act(() => { view.api.pushUpdate({ ...base, status: 'ready', version: '0.9.0' }) })
     expect(view.button('Restart to Update').disabled).toBe(false)
+    expect(action.querySelector('[data-icon="chevron-right"]')).not.toBeNull()
     expect(document.activeElement).toBe(view.button('Restart to Update'))
   })
   it('closes before dispatching Restart, so the normal close/unsaved-work flow is not blocked', async () => {
