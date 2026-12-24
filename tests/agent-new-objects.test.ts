@@ -163,8 +163,9 @@ describe('a new object\'s document', () => {
     const key = fixture.jobDocuments.get(job)!.draft!.schedules[0]!.key
     expect(fixture.jobDocuments.canSave(job)).toBe(false)
     expect(fixture.jobDocuments.shownProblems(job).filter(problem => problem.severity === 'error')).toEqual([])
-    fixture.jobDocuments.leaveField(job, scheduleNameField(key))
-    expect(fixture.jobDocuments.shownProblems(job).filter(problem => problem.severity === 'error')).toHaveLength(1)
+    // Going to another schedule leaves this one's name too; the one shown now has not been left.
+    fixture.jobDocuments.newSchedule(job)
+    expect(fixture.jobDocuments.shownProblems(job).filter(problem => problem.severity === 'error').map(problem => problem.required)).toEqual([scheduleNameField(key)])
   })
   it('a proxy\'s new credential shows each error at its own field', async () => {
     const fixture = workbench()

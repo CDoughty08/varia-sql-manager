@@ -541,6 +541,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   select(id: string, key: string | undefined): void {
     const state = this.get(id)
     if (!state || state.selected === key) return
+    this.leaveName(id)
     this.patch(id, { selected: key, confirmDelete: undefined, error: undefined })
     if (key && key !== newScheduleKey) this.ensureScheduleJobs(id, Number(key))
   }

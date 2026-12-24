@@ -1849,9 +1849,15 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (entry.id === undefined) return undefined
     return entry.attached ? entry.base : this.get(id)?.model?.schedules?.find(record => record.id === entry.id)
   }
+  /** Going to another schedule leaves the shown one's Name, whether or not the focus was ever in it: its row then says why Save waits. */
+  private leaveSchedule(id: string): void {
+    const key = this.get(id)?.scheduleSelected
+    if (key) this.leaveField(id, scheduleNameField(key))
+  }
   selectSchedule(id: string, key: string | undefined): void {
     const state = this.get(id)
     if (!state || state.scheduleSelected === key) return
+    this.leaveSchedule(id)
     this.patch(id, { scheduleSelected: key })
     const picked = key?.startsWith('pick:') ? Number(key.slice(5)) : undefined
     if (picked) this.ensureScheduleJobs(id, picked)
@@ -1925,7 +1931,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   }
   private setSchedules(id: string, schedules: readonly JobScheduleEntry[], selected?: string): void {
     this.updateDraft(id, { schedules })
-    if (selected !== undefined && this.get(id)?.draft?.schedules === schedules) this.patch(id, { scheduleSelected: selected })
+    if (selected !== undefined && this.get(id)?.draft?.schedules === schedules) {
+      this.leaveSchedule(id)
+      this.patch(id, { scheduleSelected: selected })
+    }
   }
   /** New schedule (named from the search when it has text): SSMS's defaults, edited in place and created when the job is saved. */
   newSchedule(id: string, name = ''): void {
