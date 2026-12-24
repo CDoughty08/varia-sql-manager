@@ -37,10 +37,11 @@ import {
   type SqlSourceType,
   type StandardExecutableAttributeSpec
 } from './editor-codecs.ts'
-import { readTaskSettings, writeTaskSetting } from './task-settings.ts'
+import { readTaskSettings, taskSettingTooLarge, writeTaskSetting } from './task-settings.ts'
 import {
   ssisConstraintEvalOps,
   ssisConstraintValues,
+  ssisGraphLimits,
   type SsisConstraintEvalOp,
   type SsisConstraintValue,
   type SsisEventHandlerDto,
@@ -1215,6 +1216,13 @@ export function applyExecutablePropertyChange(
     return { ...exec, attributes: setOrDeleteAttr(exec.attributes, key, nextValue) }
   }
   return exec
+}
+
+/** Why `applyExecutablePropertyChange` would not take this value, in words for the user; null when it would. */
+export function executablePropertyProblem(exec: SsisExecutableDto, descriptorId: string, nextValue: string | undefined): string | null {
+  return descriptorId.startsWith('task:') && taskSettingTooLarge(exec, descriptorId.slice('task:'.length), nextValue)
+    ? `Too long. All settings of a task together can have ${ssisGraphLimits.maxObjectDataXmlChars.toLocaleString('en-US')} characters, so the earlier value stays.`
+    : null
 }
 
 export function applyExecutableExpressionChange(

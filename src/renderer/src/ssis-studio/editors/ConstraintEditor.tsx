@@ -7,6 +7,7 @@ import {
   type ConstraintEditorConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
+import { constraintScopeId } from '../../../../shared/ssis-studio/expression-scope'
 import {
   ssisConstraintEvalOps,
   ssisConstraintValues,
@@ -53,6 +54,7 @@ export default function ConstraintEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: constraintScopeId(constraint.refId),
       targetLabel: config.objectName || 'Precedence Constraint',
       propertyName: 'Expression',
       initialExpression: config.expression

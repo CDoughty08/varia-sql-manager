@@ -15,6 +15,7 @@ import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDe
 import type { SsisCanvasOptions } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
 import { PackageDesignerSessionStore, type PackageDesignerStoreHost } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
+import { minimapVisibilityStore } from '../src/renderer/src/ssis-studio/canvas/minimap-visibility'
 import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 
@@ -229,6 +230,9 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(shown()).not.toBeNull()
     expect([state(open), state(minimap)]).toEqual([{ pressed: 'true', disabled: false, title: open }, { pressed: 'true', disabled: false, title: 'Toggle Minimap' }])
 
+    // Toasts stay clear of a minimap that is shown, and only of one that is.
+    expect(minimapVisibilityStore.getSnapshot()).toBe(1)
+
     // Half a window: closed until the user opens it.
     resize(500)
     expect(shown()).toBeNull()
@@ -241,8 +245,10 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect([state(open), state(minimap)]).toEqual([
       { pressed: 'false', disabled: true, title: `The designer is too narrow for the ${toolbox}` }, { pressed: 'false', disabled: true, title: 'The minimap is hidden in a canvas this small' }
     ])
+    expect(minimapVisibilityStore.getSnapshot()).toBe(0)
     resize(500)
     expect(shown()).not.toBeNull()
+    expect(minimapVisibilityStore.getSnapshot()).toBe(1)
     expect(state(minimap).pressed).toBe('true')
     act(() => button(open).click())
     resize(1000)

@@ -404,6 +404,9 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     const runSelected = Array.from(runBarHost.querySelectorAll('button')).find(btn => btn.textContent?.startsWith('Run Selected'))!
     expect(runSelected.textContent).toBe('Run Selected')
     expect(runSelected.title).toContain('2')
+    // In a narrow bar it folds into More actions, so that running the package and stopping it stay in view.
+    const folds = (label: string) => Array.from(runBarHost.querySelectorAll('button')).find(btn => btn.textContent === label)!.hasAttribute('data-overflow-item')
+    expect(['Run Package', 'Run Selected', 'Stop'].map(folds)).toEqual([false, true, false])
     expect(runBarHost.textContent).toContain('Pause at Start')
     expect(runBarHost.textContent).toContain('Running')
     expect(runBarHost.querySelector('[data-testid="ssis-run-elapsed"]')).toBeTruthy()

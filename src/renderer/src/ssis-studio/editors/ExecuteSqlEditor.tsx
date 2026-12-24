@@ -93,6 +93,7 @@ export default function ExecuteSqlEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: executable.refId,
       targetLabel: objectName.trim() || executable.objectName,
       propertyName: propName,
       initialExpression: exprFor(propName)

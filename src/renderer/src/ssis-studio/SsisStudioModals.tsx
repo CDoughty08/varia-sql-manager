@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
+import type { SsisEvaluateExpressionInput } from '../../../shared/ssis-studio/expressions'
 import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { isBackdropPress } from '../kit/backdrop'
@@ -118,6 +119,8 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     readonly request: SsisExpressionEditorRequest
     readonly resolve: (result: SsisExpressionEditorResult) => void
   } | null>(null)
+  const loadExpressionScope = useCallback((request: SsisExpressionEditorRequest) => ssisStudio.getExpressionScope(request), [ssisStudio])
+  const evaluateExpression = useCallback((input: SsisEvaluateExpressionInput) => ssisStudio.evaluateExpression(input), [ssisStudio])
   const exprModalStateRef = useRef(exprModalState)
   exprModalStateRef.current = exprModalState
 
@@ -281,7 +284,8 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     })()}
     {exprModalState && <ExpressionEditorModal
       request={exprModalState.request}
-      evaluate={input => ssisStudio.evaluateExpression(input)}
+      loadScope={loadExpressionScope}
+      evaluate={evaluateExpression}
       onApply={nextExpression => {
         const current = exprModalState
         setExprModalState(null)

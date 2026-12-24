@@ -710,6 +710,11 @@
   color: var(--varia-warningForeground);
 }
 
+.ssis-props-desc-warn.is-error {
+  margin: 0 0 var(--varia-space-1);
+  color: var(--varia-errorForeground);
+}
+
 .ssis-props-desc-empty {
   margin: 0;
   font-size: var(--varia-size-xs);

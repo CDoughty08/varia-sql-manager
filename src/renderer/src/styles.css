@@ -7552,14 +7552,18 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 @container ssis-eh-view (max-width: 399px) {
   .ssis-eh-bar { gap: var(--varia-space-1); padding: 0 var(--varia-space-1); }
   .ssis-eh-field { min-width: 48px; }
-  .ssis-eh-create > span:not(.codicon), .ssis-eh-count-unit { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-eh-create > span:not(.codicon), .ssis-eh-count-unit, .ssis-eh-empty-event { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
-.ssis-eh-empty { flex: 1; min-height: 0; display: grid; place-items: center; padding: var(--varia-space-5); background: var(--varia-editor-background); }
-.ssis-eh-empty-card { max-width: 440px; padding: var(--varia-space-5); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); border: 1px solid var(--varia-tile-border); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--varia-space-3); }
+.ssis-eh-empty { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); place-items: safe center; overflow: auto; padding: var(--varia-space-5); background: var(--varia-editor-background); }
+.ssis-eh-empty-card { min-width: 0; max-width: min(440px, 100%); overflow-wrap: anywhere; padding: var(--varia-space-5); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); border: 1px solid var(--varia-tile-border); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--varia-space-3); }
 .ssis-eh-empty-icon { width: 40px; height: 40px; border-radius: var(--varia-radius-lg); background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); display: grid; place-items: center; }
 .ssis-eh-empty-card h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-eh-empty-card p { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-md); color: var(--varia-descriptionForeground); }
 .ssis-eh-empty-card code { font-family: var(--varia-font-mono); color: var(--varia-foreground); }
+@container ssis-eh-view (max-width: 399px) {
+  .ssis-eh-empty { padding: var(--varia-space-2); }
+  .ssis-eh-empty-card { padding: var(--varia-space-3); }
+}
 
 /* Inline Monaco C# Script Editor Tab (PR 4A-2, Calm Pro) */
 .ssis-script-tab { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }

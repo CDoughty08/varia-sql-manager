@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../shared/ssis-studio/expression-hook'
+import { openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
+import { expressionVariableRefs } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisVariableTypes,
   type SsisEvaluateExpressionInput,
@@ -167,86 +168,6 @@ export default function VariablesDock({
     activeStore.removeVariable(packageId, localKey)
   }
 
-  const getVariableRefsForScope = useCallback((targetScopeId: string): readonly SsisExpressionVariableRef[] => {
-    const refs: SsisExpressionVariableRef[] = []
-    if (snapshot) {
-      for (const p of snapshot.projectParameters) {
-        refs.push({
-          scope: '$Project',
-          name: p.name,
-          dataType: p.ssisType,
-          valuePreview: p.sensitive ? '[SENSITIVE]' : (p.previewValue ?? '')
-        })
-      }
-      for (const p of snapshot.packageParameters) {
-        refs.push({
-          scope: '$Package',
-          name: p.name,
-          dataType: p.ssisType,
-          valuePreview: p.sensitive ? '[SENSITIVE]' : (p.previewValue ?? '')
-        })
-      }
-    }
-
-    // Walk ancestor scope chain from targetScopeId up to package root so sibling scopes never leak
-    // and inner scopes properly shadow outer variables with the same Namespace::Name.
-    const scopeById = new Map<string, SsisPackageScopeView>()
-    for (const s of scopes) scopeById.set(s.id.toLowerCase(), s)
-
-    const chain: SsisPackageScopeView[] = []
-    const visited = new Set<string>()
-    let cursor = scopeById.get(targetScopeId.toLowerCase())
-    while (cursor && !visited.has(cursor.id.toLowerCase())) {
-      visited.add(cursor.id.toLowerCase())
-      chain.push(cursor)
-      cursor = cursor.parentScopeId ? scopeById.get(cursor.parentScopeId.toLowerCase()) : undefined
-    }
-    if (chain.length === 0 && scopes.length > 0) {
-      chain.push(scopes[0])
-    } else if (scopes.length > 0 && !visited.has(scopes[0].id.toLowerCase()) && !chain[chain.length - 1]?.parentScopeId) {
-      // Fallback when mocked scopes omit parentScopeId: include package root as ancestor.
-      chain.push(scopes[0])
-    }
-    chain.reverse()
-
-    const depthByScope = new Map<string, number>()
-    chain.forEach((s, idx) => depthByScope.set(s.id.toLowerCase(), idx))
-
-    const scopedVars = new Map<string, { readonly depth: number; readonly ref: SsisExpressionVariableRef }>()
-    for (const v of rows) {
-      const depth = depthByScope.get(v.scopeId.toLowerCase())
-      if (depth === undefined) continue
-      const key = `${v.namespace.toLowerCase()}::${v.name.toLowerCase()}`
-      const existing = scopedVars.get(key)
-      if (!existing || depth >= existing.depth) {
-        scopedVars.set(key, {
-          depth,
-          ref: {
-            scope: v.namespace,
-            name: v.name,
-            dataType: v.ssisType,
-            valuePreview: v.sensitive ? '[SENSITIVE]' : (v.evaluatedPreview ?? v.value ?? '')
-          }
-        })
-      }
-    }
-    for (const entry of scopedVars.values()) {
-      refs.push(entry.ref)
-    }
-
-    if (snapshot) {
-      for (const s of snapshot.systemVariables) {
-        refs.push({
-          scope: 'System',
-          name: s.name,
-          dataType: s.ssisType,
-          valuePreview: s.previewValue
-        })
-      }
-    }
-    return refs
-  }, [rows, scopes, snapshot])
-
   const openFxForRow = async (row: EditableVariableRow) => {
     const result = await openExpressionEditor({
       projectId: projectId ?? '',
@@ -255,7 +176,7 @@ export default function VariablesDock({
       targetLabel: `${row.namespace}::${row.name}`,
       propertyName: row.ssisType,
       initialExpression: row.expression,
-      variables: getVariableRefsForScope(row.scopeId)
+      variables: snapshot ? expressionVariableRefs(snapshot, row.scopeId, rows) : []
     })
     if (!result.accepted) return
     const trimmed = result.expression.trim()

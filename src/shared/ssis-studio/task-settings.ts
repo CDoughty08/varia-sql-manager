@@ -178,21 +178,36 @@ function withValue(data: XmlElementNode, spec: TaskDataSpec, setting: SsisTaskSe
   return withChild(data, undefined, { name: `${prefix}${setting.key}`, attributes: {}, children: [], text: value }, later)
 }
 
-/** The task with one setting changed (`undefined` is its default); the same object when nothing changes or the value is not allowed. */
-export function writeTaskSetting(exec: SsisExecutableDto, key: string, nextValue: string | undefined): SsisExecutableDto {
+/** The task's <DTS:ObjectData> with one setting changed; null when nothing changes or the value is not one of the setting's. */
+function taskDataWith(exec: SsisExecutableDto, key: string, nextValue: string | undefined): string | null {
   const spec = taskDataSpecs[exec.kind]
   const setting = spec?.settings.find(item => item.key === key)
-  if (!spec || !setting || !readTaskSettings(exec)) return exec
+  if (!spec || !setting || !readTaskSettings(exec)) return null
   const value = nextValue ?? setting.defaultValue
-  if (setting.type === 'boolean' && value !== 'True' && value !== 'False') return exec
-  if (setting.type === 'enum' && !setting.options?.includes(value)) return exec
+  if (setting.type === 'boolean' && value !== 'True' && value !== 'False') return null
+  if (setting.type === 'enum' && !setting.options?.includes(value)) return null
   const root = parseXmlElement(exec.objectDataXml ?? '')
   const data = locate(root, spec)
   const prefix = spec.element.includes(':') ? spec.element.slice(0, spec.element.indexOf(':')) : ''
   const next = withValue(data ?? { name: spec.element, attributes: prefix ? { [`xmlns:${prefix}`]: spec.namespace! } : {}, children: [], text: '' }, spec, setting, value)
-  if (!next) return exec
+  if (!next) return null
   const objectData: XmlElementNode = data === root && root ? next
     : withChild(root ?? { name: 'DTS:ObjectData', attributes: { 'xmlns:DTS': SSIS_DTS_NS }, children: [], text: '' }, data, next)
-  const objectDataXml = serializeXmlElement(objectData)
-  return objectDataXml.length > ssisGraphLimits.maxObjectDataXmlChars ? exec : { ...exec, objectDataXml }
+  return serializeXmlElement(objectData)
+}
+
+/** The task with one setting changed (`undefined` is its default); the same object when nothing changes or the value is not allowed. */
+export function writeTaskSetting(exec: SsisExecutableDto, key: string, nextValue: string | undefined): SsisExecutableDto {
+  const objectDataXml = taskDataWith(exec, key, nextValue)
+  return objectDataXml === null || objectDataXml.length > ssisGraphLimits.maxObjectDataXmlChars ? exec : { ...exec, objectDataXml }
+}
+
+// The longest a character gets in XML, and more than enough for the elements around the value.
+const longestEscape = 6, wrapperChars = 4_096
+
+/** Whether `writeTaskSetting` leaves the task as it is because the value makes its data too large to save. */
+export function taskSettingTooLarge(exec: SsisExecutableDto, key: string, nextValue: string | undefined): boolean {
+  // Asked on each keystroke, so what cannot be too large is not written out.
+  if (((exec.objectDataXml?.length ?? 0) + (nextValue?.length ?? 0)) * longestEscape + wrapperChars <= ssisGraphLimits.maxObjectDataXmlChars) return false
+  return (taskDataWith(exec, key, nextValue)?.length ?? 0) > ssisGraphLimits.maxObjectDataXmlChars
 }

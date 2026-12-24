@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
-import type { SsisExecutableDto, SsisPackageGraphDto, SsisPackagePropertiesDto } from '../src/shared/ssis-studio/graph'
+import { ssisGraphLimits, type SsisExecutableDto, type SsisPackageGraphDto, type SsisPackagePropertiesDto } from '../src/shared/ssis-studio/graph'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
 import { buildExecutablePropertyDescriptors, type SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
 import {
@@ -239,6 +239,17 @@ describe('SSIS Properties Store & Live Package Source', () => {
     expect(source.addCustomAttribute?.(ehTarget, 'DTS:CustomTag', 'abc')).toBeNull()
     expect(history.current.eventHandlers[0]!.attributes?.['DTS:CustomTag']).toBe('abc')
 
+    // Why a value would not be taken, asked before it is applied.
+    const execTarget = { kind: 'executable' as const, packageId: 'pkg-1', projectId: 'proj-1', executableId: 'exec-1', executableName: '' }
+    history.pushLogical({ ...history.current, executables: history.current.executables.map(item => item.id === 'exec-1' ? { ...item, kind: 'SendMail' as const, creationName: 'Microsoft.SendMailTask' } : item) })
+    expect(source.valueProblem!(execTarget, 'task:MessageSource', 'x'.repeat(ssisGraphLimits.maxObjectDataXmlChars))).toMatch(/^Too long/)
+    expect(source.valueProblem!(execTarget, 'task:MessageSource', 'x')).toBeNull()
+    expect(source.valueProblem!(multiTarget, 'exec:description', 'x')).toBeNull()
+
+    // An expression stands where its item does, by the RefId the backend knows scopes by.
+    expect([{ kind: 'executable', packageId: 'pkg-1', executableId: 'exec-1', executableName: '' } as const, pcTarget, ehTarget, pkgTarget].map(item => source.expressionScopeId!(item)))
+      .toEqual(['Package\\Exec SQL A', 'Package', history.current.eventHandlers[0]!.refId, undefined])
+
     // 5. Object Picker entries include Package, tasks, constraints, event handlers
     const objects = source.objects()
     expect(objects.map(o => o.target.kind)).toEqual(['package', 'executable', 'executable', 'constraint', 'eventHandler'])
@@ -299,8 +310,9 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
 
 describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
   it('edits the expression of an Expression Task as an assignment, and a property expression as a value', async () => {
-    const requests: SsisExpressionEditorRequest[] = []
-    cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted: false, expression: '' } }))
+    const requests: SsisExpressionEditorRequest[] = [], apply = vi.fn()
+    let accepted = false
+    cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted, expression: '@[User::X] = 2' } }))
     const executable = {
       id: 't1', refId: 'Package\\Set', dtsId: '{T1}', objectName: 'Set', creationName: 'Microsoft.ExpressionTask', kind: 'ExpressionTask', isContainer: false, disabled: false, delayValidation: false, hasDataFlow: false,
       dataFlowComponentCount: 0, propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: [], objectDataXml: '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>'
@@ -309,7 +321,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     const descriptors = buildExecutablePropertyDescriptors(executable)
     store.registerLiveSource({
       key: liveSourceKeyForPackage('pkg-1'), packageId: 'pkg-1', packageName: 'Nightly', revision: () => 1, subscribe: never, describe: () => descriptors, labelOf: () => 'Set', supportsCustomAttributes: () => false,
-      isDirty: () => false, objects: () => []
+      isDirty: () => false, objects: () => [], apply, expressionScopeId: () => 'Package\\Set', valueProblem: () => 'Too long.'
     } as unknown as SsisLivePropertySource)
     store.select(target as Parameters<typeof store.select>[0])
     const snapshot = initialSsisStudioSnapshot()
@@ -322,7 +334,20 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     for (const name of ['Expression', 'Description']) {
       await act(async () => { [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label')?.endsWith(` for ${name}`))!.click(); await Promise.resolve() })
     }
-    expect(requests.map(request => [request.propertyName, request.allowAssignment])).toEqual([['Expression', true], ['Description', undefined]])
+    expect(requests.map(request => [request.propertyName, request.allowAssignment, request.scopeId])).toEqual([['Expression', true, 'Package\\Set'], ['Description', undefined, 'Package\\Set']])
+
+    // What the package cannot take is said, however it was typed.
+    accepted = true
+    await act(async () => { [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label') === 'Edit expression for Expression')!.click(); await Promise.resolve() })
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Expression: Too long.')
+    const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Expression"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'longer')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })) })
+    expect(field.value).toBe('@[User::X] = 1')
+    expect(apply).not.toHaveBeenCalled()
     store.dispose()
   })
 

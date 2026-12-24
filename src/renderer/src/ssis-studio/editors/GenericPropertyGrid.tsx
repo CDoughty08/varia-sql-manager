@@ -1,5 +1,5 @@
 // Thin modal wrapper over the shared `<SsisPropertyGrid variant="modal" />` for SsisEditorModal.
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
@@ -11,6 +11,7 @@ import {
   applyExecutablePropertyChange,
   buildDataFlowComponentPropertyDescriptors,
   buildExecutablePropertyDescriptors,
+  executablePropertyProblem,
   removeCustomExecutableAttribute,
   type SsisPropertyDescriptor
 } from '../../../../shared/ssis-studio/properties'
@@ -70,29 +71,37 @@ function GenericExecutableGrid({
     })
   }
 
-  const handleEditExpression = (descriptor: SsisPropertyDescriptor) => {
+  // The draft as it is once an Expression Editor closes, not as it was when that opened.
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const checkValue = (descriptorId: string, nextValue: string | undefined) => executablePropertyProblem(draftRef.current, descriptorId, nextValue)
+
+  const handleEditExpression = async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
     const exprName = (descriptor.expressionName ?? descriptor.label).trim()
-    if (!exprName) return
+    if (!exprName) return null
     // The value itself is the expression, not a property expression that overrides it.
     const isValue = Boolean(descriptor.expressionEditor && !descriptor.supportsExpression)
-    void openExpressionEditor({
+    const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: executable.refId,
       targetLabel: draft.objectName.trim() || executable.objectName,
       propertyName: exprName,
       initialExpression: isValue ? descriptor.value : (descriptor.expression ?? ''),
       ...(isValue && descriptor.expressionAssigns ? { allowAssignment: true } : {})
-    }).then(res => {
-      if (!res.accepted) return
-      const trimmed = res.expression.trim()
-      setDraft(prev => {
-        const next = isValue
-          ? applyExecutablePropertyChange(prev, descriptor.id, trimmed ? res.expression : undefined)
-          : applyExecutableExpressionChange(prev, exprName, trimmed || undefined)
-        if (next !== prev) onDirtyChange?.(true)
-        return next
-      })
     })
+    if (!res.accepted) return null
+    const trimmed = res.expression.trim(), value = trimmed ? res.expression : undefined
+    const problem = isValue ? checkValue(descriptor.id, value) : null
+    if (problem !== null) return problem
+    setDraft(prev => {
+      const next = isValue
+        ? applyExecutablePropertyChange(prev, descriptor.id, value)
+        : applyExecutableExpressionChange(prev, exprName, trimmed || undefined)
+      if (next !== prev) onDirtyChange?.(true)
+      return next
+    })
+    return null
   }
 
   const handleAddCustom = (key: string, value: string): string | null => {
@@ -123,6 +132,7 @@ function GenericExecutableGrid({
       ariaLabel={`${draft.objectName || executable.objectName} properties`}
       variant="modal"
       onChange={handleChange}
+      checkValue={checkValue}
       onEditExpression={handleEditExpression}
       onAddCustom={handleAddCustom}
       onRemoveCustom={handleRemoveCustom}

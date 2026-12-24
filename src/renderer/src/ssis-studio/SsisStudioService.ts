@@ -11,6 +11,7 @@ import type { SsisBuildIspacInput, SsisDeployProjectInput, SsisDiffDeployInput, 
 import type { SsisDiffCompareInput, SsisDiffContextInput, SsisDiffListBranchFilesInput, SsisDiffLoadPrInput, SsisDiffMode } from '../../../shared/ssis-studio/diff'
 import type { SsisEnvApplySyncInput, SsisEnvGenerateSyncScriptInput, SsisEnvMatrixLoadInput } from '../../../shared/ssis-studio/env-matrix'
 import type { SsisActiveExecutionSnapshot, SsisDataViewerAttachSpec, SsisDataViewerControlInput, SsisDataViewerExportInput, SsisExecutionEvent, SsisStartExecutionInput } from '../../../shared/ssis-studio/execution'
+import type { SsisExpressionEditorRequest } from '../../../shared/ssis-studio/expression-hook'
 import type { SsisEvaluateExpressionInput, SsisSavePackageVariablesInput, SsisSaveProjectParamsInput } from '../../../shared/ssis-studio/expressions'
 import type { SsisSavePackagePropertiesInput, SsisSaveProjectPropertiesInput } from '../../../shared/ssis-studio/properties'
 import type { SsisListExtensionsInput } from '../../../shared/ssis-studio/extensions'
@@ -44,6 +45,7 @@ import { SsisDirtyAndPanelsController } from './services/dirty-and-panels'
 import { SsisExecutionEventBatcher, subscribeSsisStudioApiEvents } from './services/exec-batcher'
 import { SsisExecutionController, type ExecutionScopeFilter } from './services/execution-controller'
 import { indexPackageExecutablesMeta, SsisExecutionEventReducer } from './services/execution-reducer'
+import { getExpressionScope } from './services/expression-scope'
 import { SsisRemoteAndPluginsController } from './services/remote-and-plugins'
 import { SsisSearchAndLibrariesController } from './services/search-and-libraries'
 import {
@@ -495,6 +497,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   saveProjectParams(input: SsisSaveProjectParamsInput) { return this.connPkgCtrl.saveProjectParams(input) }
   getPackageVariables(projectId: string | undefined, packageId: string) { return this.connPkgCtrl.getPackageVariables(projectId, packageId) }
   savePackageVariables(input: SsisSavePackageVariablesInput) { return this.connPkgCtrl.savePackageVariables(input) }
+  getExpressionScope(request: SsisExpressionEditorRequest) { return getExpressionScope(this.api.ssisStudio, request) }
   evaluateExpression(input: SsisEvaluateExpressionInput) { return this.connPkgCtrl.evaluateExpression(input) }
   getProjectProperties(projectId: string) { return this.connPkgCtrl.getProjectProperties(projectId) }
   saveProjectProperties(input: SsisSaveProjectPropertiesInput) { return this.connPkgCtrl.saveProjectProperties(input) }

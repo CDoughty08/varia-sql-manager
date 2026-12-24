@@ -249,7 +249,7 @@ export default function EventHandlersView({
           onClick={() => onCreateHandler(activeTarget.targetId, activeTarget.targetRefId, selectedEventName)}
         >
           <Icon name="add" />
-          <span>Create {selectedEventName} Event Handler</span>
+          <span>Create <span className="ssis-eh-empty-event">{selectedEventName} Event </span>Handler</span>
         </button>
       </div>
     </div>}

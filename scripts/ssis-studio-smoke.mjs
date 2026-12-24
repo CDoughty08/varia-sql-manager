@@ -1059,10 +1059,19 @@ try {
   await expect(toggleToolbox).toHaveAttribute('aria-pressed', 'false')
   const handlerWidths = [600, 599, 415, 400, 399, 243, 208]
   await handlerBar.getByRole('combobox', { name: 'Event handler type', exact: true }).selectOption('OnVariableValueChanged')
+  // So does the card in place of a canvas, with everything on it.
+  const handlerCard = handlerPane.getByRole('heading', { name: /^No OnVariableValueChanged handler on / }).locator('..')
+  const cardFaults = async () => handlerCard.evaluate((card, pane) => {
+    const inside = (inner, outer) => inner.left >= outer.left && inner.right <= outer.right + 0.5
+    const room = pane.getBoundingClientRect(), box = card.getBoundingClientRect()
+    return [...inside(box, room) ? [] : ['card'], ...[...card.children].filter(child => !inside(child.getBoundingClientRect(), box) || child.scrollWidth > child.clientWidth + 1).map(child => child.tagName)]
+  }, await handlerPane.elementHandle())
   for (const width of handlerWidths) {
     await barsFitAt(handlerPane, [handlerBar], width)
     await expect(handlerBar.getByRole('button', { name: 'Create Handler', exact: true })).toBeInViewport({ ratio: 1 })
+    await expect.poll(cardFaults, { message: `Event Handlers card at ${width} px` }).toEqual([])
   }
+  await expect(handlerCard.getByRole('button', { name: 'Create OnVariableValueChanged Event Handler', exact: true })).toBeVisible()
   await handlerBar.getByRole('button', { name: 'Create Handler', exact: true }).click()
   await expect(handlerBar.getByText('0 tasks', { exact: true })).toBeVisible()
   for (const width of handlerWidths) await barsFitAt(handlerPane, [handlerBar], width)

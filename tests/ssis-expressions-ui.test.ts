@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
+import { openExpressionEditor, registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
 import {
   ssisEvaluateExpressionSchema,
   ssisSavePackageVariablesSchema,
@@ -15,6 +15,8 @@ import {
   type SsisProjectParamsSnapshot,
   type SsisVariableSaveItem
 } from '../src/shared/ssis-studio/expressions'
+import { expressionVariableRefs, nearestScopeId, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import ExpressionEditorModal from '../src/renderer/src/ssis-studio/ExpressionEditorModal'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
@@ -247,47 +249,47 @@ describe('ProjectParamsTab', () => {
   })
 })
 
+const varsSnapshot: SsisPackageVariablesSnapshot = {
+  packageName: 'DailyWarehouseLoad',
+  protectionLevel: 'DontSaveSensitive',
+  scopes: [
+    { id: 'Package', name: 'DailyWarehouseLoad', kind: 'package', path: 'DailyWarehouseLoad', parentScopeId: null },
+    { id: 'Package\\Seq', name: 'Load Sequence', kind: 'container', path: 'DailyWarehouseLoad / Load Sequence', parentScopeId: 'Package' },
+    { id: 'Package\\OtherSeq', name: 'Sibling Sequence', kind: 'container', path: 'DailyWarehouseLoad / Sibling Sequence', parentScopeId: 'Package' },
+    { id: 'Package\\Seq\\DF', name: 'Transform Sales', kind: 'dataFlow', path: 'DailyWarehouseLoad / Load Sequence / Transform Sales', parentScopeId: 'Package\\Seq' }
+  ],
+  variables: [
+    {
+      id: 'v1', dtsId: '{V1}', scopeId: 'Package', scopeName: 'DailyWarehouseLoad', scopeKind: 'package',
+      namespace: 'User', name: 'StagingRowCount', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4',
+      value: '142800', hasValue: true, sensitive: false, readOnly: false, raiseChangedEvent: false,
+      evaluateAsExpression: false, expression: '', evaluatedPreview: '142800', evaluationError: null
+    },
+    {
+      id: 'v2', dtsId: '{V2}', scopeId: 'Package\\Seq', scopeName: 'Load Sequence', scopeKind: 'container',
+      namespace: 'User', name: 'ArchivePath', dataType: 8, dataTypeName: 'String', ssisType: 'DT_WSTR(4000)',
+      value: '', hasValue: false, sensitive: false, readOnly: false, raiseChangedEvent: false,
+      evaluateAsExpression: true, expression: '"\\\\archive\\\\" + @[$Project::TargetBatchDate]',
+      evaluatedPreview: '\\archive\\2026-12-03', evaluationError: null
+    },
+    {
+      id: 'v3', dtsId: '{V3}', scopeId: 'Package\\OtherSeq', scopeName: 'Sibling Sequence', scopeKind: 'container',
+      namespace: 'User', name: 'SiblingSecretVar', dataType: 8, dataTypeName: 'String', ssisType: 'DT_WSTR(4000)',
+      value: 'sibling-only', hasValue: true, sensitive: false, readOnly: false, raiseChangedEvent: false,
+      evaluateAsExpression: false, expression: '', evaluatedPreview: 'sibling-only', evaluationError: null
+    }
+  ],
+  systemVariables: [
+    { name: 'PackageName', dataTypeName: 'String', ssisType: 'DT_WSTR(260)', previewValue: 'DailyWarehouseLoad', description: 'Package name' }
+  ],
+  projectParameters: [
+    { name: 'TargetBatchDate', dataTypeName: 'String', ssisType: 'DT_WSTR(4000)', sensitive: false, previewValue: '2026-12-03' }
+  ],
+  packageParameters: []
+}
+
 describe('VariablesDock', () => {
   it('filters by scope, toggles System:: vars, and invokes the PR 2A expression-hook seam on fx click', async () => {
-    const varsSnapshot: SsisPackageVariablesSnapshot = {
-      packageName: 'DailyWarehouseLoad',
-      protectionLevel: 'DontSaveSensitive',
-      scopes: [
-        { id: 'Package', name: 'DailyWarehouseLoad', kind: 'package', path: 'DailyWarehouseLoad', parentScopeId: null },
-        { id: 'Package\\Seq', name: 'Load Sequence', kind: 'container', path: 'DailyWarehouseLoad / Load Sequence', parentScopeId: 'Package' },
-        { id: 'Package\\OtherSeq', name: 'Sibling Sequence', kind: 'container', path: 'DailyWarehouseLoad / Sibling Sequence', parentScopeId: 'Package' },
-        { id: 'Package\\Seq\\DF', name: 'Transform Sales', kind: 'dataFlow', path: 'DailyWarehouseLoad / Load Sequence / Transform Sales', parentScopeId: 'Package\\Seq' }
-      ],
-      variables: [
-        {
-          id: 'v1', dtsId: '{V1}', scopeId: 'Package', scopeName: 'DailyWarehouseLoad', scopeKind: 'package',
-          namespace: 'User', name: 'StagingRowCount', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4',
-          value: '142800', hasValue: true, sensitive: false, readOnly: false, raiseChangedEvent: false,
-          evaluateAsExpression: false, expression: '', evaluatedPreview: '142800', evaluationError: null
-        },
-        {
-          id: 'v2', dtsId: '{V2}', scopeId: 'Package\\Seq', scopeName: 'Load Sequence', scopeKind: 'container',
-          namespace: 'User', name: 'ArchivePath', dataType: 8, dataTypeName: 'String', ssisType: 'DT_WSTR(4000)',
-          value: '', hasValue: false, sensitive: false, readOnly: false, raiseChangedEvent: false,
-          evaluateAsExpression: true, expression: '"\\\\archive\\\\" + @[$Project::TargetBatchDate]',
-          evaluatedPreview: '\\archive\\2026-12-03', evaluationError: null
-        },
-        {
-          id: 'v3', dtsId: '{V3}', scopeId: 'Package\\OtherSeq', scopeName: 'Sibling Sequence', scopeKind: 'container',
-          namespace: 'User', name: 'SiblingSecretVar', dataType: 8, dataTypeName: 'String', ssisType: 'DT_WSTR(4000)',
-          value: 'sibling-only', hasValue: true, sensitive: false, readOnly: false, raiseChangedEvent: false,
-          evaluateAsExpression: false, expression: '', evaluatedPreview: 'sibling-only', evaluationError: null
-        }
-      ],
-      systemVariables: [
-        { name: 'PackageName', dataTypeName: 'String', ssisType: 'DT_WSTR(260)', previewValue: 'DailyWarehouseLoad', description: 'Package name' }
-      ],
-      projectParameters: [
-        { name: 'TargetBatchDate', dataTypeName: 'String', ssisType: 'DT_WSTR(4000)', sensitive: false, previewValue: '2026-12-03' }
-      ],
-      packageParameters: []
-    }
-
     const loadVariables = vi.fn(async (_projectId: string | undefined, _packageId: string) => varsSnapshot)
     const saveVariables = vi.fn(async (_input: { readonly projectId?: string; readonly packageId: string; readonly variables: readonly SsisVariableSaveItem[] }) => varsSnapshot)
     const evaluateExpression = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
@@ -599,5 +601,105 @@ describe('ExpressionEditorModal', () => {
       await Promise.resolve()
     })
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('what the Expression Editor lists', () => {
+  const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
+    valid: true, resultType: 'DT_I4', resultValue: '1', isNull: false, tokens: [], diagnostics: [], referencedVariables: []
+  }))
+  const open = (request: Partial<SsisExpressionEditorRequest>, loadScope: (request: SsisExpressionEditorRequest) => Promise<SsisExpressionScope>) => {
+    evaluate.mockClear()
+    const host = mount(createElement(ExpressionEditorModal, {
+      request: { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '1', ...request }, loadScope, evaluate, onApply: vi.fn(), onCancel: vi.fn()
+    }))
+    return { list: () => host.querySelector('.ssis-expr-ref-col')!.textContent!.replace('Variables & ParametersDouble-click to insert', ''), filter: (text: string) => act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[type="search"]')!, text) }) }
+  }
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(300) })
+  const studioWith = (api: object) => {
+    const studio = new SsisStudioService({ platform: 'win32', ...api } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    cleanups.push(() => studio.dispose())
+    return studio
+  }
+
+  it('reads the variables of the package for a request without them, and evaluates where they are', async () => {
+    vi.useFakeTimers()
+    let answer: (scope: SsisExpressionScope) => void = () => {}
+    const loadScope = vi.fn((_request: SsisExpressionEditorRequest) => new Promise<SsisExpressionScope>(resolve => { answer = resolve }))
+    const { list, filter } = open({ scopeId: 'Package\\Seq\\New Task' }, loadScope)
+    expect(loadScope).toHaveBeenCalledOnce()
+    await settle()
+    expect(list()).toBe('Loading variables…')
+    expect(evaluate).not.toHaveBeenCalled()
+    await act(async () => { answer({ variables: [{ scope: 'User', name: 'Score', dataType: 'DT_I4', valuePreview: '7' }], scopeId: 'Package\\Seq' }) })
+    await settle()
+    expect(list()).toBe('@[User::Score]7')
+    expect(evaluate.mock.lastCall![0]).toMatchObject({ scopeId: 'Package\\Seq', packageId: 'pkg-1' })
+    // The backend has the values of the package itself.
+    expect(evaluate.mock.lastCall![0].overrides).toBeUndefined()
+    filter('nothing like it')
+    expect(list()).toBe('No matching variables.')
+  })
+
+  it('says why its list is empty', async () => {
+    vi.useFakeTimers()
+    const none = open({}, async () => ({ variables: [] })), failed = open({ scopeId: 'Package\\Seq' }, async () => { throw new Error('locked') })
+    await settle()
+    expect(none.list()).toBe('No variables or parameters here.')
+    expect(failed.list()).toBe('The variables of the package could not be read.')
+    expect(evaluate.mock.lastCall![0].scopeId).toBeUndefined()
+  })
+
+  it('lists the package\'s variables after the columns of a Data Flow, and keeps a list that is already whole', async () => {
+    vi.useFakeTimers()
+    const loadScope = vi.fn(async () => ({ variables: [{ scope: 'User', name: 'Rate', dataType: 'DT_R8' }] }))
+    const flow = open({ variables: [{ scope: 'Column', name: 'Amount', dataType: 'DT_I4' }] }, loadScope)
+    await settle()
+    expect(flow.list()).toBe('[Amount]DT_I4@[User::Rate]DT_R8')
+    loadScope.mockClear()
+    const whole = open({ variables: [{ scope: 'System', name: 'PackageName', dataType: 'DT_WSTR' }] }, loadScope)
+    await settle()
+    expect(whole.list()).toBe('@[System::PackageName]DT_WSTR')
+    expect(loadScope).not.toHaveBeenCalled()
+  })
+
+  it('finds the closest scope the saved package has', () => {
+    const at = (refId: string | undefined) => nearestScopeId(varsSnapshot.scopes, refId)
+    expect(['package\\seq', 'Package\\Seq\\New Task', 'Package\\Seq\\DF\\Derived Column', 'Package\\New', 'Package'].map(at)).toEqual(['Package\\Seq', 'Package\\Seq', 'Package\\Seq\\DF', 'Package', 'Package'])
+    expect([undefined, '', '{4444}', 'Package.EventHandlers[OnError]\\Mail'].map(at)).toEqual([undefined, undefined, undefined, undefined])
+    const names = (scopeId?: string) => expressionVariableRefs(varsSnapshot, scopeId).map(item => `${item.scope}::${item.name}`)
+    expect(names()).toEqual(['$Project::TargetBatchDate', 'User::StagingRowCount', 'System::PackageName'])
+    expect(names('Package\\Seq\\DF')).toEqual(['$Project::TargetBatchDate', 'User::StagingRowCount', 'User::ArchivePath', 'System::PackageName'])
+  })
+
+  it('reads a package, or the parameters of a project, without counting as an editor of it', async () => {
+    const getPackageVariables = vi.fn(async () => ({ ok: true, value: { ...varsSnapshot, fileSha256: 'a'.repeat(64) } }))
+    const getProjectParams = vi.fn(async () => ({ ok: true, value: { parameters: [
+      { id: '1', name: 'Tag', dataType: 9, dataTypeName: 'Int32', sensitive: false, required: false, hasValue: true, value: '3', description: '' },
+      { id: '2', name: 'Key', dataType: 18, dataTypeName: 'String', sensitive: true, required: false, hasValue: true, value: null, description: '' }
+    ] } }))
+    const studio = studioWith({ ssisStudio: { getPackageVariables, getProjectParams, onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } })
+    const give = vi.spyOn((studio as unknown as { connPkgCtrl: { changes: { give(): void } } }).connPkgCtrl.changes, 'give')
+    const request = { projectId: 'proj-1', targetLabel: '', propertyName: '', initialExpression: '' }
+    const scope = await studio.getExpressionScope({ ...request, packageId: 'pkg-1', scopeId: 'Package\\Seq\\New Task' })
+    expect(scope.scopeId).toBe('Package\\Seq')
+    expect(scope.variables.map(item => item.name)).toContain('ArchivePath')
+    expect(give).not.toHaveBeenCalled()
+    expect(await studio.getExpressionScope(request)).toEqual({ variables: [
+      { scope: '$Project', name: 'Tag', dataType: 'DT_I4', valuePreview: '3' }, { scope: '$Project', name: 'Key', dataType: 'DT_WSTR(4000)', valuePreview: '[SENSITIVE]' }
+    ] })
+  })
+
+  it('gets its scope from the studio', async () => {
+    const { default: SsisStudioModals } = await import('../src/renderer/src/ssis-studio/SsisStudioModals')
+    const { WorkbenchProvider } = await import('../src/renderer/src/core/WorkbenchContext')
+    const studio = studioWith({})
+    vi.spyOn(studio, 'evaluateExpression').mockImplementation(evaluate)
+    const asked = vi.spyOn(studio, 'getExpressionScope').mockResolvedValue({ variables: [{ scope: 'User', name: 'Score', dataType: 'DT_I4' }] })
+    mount(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio } as never, children: createElement(SsisStudioModals, { liveConnections: [] as never }) }))
+    const request = { projectId: 'proj-1', packageId: 'pkg-1', scopeId: 'Package\\Task', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '' }
+    await act(async () => { void openExpressionEditor(request) })
+    expect(asked).toHaveBeenCalledWith(request)
+    expect(document.querySelector('[role="listbox"][aria-label="Variables and parameters"]')?.textContent).toContain('@[User::Score]')
   })
 })

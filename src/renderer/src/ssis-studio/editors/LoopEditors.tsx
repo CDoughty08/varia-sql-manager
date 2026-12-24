@@ -46,6 +46,7 @@ export function ForLoopEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: executable.refId,
       targetLabel: objectName.trim() || executable.objectName,
       propertyName: label,
       initialExpression: loop[field],
@@ -232,6 +233,7 @@ export function ForEachLoopEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: executable.refId,
       targetLabel: `${objectName.trim() || executable.objectName} (Enumerator)`,
       propertyName: propName,
       initialExpression: enumExprFor(propName)
@@ -243,6 +245,7 @@ export function ForEachLoopEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: executable.refId,
       targetLabel: objectName.trim() || executable.objectName,
       propertyName: propName,
       initialExpression: exprFor(propName)

@@ -400,8 +400,10 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     }
   }, [target, targetKey, liveSource, draft, store])
 
-  const handleEditExpression = useCallback((descriptor: SsisPropertyDescriptor) => {
-    if (!target || (!descriptor.supportsExpression && !descriptor.expressionEditor)) return
+  const checkValue = useCallback((descriptorId: string, nextValue: string | undefined) => (target && liveSource?.valueProblem?.(target, descriptorId, nextValue)) ?? null, [target, liveSource])
+
+  const handleEditExpression = useCallback(async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
+    if (!target || (!descriptor.supportsExpression && !descriptor.expressionEditor)) return null
     const isDirectValueExpression = Boolean(descriptor.expressionEditor && !descriptor.supportsExpression)
     const expressionName = descriptor.expressionName ?? descriptor.label
     const projectId = ('projectId' in target && target.projectId)
@@ -411,7 +413,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     const scopeId = liveSource?.expressionScopeId?.(target)
     const targetLabel = liveSource ? liveSource.labelOf(target) : targetMeta(target).fallbackLabel
 
-    void openExpressionEditor({
+    const res = await openExpressionEditor({
       projectId,
       ...(packageId ? { packageId } : {}),
       ...(scopeId ? { scopeId } : {}),
@@ -419,35 +421,36 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       propertyName: expressionName,
       initialExpression: isDirectValueExpression ? descriptor.value : (descriptor.expression ?? ''),
       ...(isDirectValueExpression && descriptor.expressionAssigns ? { allowAssignment: true } : {})
-    }).then(res => {
-      if (!res.accepted) return
-      const trimmed = res.expression.trim()
-      const nextExpr = trimmed ? res.expression : undefined
-      if (isDirectValueExpression) {
-        if (liveSource) liveSource.apply(target, descriptor.id, nextExpr)
-        return
-      }
-      if (liveSource) {
-        liveSource.applyExpression(target, expressionName, nextExpr)
-        return
-      }
-      const curDraft = store.draft(targetKey)
-      if (!curDraft) return
-      if (target.kind === 'package') {
-        const cur = curDraft as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
-        const nextProps = applyPackageExpressionChange(cur.value.properties, expressionName, nextExpr)
-        if (nextProps !== cur.value.properties) {
-          store.setDraft({ ...cur, value: { ...cur.value, properties: nextProps }, dirty: true, error: undefined })
-        }
-      } else if (target.kind === 'connection') {
-        const cur = curDraft as SsisPropertyDraft<SsisConnectionManagerView>
-        const nextView = applyConnectionExpressionChange(cur.value, expressionName, nextExpr)
-        if (nextView !== cur.value) {
-          store.setDraft({ ...cur, value: nextView, dirty: true, error: undefined })
-        }
-      }
     })
-  }, [target, targetKey, liveSource, store])
+    if (!res.accepted) return null
+    const trimmed = res.expression.trim()
+    const nextExpr = trimmed ? res.expression : undefined
+    if (isDirectValueExpression) {
+      const problem = checkValue(descriptor.id, nextExpr)
+      if (problem === null) liveSource?.apply(target, descriptor.id, nextExpr)
+      return problem
+    }
+    if (liveSource) {
+      liveSource.applyExpression(target, expressionName, nextExpr)
+      return null
+    }
+    const curDraft = store.draft(targetKey)
+    if (!curDraft) return null
+    if (target.kind === 'package') {
+      const cur = curDraft as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
+      const nextProps = applyPackageExpressionChange(cur.value.properties, expressionName, nextExpr)
+      if (nextProps !== cur.value.properties) {
+        store.setDraft({ ...cur, value: { ...cur.value, properties: nextProps }, dirty: true, error: undefined })
+      }
+    } else if (target.kind === 'connection') {
+      const cur = curDraft as SsisPropertyDraft<SsisConnectionManagerView>
+      const nextView = applyConnectionExpressionChange(cur.value, expressionName, nextExpr)
+      if (nextView !== cur.value) {
+        store.setDraft({ ...cur, value: nextView, dirty: true, error: undefined })
+      }
+    }
+    return null
+  }, [target, targetKey, liveSource, store, checkValue])
 
   const handleAddCustom = useCallback((key: string, value: string): string | null => {
     if (!target) return 'No target selected.'
@@ -651,6 +654,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         ariaLabel={`${targetLabel} properties`}
         readOnly={gridReadOnly}
         onChange={handleChange}
+        checkValue={checkValue}
         onEditExpression={handleEditExpression}
         {...(supportsCustom && !isLockedProject ? {
           onAddCustom: handleAddCustom,

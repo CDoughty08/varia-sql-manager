@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
 import { ssisEvaluateExpressionSchema } from '../src/shared/ssis-studio/expressions'
-import type { SsisExecutableDto, SsisExecutableKind } from '../src/shared/ssis-studio/graph'
-import { applyDataFlowComponentPropertyChange, applyExecutablePropertyChange, buildDataFlowComponentPropertyDescriptors, buildExecutablePropertyDescriptors } from '../src/shared/ssis-studio/properties'
+import { ssisGraphLimits, type SsisExecutableDto, type SsisExecutableKind } from '../src/shared/ssis-studio/graph'
+import { applyDataFlowComponentPropertyChange, applyExecutablePropertyChange, buildDataFlowComponentPropertyDescriptors, buildExecutablePropertyDescriptors, executablePropertyProblem } from '../src/shared/ssis-studio/properties'
 import { readTaskSettings } from '../src/shared/ssis-studio/task-settings'
 import { applyDataFlowPropertyEditToModel } from '../src/renderer/src/ssis-studio/canvas/dataflow-properties'
 import { unlistedSettingsNote } from '../src/renderer/src/ssis-studio/editors/editor-router'
@@ -121,6 +121,21 @@ describe('settings of tasks without an editor', () => {
     expect(applyExecutablePropertyChange(task('SendMail'), 'task:To', 'a@example.test').objectDataXml).toContain('<SendMailTask:SendMailTaskData xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" SendMailTask:To="a@example.test" />')
   })
 
+  it('never makes the data of a task longer than a package may have, and can say so first', () => {
+    const fresh = task('SendMail'), most = ssisGraphLimits.maxObjectDataXmlChars
+    const frame = applyExecutablePropertyChange(fresh, 'task:MessageSource', 'x').objectDataXml!.length - 1
+    const full = applyExecutablePropertyChange(fresh, 'task:MessageSource', 'x'.repeat(most - frame))
+    expect(full.objectDataXml).toHaveLength(most)
+    expect(executablePropertyProblem(fresh, 'task:MessageSource', 'x'.repeat(most - frame))).toBeNull()
+    for (const [exec, id, value] of [[fresh, 'task:MessageSource', 'x'.repeat(most - frame + 1)], [full, 'task:To', 'a'], [fresh, 'task:MessageSource', '"'.repeat(most / 4)]] as const) {
+      expect(applyExecutablePropertyChange(exec, id, value)).toBe(exec)
+      expect(executablePropertyProblem(exec, id, value)).toMatch(/^Too long/)
+    }
+    // A shorter text is taken again, and other properties have nothing to do with this limit.
+    expect(executablePropertyProblem(full, 'task:MessageSource', 'x')).toBeNull()
+    expect(executablePropertyProblem(full, 'exec:description', 'x')).toBeNull()
+  })
+
   it('refuses values the setting cannot have and leaves unreadable or encrypted settings alone', () => {
     const file = task('FileSystem')
     expect(applyExecutablePropertyChange(file, 'task:TaskOperationType', 'Nonsense')).toBe(file)
@@ -205,7 +220,7 @@ describe('the property grid editor', () => {
     const onApply = vi.fn()
     const host = mount(createElement(GenericPropertyGrid, { mode: 'executable', packageId: 'p', executable: task('ExpressionTask', `<DTS:ObjectData ${dts}><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>`), onApply, onCancel: vi.fn() }))
     await act(async () => { button(host, 'Edit expression for Expression').click(); await Promise.resolve() })
-    expect(requests[0]).toMatchObject({ propertyName: 'Expression', initialExpression: '@[User::X] = 1', allowAssignment: true })
+    expect(requests[0]).toMatchObject({ scopeId: 'Package\\Task', propertyName: 'Expression', initialExpression: '@[User::X] = 1', allowAssignment: true })
     act(() => { button(host, 'Apply Changes').click() })
     const applied = onApply.mock.calls[0]![0] as SsisExecutableDto
     expect(applied.propertyExpressions).toEqual([])
@@ -218,7 +233,7 @@ describe('the property grid editor', () => {
     cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted: false, expression: '' } }))
     const host = mount(createElement(ForLoopEditor, { packageId: 'p', executable: task('ForLoop', undefined, { isContainer: true }), onApply: vi.fn(), onCancel: vi.fn() }))
     for (const field of ['InitExpression', 'EvalExpression', 'AssignExpression']) await act(async () => { button(host, `Edit ${field}`).click(); await Promise.resolve() })
-    expect(requests.map(request => request.allowAssignment)).toEqual([true, false, true])
+    expect(requests.map(request => [request.allowAssignment, request.scopeId])).toEqual([true, false, true].map(allow => [allow, 'Package\\Task']))
   })
 
   it('says when the settings of an item are not listed', () => {
@@ -259,7 +274,7 @@ describe('the property grid editor', () => {
     const onApply = vi.fn()
     const host = mount(createElement(GenericPropertyGrid, { mode: 'executable', packageId: 'p', executable, onApply, onCancel: vi.fn() }))
     const field = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)
-    return { field, onApply, apply: () => { act(() => { button(host, 'Apply Changes').click() }); return onApply.mock.calls[0]![0] as SsisExecutableDto } }
+    return { host, field, onApply, apply: () => { act(() => { button(host, 'Apply Changes').click() }); return onApply.mock.calls[0]![0] as SsisExecutableDto } }
   }
 
   // A one-line field drops line breaks as soon as it holds the value.
@@ -298,6 +313,46 @@ describe('the property grid editor', () => {
     type(expression.field!, '@[User::X]\n= 2')
     press(expression.field!, { key: 'Enter', ctrlKey: true })
     expect(expression.apply().objectDataXml).toContain('Expression="@[User::X]&#xD;&#xA;= 2"')
+  })
+
+  const tooMuch = 'x'.repeat(ssisGraphLimits.maxObjectDataXmlChars)
+  it('says at once that a text is too long for the task, and keeps the earlier one', () => {
+    const { field, apply, host } = editorOf(mail('Before'), 'MessageSource')
+    const message = () => host.querySelector('[role="alert"]')?.textContent
+    type(field!, tooMuch)
+    expect(message()).toMatch(/^MessageSource: Too long.*2,097,152 characters.*earlier value stays/)
+    expect(field!.getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(field!.getAttribute('aria-describedby')!)?.textContent).toBe(message())
+    press(field!, { key: 'Enter', ctrlKey: true })
+    expect(field!.value).toBe('Before')
+    expect(field!.hasAttribute('aria-invalid')).toBe(false)
+    expect(message()).toMatch(/Too long/)
+    // A text that only its XML makes too long, then one that fits.
+    type(field!, '"'.repeat(400_000))
+    expect(message()).toMatch(/Too long/)
+    type(field!, 'After')
+    expect(message()).toBeUndefined()
+    press(field!, { key: 'Enter', ctrlKey: true })
+    expect(apply().objectDataXml).toContain('MessageSource="After"')
+  })
+
+  it('does not hide that message in a closed description, nor keep it once the text is given up', () => {
+    const { field, host } = editorOf(mail('Before'), 'MessageSource')
+    const toggle = host.querySelector<HTMLButtonElement>('.ssis-props-desc-toggle')!
+    act(() => { toggle.click() })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    type(field!, tooMuch)
+    expect([toggle.getAttribute('aria-expanded'), Boolean(host.querySelector('[role="alert"]'))]).toEqual(['true', true])
+    press(field!, { key: 'Escape' })
+    expect([toggle.getAttribute('aria-expanded'), field!.value, host.querySelector('[role="alert"]')]).toEqual(['false', 'Before', null])
+  })
+
+  it('says the same of what the Expression Editor gives back', async () => {
+    cleanups.push(registerExpressionEditorHook(async () => ({ accepted: true, expression: tooMuch })))
+    const { host, apply } = editorOf(task('ExpressionTask', `<DTS:ObjectData ${dts}><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>`), 'Expression')
+    await act(async () => { button(host, 'Edit expression for Expression').click(); await Promise.resolve() })
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/^Expression: Too long/)
+    expect(apply().objectDataXml).toContain('Expression="@[User::X] = 1"')
   })
 })
 
