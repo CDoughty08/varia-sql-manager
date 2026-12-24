@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 // @ts-expect-error The workflow entry point is plain JavaScript.
-import { changeRange, detectScope, scopeForPaths } from '../scripts/ci-scope.mjs'
+import { changeRange, detectRun, detectScope, partsForPaths, scopeForPaths } from '../scripts/ci-scope.mjs'
 // @ts-expect-error The workflow entry point is plain JavaScript.
-import { fullJobs, resultProblems } from '../scripts/ci-result.mjs'
+import { smokeJobs, fullJobs, resultProblems } from '../scripts/ci-result.mjs'
 
 const base = 'a'.repeat(40), head = 'b'.repeat(40)
 describe('CI scope', () => {
@@ -23,6 +23,35 @@ describe('CI scope', () => {
       expect(code, file).not.toMatch(/\b(docs|prototypes)\//)
     }
   })
+  it('leaves a part of a full run out only when every changed path is known not to reach it', () => {
+    const parts = (...paths: string[]) => { const { dotnet, smoke } = partsForPaths(paths); return [dotnet && 'dotnet', smoke && 'smoke'].filter(Boolean) }
+    for (const file of ['src/main/index.ts', 'src/preload/index.ts', 'src/renderer/src/App.tsx', 'src/shared/contracts.ts', 'tests/fixtures/backend.mjs', 'tests/bench/floors.json', 'scripts/menus-smoke.mjs', 'scripts/fixtures/ui.mjs']) expect(parts(file, 'docs/ci.md'), file).toEqual(['smoke'])
+    for (const file of ['backend/Varia.Backend.Tests/Program.cs', 'backend/Varia.SsisHost.Tests/Checks.cs']) expect(parts(file, 'CHANGELOG.md'), file).toEqual(['dotnet'])
+    expect(parts('tests/example.test.ts', 'docs/ci.md')).toEqual([])
+    // Everything else runs both: the product's .NET code, data both languages read, builds, CI itself and anything new.
+    for (const file of ['backend/Varia.Backend/SqlService.cs', 'backend/Directory.Packages.props', 'src/shared/ordinal-casing.ts', 'tests/fixtures/results-text/cases.json', 'tests/fixtures/ipc-vectors.json', 'package.json', 'package-lock.json',
+      'global.json', 'scripts/check.mjs', 'scripts/ci-scope.mjs', '.github/workflows/ci.yml', 'vitest.config.ts', 'src/other/new.ts', 'new.txt']) {
+      expect(parts(file), file).toEqual(['dotnet', 'smoke'])
+      expect(parts('tests/example.test.ts', file), file).toEqual(['dotnet', 'smoke'])
+    }
+    expect(parts()).toEqual(['dotnet', 'smoke'])
+  })
+  it('counts every file outside backend that a .NET project includes or reads as a .NET input', () => {
+    const sources = readdirSync('backend', { recursive: true, encoding: 'utf8' }).map(file => 'backend/' + file.replaceAll('\\', '/')).filter(file => !/\/(bin|obj)\//.test(file))
+    const included = sources.filter(file => /\.(csproj|props|targets)$/.test(file)).flatMap(file => [...readFileSync(file, 'utf8').matchAll(/"(?:\.\.[\\/])+((?:src|tests|scripts)[\\/][^"]+)"/g)].map(match => match[1].replaceAll('\\', '/')))
+    expect(included).toContain('src/shared/ordinal-casing.ts')
+    for (const file of included) expect(partsForPaths([file]).dotnet, file).toBe(true)
+    // Read at run time: a path to a TypeScript source, written whole or as Path.Combine's parts.
+    const reads = sources.filter(file => file.endsWith('.cs')).flatMap(file => [...readFileSync(file, 'utf8').matchAll(/"src(?:[\\/]+|", ?")(?:main|preload|renderer|shared)\b[\w./\\", -]*/g)].map(match => match[0].replaceAll(/", ?"|\\+/g, '/').replaceAll('"', '').split(' ')[0].replace(/[),;]+$/, '')))
+    expect(reads).toContain('src/shared/ordinal-casing.ts')
+    expect(reads.filter(path => !partsForPaths([path]).dotnet)).toEqual([])
+  })
+  it('leaves smoke out only for test files the smoke suites and their fixtures never load', () => {
+    const smoke = readdirSync('scripts', { recursive: true, encoding: 'utf8' }).filter(file => /-smoke\.mjs$|^fixtures[\\/].+\.mjs$/.test(file)).map(file => 'scripts/' + file.replaceAll('\\', '/'))
+    expect(smoke).toContain('scripts/electron-smoke.mjs')
+    const code = (file: string) => readFileSync(file, 'utf8').split('\n').filter(line => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n')
+    expect(smoke.filter(file => /\.test\.ts|\.Tests\b/.test(code(file)))).toEqual([])
+  })
   it('compares the whole PR against its base', () => {
     const pr = { pull_request: { base: { sha: base }, head: { sha: head } } }
     expect(changeRange('pull_request', pr)).toBe(`${base}...${head}`)
@@ -36,6 +65,11 @@ describe('CI scope', () => {
     const event = { pull_request: { base: { sha: base }, head: { sha: head } } }
     expect(detectScope('pull_request', event, { diff: () => { throw new Error('missing commit') }, warn: () => {} })).toBe('full')
     expect(detectScope('pull_request', event, { diff: () => '' })).toBe('full')
+    // Only a pull request with a readable diff may leave a part out.
+    const everything = { mode: 'full', dotnet: true, smoke: true }, tests = () => 'tests/example.test.ts\0'
+    expect(detectRun('pull_request', event, { diff: tests })).toEqual({ mode: 'full', dotnet: false, smoke: false })
+    expect(detectRun('pull_request', event, { diff: () => { throw new Error('missing commit') }, warn: () => {} })).toEqual(everything)
+    for (const name of ['push', 'workflow_dispatch', 'unknown']) expect(detectRun(name, event, { diff: tests }), name).toEqual(everything)
     expect(detectScope('push', {})).toBe('full')
     expect(detectScope('unknown', {})).toBe('full')
     expect(detectScope('workflow_dispatch', {}, { regressionSuite: 'none' })).toBe('full')
@@ -82,8 +116,8 @@ describe('CI scope', () => {
     writeFileSync(join(directory, 'README.md'), 'after')
     git('add', 'README.md'); git('commit', '--quiet', '-m', 'Docs only')
     const docsHead = git('rev-parse', 'HEAD')
-    expect(classify({ pull_request: { base: { sha: initial }, head: { sha: docsHead } } })).toBe('mode=docs\n')
-    expect(classify({ before: initial, after: docsHead }, 'push')).toBe('mode=full\n')
+    expect(classify({ pull_request: { base: { sha: initial }, head: { sha: docsHead } } })).toContain('mode=docs\n')
+    expect(classify({ before: initial, after: docsHead }, 'push')).toBe('mode=full\ndotnet=true\nsmoke=true\n')
     // Moving code into a documentation path must still detect its deleted source path.
     mkdirSync(join(directory, 'docs'))
     renameSync(join(directory, 'code.ts'), join(directory, 'docs/code.md'))
@@ -91,16 +125,16 @@ describe('CI scope', () => {
     writeFileSync(join(directory, 'README.md'), 'one more doc edit')
     git('add', 'README.md'); git('commit', '--quiet', '-m', 'Later docs change')
     const final = git('rev-parse', 'HEAD')
-    expect(classify({ pull_request: { base: { sha: docsHead }, head: { sha: final } } })).toBe('mode=full\n')
-    expect(classify({ before: docsHead, after: final }, 'push')).toBe('mode=full\n')
+    expect(classify({ pull_request: { base: { sha: docsHead }, head: { sha: final } } })).toBe('mode=full\ndotnet=true\nsmoke=true\n')
+    expect(classify({ before: docsHead, after: final }, 'push')).toBe('mode=full\ndotnet=true\nsmoke=true\n')
   })
 })
 
 describe('required CI result', () => {
-  type Need = { result: string; outputs?: { mode: string } }
-  const needsFor = (mode: string): Record<string, Need> => ({
-    scope: { result: 'success', outputs: { mode } },
-    ...Object.fromEntries([...fullJobs, 'docs', 'regressions'].map((name: string) => [name, { result: (mode === 'full' ? fullJobs.includes(name) : name === mode) ? 'success' : 'skipped' }]))
+  type Need = { result: string; outputs?: { mode: string; dotnet?: string; smoke?: string } }
+  const needsFor = (mode: string, smoke = 'true'): Record<string, Need> => ({
+    scope: { result: 'success', outputs: { mode, dotnet: 'true', smoke } },
+    ...Object.fromEntries([...fullJobs, 'docs', 'regressions'].map((name: string) => [name, { result: (mode === 'full' ? fullJobs.includes(name) && (smoke === 'true' || !smokeJobs.includes(name)) : name === mode) ? 'success' : 'skipped' }]))
   })
   it('accepts complete full, documentation and focused regression runs', () => {
     for (const mode of ['full', 'docs', 'regressions']) expect(resultProblems(needsFor(mode))).toEqual([])
@@ -114,6 +148,13 @@ describe('required CI result', () => {
         expect(resultProblems(needs), `${mode}: ${name} ${result}`).not.toEqual([])
       }
     }
+  })
+  it('lets only the smoke suites be skipped, and only when the change cannot reach them', () => {
+    expect(resultProblems(needsFor('full', 'false'))).toEqual([])
+    const skipped = { ...needsFor('full', 'false'), scope: needsFor('full').scope }
+    expect(resultProblems(skipped)).toHaveLength(smokeJobs.length)
+    for (const name of ['check', 'live', 'bench-linux']) expect(resultProblems({ ...needsFor('full', 'false'), [name]: { result: 'skipped' } }), name).not.toEqual([])
+    expect(resultProblems({ ...needsFor('full'), scope: { result: 'success', outputs: { mode: 'full' } } })).not.toEqual([])
   })
   it('rejects failed classification, unknown modes and failures in supposedly unselected jobs', () => {
     const needs = needsFor('docs')

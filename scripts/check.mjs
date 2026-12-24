@@ -63,13 +63,14 @@ export function plan({ cpus, build = false, skip = [], platform = process.platfo
   if (build) return { all: [{ chain: ['Release backend', 'Release SSIS SDK', 'Release SSIS runner'] }, 'Release script lang host', 'electron-vite build', 'Prepare Electron', ...(platform === 'win32' ? ['Release SSIS host'] : [])] }
   const wide = cpus >= 8
   const typecheck = skip.includes('typecheck') ? [] : ['Type check']
+  const offline = skip.includes('dotnet') ? [] : ['Offline .NET checks']
   const viteBuild = skip.includes('build') ? [] : ['electron-vite build']
-  const dotnet = { gate: 'Release build (.NET)', then: wide ? { all: ['Offline .NET checks', 'vitest (Release backend)'] } : { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }
-  const remoteHost = { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }
-  const ssisHost = platform === 'win32' ? [{ gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }] : []
+  const dotnet = { gate: 'Release build (.NET)', then: { [wide ? 'all' : 'chain']: [...offline, 'vitest (Release backend)'] } }
+  const remoteHost = offline.length ? [{ gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }] : []
+  const ssisHost = platform === 'win32' && offline.length ? [{ gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }] : []
   return wide
-    ? { all: [...typecheck, ...viteBuild, 'vitest', dotnet, remoteHost, ...ssisHost] }
-    : { all: ['vitest', { chain: [dotnet, remoteHost, ...ssisHost, ...typecheck, ...viteBuild] }] }
+    ? { all: [...typecheck, ...viteBuild, 'vitest', dotnet, ...remoteHost, ...ssisHost] }
+    : { all: ['vitest', { chain: [dotnet, ...remoteHost, ...ssisHost, ...typecheck, ...viteBuild] }] }
 }
 
 /**
@@ -97,7 +98,7 @@ export function vitestWorkers(cpus) {
 const laneEnv = {}
 
 /** The lanes VARIA_CHECK_SKIP may leave out, by the name it takes. */
-export const skippable = { typecheck: 'Type check', build: 'electron-vite build' }
+export const skippable = { typecheck: 'Type check', build: 'electron-vite build', dotnet: 'Offline .NET checks' }
 
 /** VARIA_CHECK_SCOPE: '' / 'full' runs every Vitest and offline .NET suite; 'os' runs only OS-sensitive suites on CI Windows/macOS. */
 export function parseScope(value = '') {
