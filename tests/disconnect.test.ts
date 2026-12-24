@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
-import { DisconnectCoordinator, type DisconnectDocument, type DisconnectHost } from '../src/renderer/src/services/disconnect'
+import { DisconnectCoordinator, wentAhead, type DisconnectDocument, type DisconnectHost } from '../src/renderer/src/services/disconnect'
 import { deferred } from './fixtures/documents'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -166,6 +166,16 @@ describe('server disconnect coordinator', () => {
     expect(await f.coordinator.disconnect(id(1))).toMatchObject({ status: 'disconnected', closed: [], warning: expect.stringContaining('all query tabs stayed open') })
     expect(f.host.closeQueries).not.toHaveBeenCalled()
     expect(f.host.detached).toHaveBeenCalled()
+  })
+  it('disconnects although a query was typed in while the sessions ended, and keeps the tabs it would have closed', async () => {
+    for (const choice of ['keep-tabs', 'close-query-tabs'] as const) {
+      const f = fixture()
+      f.host.confirm.mockResolvedValue(choice)
+      f.host.endSession.mockImplementationOnce(async () => { f.state.docs = f.state.docs.map(doc => doc.id === 'query-2' ? { ...doc, revision: 3, dirty: true } : doc); return undefined })
+      const result = await f.coordinator.disconnect(id(1))
+      expect(result).toEqual({ status: 'disconnected', closed: [], removed: false, ...choice === 'keep-tabs' ? {} : { warning: 'An affected document changed during disconnect. The server disconnected, and all query tabs stayed open.' } })
+      expect(f.state.docs.map(doc => doc.id)).toEqual(['query-1', 'query-2', 'designer'])
+    }
   })
   it('removes only Explorer membership after success and retains hidden references', async () => {
     const f = fixture()
@@ -372,7 +382,32 @@ describe('server disconnect coordinator', () => {
       const results = await f.coordinator.disconnectMany(everyone)
       expect(results.get(id(1))).toMatchObject({ status: 'failed', error: expect.stringMatching(/^same-server: Teardown failed\..* 1 query session already ended as selected/) })
       expect(results.get(id(2))).toMatchObject({ status: 'disconnected' })
+      expect([...results.values()].map(wentAhead)).toEqual([true, true, true])
       expect(f.plan.current.mock.lastCall).toEqual([new Set(['two'])])
+    })
+    it.each(['keep-tabs', 'close-query-tabs'] as const)('goes on when a later one is typed in or gets a new query while an earlier one disconnects: %s', async choice => {
+      const f = several()
+      f.plan.plan.set('two' as 'query-1', 'commit')
+      f.host.confirm.mockResolvedValue(choice)
+      f.host.disconnect.mockImplementationOnce(async () => {
+        f.state.docs = [...f.state.docs.map(doc => doc.id === 'two' ? { ...doc, revision: 2 } : doc), { ...f.state.docs.find(doc => doc.id === 'two')!, id: 'new', name: 'new.sql' }]
+      })
+      const results = await f.coordinator.disconnectMany(everyone)
+      const closes = choice === 'close-query-tabs'
+      expect(results.get(id(1))).toEqual({ status: 'disconnected', closed: closes ? ['one'] : [], removed: false })
+      expect(results.get(id(2))).toEqual({ status: 'disconnected', closed: [], removed: false, ...closes ? { warning: 'second-server: An affected document changed during disconnect. The server disconnected, and all query tabs stayed open.' } : {} })
+      expect(f.states()).toEqual(['disconnected', 'disconnected', 'disconnected'])
+      expect(f.state.docs.map(doc => doc.id)).toEqual([...closes ? [] : ['one'], 'two', 'both', 'new'])
+    })
+    it('leaves a later one connected when a query ran on it meanwhile, and names it once', async () => {
+      const f = several()
+      f.plan.plan.set('two' as 'query-1', 'commit')
+      f.host.confirm.mockResolvedValue('keep-tabs')
+      f.host.disconnect.mockImplementationOnce(async () => { f.state.docs = f.state.docs.map(doc => doc.id === 'two' ? { ...doc, executionVersion: 1 } : doc) })
+      const result = (await f.coordinator.disconnectMany(everyone)).get(id(2))!
+      expect(result).toEqual({ status: 'failed', error: 'second-server: An affected document or query session changed while confirming disconnect. Review the latest state before trying again. 1 query session already ended as selected; those changes cannot be undone.' })
+      expect(wentAhead(result)).toBe(false)
+      expect(f.states()).toEqual(['disconnected', 'connected', 'disconnected'])
     })
     it('waits for one that is already being disconnected instead of asking about it again', async () => {
       const f = several(), answer = deferred<'keep-tabs'>()

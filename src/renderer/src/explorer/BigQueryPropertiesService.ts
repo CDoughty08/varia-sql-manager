@@ -11,7 +11,7 @@ import type { Disposable, ExternalStore } from '../core/types'
 import type { ExplorerMenuNode } from '../menus/targets'
 import type { ResultsService } from '../results/ResultsService'
 import { isLiveConnection, type ConnectionAvailability } from '../services/connection-availability'
-import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
+import { CustomDocumentTargets, type FollowingDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import { hasDefinitionTab, isBigQueryTabAvailable, supportsPreviewTab, type BigQueryPropertiesTabId } from './bigquery-properties-format'
 
@@ -82,7 +82,7 @@ export interface BigQueryPropertiesView {
 
 export interface BigQueryPropertiesSnapshot { readonly views: Readonly<Record<string, BigQueryPropertiesView>> }
 
-export interface BigQueryPropertiesOptions extends CustomDocumentTargetOptions {
+export interface BigQueryPropertiesOptions extends FollowingDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'bigQueryProperties'> & Partial<Pick<VariaApi, 'explorerCancel' | 'scriptObjects' | 'cancelScripting' | 'execute' | 'cancel'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider'> & Partial<Pick<DocumentService, 'activate' | 'get' | 'subscribe'>>
   readonly connections?: ExternalStore<readonly (ConnectionAvailability & { readonly id: string })[]>

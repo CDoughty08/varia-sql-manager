@@ -34,7 +34,10 @@ export interface DisconnectDocument {
 export type DisconnectResult =
   | { readonly status: 'disconnected'; readonly closed: readonly string[]; readonly removed: boolean; readonly warning?: string }
   | { readonly status: 'cancelled' | 'not-connected' | 'busy' }
-  | { readonly status: 'failed' | 'stale' | 'blocked'; readonly error: string }
+  /** `requested`: the backend was already asked to disconnect it, so the outcome may be unknown. */
+  | { readonly status: 'failed' | 'stale' | 'blocked'; readonly error: string; readonly requested?: true }
+/** Whether the disconnect reached this target: not after a Cancel, a refusal or a review that no longer held. */
+export const wentAhead = (result: DisconnectResult): boolean => result.status === 'disconnected' || result.status === 'not-connected' || 'requested' in result
 
 /** One workbench owns this host, including popouts. It adapts durable target IDs to transport/session APIs. */
 export interface DisconnectHost {
@@ -84,13 +87,15 @@ const sameDocuments = (a: readonly DisconnectDocument[], b: readonly DisconnectD
 }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The disconnect failed.'
 
+const documentChanged = 'An affected document or query session changed while confirming disconnect. Review the latest state before trying again.'
 const changed = 'The connection changed while confirming disconnect. Review its current state before trying again.'
+
+const idsOf = (documents: readonly DisconnectDocument[]) => documents.map(document => document.id)
 
 /** A connected target one command disconnects, with the documents that use it as last reviewed. */
 class Leaving {
   approved: readonly DisconnectDocument[] = []
-  /** Its single-server queries (never multi-target tabs, which stay open and only detach this target). */
-  queries: readonly DisconnectDocument[] = []
+  private queryIds: ReadonlySet<string> = new Set()
   /** Running multi-target tabs that use it: cancelled with the sessions, never closed or ended. */
   runningMulti: readonly DisconnectDocument[] = []
   /** A disconnect or reconnect during a prompt invalidates the review even if the backend reuses a handle value. */
@@ -116,16 +121,27 @@ class Leaving {
   review(): void {
     const { targetId, handle } = this, isMulti = (document: DisconnectDocument) => !!document.multiMode || !!document.multiTargets
     this.approved = this.attached()
-    this.queries = this.approved.filter(document => document.query && !isMulti(document) && document.connectionId === handle.id)
+    this.queryIds = new Set(idsOf(this.approved.filter(document => document.query && !isMulti(document) && document.connectionId === handle.id)))
     this.runningMulti = this.approved.filter(document => document.query && isMulti(document) && document.running && (
       document.runningConnectionIds
         ? document.runningConnectionIds.includes(handle.id)
         : (document.multiTargets?.some(item => item.connectionId === handle.id && (item.targetId === undefined || item.targetId === targetId)) ?? false)
     ))
   }
+  /** Its single-server queries (never multi-target tabs, which stay open and only detach this target). */
+  get queries(): readonly DisconnectDocument[] { return this.approved.filter(document => this.queryIds.has(document.id)) }
   unchanged(): boolean { return sameDocuments(this.approved, this.attached()) }
+  /** The queries a close was approved for are as they were then, text included. */
+  sameQueries(): boolean { return sameDocuments(this.queries, this.attached().filter(document => this.queryIds.has(document.id))) }
+  /**
+   * Nothing was executed on it since the review. Once the last question is answered and sessions end, only that can stop the
+   * disconnect: typing, or a query opened meanwhile, loses nothing by it, and another target leaving changes shared tabs.
+   */
+  idle(): boolean {
+    const reviewed = new Map(this.approved.map(document => [document.id, document.executionVersion ?? 0]))
+    return this.attached().every(document => (document.executionVersion ?? 0) === (reviewed.get(document.id) ?? 0))
+  }
 }
-const idsOf = (documents: readonly DisconnectDocument[]) => documents.map(document => document.id)
 
 /**
  * Complete review first, then session changes, then teardown, then local close. No user cancellation after mutation.
@@ -194,15 +210,15 @@ export class DisconnectCoordinator {
     const { host } = this, several = leaving.length > 1
     const all = (result: DisconnectResult) => { for (const { targetId } of leaving) results.set(targetId, result) }
     const named = (item: Leaving, text: string) => several ? `${item.name}: ${text}` : text
-    const validate = (items: readonly Leaving[], sessions?: PreparedSessions, close?: PreparedQueryClose, ids?: ReadonlySet<string>) => {
-      for (const item of items) {
-        if (item.invalidated || !item.live()) throw new Error(named(item, changed))
-        const refusal = host.refusal(item.targetId, item.handle)
-        if (refusal) throw new Error(named(item, refusal))
-        if (!item.unchanged()) throw new Error(named(item, 'An affected document or query session changed while confirming disconnect. Review the latest state before trying again.'))
+    /** Why this one cannot go on, without its name: whoever reports it adds that. */
+    const objection = (item: Leaving, settled: boolean) => item.invalidated || !item.live() ? changed
+      : host.refusal(item.targetId, item.handle) ?? ((settled ? item.idle() : item.unchanged()) ? undefined : documentChanged)
+    const validate = (settled: boolean, sessions?: PreparedSessions) => {
+      for (const item of leaving) {
+        const reason = objection(item, settled)
+        if (reason) throw new Error(named(item, reason))
       }
-      if (sessions && !sessions.current(ids)) throw new Error('An affected document or query session changed while confirming disconnect. Review the latest state before trying again.')
-      if (close) host.validateClose(close)
+      if (sessions && !sessions.current()) throw new Error(documentChanged)
     }
     const ended: string[] = [], notes: (readonly [string, string, SessionCloseNote])[] = []
     const partial = (ids: readonly string[]) => ids.length ? ` ${ids.length} query session${ids.length === 1 ? ' already ended' : 's already ended'} as selected; those changes cannot be undone.` : ''
@@ -224,7 +240,7 @@ export class DisconnectCoordinator {
           ...folder !== undefined ? { folder } : {}
         }) : 'keep-tabs'
         if (choice === 'cancel') { all({ status: 'cancelled' }); return }
-        validate(leaving)
+        validate(false)
         let close: PreparedQueryClose | undefined
         if (choice === 'close-query-tabs') {
           close = await host.prepareClose(queries)
@@ -240,23 +256,28 @@ export class DisconnectCoordinator {
         }
         const sessions = await host.prepareSessions([...queries, ...multi])
         if (!sessions) { all({ status: 'cancelled' }); return }
-        validate(leaving, sessions, close)
+        validate(false, sessions)
+        if (close) host.validateClose(close)
         // From here choices are final. Failed cancellation/commit still leaves every tab open.
         await host.cancelSessions(sessions)
-        validate(leaving, sessions)
+        validate(true, sessions)
         for (const [id, transaction] of sessions.plan) {
           if (multi.has(id)) continue
-          validate(leaving, sessions)
+          validate(true, sessions)
           const note = await host.endSession(id, transaction)
           ended.push(id)
           if (note) notes.push([id, host.documents().find(document => document.id === id)?.name ?? 'A query', note])
         }
-        validate(leaving, sessions, close)
+        validate(true, sessions)
         reviewed = true
-        for (const [index, item] of leaving.entries()) {
+        for (const item of leaving) {
           const own = new Set(idsOf(item.queries))
           const closing = close && own.size ? { documents: close.documents.filter(({ document }) => own.has(document.id)) } : undefined
-          const result = await this.tearDown(item, leaving.slice(index + 1), mode, closing, () => validate([item], sessions, closing, own), partial(ended.filter(id => own.has(id))))
+          const check = () => {
+            const reason = objection(item, true) ?? (sessions.current(own) ? undefined : documentChanged)
+            if (reason) throw new Error(reason)
+          }
+          const result = await this.tearDown(item, mode, closing, check, partial(ended.filter(id => own.has(id))))
           results.set(item.targetId, 'error' in result ? { ...result, error: named(item, result.error) }
             : 'warning' in result && result.warning ? { ...result, warning: named(item, result.warning) } : result)
         }
@@ -271,8 +292,8 @@ export class DisconnectCoordinator {
     return reviewed
   }
 
-  /** Disconnects one reviewed target, then closes or detaches its documents. The `later` targets keep their review through it. */
-  private async tearDown(item: Leaving, later: readonly Leaving[], mode: DisconnectMode, close: PreparedQueryClose | undefined, validate: () => void, partial: string): Promise<DisconnectResult> {
+  /** Disconnects one reviewed target, then closes or detaches its documents. */
+  private async tearDown(item: Leaving, mode: DisconnectMode, close: PreparedQueryClose | undefined, validate: () => void, partial: string): Promise<DisconnectResult> {
     const { host } = this, { targetId, handle } = item
     let operation: ConnectionOperation | undefined, completed = false, teardownRequested = false
     try {
@@ -283,28 +304,25 @@ export class DisconnectCoordinator {
       if (host.targets.operation(targetId) !== operation) throw new Error('The disconnect operation was replaced before it reached the backend.')
       teardownRequested = true
       await host.disconnect(handle)
-      if (!host.targets.completeDisconnect(operation)) return { status: 'stale', error: 'The backend or connection changed during disconnect. No tabs were closed; review the connection state.' }
+      if (!host.targets.completeDisconnect(operation)) return { status: 'stale', error: 'The backend or connection changed during disconnect. No tabs were closed; review the connection state.', requested: true }
       completed = true
       // Check before detaching: detach intentionally changes transport fields and provider revisions.
       const stillDisconnected = () => host.targets.get(targetId)?.lifecycle.state === 'disconnected' && !host.targets.operation(targetId)
       let warning = stillDisconnected() ? undefined : 'The old connection disconnected, but the target changed again. All query tabs stayed open.'
       if (close && !warning) {
         try {
-          if (!item.unchanged()) throw new Error('An affected document changed during disconnect.')
+          if (!item.sameQueries()) throw new Error('An affected document changed during disconnect.')
           host.validateClose(close)
         } catch (error) { warning = `${message(error)} The server disconnected, and all query tabs stayed open.` }
       }
-      // A multi-target tab also used by a later target changes as this one leaves it. What changed before that still counts.
-      const unchanged = later.filter(other => other.unchanged())
       if (close && !warning) host.closeQueries(close)
       host.detached(targetId, handle)
-      for (const other of unchanged) other.approved = other.attached()
       const removed = mode === 'remove-from-explorer' && stillDisconnected() && host.targets.removeFromExplorer(targetId)
       return { status: 'disconnected', closed: close && !warning ? idsOf(item.queries) : [], removed, ...warning ? { warning } : {} }
     } catch (error) {
       if (operation && !completed) host.targets.failDisconnect(operation)
       const uncertain = teardownRequested && !completed ? ' The disconnect outcome may be unknown. No tabs were closed; verify the connection before retrying.' : ''
-      return { status: !completed && item.invalidated ? 'stale' : 'failed', error: `${message(error)}${uncertain}${partial}` }
+      return { status: !completed && item.invalidated ? 'stale' : 'failed', error: `${message(error)}${uncertain}${partial}`, ...teardownRequested ? { requested: true } : {} }
     }
   }
 }

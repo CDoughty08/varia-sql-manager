@@ -236,7 +236,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   owns no connection state; App mounts one prompt service and coordinator for Explorer, palette and popouts). Several
   targets (`disconnectMany`) are one review: every question is asked once for all of them, and none disconnects before the
   last answer. Save and transaction choices finish before cancellation, session completion or teardown; revisions,
-  associations, management blockers and generations are revalidated at mutation boundaries. A failed save, cancel, commit or disconnect closes no
+  associations, management blockers and generations are revalidated until the last answer. From then on only a new
+  execution, a blocker or a changed connection stops it, since a session that ended cannot come back; a query edited
+  since keeps its server's tabs open instead of closing them. A failed save, cancel, commit or disconnect closes no
   tab, and completed session changes are reported, not called undone. Close Query Tabs closes only after successful
   teardown, through normal close events; Keep Tabs keeps output and immutable `QueryState.provenance`. Custom providers
   bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget` identity, reject replies from replaced

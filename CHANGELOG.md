@@ -71,7 +71,8 @@
 - **A steady Connect form:** typing a password, checking Remember password, loading databases, projects or datasets and
   changing the server type no longer move the fields, in a narrow window too. Only a list that could not be loaded may take
   more lines, for its error. What Save does with the password is now said under Remember password.
-- **Why Connect is off:** when an Advanced value is out of range, the reason shows above the buttons on every tab.
+- **Why Connect is off:** when an Advanced value is out of range, the reason shows above the buttons on every tab, and on each
+  button it turns off.
 - **Warnings that look like warnings:** warnings in the Connect dialog have a warning color and icon, a list that could not be
   loaded and a password that was not kept included, and a folder name that is taken says so right under its field.
 - **Reconnect All brings your pages back:** Activity Monitor, Query Store, Properties and the other open pages of a server

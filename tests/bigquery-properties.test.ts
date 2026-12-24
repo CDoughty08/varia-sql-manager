@@ -140,7 +140,7 @@ function setupService(options: { withBilledGate?: boolean; withPreview?: boolean
     documents: documents as never,
     connections,
     scriptingOptions,
-    targetIdOf: options.targetIdOf,
+    targetIdOf: options.targetIdOf ?? (() => undefined),
     ...(options.withPreview === false ? {} : { results }),
     ...(options.withBilledGate === false ? {} : { billedGate })
   })
@@ -542,6 +542,7 @@ describe('BigQueryPropertiesTab UI', () => {
     ;(window as unknown as { varia?: unknown }).varia = { writeClipboardText }
     fixture.connections.add({ id: 'bq-1', server: 'analytics_prod', displayName: 'bq-analytics (ADC)', database: 'commerce', login: 'user@example.com', serverVersion: 'BigQuery', providerId: 'bigquery', generation: 1 }, { provider: 'bigquery', project: 'analytics_prod', authentication: 'gcloud' })
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: {
         bigQueryProperties: vi.fn(async () => ({ ok: true as const, value: props })),
         scriptObjects: vi.fn(async () => ({ ok: true as const, value: { database: 'commerce', commands: 1, elapsedMs: 5, warnings: [], text: 'CREATE TABLE `analytics_prod.commerce.orders` (order_id INT64);' } })),
@@ -789,6 +790,7 @@ describe('BigQueryPropertiesTab UI', () => {
     fixture.connections.add({ id: 'bq-1', server: 'analytics_prod', displayName: 'bq-analytics (ADC)', database: 'commerce', login: 'user@example.com', serverVersion: 'BigQuery', providerId: 'bigquery', generation: 1 }, { provider: 'bigquery', project: 'analytics_prod', authentication: 'gcloud' })
     const pendingView = deferred<ApiResult<BigQueryProperties>>()
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: {
         bigQueryProperties: vi.fn((params: { name: string }) => params.name === 'pending_view'
           ? pendingView.promise
@@ -916,6 +918,7 @@ describe('BigQueryPropertiesTab UI', () => {
     }
     const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: { bigQueryProperties: vi.fn(async () => ({ ok: true as const, value: datasetProps })) },
       documents: fixture.documents,
       connections: new ConnectionsStore([{ id: 'bq-1' }])
@@ -973,6 +976,7 @@ describe('BigQueryPropertiesTab UI', () => {
     const bigQueryPropertiesApi = vi.fn(() => new Promise<ApiResult<BigQueryProperties>>(() => {}))
     let ids = 0
     const service = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: { bigQueryProperties: bigQueryPropertiesApi, explorerCancel },
       documents: fixture.documents,
       connections,

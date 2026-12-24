@@ -33,7 +33,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { NotificationService } from '../core/notifications'
 import type { DocumentService } from '../services/documents'
-import { CustomDocumentTargets } from '../services/custom-document-targets'
+import { CustomDocumentTargets, type FollowingDocumentTargetOptions } from '../services/custom-document-targets'
 import type { ConnectionService } from '../services/connections'
 import type { FileService } from '../services/files'
 import type { GridViewState } from '../results/ResultsService'
@@ -118,7 +118,7 @@ export interface QueryStoreServiceDeps {
   readonly documents: Pick<DocumentService, 'openCustom' | 'activate' | 'close' | 'newQuery' | 'focusActive' | 'registerProvider'> & Partial<Pick<DocumentService, 'get' | 'subscribe'>>
   readonly connections: Pick<ConnectionService, 'getSnapshot'> & Partial<Pick<ConnectionService, 'subscribe'>>
   /** A live connection's durable target: what lets a page follow its server to a new connection. */
-  readonly targetIdOf?: (connectionId: string) => string | undefined
+  readonly targetIdOf: FollowingDocumentTargetOptions['targetIdOf']
   readonly notifications?: Pick<NotificationService, 'notify'>
   readonly files?: Pick<FileService, 'saveCopy'>
   /** Puts the focus in a dashboard's or comparison's page. */

@@ -312,7 +312,7 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
       cancelActivity: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } }))
     }
 
-    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never, notifications)
+    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never, notifications, () => undefined)
     const tabId = service.open('c1')
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(deadlocksGet).toHaveBeenCalledTimes(1) // rb:a fetched
@@ -329,7 +329,7 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
 
   it('takes the focus given to its tab', () => {
     const { documents } = documentFixture(), focus = vi.fn(), listeners = { getSnapshot: () => [], subscribe: () => () => {} }
-    const service = new DeadlockService(documents, listeners as never, {} as never, undefined, undefined, focus)
+    const service = new DeadlockService(documents, listeners as never, {} as never, undefined, () => undefined, focus)
     const tab = documents.openCustom('deadlocks', 'Deadlocks', 'c1', '')
     documents.activate(tab.id)
     focus.mockClear()

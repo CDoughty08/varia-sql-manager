@@ -4,7 +4,7 @@ import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { ConnectionService } from '../services/connections'
-import { CustomDocumentTargets } from '../services/custom-document-targets'
+import { CustomDocumentTargets, type FollowingDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import { isBigQueryConnection } from '../services/connection-availability'
 
@@ -65,9 +65,9 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     private readonly documents: DocumentService,
     private readonly connections: ConnectionService,
     private readonly api: DeadlockApi,
-    private readonly notifications?: Pick<NotificationService, 'notify'>,
+    private readonly notifications: Pick<NotificationService, 'notify'> | undefined,
     /** A live connection's durable target: what lets a tab follow its server to a new connection. */
-    targetIdOf?: (connectionId: string) => string | undefined,
+    targetIdOf: FollowingDocumentTargetOptions['targetIdOf'],
     focus?: (id: string) => void
   ) {
     super({ tabs: {} })

@@ -9,7 +9,7 @@ import { liveGeneration } from './services/backend'
 import { isLiveConnection } from './services/connection-availability'
 import { advancedDefaults, advancedToStore, canRememberPassword, connectionDefaults, credentialBinding, rememberedProfile, type ConnectionLibrary, type ConnectionLibraryView, type ConnectionProfile, type ConnectionProfileInput, type ConnectionSaveView, type SecretStorageState } from '../../shared/connections'
 import { bigQueryTargetOptions, connectionTargetOptions, isBigQueryTarget } from '../../shared/connection-targets'
-import { connectionKey, matchingAlias } from '../../shared/connections'
+import { connectionKey, matchingAlias, unlabelled } from '../../shared/connections'
 import { connectionDropSlot, connectionFolderMemberKey, connectionFolderNameErrors, groupConnectionsByFolder, type DropEdge } from '../../shared/connection-folders'
 import type { BigQueryConnectionProfile, BigQueryLibraryView, PickedKeyFile } from '../../shared/bigquery-connections'
 import type { ProviderId } from '../../shared/providers'
@@ -60,10 +60,7 @@ const historyNotSaved = 'Connected, but the changed name, color or environment c
 const connectingLabel = 'Connecting…'
 const testConnectionLabel = 'Test Connection'
 const cancelLabel = 'Cancel'
-// The settings' key without the labels, which it never includes: a label the schema refuses (a blank Custom environment)
-// must not hide the server and login from the comparison.
-const settingsKey = (from: ConnectionOptions) => entryKey({ ...from, displayName: undefined, color: undefined, environment: undefined, readOnly: undefined })
-const shape = (from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']) => JSON.stringify([settingsKey(from) ?? null, labels(from, autoReconnect)])
+const shape = (from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']) => JSON.stringify([entryKey(from) ?? null, labels(from, autoReconnect)])
 function unwrap<T>(result: ApiResult<T>): T { if (!result.ok) throw new Error(result.error); return result.value }
 function message(error: unknown) { return error instanceof Error ? error.message : 'The operation failed.' }
 /** Whether a drag over the rail is in the empty space under its last list, not a gap between lists. */
@@ -88,7 +85,7 @@ const entryOf = (row: HistoryRow) => 'sql' in row ? row.sql : row.bigQuery
 const memberKeyOf = (row: HistoryRow) => connectionFolderMemberKey({ options: entryOf(row).options })
 const rowTime = (row: HistoryRow) => entryOf(row).lastConnected ?? ''
 const bigQueryShape = bigQueryFormShape
-const bigQueryKey = (from: BigQueryConnectionOptions) => { try { return connectionKey(bigQueryFormOptions({ ...from, displayName: undefined, color: undefined, environment: undefined, readOnly: undefined })) } catch { return undefined } }
+const bigQueryKey = (from: BigQueryConnectionOptions) => { try { return connectionKey(bigQueryFormOptions(unlabelled(from))) } catch { return undefined } }
 const railStorageKey = 'varia.connect.railWidth'
 function loadRailWidth(dialogWidth: number): number {
   try {
@@ -858,7 +855,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
    *  Custom label or Advanced field cannot be used. */
   function labelledOptions(from: ConnectionOptions = options): ConnectionOptions | undefined {
     if (sqlAdvancedErrorEntry) {
-      setError(sqlAdvancedErrorEntry[1]); setProperties('advanced')
+      setError(''); setProperties('advanced')
       setTimeout(() => dialog.current?.querySelector<HTMLInputElement>('#advanced-' + sqlAdvancedErrorEntry[0])?.focus(), 0)
       return undefined
     }
@@ -1056,7 +1053,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     }
     // Settings another saved entry already has are not new; Save must be available (library loaded, a server, authentication ready); a label Save then refuses keeps the prompt open with its error.
     // Aliases (several entries with these settings and none named by the labels) are saved too: Save would overwrite one.
-    const key = settingsKey(options)
+    const key = entryKey(options)
     if (!touched.current || (!sqlAdvancedError && form === pristine.current) || library.profiles.some(profile => entryKeys.get(profile.id) === key) || !loaded || !options.server.trim() || !authReady) return undefined
     return {}
   }
@@ -1154,7 +1151,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   /** BigQuery's form as main takes it, with the environment as stored, or undefined after saying why it cannot be. */
   function bigQueryLabelled(from: BigQueryConnectionOptions = bigQuery): BigQueryConnectionOptions | undefined {
     if (bigQueryAdvancedError) {
-      setError(bigQueryAdvancedError); setProperties('advanced')
+      setError(''); setProperties('advanced')
       return undefined
     }
     const environment = parseEnvironment(from.environment)
@@ -1295,7 +1292,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function initialBigQueryTarget(value: BigQueryConnectionOptions) {
     try {
       const target = initialTargetId ? connections.connectionTargets.get(initialTargetId) : undefined
-      return target && JSON.stringify(target.options) === JSON.stringify(bigQueryTargetOptions(value)) ? target : undefined
+      return target && JSON.stringify(target.options) === JSON.stringify(bigQueryTargetOptions(unlabelled(value))) ? target : undefined
     } catch { return undefined }
   }
   async function remove(profile: ConnectionProfile) {
@@ -1569,7 +1566,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // This only chooses a reconnect candidate. Main still proves complete credentials/settings equivalence.
   function matchingTarget(value: ConnectionOptions): string | undefined {
     try {
-      const encoded = JSON.stringify(connectionTargetOptions(value))
+      const encoded = JSON.stringify(connectionTargetOptions(unlabelled(value)))
       const target = initialTarget(value)
       if (target && ['disconnected', 'lost'].includes(target.lifecycle.state)) return target.id
       if (value.password) return
@@ -1584,7 +1581,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function initialTarget(value: ConnectionOptions) {
     try {
       const target = initialTargetId ? connections.connectionTargets.get(initialTargetId) : undefined
-      return target && JSON.stringify(target.options) === JSON.stringify(connectionTargetOptions(value)) ? target : undefined
+      return target && JSON.stringify(target.options) === JSON.stringify(connectionTargetOptions(unlabelled(value))) ? target : undefined
     } catch { return undefined }
   }
   /** Trust server certificate and connect (or test, or save, after a failed Test or Save check): checks the box, as the
@@ -1729,7 +1726,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     pendingFolderFocus.current = nextFolder ? { kind: 'folder', id: nextFolder.id } : { kind: 'newButton' }
     clearNotice()
     connectionFolders.deleteFolder(folderId)
-    setFolderError('')
+    setFolderError(''); setFolderNameError('')
     if (renamingFolderId === folderId) {
       setRenamingFolderId(undefined)
       setRenameFolderName('')
@@ -2174,10 +2171,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               <Segmented id="connect-server-type" label="Server type" manual segments={serverTypeSegments} value={serverType.type} disabled={locked} onChange={type => changeServerType(type as ProviderId)} />
               <div className="connect-header-actions">
                 {isBigQuery
-                  ? <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !loaded || !ready} onClick={() => void saveBigQuery(!bigQuerySelected?.favorite)}><Icon name={bigQuerySelected?.favorite ? 'star-full' : 'star-empty'} />{bigQuerySelected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
+                  ? <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !ready} onClick={() => void saveBigQuery(!bigQuerySelected?.favorite)}><Icon name={bigQuerySelected?.favorite ? 'star-full' : 'star-empty'} />{bigQuerySelected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
                   : <>
-                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(!selected?.favorite)}><Icon name={selected?.favorite ? 'star-full' : 'star-empty'} />{selected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
-                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(undefined, !selected?.registered)}>{selected?.registered ? 'Unregister server' : 'Register server'}</button>
+                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(!selected?.favorite)}><Icon name={selected?.favorite ? 'star-full' : 'star-empty'} />{selected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>
+                      <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !loaded || !authReady || !!sqlAdvancedError} onClick={() => void saveProfile(undefined, !selected?.registered)}>{selected?.registered ? 'Unregister server' : 'Register server'}</button>
                     </>}
               </div>
             </div>
@@ -2268,7 +2265,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       </section>}
                     </>}
                     {authNote && <div className="property-row"><span /><p className="field-note" id="connect-auth-note">{authNote}</p></div>}
-                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label="Load databases" title="Load databases from this server" disabled={locked || dbBusy || !authReady || !!sqlAdvancedError} onClick={() => void loadDatabases()}><Icon name={dbBusy ? 'loading' : 'refresh'} spin={dbBusy} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
+                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label="Load databases" title={activeAdvancedError || 'Load databases from this server'} {...advancedBlocked} disabled={locked || dbBusy || !authReady || !!sqlAdvancedError} onClick={() => void loadDatabases()}><Icon name={dbBusy ? 'loading' : 'refresh'} spin={dbBusy} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
                     {/* The list loads as the field takes focus: its line is always there, and only a failure's words need more. */}
                     <div className="property-row connect-note-row"><span /><NoteSpace notes={[databasesLoading, noDatabases]}><div><LoadStatus note={dbBusy ? { text: databasesLoading } : dbNote} />{!dbBusy && dbDetails && <FailureDetails details={dbDetails} />}</div></NoteSpace></div>
                     <fieldset className="property-section connect-security-group">
@@ -2308,7 +2305,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               {properties === 'string' && !isBigQuery && <div className="connection-preview">
                 <div className="connect-preview-header">
                   <span className="field-note">Preview generated by SqlClient (password omitted).</span>
-                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={!preview || !authReady || !!sqlAdvancedError || !options.server.trim()} onClick={copyPreview}>{copiedString ? 'Copied' : 'Copy'}</button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" title={activeAdvancedError || undefined} {...advancedBlocked} disabled={!preview || !authReady || !!sqlAdvancedError || !options.server.trim()} onClick={copyPreview}>{copiedString ? 'Copied' : 'Copy'}</button>
                 </div>
                 <textarea className="ui-field" aria-label="Connection string preview" readOnly value={preview || 'Preparing connection string…'} />
                 <div className="connect-paste-box">
@@ -2333,7 +2330,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
           {serverType.previous && <p className="field-note" role="status">Server type changed to {serverTypeLabels[serverType.type]}; the {serverTypeLabels[serverType.previous]} fields are kept. <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={undoServerTypeChange}>Undo</button></p>}
           {busyNotice && !confirmClose && !sourcePrompt && <p className="field-note" role="status">{busyNotice}</p>}
           {!error && folderError && <p className="field-note" role="alert" data-tone="warning"><Icon name="warning" />{folderError}</p>}
-          {!error && activeAdvancedError && <p className="field-note" id={advancedErrorId} role="alert" data-tone="warning"><Icon name="warning" />{activeAdvancedError}</p>}
+          {activeAdvancedError && <p className="field-note" id={advancedErrorId} role="alert" data-tone="warning"><Icon name="warning" />{activeAdvancedError}</p>}
           {error && <div ref={failureBox} className="connect-failure">
             <InlineError message={error} code={shownFailure?.code} details={shownFailure?.details} context={shownFailure ? `${shownFailure.checking === 'save' ? 'Checking the password with' : shownFailure.checking ? 'Testing the connection to' : 'Connecting to'} ${shownFailure.server}` : undefined} actions={fixActions}
               note={fix === 'strict' ? strictCertificate : fix === 'pinned' ? pinnedCertificate : undefined} />

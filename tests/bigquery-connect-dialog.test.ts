@@ -164,7 +164,14 @@ describe('Connect dialog: BigQuery', () => {
     const row = [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.textContent?.includes('varia-alpha'))!
     await act(async () => row.click())
     expect(labels()).toEqual(['Alpha billing', 'Development', 'off'])
+    const selected = () => [...view.host.querySelectorAll('.connection-list-row.selected')].map(item => item.textContent?.includes('varia-alpha'))
+    expect(selected()).toEqual([true])
+    // A Custom label still blank hides no other label of the connection.
+    await view.set('#connect-environment', 'custom')
+    expect(labels()).toEqual(['Alpha billing', 'custom', 'off'])
+    await view.set('#connect-environment', 'Development')
     await view.set('#connect-bq-project', 'varia-beta')
+    expect(selected()).toEqual([])
     expect(labels()).toEqual(['Beta ledger', 'Production', 'on'])
     await view.set('#connect-bq-project', 'varia-gamma')
     expect(labels()).toEqual(['', '', 'inherit'])
@@ -426,6 +433,9 @@ describe('Connect dialog: BigQuery', () => {
     await view.set('#bq-max-bytes', '-5')
     expect(view.button('Connect').disabled).toBe(true)
     expect(view.button('Save').disabled).toBe(true)
+    // Each button it turns off says why.
+    const reason = view.$('#connect-advanced-error')!.textContent
+    for (const label of ['Connect', 'Save', 'Test Connection', 'Add favorite']) expect([view.button(label).disabled, view.button(label).title, view.button(label).getAttribute('aria-describedby')]).toEqual([true, reason, 'connect-advanced-error'])
     await view.set('#bq-max-bytes', '100')
     expect(view.button('Connect').disabled).toBe(false)
   })

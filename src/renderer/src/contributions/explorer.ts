@@ -14,6 +14,7 @@ import { explorerNodeOf, filterable, objectNodeOf, peekPropertiesOf, type Explor
 import type { QuickPickItem } from '../quickinput/QuickInputService'
 import { connectSavedProfile, type SavedProfileConnectTarget } from '../services/connect-profile'
 import type { LiveConnection } from '../services/connections'
+import { wentAhead } from '../services/disconnect'
 import { windows } from '../core/windows'
 import { serverItems } from './query'
 
@@ -312,8 +313,8 @@ export function explorerContribution({ commands, documents, connections, explore
           .map(server => server.targetId!)
         if (!targetIds.length) { cancelFolderConnect(folderId); return }
         const outcomes = await disconnectCoordinator.disconnectMany(targetIds, connectionFolders?.getSnapshot().folders.find(folder => folder.id === folderId)?.name ?? node.label)
-        // Only a Disconnect that went ahead ends a running Connect Folder: Cancel, or a refusal, changes nothing.
-        if ([...outcomes.values()].some(({ status }) => status === 'disconnected' || status === 'not-connected' || status === 'failed')) cancelFolderConnect(folderId)
+        // Only a Disconnect that went ahead ends a running Connect Folder: Cancel, a refusal, or a tab that changed during the question disconnects nothing.
+        if ([...outcomes.values()].some(wentAhead)) cancelFolderConnect(folderId)
         let firstError: string | undefined
         let firstWarning: string | undefined
         for (const outcome of outcomes.values()) {

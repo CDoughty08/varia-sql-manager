@@ -196,8 +196,8 @@ first one they come to name on that server: it stays as you left it for that one
 another saved connection shows its own. One set before any server was typed is for the first saved one you type. Save
 makes the labels that connection's, so nothing set before it follows you to another.
 
-An Advanced value out of range turns off Connect, Save and Test Connection, and a line above them says which value and
-what it may be, on every tab. A folder name that cannot be used says why under its field.
+An Advanced value out of range turns off Connect, Save, Test Connection, Add favorite and Register server. A line above the
+buttons says which value and what it may be, on every tab, and so does the tooltip of each button it turns off. A folder name that cannot be used says why under its field.
 
 **Test Connection**, beside Reset, signs in with the form as it is (a typed or remembered password included) through
 the same path and limits as Load databases, so like Load databases it signs in to the login's default database first
@@ -237,6 +237,8 @@ When queries are attached, Disconnect asks to keep their tabs, close query tabs 
   Every answer (unsaved changes and transactions too) comes before the first connection closes, so Cancel leaves all of
   them connected and a running Connect Folder connecting. While one of them cannot disconnect, such as during a restore, none does and the reason names it. Should
   one fail to close, the others still disconnect and the error names it.
+- Typing in a query, or opening one, after the last answer does not stop the disconnect. If a query about to close was
+  edited by then, its server disconnects and that server's query tabs stay open.
 - Closing asks about every unsaved query and transaction before disconnecting or removing any tab; explicit saves stay
   saved if a later choice is cancelled.
 - Running queries need an explicit cancellation choice (completed statements may already have taken effect). An active

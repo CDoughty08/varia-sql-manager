@@ -5,7 +5,7 @@ import type { QueryRunJob } from '../services/query-run-evidence'
 import { bigQueryPlanCacheKey, clearBigQueryPlanCacheForConnection, readBigQueryPlanCache, writeBigQueryPlanCache } from './BigQueryPlanCache'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
-import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
+import { CustomDocumentTargets, type FollowingDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 
 export interface BigQueryPlanTabState {
@@ -38,7 +38,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
 
   constructor(
     private readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'activate' | 'subscribe'> & Partial<Pick<DocumentService, 'get'>> & { getSnapshot(): { activeId: string } },
-    private readonly options?: CustomDocumentTargetOptions & {
+    private readonly options: FollowingDocumentTargetOptions & {
       readonly revealDocument?: (id: string) => void
       readonly focus?: (id: string, current: () => boolean) => void
       readonly api?: Pick<VariaApi, 'bigQueryJobPlan'>
@@ -46,7 +46,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
     }
   ) {
     super({ tabs: {} })
-    this.targetBindings = new CustomDocumentTargets(options ?? {})
+    this.targetBindings = new CustomDocumentTargets(options)
     this.registration = documents.registerProvider(this)
     // A round trip to another tab must also dismiss an outstanding reveal or deferred focus.
     let active = documents.getSnapshot().activeId
@@ -82,7 +82,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
 
   /** Only the run owner can supply permission to navigate. Verify it again after the provider replies. */
   async openOwnPlan(job: QueryRunJob, statement: PlanStatement, current: () => boolean): Promise<boolean> {
-    if (!this.options?.api || this.disposed || !current()) return false
+    if (!this.options.api || this.disposed || !current()) return false
     const revision = ++this.navigation
     const { connectionId, project, jobId, location } = job
     // A second click can share the pending read only for this exact run receipt. The newest
@@ -174,7 +174,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   revision(): number { return 0 }
   focus(id: string): void {
     const revision = this.navigation
-    this.options?.focus?.(id, () => !this.disposed && revision === this.navigation &&
+    this.options.focus?.(id, () => !this.disposed && revision === this.navigation &&
       this.documents.getSnapshot().activeId === id && !!this.get(id))
   }
   follows(): boolean { return false }

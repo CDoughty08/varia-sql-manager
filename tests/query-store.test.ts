@@ -254,6 +254,7 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: (kind, name) => { const id = `doc-${nextId++}`; opened.push({ id, kind, name }); return { id } as never },
         activate: vi.fn(),
@@ -621,6 +622,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-h4' }) as never,
         activate: vi.fn(),
@@ -697,6 +699,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: kind => { opened.push(kind); return { id: 'doc-' + opened.length } as never },
         activate: vi.fn(),
@@ -844,6 +847,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
 
   it('M5 & L3: exposes primary plan selector when plans > 12, resets confirmAction on plan switch, and escapes ] in ALTER DATABASE', async () => {
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-m5' }) as never,
         activate: vi.fn(),
@@ -958,6 +962,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-m6' }) as never,
         activate: vi.fn(),
@@ -983,6 +988,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
   it('names the server in the tab, so the same database on two servers opens two tabs that differ', () => {
     const names: string[] = []
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: (_kind: unknown, name: string) => { names.push(name); return { id: name } as never },
         activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(), registerProvider: () => ({ dispose: () => {} })
@@ -1039,6 +1045,7 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-c1' }) as never,
         activate: vi.fn(),
@@ -1137,6 +1144,7 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-m1' }) as never,
         activate: vi.fn(),
@@ -1236,6 +1244,7 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
   it('M2 & L3: surfaces refresh errors when stale rows exist and gates control reloads + Overview jump buttons when Query Store is Off', async () => {
     const querySpy = vi.fn(async () => ({ ok: true as const, value: { operation: 'ranked' as const, database: 'OffDb', elapsedMs: 1, rows: [] } }))
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-m2' }) as never,
         activate: vi.fn(),
@@ -1346,6 +1355,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     }
 
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-r3-m1' }) as never,
         activate: vi.fn(),
@@ -1423,6 +1433,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const saveCopy = vi.fn(async () => undefined)
     const writeClipboardText = vi.fn(async () => ({ ok: false as const, error: 'Clipboard denied' }))
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-r3-l1' }) as never,
         activate: vi.fn(),
@@ -1508,6 +1519,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const newQuery = vi.fn()
     const notify = vi.fn()
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-trunc' }) as never,
         activate: vi.fn(),
@@ -1584,6 +1596,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const setConns = (next: typeof conns) => { conns = next; for (const fn of listeners) fn() }
     const executeObjectAction = vi.fn(async () => ({ ok: true as const, value: { steps: [{ status: 'done' as const, title: 'ok' }], messages: [], elapsedMs: 1 } }))
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-relabel' }) as never,
         activate: vi.fn(),
@@ -1662,6 +1675,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const ops: string[] = []
     const cancels: string[][] = []
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: 'doc-no-dup' }) as never,
         activate: vi.fn(),
@@ -1730,6 +1744,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     ])
     let closedCallback: ((id: string) => void) | undefined
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: (_k, title) => ({ id: title }) as never,
         activate: vi.fn(),
@@ -1787,6 +1802,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
   it('PR #984 Nit #2 & #7: open() matches database names case-sensitively and queryStoreChips supports Enabled / Read-only database / Off', () => {
     let seq = 0
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: () => ({ id: `doc-cs-${++seq}` }) as never,
         activate: vi.fn(),
@@ -1831,6 +1847,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     const openCustomSet = new Set<string>()
     const activate = vi.fn()
     const service = new QueryStoreService({
+      targetIdOf: () => undefined,
       documents: {
         openCustom: kind => { const id = `${kind}-${++seq}`; openedCustom.push(id); openCustomSet.add(id); return { id } as never },
         activate,
