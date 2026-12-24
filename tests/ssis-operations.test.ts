@@ -602,11 +602,11 @@ describe('Integration Services Operations documents', () => {
     expect(service.canCancelStop(id, 99)).toBe(false)
 
     const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
-    // Avoid mounting LiveGridPane under renderToStaticMarkup (its grid needs a browser); StoppingBar renders above the grid.
+    // Avoid mounting LiveGridPane under renderToStaticMarkup (its grid needs a browser).
     fixture.handle().set({ status: 'live', probes: { 'ssis.operations.list': { state: 'unavailable', intervalMs: 2000, effectiveIntervalMs: 2000, reason: 'NOT_SUPPORTED', note: 'n/a' } } })
     const markup = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(SsisOperations, { documentId: id }) }))
-    expect(markup).toContain(operationsText.stoppingOperation(42))
-    expect(markup).toContain('aria-label="Cancel stopping operation 42"')
+    // In the header, whose popover holds Cancel (ssis-run-render.test.ts).
+    expect(markup.slice(0, markup.indexOf('</header>'))).toContain(operationsText.stoppingOperation(42))
     fixture.handle().set({ status: 'live', probes: {} })
 
     const requestId = api.executeSsis.mock.calls[0][0].requestId
@@ -630,7 +630,6 @@ describe('Integration Services Operations documents', () => {
     const missing = 'This server has no SSIS Catalog (it may have been deleted).'
     handle().set({ status: 'ended', ended: { ended: 'failed', code: 'CATALOG_MISSING', message: missing, ticks: 0, elapsedMs: 1 }, error: { code: 'CATALOG_MISSING', message: missing } })
     expect(service.ended(id)).toEqual({ code: 'CATALOG_MISSING', message: operationsText.noCatalog, missing: true })
-    expect(service.get(id)?.notice).toBeUndefined()
     expect(context.getState()).toMatchObject({ ssisOperationsRefreshable: false, ssisOperationsPausable: false })
     expect(commands.isEnabled('ssis.refreshOperations')).toBe(false)
     expect(commands.isEnabled('ssis.pauseOperations')).toBe(false)
@@ -662,7 +661,7 @@ describe('Integration Services Operations documents', () => {
     expect(commands.isEnabled('ssis.refreshOperations')).toBe(false)
   })
   it('pauses and resumes, and copies the selected rows', async () => {
-    const { operations: service, handle, context, commands } = operations()
+    const { operations: service, handle, context, commands, notifications } = operations()
     const id = service.open('c1', 'operations')
     handle().set({ status: 'live' })
     await commands.execute('ssis.pauseOperations', undefined, 'api')
@@ -679,7 +678,7 @@ describe('Integration Services Operations documents', () => {
     expect(grid.copy).toHaveBeenCalledWith(true)
     grid.copy.mockResolvedValueOnce({ ok: false, error: 'This live view stopped; its rows are no longer available.', code: 'RESULT_RELEASED' } as never)
     await commands.execute('ssis.copyOperations', undefined, 'api')
-    expect(service.get(id)?.notice).toMatchObject({ tone: 'error', text: 'Could not copy the rows: This live view stopped; its rows are no longer available.' })
+    expect(notifications.getSnapshot().visible.at(-1)).toMatchObject({ severity: 'error', message: expect.stringContaining('Could not copy the rows: This live view stopped; its rows are no longer available.') })
   })
   it('copies with a header row when the copy column headers setting is on', async () => {
     const { operations: service, handle, commands, settings } = operations()

@@ -143,6 +143,8 @@ try {
   step = 'stop'
   // Stop Operation from the grid's menu asks first; Escape keeps it running and sends nothing.
   await selectOperation('108')
+  const gridTop = async () => Math.round((await grid().boundingBox()).y)
+  const restingTop = await gridTop()
   // The grid's active row is read back before the verb offers itself: a running execution can be stopped.
   await expect(verb('Stop Operation')).toBeEnabled()
   await grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^108$/ }) }).locator(gridPart.cell).nth(2).click({ button: 'right' })
@@ -155,6 +157,8 @@ try {
   await expect(question).toContainText('server-a')
   await expect(question).toContainText('Execution #108')
   await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
+  // The question floats over the page: the rows stay where they are.
+  expect(await gridTop()).toBe(restingTop)
   await page.keyboard.press('Escape')
   await expect(question).toHaveCount(0)
   expect(await calls('ssis.execute')).toEqual([])
@@ -167,6 +171,7 @@ try {
   }])
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status ?? 'gone').toBe('Stopping')
   expect((await rows()).find(row => row.id === '108')).toMatchObject({ tone: 'warning' })
+  expect(await gridTop()).toBe(restingTop)
   await expect(verb('Stop Operation')).toBeDisabled()
   await page.screenshot({ path: 'artifacts/ssis-operations-stopping.png' })
   await expect.poll(async () => (await rows()).some(row => row.id === '108'), { timeout: 20000 }).toBe(false)
@@ -318,6 +323,12 @@ try {
   await runView.getByRole('tab', { name: 'Details' }).click()
   await expect(localGrid(page, 'Parameters used')).toHaveAttribute('aria-label', /^Parameters used, 2 rows, /)
   await expect(execution.getByLabel('Details', { exact: true })).toContainText('SERVER-A')
+  // Only the page scrolls: nothing around the document can be scrolled, which would take its header out of the frame.
+  expect(await execution.evaluate(frame => {
+    const past = []
+    for (let around = frame.parentElement; around; around = around.parentElement) if (around.scrollHeight > around.clientHeight + 1 && around.clientHeight > 0) past.push(around.className)
+    return past
+  })).toEqual([])
   expect((await calls('ssis.execution')).length).toBe(readsBefore)
   await runView.getByRole('tab', { name: /^Messages/ }).click()
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 4 rows, 7 columns$/)
@@ -514,6 +525,20 @@ try {
   step = 'execution preview and compact picker'
   await size(1610, 940)
   await fromCatalog('server-a', 'All Executions')
+  // The preview's place is kept from the start: the row pressed first is still under the pointer when a slow double-click's
+  // second press comes, and it opens the run.
+  await expect(page.getByRole('region', { name: 'Execution preview', exact: true })).toContainText('No execution selected')
+  const pressed = grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^102$/ }) }).locator(gridPart.cell).nth(1)
+  const target = await pressed.boundingBox()
+  const at = [target.x + target.width / 2, target.y + target.height / 2]
+  await page.mouse.click(...at)
+  await expect(page.getByRole('region', { name: 'Preview of execution 102', exact: true })).toContainText('Load facts')
+  expect(await pressed.boundingBox()).toEqual(target)
+  await page.mouse.move(...at)
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  await expect(documentFrame(page, 'Execution 102')).toBeVisible()
+  await history().getByRole('button', { name: 'Back', exact: true }).click()
   await selectOperation('103')
   const preview = page.getByRole('region', { name: 'Preview of execution 103', exact: true })
   await expect(preview).toContainText('Failed at Load facts')
@@ -555,6 +580,44 @@ try {
   await preview.getByRole('button', { name: 'Close preview' }).click()
   await expect(frame()).toBeVisible()
   await size(1440, 900)
+
+  step = 'stop on a run page'
+  // A running run's title is whole beside its live controls, and asking, stopping and ending move nothing on the page.
+  await mkdir(resolve(control, 'ssis'), { recursive: true })
+  await writeFile(resolve(control, 'ssis', 'running'), '')
+  const runningId = (await rows()).find(row => row.status === 'Running').id
+  await selectOperation(runningId)
+  await grid().focus()
+  await page.keyboard.press('Enter')
+  const runningRun = documentFrame(page, `Execution ${runningId}`)
+  const stop = runningRun.getByRole('button', { name: 'Stop Operation', exact: true })
+  await expect(stop).toBeEnabled()
+  const runTitle = runningRun.getByRole('heading', { level: 1 })
+  expect(await runTitle.evaluate(heading => heading.scrollWidth <= heading.clientWidth)).toBe(true)
+  const layout = async () => (await Promise.all([runTitle, stop, runningRun.getByRole('button', { name: 'Refresh', exact: true }), runningRun.getByRole('region', { name: 'Tasks', exact: true })]
+    .map(part => part.boundingBox()))).map(({ x, y }) => [Math.round(x), Math.round(y)])
+  const settled = await layout()
+  await mkdir(resolve(control, 'hold'), { recursive: true })
+  await writeFile(resolve(control, 'hold', 'ssis.execute'), '')
+  await stop.click()
+  await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
+  expect(await layout()).toEqual(settled)
+  await question.getByRole('button', { name: 'Stop Operation', exact: true }).click()
+  await expect(runningRun.getByRole('button', { name: `Stopping operation ${runningId}…`, exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('grid')
+  expect(await layout()).toEqual(settled)
+  await rm(resolve(control, 'ssis', 'running'))
+  await rm(resolve(control, 'hold', 'ssis.execute'))
+  await expect(runningRun.getByRole('button', { name: `Stopping operation ${runningId}…`, exact: true })).toHaveCount(0)
+  await runningRun.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(documentState(runningRun)).toHaveText('Failed')
+  await expect(stop).toBeDisabled()
+  // A finished run's page may put its verdict above the chart, which only the run's end brings.
+  expect((await layout()).slice(0, 3)).toEqual(settled.slice(0, 3))
+  await history().getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(frame()).toBeVisible()
+  console.log('Stop on a run page passed: the title is whole, and asking, stopping and ending move nothing.')
+
   step = 'light'
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
   await page.screenshot({ path: 'artifacts/ssis-operations-light.png' })

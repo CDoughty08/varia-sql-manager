@@ -19,7 +19,8 @@ import { settle as settled } from './fixtures/settle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 // Lightweight LocalGrid mock exposing row selection buttons so happy-dom tests can deterministically drive active row changes.
-vi.mock('../src/renderer/src/grid/LocalGrid', () => ({
+vi.mock('../src/renderer/src/grid/LocalGrid', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/renderer/src/grid/LocalGrid')>(),
   LocalGrid: ({ table, onActiveRow }: {
     readonly table: { readonly rows: readonly (readonly string[])[] }
     readonly onActiveRow?: (row: number | undefined) => void

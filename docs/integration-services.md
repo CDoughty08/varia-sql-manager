@@ -15,7 +15,8 @@ references, below), which adds and removes a project's environment references; a
 
 ## Monitoring several executions
 
-In **All Executions**, select a row to inspect its run alongside the list. The preview keeps the execution ID
+In **All Executions**, select a row to inspect its run alongside the list. The preview's side of the document is
+there from the start, so nothing moves when a run appears in it or you close it, and a double-click opens the run at any speed. The preview keeps the execution ID
 when the list changes. In a narrow group, use **Choose another execution** to return to the list. Press Enter
 or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
 grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
@@ -133,9 +134,11 @@ place in the history ("3 of 4"). Back and Forward show a step as it was left, wi
 F5 or Refresh reads the shown step again. A new step after Back drops the steps that were ahead, as a browser does.
 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
-  under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. While a
-  **Stop Operation** request is in flight (for example, waiting on SSISDB locks), an inline **Cancel** button lets you
-  cancel it from the UI. Stop results appear in a toast. Changing the selection or navigating to another page
+  under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. **Stop Operation** asks
+  beside its button, over the page: **Keep running**, Escape or a click elsewhere leaves the operation alone. While a
+  request is in flight (for example, waiting on SSISDB locks), the header shows **Stopping operation**; choose it to
+  **Cancel** the request. When the list can no longer be read, its last rows stay and the header says since when they are
+  stale; choose that for the reason and **Refresh**. Stop results appear in a toast. Changing the selection or navigating to another page
   dismisses an unanswered confirmation and tells you which operation was left alone. During refresh or after a
   timeout you can still stop a running execution using the last known package path. The catalog check verifies
   the path before sending the request.
@@ -145,12 +148,13 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 - **A run** (Open on an operation, the package node's **Last Execution** — or **Current Live Execution** while the package is
   running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
-  duration (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run.
+  duration (with the package's usual time), error and warning counts, caller and environment, with arrows for Older run and Newer run. The run you step from stays, dimmed, until the next one is
+  read, and the arrow keeps the focus, so Enter steps on.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`
   (`ssis.execution.live`, configurable `1 s / 2 s / 5 s` interval, Pause/Resume, and **Stop Operation** right in the header),
   streaming live messages newest-first through `LiveGridPane`, updating live task bars and `%` progress from `PreExecute` /
   `OnProgress` / `PostExecute` events, and live **Data Flows** row counts from `catalog.execution_data_statistics`. Two ticks
-  after reaching a final status, it settles cleanly into a finalized static view with **Re-run…**, Older run and Newer run.
+  after reaching a final status, it settles cleanly into a finalized static view, whose live controls turn grey where they are.
   Below the header: a callout with where a failed run failed, which tasks never ran (the first three, then how many more) and
   its first error (Show errors keeps only the errors); this run against the package's 29 runs before it (the run history, with
   a line saying how this run compares with the median, the success rate and the failures, and All runs to go to the package's

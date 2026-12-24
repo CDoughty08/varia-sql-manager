@@ -1,0 +1,58 @@
+// @vitest-environment happy-dom
+// A grid sizes its columns once, from its first rows: the owner's widest texts keep room for what those rows do not hold,
+// and a list read again under one kept state makes room for longer values.
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { ResultColumn, ResultDescriptor } from '../src/shared/contracts'
+import { GridView, type GridSource } from '../src/renderer/src/grid/GridView'
+import { useGrownColumns } from '../src/renderer/src/grid/LocalGrid'
+import type { GridViewState } from '../src/renderer/src/results/ResultsService'
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+const cleanups: (() => void)[] = []
+afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); document.body.replaceChildren() })
+
+/** The width a column gets when the first rows' values are `chars` long. */
+async function firstWidth(chars: number, widest?: readonly (string | undefined)[]): Promise<number> {
+  const root = document.body.appendChild(document.createElement('div')), scroller = root.appendChild(document.createElement('div'))
+  for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300], ['offsetHeight', 300]] as const) Object.defineProperty(scroller, name, { configurable: true, value })
+  const columns: ResultColumn[] = [{ name: 'Status', dataType: 'nvarchar' }, { name: 'End', dataType: 'datetimeoffset' }] as ResultColumn[]
+  const snapshot = { state: 'complete' as const, rowsRead: 1, rowsStored: 1, rowsAvailable: 1, bytesStored: 0, truncatedCells: 0, incomplete: false }
+  const window = { first: 0, count: 1, colStart: 0, colEnd: 2, text: ['Running', ''], flags: new Uint8Array(2) }
+  const handle: GridSource = {
+    getSnapshot: () => snapshot, subscribe: () => () => {}, getWindow: async () => window, peekWindow: () => window, prefetch: () => {},
+    measure: async () => ({ rows: 1, widths: new Uint16Array([chars, 0]) })
+  }
+  const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
+  const view = new GridView({
+    root, scroller, handle, state, entry: 'e', resultNumber: 1, resultCount: 1, platform: 'win32', ...widest ? { widest } : {},
+    descriptor: { generation: 1, resultId: 1, batchNumber: 1, iteration: 1, index: 0, columns, kind: 'rows', ...snapshot } as ResultDescriptor,
+    onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
+  })
+  cleanups.push(() => view.dispose())
+  await vi.waitFor(() => expect(state.sized).toBe(true))
+  return state.widths![0]!
+}
+
+it('gives a column room for the owner\'s widest text when its first rows are short, and for longer rows as before', async () => {
+  const short = await firstWidth(7), word = await firstWidth(7, ['Ended unexpectedly']), long = await firstWidth(30, ['Ended unexpectedly'])
+  expect(word).toBeGreaterThan(short)
+  expect(word).toBe(await firstWidth('Ended unexpectedly'.length))
+  expect(long).toBeGreaterThan(word)
+})
+
+it('measures a list again when a second read holds a longer value than its columns were sized for', async () => {
+  const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true }
+  const table = (...names: string[]) => ({ columns: [{ name: 'Name' }], rows: names.map(name => [name]) })
+  const List = ({ data }: { readonly data: ReturnType<typeof table> }) => { useGrownColumns(data, state); return null }
+  const root = createRoot(document.createElement('div'))
+  cleanups.push(() => act(() => root.unmount()))
+  const show = async (data: ReturnType<typeof table>) => { state.sized = true; await act(async () => root.render(createElement(List, { data }))) }
+  await show(table('Daily.dtsx'))
+  expect(state.sized).toBe(true)
+  await show(table('Child.dtsx'))
+  expect(state.sized).toBe(true)
+  await show(table('Load every warehouse.dtsx'))
+  expect(state.sized).toBe(false)
+})

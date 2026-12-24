@@ -114,7 +114,6 @@ export interface SsisOperationsState {
   readonly stopping: readonly number[]
   /** Stop Operation waits for the user's answer about this operation (Tools › Options › Ask before Stop Operation). */
   readonly confirm?: StopTarget
-  readonly notice?: SsisOperationsNotice
   /** The tiles' counts from the last sample, in the catalogue's tile order (null where the source has none yet). */
   readonly counts?: readonly (number | null)[]
   /** The places visited and the one shown: the list, a package's runs or a run's page. */
@@ -148,7 +147,7 @@ export interface SsisOperationsServiceOptions extends CustomDocumentTargetOption
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly settings: ExternalStore<{ readonly values: SettingsValues }>
   /** Focuses a document's grid (the app's DOM); tests leave it out. */
-  readonly focus?: (id: string) => void
+  readonly focus?: (id: string, options?: FocusOptions) => void
   readonly newId?: () => string
 }
 
@@ -608,7 +607,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         || read.connectionId !== connectionId || this.generations.get(id) !== generation) return true
       const newest = read.model?.runs[0]
       if (newest) this.go(id, { kind: 'execution', executionId: newest.id })
-      else if (read.model) this.patch(id, { notice: { tone: 'info', text: operationsText.noRuns(name) } })
+      else if (read.model) this.tell(id, 'info', operationsText.noRuns(name))
       return true
     }
     unsubscribe = this.options.places.subscribe(() => { try { settle() } catch (failure) { onUnexpectedError(failure) } })
@@ -938,7 +937,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (!openingPreview) this.closeLiveExecution(id)
     const before = state.trail.places.map(place => place.key)
     this.patch(id, {
-      trail, notice: undefined, confirm: undefined, preview: undefined, previewFocused: false, missingPreview: false,
+      trail, confirm: undefined, preview: undefined, previewFocused: false, missingPreview: false,
       ...openingPreview ? {} : { liveExecution: undefined, failedStreamKey: undefined }
     })
     this.syncStops()
@@ -1486,7 +1485,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     return !!selected && !!state.connectionId && (selected.pending || selected.type === executionOperationType) && this.live(id) && this.actionPlace(id)?.kind === 'list'
   }
   /** The selected execution once its cells are read, with the connection to read it on; an operation of another type says why
-   *  in the document's notice instead. */
+   *  in a toast instead. */
   async selectedExecution(id: string): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
     const grid = this.grids.get(id)
     const before = this.get(id), place = this.actionPlace(id)
@@ -1501,7 +1500,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       || selected.id !== before.selected.id || this.options.documents.getSnapshot().activeId !== id
       || (!before.selected.pending && !sameOperation(selected, before.selected))
       || this.generations.get(id) !== generation || state.connectionId !== before.connectionId) return
-    if (selected.type !== executionOperationType) { this.patch(id, { notice: { tone: 'info', text: executionText.notExecution(selected.id) } }); return }
+    if (selected.type !== executionOperationType) { this.tell(id, 'info', executionText.notExecution(selected.id)); return }
     return { connectionId: state.connectionId, executionId: selected.id, ...selected.expectedExecution }
   }
 
@@ -1532,21 +1531,28 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         this.options.notify?.({ severity: 'info', message: `${state.label} · ${operationsText.notStoppable(operation)}` })
       return
     }
-    if (this.values['integrationServices.confirmStop']) this.patch(id, { confirm: target, notice: undefined })
+    if (this.values['integrationServices.confirmStop']) this.patch(id, { confirm: target })
     else void this.stop(id, target)
   }
 
-  answerStop(id: string, stop: boolean, question = this.get(id)?.confirm): void {
+  /** `refocus` false leaves the focus where a press outside the question has taken it. */
+  answerStop(id: string, stop: boolean, question = this.get(id)?.confirm, refocus = true): void {
     if (!question || question !== this.get(id)?.confirm) return
     this.patch(id, { confirm: undefined })
     if (stop) void this.stop(id, question)
-    this.options.focus?.(id)
+    // The page stays as it was scrolled when the question came up.
+    if (refocus) this.options.focus?.(id, { preventScroll: true })
+  }
+
+  /** An outcome in a toast named for the document's server: the page keeps its layout, whatever happens on it. */
+  private tell(id: string, severity: 'info' | 'error', text: string): void {
+    if (this.disposed) return
+    const label = this.get(id)?.label
+    this.options.notify?.({ severity, message: (label ? `${label} · ` : '') + text })
   }
 
   private stopSkipped(id: string, operationId: number): void {
-    if (this.disposed) return
-    const label = this.get(id)?.label
-    this.options.notify?.({ severity: 'info', message: (label ? `${label} · ` : '') + operationsText.stopSkipped(operationId) })
+    this.tell(id, 'info', operationsText.stopSkipped(operationId))
   }
 
   private sameStopTarget(id: string, target: StopTarget, reserved = false): boolean {
@@ -1625,7 +1631,6 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const requestId = this.newId()
     const release = this.reserveStop(connectionId, generation, operation.id, requestId)
     if (!release) { this.stopSkipped(id, operation.id); return }
-    this.patch(id, { notice: undefined })
     if (this.disposed || !this.sameStopTarget(id, operation, true) || targetId !== this.options.targetIdOf?.(connectionId)) {
       release()
       this.stopSkipped(id, operation.id)
@@ -1671,13 +1676,12 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       handle.setUserPaused(pause)
     }
   }
-  dismissNotice(id: string): void { if (this.get(id)?.notice) this.patch(id, { notice: undefined }) }
   /** Copy (with headers): the rows selected in the grid, as the results grid copies them. */
   listFocused(id: string): boolean { return this.actionPlace(id)?.kind === 'list' }
   async copy(id: string, headers: boolean): Promise<void> {
     if (!this.listFocused(id)) return
     const result = await this.grids.get(id)?.grid.copy(headers)
-    if (result && !result.ok && result.code !== 'CANCELLED') this.patch(id, { notice: { tone: 'error', text: operationsText.copyFailed(result.error), code: result.code } })
+    if (result && !result.ok && result.code !== 'CANCELLED') this.tell(id, 'error', operationsText.copyFailed(result.error))
   }
 
   /** Whether the document's server is connected, so its pages can read. */
@@ -1763,7 +1767,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private patch(id: string, patch: Partial<SsisOperationsState>): void {
     const state = this.get(id)
     if (!state || this.disposed) return
-    // The confirmation is inline. A row or place can change while the question is visible.
+    // The confirmation does not hold the page. A row or place can change while the question is visible.
     const question = state.confirm
     const next = { ...state, ...patch }
     const fields: Record<string, unknown> = next

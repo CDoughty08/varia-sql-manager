@@ -288,7 +288,7 @@ describe('Local grid filters', () => {
 
 describe('The Integration Services document', () => {
   it('drills from an execution\'s row to its run page in place, and Back and Forward walk it without reading again', async () => {
-    const { operations, commands, documents, requests, place, ssisPlaces, context } = document()
+    const { operations, commands, documents, requests, place, ssisPlaces, context, notifications } = document()
     const tab = operations.open('c1', 'executions')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     operations.attachGrid(tab, grid as unknown as LiveGrid)
@@ -316,7 +316,7 @@ describe('The Integration Services document', () => {
     await commands.execute('ssis.goBack', { tabId: tab }, 'toolbar')
     grid.select('44', ['44', 'Deploy project', 'Succeeded', '', '', '', 'Loads'], new Promise(resolve => setTimeout(resolve, 0)))
     expect(await operations.selectedExecution(tab)).toBeUndefined()
-    expect(operations.get(tab)?.notice).toEqual({ tone: 'info', text: executionText.notExecution(44) })
+    expect(notifications.getSnapshot().visible.at(-1)).toMatchObject({ severity: 'info', message: expect.stringContaining(executionText.notExecution(44)) })
   })
   it('remembers each run page\'s event chips and task, filtering locally when untruncated (even offline) and re-querying when truncated, and Refresh reads the shown place', async () => {
     const { operations, requests, place, ssisPlaces, connections } = document()
@@ -383,7 +383,7 @@ describe('The Integration Services document', () => {
     expect(place(tab)).toMatchObject({ executionId: 7, view: 'details' })
   })
   it('opens a package\'s runs and its last run from Object Explorer\'s package node', async () => {
-    const { operations, api, place, ssisPlaces, requests } = document()
+    const { operations, api, place, ssisPlaces, requests, notifications } = document()
     const tab = operations.openPackage('c1', 'Finance', 'Loads', 'Daily.dtsx')
     await settled()
     expect(api.packageRunsSsis).toHaveBeenCalledWith({ connectionId: 'c1', requestId: expect.any(String), folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' })
@@ -404,7 +404,7 @@ describe('The Integration Services document', () => {
     operations.openLastRun('c1', 'Finance', 'Loads', 'Empty.dtsx')
     await settled()
     expect(place(tab)).toMatchObject({ kind: 'package', package: 'Empty.dtsx' })
-    expect(operations.get(tab)?.notice?.text).toContain('no runs of Empty.dtsx')
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('no runs of Empty.dtsx')
     expect(commandDescriptor('ssis.packageExecutions').menus?.find(menu => menu.menu === 'explorer.context')?.when).toBe("explorerNode == 'ssisPackage' && !explorerServerLost")
     expect(commandDescriptor('ssis.lastRun').menus?.find(menu => menu.menu === 'explorer.context')?.when).toBe("explorerNode == 'ssisPackage' && !explorerServerLost && !explorerPackageRunning")
     expect(commandDescriptor('ssis.currentExecution').menus?.find(menu => menu.menu === 'explorer.context')?.when).toBe("explorerNode == 'ssisPackage' && !explorerServerLost && explorerPackageRunning")

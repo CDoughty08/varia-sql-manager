@@ -58,6 +58,9 @@ export interface LiveGridPaneProps {
   readonly contextMenu?: boolean
   /** False for a table whose order is its meaning (Blocking's chains in tree order): no header sort, no Sort items. */
   readonly sortable?: boolean
+  /** By catalogue column id, a text the column's first width always has room for (the longest of a fixed set of words, a whole
+   *  time): the first sample sizes the columns, and may hold only short ones. Read when the grid is built. */
+  readonly widest?: Readonly<Record<string, string>>
   /** Find in Results (Ctrl+F) in this grid: the owner's own filter box, since a live view has no Find. */
   onFind?(): void
   /** The owner's actions on the active row, offered in Query Output's menu and by their commands (an Activity Monitor
@@ -82,7 +85,7 @@ const indexesOf = (ids: readonly string[], columns: readonly { readonly id: stri
  * the source's args, and the grid says so when its rows are gone. This adds the "n new rows" button. Until the view's
  * first sample the grid area is empty.
  */
-function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, onFind, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
+function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, widest, onFind, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
   const { commands, settings } = useWorkbench()
   const columns = liveProbes[probe]?.tables?.[table]?.columns ?? []
   const [grid, setGrid] = useState<LiveGrid>()
@@ -102,6 +105,7 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
         // No SQL type hints: a live catalogue's columns name a type without its length, so a header would invent one
         // ("nvarchar(max)"), and live views follow SSMS's monitors, whose headers are names alone.
         entry: 'live', resultNumber: 1, resultCount: 1, label, followTail: first.mode === 'append', showTypes: false,
+        ...widest ? { widest: columns.map(column => Object.hasOwn(widest, column.id) ? widest[column.id] : undefined) } : {},
         // With Query Output's menu its keys are the catalogue's (outputGridFocus); without, the grid serves its own.
         clipboardKeys: !contextMenu,
         // The header sorts a snapshot table as a results grid's does; the backend sorts each sample (the probe's sort).

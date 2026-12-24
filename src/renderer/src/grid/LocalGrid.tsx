@@ -18,11 +18,28 @@ import { isHiddenColumn } from './hidden-columns'
 import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters } from './local-filter'
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
+import { columnsWiden } from './measure'
 import { scrollbarSize } from './scrollbar'
 import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, overlappingSelectionMessage, type GridSelection } from './selection'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
+
+/** The text lengths an owner-kept state's columns were last sized for. */
+const sizedFor = new WeakMap<GridViewState, readonly number[]>()
+/**
+ * For a list its owner reads again under one kept state (a document's Refresh): when a value has outgrown the widths the first
+ * read gave, the columns the user has not sized are measured again. Called by the grid's parent, so it runs after the grid
+ * has taken the new table and before its next frame.
+ */
+export function useGrownColumns(table: LocalTableData, state: GridViewState): void {
+  useEffect(() => {
+    if (!table.rows.length) return
+    const next = columnsWiden(sizedFor.get(state) ?? [], table, state.sized)
+    sizedFor.set(state, next.widest)
+    if (next.grew) state.sized = false
+  }, [table, state])
+}
 
 const visibleLocalColumnCount = (columns: LocalTableData['columns']): number => {
   let count = columns.length

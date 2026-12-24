@@ -587,6 +587,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - A transposed grid copies and saves as drawn, storing nothing: the request says `transposed` (and the header column),
     parts stay in result coordinates (`transposedCopyPlan`), and `ResultTextWriter`'s column-major mode writes a line per
     column for the rows drawn, counting the rest in `capped` (docs/ipc.md, Copy and Save Results As).
+  - A grid sizes its columns once, from its first rows. A list whose later rows are longer declares its longest texts
+    (`widest`, by column), and a catalog list read again under one kept state uses `useGrownColumns` (`grid/LocalGrid.tsx`).
   - Live tables show through `LiveGrid` (`src/renderer/src/live/`), which swaps each revision into its `GridView`; the
     row tone column (catalogue `role: 'tone'`, last) is hidden and left out of Copy and Save (`ResultJobs`).
   - **Local tables** show through `LocalGrid` (`grid/LocalGrid.tsx`): a small read-only table the renderer already holds (a
@@ -1446,7 +1448,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
-    presses, modals, menus, and `CloseWatcher`.
+    presses, modals, menus, and `CloseWatcher`. A small question about one verb (Operations' Stop Operation) is the same
+    popover on the verb's own button (`anchor`), as an `alertdialog` with the safe answer focused.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
     Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login and
     offers Refresh for every failure but a missing catalog.

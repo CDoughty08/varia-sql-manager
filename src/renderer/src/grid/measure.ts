@@ -1,4 +1,5 @@
 import type { ResultColumn } from '../../../shared/contracts'
+import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { gridLimits as g } from './constants'
 
 // Column widths come from character counts in the grid's monospace font, so sizing a column is O(1) per cell: before
@@ -46,6 +47,19 @@ export function initialWidth(headerTextWidth: number, chars: number, charWidth: 
 /** A double-click on a header border fits the header and the widest display text measured, between 32 and 3,000 px. */
 export function fitWidth(headerTextWidth: number, chars: number, charWidth: number): number {
   return clamp(Math.max(Math.ceil(headerTextWidth) + g.cellChrome, Math.ceil(chars * charWidth) + g.cellChrome), g.columnMinWidth, g.columnMaxWidth)
+}
+/**
+ * Whether a local table has a column holding longer text than the columns were last sized for (`widest`, empty before the
+ * first table), and the lengths they are sized for after `table`: the grid sizes its columns once, so when one has outgrown
+ * its width all are sized again from this table (LiveChart, useGrownColumns), which may narrow the others, so the lengths
+ * become this table's. While the grid has not sized yet (`sized` false: not drawn yet, hidden, or a measure asked for), it
+ * will size from the latest table, so the lengths are that table's and nothing more is asked.
+ */
+export function columnsWiden(widest: readonly number[], table: LocalTableData, sized = true): { readonly widest: number[]; readonly grew: boolean } {
+  if (!sized) widest = []
+  const next = table.columns.map((column, at) => table.rows.reduce((most, row) => Math.max(most, row[at]?.length ?? 4), column.name.length))
+  const grew = widest.length > 0 && next.some((length, at) => length > (widest[at] ?? 0))
+  return { widest: grew || widest.length === 0 ? next : next.map((length, at) => Math.max(length, widest[at] ?? 0)), grew }
 }
 /** The width of one digit in the grid font, from a measurement of 100 of them; a typical 12 px monospace digit if it fails. */
 export function measureCharWidth(measure: (text: string) => number): number {

@@ -28,6 +28,11 @@ export interface StateChipPopoverProps {
   readonly dismissOnModal?: boolean
   /** Pass `null` to render inline (tests); omit to stay in the trigger’s modal or its document body. */
   readonly portalTarget?: HTMLElement | null
+  /**
+   * The control the popover belongs to when that is not a chip of its own (a header's Stop Operation, whose question this
+   * is): no trigger is drawn, and the popover closes when the control goes out of sight. Called as the popover opens.
+   */
+  readonly anchor?: () => HTMLElement | null
   /** Toolbar actions use the same metrics as their neighbouring buttons, independent of chip typography. */
   readonly triggerButton?: { readonly size?: 'dense'; readonly variant?: 'secondary' }
   readonly triggerClassName?: string
@@ -36,10 +41,12 @@ export interface StateChipPopoverProps {
   readonly triggerDisabled?: boolean
   readonly triggerDataAttributes?: Readonly<Record<string, string | undefined>>
   readonly triggerOnPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void
-  readonly triggerContent: ReactNode
+  /** What the chip shows; needed unless `anchor` names another control. */
+  readonly triggerContent?: ReactNode
   readonly popoverClassName?: string
-  readonly popoverRole?: 'dialog' | 'alert' | 'status' | 'region'
+  readonly popoverRole?: 'dialog' | 'alertdialog' | 'alert' | 'status' | 'region'
   readonly popoverAriaLabel?: string
+  readonly popoverAriaDescribedBy?: string
   readonly popoverAriaLive?: 'polite' | 'assertive' | 'off'
   readonly popoverDataAttributes?: Readonly<Record<string, string | undefined>>
   /** When true, moves focus into the popover (first focusable descendant or popover container) when opened. */
@@ -67,6 +74,7 @@ export default function StateChipPopover({
   dismissOnOutsideClick = true,
   dismissOnModal = true,
   portalTarget,
+  anchor,
   triggerButton,
   triggerClassName,
   triggerTitle,
@@ -78,6 +86,7 @@ export default function StateChipPopover({
   popoverClassName,
   popoverRole = 'dialog',
   popoverAriaLabel,
+  popoverAriaDescribedBy,
   popoverAriaLive,
   popoverDataAttributes,
   autoFocusPopover = false,
@@ -87,16 +96,25 @@ export default function StateChipPopover({
   const workbench = useOptionalWorkbench()
   const menus = workbench?.menus
   const popoverId = useId()
-  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const triggerRef = useRef<HTMLElement | null>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
-  const setTriggerNode = useCallback((node: HTMLButtonElement | null) => {
+  const setTriggerNode = useCallback((node: HTMLElement | null) => {
     triggerRef.current = node
     // The modal guard redirects focus outside the active dialog. Keep its popovers in the same focus scope.
     setPortalRoot(node?.closest<HTMLElement>('[aria-modal="true"]') ?? node?.ownerDocument.body ?? null)
   }, [])
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
+  const anchorRef = useRef(anchor)
+  anchorRef.current = anchor
+  const anchored = anchor !== undefined
+  // Before the effects below, which read the trigger.
+  useLayoutEffect(() => {
+    if (!anchored || !open) return
+    setTriggerNode(anchorRef.current?.() ?? null)
+    return () => setTriggerNode(null)
+  }, [anchored, open, setTriggerNode])
 
   const close = useCallback((restoreFocus: boolean) => {
     const popover = popoverRef.current
@@ -195,7 +213,11 @@ export default function StateChipPopover({
     positionPopover()
 
     const view = doc.defaultView ?? window
-    const onResize = () => positionPopover()
+    const onResize = () => {
+      // Another tab or workspace over the control hides it, not the popover, which is outside both.
+      if (anchorRef.current && trigger && trigger.getClientRects().length === 0) close(false)
+      else positionPopover()
+    }
     view.addEventListener('resize', onResize)
     view.addEventListener('scroll', onResize, true)
     const observed: Element[] = []
@@ -303,6 +325,7 @@ export default function StateChipPopover({
     data-placement={placement}
     role={popoverRole}
     aria-label={popoverAriaLabel}
+    aria-describedby={popoverAriaDescribedBy}
     aria-live={popoverAriaLive}
     tabIndex={-1}
     onKeyDown={handlePopoverKeyDown}
@@ -312,7 +335,7 @@ export default function StateChipPopover({
   </div> : null
 
   return <>
-    <button
+    {!anchored && <button
       ref={setTriggerNode}
       type="button"
       className={[triggerButton ? 'ui-button state-button-trigger' : 'state-chip-trigger', triggerClassName].filter(Boolean).join(' ')}
@@ -340,7 +363,7 @@ export default function StateChipPopover({
       {...triggerDataAttributes}
     >
       {triggerContent}
-    </button>
+    </button>}
     {popoverNode && (target ? createPortal(popoverNode, target) : popoverNode)}
   </>
 }

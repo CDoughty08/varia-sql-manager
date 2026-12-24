@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { registerGridTarget } from '../src/renderer/src/grid/anchor'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -48,16 +49,199 @@ it('shows the fixed owner in Operations and lets Focus run activate it', async (
   expect(documents.active?.id).toBe(fixed)
 })
 
-it('offers Refresh, the header\'s word, above operations whose read keeps failing', async () => {
+const failingProbe = { status: 'live' as const, probes: { 'ssis.operations.list': { state: 'failing' as const, intervalMs: 2000, effectiveIntervalMs: 2000, lastSampleAt: 1, series: [], error: { probe: 'ssis.operations.list' as const, code: 'TIMEOUT', message: 'The catalog did not answer in time.', retryInMs: 1000, terminal: false } } } }
+it('offers Refresh, the header\'s word, where the rows would be while operations keep failing to be read', async () => {
   const { operations, live, host, mount } = setup()
   const id = operations.open('source', 'operations')
   await mount([id])
   const handle = live.handles.at(-1) as FakeLiveHandle
-  await act(async () => handle.set({ status: 'live', probes: { 'ssis.operations.list': { state: 'failing', intervalMs: 2000, effectiveIntervalMs: 2000, error: { probe: 'ssis.operations.list', code: 'TIMEOUT', message: 'The catalog did not answer in time.', retryInMs: 1000, terminal: false } } } }))
+  await act(async () => handle.set(failingProbe as never))
   const banner = host.querySelector('.inline-error')!
+  expect(banner.closest('.ssis-operations-grid')).not.toBeNull()
   expect(banner.textContent).toContain('The catalog did not answer in time.')
   expect([...banner.querySelectorAll('button')].map(button => button.textContent)).toContain('Refresh')
   expect(banner.textContent).not.toContain('Retry')
+})
+
+const packageRuns = [105, 104, 103, 102, 101]
+/** A run of Daily.dtsx as the catalog answers it: the runs up to it, and the one after it. */
+const run = (id: number, status = 7) => ({ ok: true as const, value: { elapsedMs: 1, model: {
+  overview: { id, status, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'etl', caller: 'ana', use32bit: false, now: '2026-05-01T10:00:05Z', created: '2026-05-01T10:00:00Z', started: '2026-05-01T10:00:00Z', ...status === 2 ? {} : { ended: '2026-05-01T10:00:05Z' } },
+  counts: [{ type: 70, count: 1 }], messages: [{ id: id * 10, time: '2026-05-01T10:00:01Z', type: 70, message: `Message of ${id}` }], truncated: false, tasks: [], tasksTruncated: false, parameters: [], dataFlows: [],
+  runs: packageRuns.filter(other => other <= id).map(other => ({ id: other, status: other === id ? status : 7, created: '2026-05-01T10:00:00Z', started: '2026-05-01T10:00:00Z', ended: '2026-05-01T10:00:05Z', errors: 0, warnings: 0, caller: 'ana' })),
+  ...id < 105 ? { newer: id + 1 } : {}
+} } })
+const button = (root: ParentNode, name: string) => [...root.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
+const settle = () => act(async () => { for (let turn = 0; turn < 6; turn++) await new Promise(resolve => setTimeout(resolve, 0)) })
+
+it('keeps the run, its path and the focus on the page while the run stepped to is read, and steps again meanwhile', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.openExecution('source', 105)
+  await mount([id])
+  await settle()
+  const crumbs = () => host.querySelector('.ssis-crumbs')!.textContent
+  const title = () => host.querySelector('.document-title')!.textContent
+  const older = button(host, 'Older run')
+  expect(title()).toBe('Execution 105')
+  // The answers wait, as a slow server's do.
+  const waiting: (() => void)[] = []
+  api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => waiting.push(() => resolve(run(executionId))))) as never)
+  older.focus()
+  await act(async () => older.click())
+  expect(title()).toBe('Execution 104')
+  expect(crumbs()).toContain('Daily.dtsx')
+  const page = host.querySelector('.ssis-run')!
+  expect(page.getAttribute('aria-busy')).toBe('true')
+  expect(page.hasAttribute('inert')).toBe(true)
+  expect(host.querySelector('.skeleton')).toBeNull()
+  expect(document.activeElement).toBe(older)
+  await act(async () => older.click())
+  expect(title()).toBe('Execution 103')
+  expect(document.activeElement).toBe(older)
+  await act(async () => waiting.forEach(answer => answer()))
+  await settle()
+  expect(title()).toBe('Execution 103')
+  expect(crumbs()).toContain('Daily.dtsx')
+  expect(host.querySelector('.ssis-run')!.getAttribute('aria-busy')).toBeNull()
+  expect(button(host, 'Older run')).toBe(older)
+  expect(document.activeElement).toBe(older)
+  // At the oldest run it stays focusable and leads nowhere.
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  for (const expected of ['Execution 102', 'Execution 101', 'Execution 101']) {
+    await act(async () => older.click())
+    await settle()
+    expect(title()).toBe(expected)
+  }
+  expect(older.getAttribute('aria-disabled')).toBe('true')
+  expect(older.disabled).toBe(false)
+  expect(document.activeElement).toBe(older)
+})
+
+it('leads on from a run that cannot be read, and moves the focus to the bar of the run opened from the run history', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => executionId === 104 ? { ok: false, code: 'TIMEOUT', error: 'Timed out' } : run(executionId)) as never)
+  const id = operations.openExecution('source', 105)
+  await mount([id])
+  await settle()
+  const older = button(host, 'Older run')
+  older.focus()
+  await act(async () => older.click())
+  await settle()
+  expect(host.querySelector('.document-title')!.textContent).toBe('Execution 104')
+  expect(host.querySelector('.ssis-page .inline-error')!.textContent).toContain('Timed out')
+  expect(document.activeElement).toBe(older)
+  await act(async () => older.click())
+  await settle()
+  expect(host.querySelector('.document-title')!.textContent).toBe('Execution 103')
+  const bar = host.querySelector<HTMLButtonElement>('.ssis-history-bar[data-run="102"]')!
+  await act(async () => bar.focus())
+  await act(async () => bar.click())
+  await settle()
+  expect(host.querySelector('.document-title')!.textContent).toBe('Execution 102')
+  expect((document.activeElement as HTMLElement).dataset.run).toBe('102')
+})
+
+it('asks before a stop, and shows one on its way, over the page rather than in it', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, 2)) as never)
+  let answer = (_result: unknown) => {}
+  api.executeSsis.mockImplementation((() => new Promise(resolve => { answer = resolve })) as never)
+  const id = operations.openExecution('source', 105)
+  await mount([id])
+  await settle()
+  const flow = () => [...host.querySelector('.ssis-page')!.children].map(child => child.className)
+  const verbs = () => [...host.querySelectorAll('.document-actions .document-verb')].map(verb => verb.textContent)
+  const before = flow(), actions = verbs()
+  expect(actions).toContain('Stop Operation')
+  await act(async () => operations.requestStop(id))
+  const question = () => document.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Stop Operation"]')
+  expect(question()).not.toBeNull()
+  expect(host.contains(question())).toBe(false)
+  expect(document.activeElement!.textContent).toBe('Keep running')
+  expect(document.getElementById(question()!.getAttribute('aria-describedby')!)!.textContent).toContain('Daily.dtsx')
+  expect(flow()).toEqual(before)
+  // A press elsewhere leaves the run alone, as Escape does.
+  await act(async () => { host.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+  expect(question()).toBeNull()
+  await act(async () => operations.requestStop(id))
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  expect(question()).toBeNull()
+  expect(api.executeSsis).not.toHaveBeenCalled()
+  await act(async () => operations.requestStop(id))
+  await act(async () => button(question()!, 'Stop Operation').click())
+  await settle()
+  const chip = [...host.querySelectorAll<HTMLButtonElement>('.document-heading button')].find(item => item.textContent === 'Stopping operation 105…')!
+  expect(chip).toBeDefined()
+  expect(flow()).toEqual(before)
+  expect(verbs()).toEqual(actions)
+  await act(async () => chip.click())
+  await act(async () => button(document, 'Cancel stopping operation 105').click())
+  expect(api.cancelSsis).toHaveBeenCalled()
+  await act(async () => answer({ ok: true, value: { steps: [{ status: 'done', title: 'Stop' }], elapsedMs: 1 } }))
+  await settle()
+  expect(host.querySelector('.document-heading button')).toBeNull()
+  expect(flow()).toEqual(before)
+  expect(verbs()).toEqual(actions)
+})
+
+it('keeps the preview\'s place in All Executions, and opens the run a double-click chose wherever its second press lands', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  const monitor = () => host.querySelector<HTMLElement>('.ssis-monitor')!
+  expect(monitor().dataset.preview).toBe('true')
+  expect(host.querySelector('.ssis-monitor-detail')!.textContent).toContain('No execution selected')
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  const refresh = () => button(host.querySelector('.ssis-monitor-detail')!, 'Refresh run')
+  const press = (target: Element, detail: number) => {
+    target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail }))
+    target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail }))
+  }
+  // Two presses that never began on a row are the button's own.
+  await act(async () => { press(refresh(), 1); press(refresh(), 2) })
+  await settle()
+  expect(operations.place(id)?.kind).toBe('list')
+  const grid = document.createElement('div')
+  grid.setAttribute('role', 'grid')
+  grid.innerHTML = '<div role="row" data-row="0"></div>'
+  host.querySelector('.ssis-monitor-list')!.append(grid)
+  const row = grid.firstElementChild!
+  registerGridTarget(grid, () => ({ row: 0 }))
+  Object.assign(document, { elementsFromPoint: () => [row] })
+  cleanups.push(() => { delete (document as { elementsFromPoint?: unknown }).elementsFromPoint })
+  const reads = api.executionSsis.mock.calls.length
+  await act(async () => { press(row, 1); press(refresh(), 2) })
+  await settle()
+  expect(operations.place(id)).toMatchObject({ kind: 'execution', executionId: 103 })
+  expect(api.executionSsis).toHaveBeenCalledTimes(reads)
+  // Other lists have no preview to keep a place for.
+  await act(async () => operations.open('source', 'operations'))
+  expect(monitor().dataset.preview).toBe('false')
+})
+
+it('lists an execution\'s details as the properties pages list theirs', async () => {
+  const { operations, api, host, mount } = setup()
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.openExecution('source', 105)
+  await mount([id])
+  await settle()
+  await act(async () => operations.setRunView(id, 'details'))
+  const details = host.querySelector('dl[aria-label="Details"]')!
+  expect(details.className).toBe('fact-grid compact')
+  expect([...details.querySelectorAll('dt')].map(term => term.textContent)).toContain('Executed as')
+  expect(button(details, 'Copy Package')).toBeDefined()
+  expect([...details.querySelectorAll('.fact-grid-row')].find(item => item.textContent!.startsWith('Environment'))!.textContent).toContain('None')
 })
 
 it('limits renders to the changed document when patching a tab or refreshing its place', async () => {

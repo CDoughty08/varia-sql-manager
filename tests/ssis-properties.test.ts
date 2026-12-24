@@ -451,8 +451,10 @@ describe('SSIS properties view', () => {
     const parameters = list(ssisSectionViews(viewState(many))[2])
     expect(parameters.table.rows).toHaveLength(2048)
     // A page at natural height (`maxRows: Infinity`, zero nested vertical scroll), virtualized against the outer section column.
-    const grid = (SsisList(parameters) as ReactElement<{ children: ReactElement<{ preset: string; fit: boolean; maxRows: number }> }>).props.children
-    expect(grid.props).toMatchObject({ preset: 'page', fit: true, maxRows: Infinity })
+    let grid: ReactElement<{ preset: string; fit: boolean; maxRows: number }> | undefined
+    // Called inside a component, for its hooks; the grid itself needs a browser.
+    renderToStaticMarkup(createElement(() => { grid = (SsisList(parameters) as ReactElement<{ children: typeof grid }>).props.children; return null }))
+    expect(grid!.props).toMatchObject({ preset: 'page', fit: true, maxRows: Infinity })
     // The list's view state is the document's (its lists): kept across Refresh's new models, never another document's.
     const lists = new Map(), mine = list(ssisSectionViews(viewState({ ...many }, { lists }))[2]).state
     expect(list(ssisSectionViews(viewState({ ...many }, { lists }))[2]).state).toBe(mine)

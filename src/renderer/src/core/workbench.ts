@@ -948,9 +948,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const operations = new SsisOperationsService({
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
     notify: toast => { notifications.notify(toast) },
-    focus: id => focusLater(() => {
+    focus: (id, options) => focusLater(() => {
       const grid = findInWindows(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)
-      if (grid?.getClientRects().length) grid.focus()
+      if (grid?.getClientRects().length) grid.focus(options)
       else findInWindows(`.ssis-monitor:has([data-ssis-operations="${CSS.escape(id)}"]) .ssis-preview-picker`)?.focus()
     })
   })

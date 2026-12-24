@@ -4,7 +4,8 @@ import { liveUnits, type LiveProbeId } from '../src/shared/live/catalog'
 import { chartSeriesColors } from '../src/shared/theme/charts'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { chartLabel, formatAgo, formatChartValue, formatClock, formatSpan, niceCeiling } from '../src/renderer/src/live/chart-format'
-import { ChartLink, ChartView, chartColor, chartColumnsWiden, chartLimits, chartTable, forcedColorsDashes, probeCurrent, type ChartSeries, type ChartViewOptions } from '../src/renderer/src/live/ChartView'
+import { columnsWiden } from '../src/renderer/src/grid/measure'
+import { ChartLink, ChartView, chartColor, chartLimits, chartTable, forcedColorsDashes, probeCurrent, type ChartSeries, type ChartViewOptions } from '../src/renderer/src/live/ChartView'
 import type { LiveSnapshot, PageVisibility } from '../src/renderer/src/live/LiveService'
 import { MetricRing, ringGap } from '../src/renderer/src/live/ring'
 import { FakeCanvas, FakeChartEnvironment, fakeOwner, type FakeElement } from './fixtures/fake-canvas'
@@ -461,25 +462,25 @@ describe('ChartView', () => {
     const series: ChartSeries[] = [{ index: 1, label: 'Rate', color: 'charts.blue' }]
     const table = (value: string) => chartTable(series, [{ time: 'now', values: [value], gapBefore: false }])
     // The first table sets the lengths; it is what the grid sized its columns from.
-    const first = chartColumnsWiden([], table('0/s'))
+    const first = columnsWiden([], table('0/s'))
     expect(first).toEqual({ widest: [4, 4], grew: false })
-    expect(chartColumnsWiden(first.widest, table('9/s')).grew).toBe(false)
-    const wider = chartColumnsWiden(first.widest, table('12,345/s'))
+    expect(columnsWiden(first.widest, table('9/s')).grew).toBe(false)
+    const wider = columnsWiden(first.widest, table('12,345/s'))
     expect(wider).toEqual({ widest: [4, 8], grew: true })
     // A shorter value later keeps the widest, and asks for nothing.
-    expect(chartColumnsWiden(wider.widest, table('1/s'))).toEqual({ widest: [4, 8], grew: false })
+    expect(columnsWiden(wider.widest, table('1/s'))).toEqual({ widest: [4, 8], grew: false })
     // A re-fit sizes every column from the table it happens on, narrowing one whose long value has gone: from then on that
     // column outgrows its width at its new length, not at its longest ever.
     const row = (time: string, value: string) => chartTable(series, [{ time, values: [value], gapBefore: time.startsWith('0:40') }])
-    const gap = chartColumnsWiden([], row('0:40 ago', '0/s'))
+    const gap = columnsWiden([], row('0:40 ago', '0/s'))
     expect(gap.widest).toEqual([22, 4])
-    const refit = chartColumnsWiden(gap.widest, row('now', '12,345/s'))
+    const refit = columnsWiden(gap.widest, row('now', '12,345/s'))
     expect(refit).toEqual({ widest: [4, 8], grew: true })
-    expect(chartColumnsWiden(refit.widest, chartTable(series, [{ time: 'now', values: ['1/s'], gapBefore: true }])).grew).toBe(true)
+    expect(columnsWiden(refit.widest, chartTable(series, [{ time: 'now', values: ['1/s'], gapBefore: true }])).grew).toBe(true)
     // While a measure is pending the grid sizes from the latest table: the lengths are that table's, not the wider one before.
-    const pending = chartColumnsWiden(gap.widest, row('now', '0/s'), false)
+    const pending = columnsWiden(gap.widest, row('now', '0/s'), false)
     expect(pending).toEqual({ widest: [4, 4], grew: false })
-    expect(chartColumnsWiden(pending.widest, chartTable(series, [{ time: 'now', values: ['1/s'], gapBefore: true }])).grew).toBe(true)
+    expect(columnsWiden(pending.widest, chartTable(series, [{ time: 'now', values: ['1/s'], gapBefore: true }])).grew).toBe(true)
   })
   it('labels expanded charts with values and times', () => {
     const ring = ringOf(30, 1, index => index)

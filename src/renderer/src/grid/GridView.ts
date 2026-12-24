@@ -19,7 +19,7 @@ import { gridKeyAction, pageStep } from './keyboard'
 import { cellKey, type GridMarks } from './marks'
 import { ColumnLayout, frozenColumn, hitTest, rowHeaderWidth, visibleRange, type ColumnAxis, type VisibleRange } from './layout'
 import { UniformLayout } from './uniform-layout'
-import { fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, typeHintChars } from './measure'
+import { displayColumns, fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, typeHintChars } from './measure'
 import { freshRing, ringStep, rotation, slotOf, type RowRing } from './ring'
 import { RowSizes } from './row-sizes'
 import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, topRowOf, type ScrollModel } from './scroll'
@@ -188,6 +188,9 @@ export interface GridViewOptions {
   readonly stats?: GridStats
   /** Whether headers show each column's SQL type after its name (Tools › Options › Query Results › Results to Grid). */
   readonly showTypes?: boolean
+  /** By column, a text its first width always has room for: the longest word of a fixed set, a whole time. The first rows may
+   *  hold none of them, and they size the columns once. */
+  readonly widest?: readonly (string | undefined)[]
   /** How cells show spaces, tabs and line breaks (queryResults.grid.whitespace); `none` by default. */
   readonly whitespace?: WhitespaceMode
   /** A bar behind each row number shows the row's bytes (queryResults.grid.rowSize); off by default. */
@@ -270,8 +273,8 @@ export interface GridViewOptions {
  * view. Rows and cells live in slots reused by index (row r in slot r mod n); a cell's look is one class string and its
  * text a persistent Text node, written only when they change. Up to the scroll cap the scroller is native; past it the
  * view maps a cap-tall scroller onto the rows (scroll.ts). Exactly one animation frame is pending at a time; a frame
- * reads the scroller first and writes after. Widths live in the grid's saved state: the first rows size the columns
- * once, and after that only the user does, by dragging a header's border or double-clicking it to fit. Every frame and
+ * reads the scroller first and writes after. Widths live in the grid's saved state: the first rows (and the
+ * owner's `widest` texts) size the columns once, and after that only the user does, by dragging a header's border or double-clicking it to fit. Every frame and
  * listener is contained: after 3 failures in a row the grid stops and its shell offers Retry.
  */
 export class GridView {
@@ -2086,7 +2089,8 @@ export class GridView {
         for (let column = 0; column < this.columns; column++) {
           if (state.userSized?.has(column)) continue
           const extra = this.decorationExtraChars(column, measured)
-          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious((widths[column] ?? 0) + extra, widths[this.previousOf(column)] ?? 0), this.charWidth)
+          const chars = Math.max(widths[column] ?? 0, displayColumns(this.o.widest?.[column] ?? ''))
+          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth)
           if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
           else this.layout.setWidth(column, nextWidth)
         }
