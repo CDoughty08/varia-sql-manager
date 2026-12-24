@@ -100,6 +100,8 @@ async function fromCatalog(server, item) {
 try {
   step = 'open'
   await expect(statusBar(page)).toContainText(/Ready/, { timeout: 30000 })
+  // A small display (a Windows runner's) opens the window narrow, where the filters are folded away.
+  await size(1600, 1000)
   // Samples every second, so the suite sees several within its waits.
   expect(await page.evaluate(() => window.varia.updateSettings({ 'integrationServices.operationsRefreshSeconds': 1 }))).toMatchObject({ ok: true })
   await connect('server-a')
