@@ -33,6 +33,8 @@
 
 <!-- ui-fixes:output -->
 
+- **Long values load without shifting:** The text in Cell Preview and in tabs opened from a cell no longer moves sideways or wraps again as the line numbers get longer while the value loads.
+
 #### Execution plans
 
 <!-- ui-fixes:plans -->
