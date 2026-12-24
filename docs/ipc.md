@@ -3484,7 +3484,8 @@ Notes on the figures:
   faster than three views a frame.
 - Long tasks over the whole run are report only (only the longest has a floor); `results-smoke.mjs` holds each measured
   segment to no task with 50 ms of CPU time on Linux (100 ms elsewhere) and none of 250 ms by the clock (one retry), read
-  from a renderer trace.
+  from a renderer trace. Opening a 2 MB value may take up to twice that CPU time where a plain block of layout, timed in
+  the same run, shows that the runner is slow.
 - Jumps across many columns miss their 50 ms target: each rewrites every cell in view, and styling, layout and paint of
   most of a 300 bit-column grid's ~1,800 elements takes 40 to 90 ms on these CPUs. Continuous scrolling of wide results
   misses 60 frames a second: every frame writes the cells of the rows that scrolled in (about 1,800 elements for 300 bit
