@@ -382,6 +382,64 @@ describe('dropping on the Control Flow canvas', () => {
   const picture = (state: GraphScopeState) => drawn(state).nodes.map(({ id, x, y, width, height }) => ({ id, x, y, width, height }))
   const toggled = (state: GraphScopeState, id: string): GraphScopeState => ({ ...state, layout: toggleContainerCollapsedLayoutOnly(state.executables, [], state.layout, id) })
 
+  const pressed = (state: GraphScopeState, id: string, dx: number, dy: number): GraphScopeState => ({ ...state, layout: nudgeNodesLayoutOnly(state.executables, [], state.layout, new Set([id]), dx, dy) })
+
+  it('stops a task moved by keys where its container meets another card, and moves it back at once', () => {
+    for (const [name, neighbour, dx, dy] of [['above', [330, -60], 0, -8], ['on the left', [64, 60], -8, 0]] as const) {
+      const positions = { 'Package\\Box': { x: 330, y: 60, width: 276, height: 220 }, 'Package\\Box\\One': saved(354, 106), 'Package\\Next': saved(neighbour[0], neighbour[1]) }
+      for (const nodes of [positions, { 'Package\\Next': positions['Package\\Next'], 'Package\\Box\\One': positions['Package\\Box\\One'] }]) {
+        let state = scope([exec('Next'), exec('Box', [exec('One', undefined, 'Package\\Box')])], nodes)
+        const start = places(state)
+        for (let press = 0; press < 30; press++) state = pressed(state, 'One', dx, dy)
+        const stopped = places(state)
+        expect(stopped['Next'], name).toEqual(neighbour)
+        const box = drawn(state).nodeById.get('Box')!
+        expect(dy ? box.y - (neighbour[1] + 64) : box.x - (neighbour[0] + 228), name).toBeGreaterThanOrEqual(20)
+        expect(dy ? box.y - (neighbour[1] + 64) : box.x - (neighbour[0] + 228), name).toBeLessThan(28)
+        // A press without room leaves nothing to save or undo.
+        expect(pressed(state, 'One', dx, dy).layout, name).toBe(state.layout)
+        expect(places(pressed(state, 'One', -dx, -dy))['One'], name).toEqual([stopped['One']![0]! - dx, stopped['One']![1]! - dy])
+        // A large step goes as far as there is room.
+        const large = places(pressed(scope(state.executables, nodes), 'One', dx * 5, dy * 5))
+        expect(large['Next'], name).toEqual(neighbour)
+        expect((large['One']![0]! - start['One']![0]!) * dx + (large['One']![1]! - start['One']![1]!) * dy, name).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('moves a task by a key in a container that another one without a saved position pushes aside', () => {
+    const state = scope([exec('Left', [exec('One', undefined, 'Package\\Left')]), exec('Right', [exec('Two', undefined, 'Package\\Right')])], {
+      'Package\\Left\\One': saved(524, 98), 'Package\\Right\\Two': saved(24, 166)
+    })
+    const { One: [x, y] } = places(state) as { One: number[] }
+    expect(x).toBeGreaterThan(524)
+    expect(places(pressed(state, 'One', 0, -8))).toEqual({ ...places(state), One: [x, y! - 8], Left: [places(state)['Left']![0], places(state)['Left']![1]! - 8] })
+  })
+
+  it('moves a task by keys one step or not at all, whatever its container meets', () => {
+    let seed = 7
+    const random = (limit: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % limit }
+    for (let round = 0; round < 300; round++) {
+      const items = Array.from({ length: 3 + random(5) }, (_, index) => {
+        const x = 40 + random(4) * 180, y = 40 + random(8) * 66
+        return index === 0 || random(3) === 0 ? [`C${index}`, x, y, 1] as const : [`T${index}`, x, y] as const
+      })
+      const start = crowded(items, round % 2 ? 'Out' : '')
+      // Some cards have no saved position, so an automatic layout places them.
+      let state = scope(start.executables, Object.fromEntries(Object.entries(start.layout.nodes).filter(([key]) => key.endsWith('C00') || random(4) > 0)))
+      const [dx, dy] = ([[8, 0], [-8, 0], [0, 8], [0, -8]] as const)[random(4)]!
+      let [x, y] = places(state)['C00']!
+      for (let press = 0; press < 24; press++) {
+        const back = press >= 16 ? -1 : 1
+        state = pressed(state, 'C00', dx * back, dy * back)
+        const [nextX, nextY] = places(state)['C00']!
+        const step = [nextX! - x!, nextY! - y!]
+        if (press === 16 || step[0] || step[1]) expect(step.map(value => value + 0), `round ${round}, press ${press}`).toEqual([dx * back + 0, dy * back + 0])
+        ;[x, y] = [nextX, nextY]
+      }
+    }
+  })
+
   it('expands a container among others in place, and gives the picture back when it collapses', () => {
     // C5 is saved above C0 and drawn below its header, because C8 is in the way.
     const start = crowded([['C0', 580, 436, 2, true], ['C5', 400, 370, 3, true], ['C8', 220, 172, 3]])

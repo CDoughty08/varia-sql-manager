@@ -1272,7 +1272,19 @@ function translateSaved(exec: SsisExecutableDto, dx: number, dy: number, nodes: 
   for (const child of exec.executables) translateSaved(child, dx, dy, nodes)
 }
 
-/** A move from the keyboard: the nodes go exactly that far, also in a container that is drawn away from its saved position. */
+/** Saves nodes that have no position of their own yet, which an automatic layout places, where `was` drew them. */
+function saveWhereDrawn(was: ControlFlowScene, automatic: readonly PlacedControlFlowNode[], nodes: Record<string, SsisNodeGeometryDto>): void {
+  for (const { id, x, y, width, height, executable } of automatic) {
+    const shift = was.shifts.get(id) ?? { x: 0, y: 0 }
+    nodes[layoutKeyOf(executable)] = { x: x - shift.x, y: y - shift.y, width, height }
+  }
+}
+
+/**
+ * A move from the keyboard: the nodes go exactly that far, also in a container that is drawn away from its saved position.
+ * Where that would push their container against a card that does not give way, they go as far as there is room, or stay:
+ * a distance that is saved but not drawn would have to be undone key by key, or end in a jump past that card.
+ */
 export function nudgeNodesLayoutOnly(
   executables: readonly SsisExecutableDto[],
   constraints: readonly SsisPrecedenceConstraintDto[],
@@ -1284,22 +1296,45 @@ export function nudgeNodesLayoutOnly(
 ): SsisCanvasLayoutDto {
   const moved = moveNodesLayoutOnly(executables, constraints, layout, selectedIds, dx, dy, rootScopeKey)
   if (moved === layout) return layout
-  // The move saves where the nodes are drawn, which includes how far their container was moved. That is not saved.
-  const scene = buildControlFlowScene(executables, constraints, layout, rootScopeKey)
-  const nodes: Record<string, SsisNodeGeometryDto> = { ...moved.nodes }
-  for (const { id, parentId, executable } of scene.nodes) {
-    const shift = parentId && scene.shifts.get(parentId)
-    if (shift && selectedIds.has(id) && ![...selectedIds].some(other => isAncestorInScene(scene, other, parentId))) translateSaved(executable, -shift.x, -shift.y, nodes)
-  }
-  return { ...moved, nodes }
-}
+  const build = (nodes: SsisCanvasLayoutDto['nodes']) => buildControlFlowScene(executables, constraints, { ...layout, nodes }, rootScopeKey)
+  const was = build(layout.nodes)
+  const inside = was.nodes.filter(({ id, parentId }) => parentId && selectedIds.has(id) && ![...selectedIds].some(other => isAncestorInScene(was, other, parentId)))
+  if (inside.length === 0) return moved
+  const shiftIn = (scene: ControlFlowScene, id: string | null): Point => (id && scene.shifts.get(id)) || { x: 0, y: 0 }
 
-/** Saves nodes that have no position of their own yet, which an automatic layout places, where `was` drew them. */
-function saveWhereDrawn(was: ControlFlowScene, automatic: readonly PlacedControlFlowNode[], nodes: Record<string, SsisNodeGeometryDto>): void {
-  for (const { id, x, y, width, height, executable } of automatic) {
-    const shift = was.shifts.get(id) ?? { x: 0, y: 0 }
-    nodes[layoutKeyOf(executable)] = { x: x - shift.x, y: y - shift.y, width, height }
+  // The move saves where the nodes are drawn, which includes how far their container was moved. That is not saved.
+  const nodes: Record<string, SsisNodeGeometryDto> = { ...moved.nodes }
+  for (const { parentId, executable } of inside) {
+    const { x, y } = shiftIn(was, parentId)
+    translateSaved(executable, -x, -y, nodes)
   }
+  const now = build(nodes)
+  if (inside.every(({ parentId }) => shiftIn(now, parentId).x === shiftIn(was, parentId).x && shiftIn(now, parentId).y === shiftIn(was, parentId).y)) return { ...moved, nodes }
+
+  // The containers around them would be drawn elsewhere, so start from containers that are saved where they are drawn.
+  const pushedBack = (scene: ControlFlowScene) => inside.map(({ parentId }) => shiftIn(scene, parentId)).find(shift => shift.x !== 0 || shift.y !== 0)
+  const savedAsDrawn = (moving: readonly PlacedControlFlowNode[]) => {
+    const standing: Record<string, SsisNodeGeometryDto> = { ...layout.nodes }
+    saveWhereDrawn(was, was.nodes.filter(node => !findGeometry(node.executable, standing) && moving.some(({ id }) => isAncestorInScene(was, id, node.id))), standing)
+    for (const { id, parentId, executable } of moving) {
+      const own = shiftIn(was, id), outer = shiftIn(was, parentId)
+      translateSaved(executable, own.x - outer.x, own.y - outer.y, standing)
+    }
+    return { ...layout, nodes: standing }
+  }
+  let stood = savedAsDrawn(was.nodes.filter(node => inside.some(({ parentId }) => isAncestorInScene(was, node.id, parentId))))
+  // Cards that are saved close together can push such a container again; saved where they are drawn, none of them does.
+  if (pushedBack(build(stood.nodes))) stood = savedAsDrawn(was.nodes)
+  const attempt = (x: number, y: number) => {
+    const next = moveNodesLayoutOnly(executables, constraints, stood, selectedIds, x, y, rootScopeKey)
+    return { next, back: pushedBack(build(next.nodes)) }
+  }
+  const whole = attempt(dx, dy)
+  if (!whole.back) return whole.next
+  const x = dx + whole.back.x, y = dy + whole.back.y
+  if (x * dx < 0 || y * dy < 0 || Math.abs(x) > Math.abs(dx) || Math.abs(y) > Math.abs(dy) || (x === 0 && y === 0)) return layout
+  const part = attempt(x, y)
+  return part.back ? layout : part.next
 }
 
 /**
