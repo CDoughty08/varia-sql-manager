@@ -624,6 +624,17 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
       expect(fixture.workspace.takeReturnFocus()?.()).toBe(true)
       expect(document.activeElement).toBe(ssisTab)
 
+      // End on the open workspace's tab switches nothing, so no later switch has a focus to take; nor has a tab that is gone one.
+      act(() => { tablist!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })) })
+      expect(fixture.workspace.takeReturnFocus()).toBeUndefined()
+      act(() => { fixture.workspace.switchTo('sql') })
+      act(() => { tablist!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })) })
+      const focusTab = fixture.workspace.takeReturnFocus()!
+      ssisTab!.blur()
+      const gone = vi.spyOn(ssisTab!, 'focus').mockImplementation(() => {})
+      expect(focusTab()).toBe(false)
+      gone.mockRestore()
+
       // Home returns to SQL Workbench.
       act(() => {
         tablist!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))

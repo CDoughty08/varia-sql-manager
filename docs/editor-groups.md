@@ -67,8 +67,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 - **Editors.** Each group creates its editor (`editor/create-editor.ts`) the first time it shows a text document; the
   editor moves into the panel shown and goes with the group. `DocumentService.showIn` swaps models and keeps each
   document's view state. Custom documents (Table Designer, properties, monitors, Object Search) render their own views.
-- **Active document.** Editing commands and the status bar's line and column follow the active group's current
-  document. Each visible SQL document keeps its own Query Bar and [output tools](results-tools.md). Focusing
+- **Active document.** Editing commands follow the active group's current document, and each window's status bar
+  the current document of the group last active in that window. Each visible SQL document keeps its own Query Bar and [output tools](results-tools.md). Focusing
   an output activates that query while keeping focus in the output.
 - **Focus** follows a new or moved document: focus requested before the group's editor shows it waits, unless focus goes
   elsewhere first (`dropPendingFocus`). A group editor moving into another panel takes the keyboard only when it had it,

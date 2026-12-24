@@ -2,7 +2,7 @@
 import { createDockview, type DockviewApi, type SerializedDockview } from 'dockview-react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { computeReturnLocation } from '../src/renderer/src/dock/dock-chrome'
-import { arrangeDock, dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdSavedWidths, keepDockSizes, sizeNow, type DockPane } from '../src/renderer/src/dock/dock-sizes'
+import { arrangeDock, dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdSavedWidths, keepDockSizes, sizeNow, widthToKeep, type DockPane } from '../src/renderer/src/dock/dock-sizes'
 import type { Rect } from '../src/renderer/src/docking-guides'
 
 type Side = 'left' | 'right' | 'top' | 'bottom'
@@ -142,6 +142,24 @@ describe('dock pane sizes', () => {
     after(694)
     after(1440)
     expect(widths()).toEqual([220, 888, 332])
+  })
+
+  it('remembers the width the user gave a pane when it closes in a dock too narrow for it, and the room the editor had', () => {
+    for (const id of ['explorer', 'editor', 'properties']) for (const reopenAt of [868, 1440]) {
+      const api = dock(beside), group = () => api.getPanel(id)!.group
+      fitDock(api)
+      expect(widthToKeep(api, group())).toEqual({ size: group().api.width, total: 1440 })
+      const resize = (width: number) => { api.layout(width, 636); fitDock(api) }
+      resize(868)
+      const kept = widthToKeep(api, group())
+      expect(sizeNow(kept, 1440)).toBe({ explorer: 278, editor: 830, properties: 332 }[id])
+      keepDockSizes(api, [id], () => api.getPanel(id)!.api.close())
+      resize(reopenAt)
+      const [referencePanel, direction] = id === 'explorer' ? ['editor', 'left'] as const : id === 'editor' ? ['explorer', 'right'] as const : ['editor', 'right'] as const
+      keepDockSizes(api, [id], () => { api.addPanel({ id, component: 'pane', minimumWidth: least[id]![0], minimumHeight: least[id]![1], position: { referencePanel, direction } }) }, axis => axis === 'width' ? sizeNow(kept, api.width) : undefined)
+      resize(1440)
+      if (id !== 'editor') expect([id, reopenAt, ...['explorer', 'editor', 'properties'].map(pane => boxes(api)[pane]!.width)]).toEqual([id, reopenAt, 278, 830, 332])
+    }
   })
 
   it('saves the widths the user gave the panes from a dock too narrow for them, and a layout loaded into one keeps them', () => {

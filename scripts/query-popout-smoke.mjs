@@ -12,8 +12,8 @@ import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
-  pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  queryHintLabels, serverTypeChoice, submitConnect, tabNameBox, toolbarButton,
+  pinDocumentButton, pressToClose, queryBarButton, queryStatus, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
+  queryHintLabels, serverTypeChoice, statusBar, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName, querySafetyPrompt
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -619,7 +619,21 @@ try {
   // Each status bar gives its own window's query and caret.
   await expect(caretStatus(queryPop)).toHaveText('Ln 1Col 1Ch 1')
   await expect(caretStatus(page)).toHaveText('Ln 1Col 2Ch 2')
+  // So does what it says of the run: only the query window's query runs, in its bar and not in either of the main window's.
+  const mainQueryBar = on => page.evaluate(value => window.varia.updateSettings({ 'textEditor.statusBar.queryWindow': value }), on)
+  expect(await mainQueryBar(true)).toMatchObject({ ok: true })
+  await expect(queryStatus(page)).toHaveAttribute('data-location', 'bottom')
+  await expect(queryStatus(page)).toHaveAttribute('data-tone', 'ready')
+  await expect(statusBar(page)).toHaveAttribute('data-state', 'ready')
+  await application.evaluate(() => {
+    globalThis.__qpState.waitFor = new Promise(resolve => { globalThis.__qpState.release = resolve })
+  })
   await queryPop.keyboard.press('F5')
+  await expect(queryBarButton(child, 'Cancel')).toBeVisible()
+  await expect(queryStatus(page)).toHaveAttribute('data-tone', 'ready')
+  await expect(statusBar(page)).toHaveAttribute('data-state', 'ready')
+  await application.evaluate(() => globalThis.__qpState.release())
+  expect(await mainQueryBar(null)).toMatchObject({ ok: true })
   await expect.poll(() => application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(4)
   await expect(outputStatus(detached)).toContainText(/^Completed/)
   await expect.poll(() => resultIdOf(resultGrid(detached))).not.toBe(aResult)

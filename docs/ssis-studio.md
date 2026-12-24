@@ -15,6 +15,8 @@ The title bar hosts a segmented switcher between **SQL Workbench** and **SSIS St
 The left and right arrow keys move between its two tabs and stay on them. The title bar keeps its layout in both workspaces:
 in SSIS Studio the **Query** menu, which has nothing to act on, is dimmed. While any query runs, also one in its own window, the dot on the
 **SQL Workbench** tab is a spinning ring; once a query in SQL Workbench itself has finished, it takes the accent color until you open SQL Workbench.
+On Windows and Linux, a title bar too narrow for everything, as in a small window zoomed in, first drops the toolbar buttons Activity Monitor and
+Save All, then Save and Open (all of them in the menus), and then shortens the tabs to **SQL** and **SSIS**.
 
 Switching workspaces never destroys your work in either view:
 

@@ -498,6 +498,9 @@ describe('WorkspaceService.switchTo focus (a prompt notice Show from SSIS Studio
     workspace.switchTo('sql', { focus })
     workspace.switchTo('ssis')
     expect(workspace.takeReturnFocus()).toBeUndefined()
+    // Nothing is drawn for the workspace already open, so no later switch may take its focus.
+    workspace.switchTo('ssis', { focus })
+    expect(workspace.takeReturnFocus()).toBeUndefined()
   })
 })
 

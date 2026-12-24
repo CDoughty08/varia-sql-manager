@@ -413,15 +413,29 @@ try {
   await resizeContent(application, page, 1024, 700)
   await rezoom('View', 'Zoom In')
   await expect.poll(zoomLevel).toBe(0.5)
+  // Past the title bar's content lie the window's own buttons, which page screenshots leave out.
+  const covered = () => page.evaluate(part => {
+    const content = document.querySelector(part.titleBarContent), end = content.getBoundingClientRect().right
+    return [...content.querySelectorAll('button')].filter(button => button.checkVisibility({ visibilityProperty: true }) && button.getBoundingClientRect().right > end).map(button => button.getAttribute('aria-label') ?? button.textContent)
+  }, part)
   // At the least window size the bars fold to fit instead of widening the page.
   for (const level of [1, 1.5, 2]) {
     await rezoom('View', 'Zoom In')
     await expect.poll(zoomLevel).toBe(level)
+    await expect.poll(covered).toEqual([])
   }
   const fit = () => page.evaluate(() => { const { scrollWidth, scrollHeight } = document.documentElement; return [innerWidth, innerWidth - scrollWidth, innerHeight - scrollHeight] })
   await expect.poll(async () => (await fit())[0]).toBeLessThan(720)
   await expect.poll(async () => (await fit()).slice(1)).toEqual([0, 0])
   await expect.poll(async () => Math.round((await statusBar(page).boundingBox()).width) - (await fit())[0]).toBe(0)
+  for (const level of [2.5, 3]) {
+    await rezoom('View', 'Zoom In')
+    await expect.poll(zoomLevel).toBe(level)
+    await expect.poll(covered).toEqual([])
+  }
+  // The first buttons stay; the others are in the menus.
+  await expect(toolbarButton(page, 'New query')).toBeVisible()
+  await expect(toolbarButton(page, 'Save All')).toBeHidden()
   await rezoom('View', 'Reset Zoom')
   await expect.poll(zoomLevel).toBe(0)
   await resizeContent(application, page, wide, high)

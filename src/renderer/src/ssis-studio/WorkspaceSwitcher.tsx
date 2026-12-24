@@ -47,9 +47,9 @@ export default function WorkspaceSwitcher() {
     const next: WorkspaceId = event.key === 'Home' ? 'sql'
       : event.key === 'End' ? 'ssis'
         : workspaceIds[(index + (event.key === 'ArrowRight' ? 1 : -1) + workspaceIds.length) % workspaceIds.length]
-    const focusTab = () => { tabRefs.current[next]?.focus(); return true }
+    const focusTab = () => { const tab = tabRefs.current[next]; tab?.focus(); return !!tab && document.activeElement === tab }
     // The arrow keys stay on the tabs, as in any tab list; a click goes on into the workspace.
-    workspace.switchTo(next, { focus: focusTab })
+    if (next !== active) workspace.switchTo(next, { focus: focusTab })
     focusTab()
   }
 
@@ -66,7 +66,7 @@ export default function WorkspaceSwitcher() {
       onClick={() => workspace.switchTo('sql')}
     >
       <span className={liveConnections > 0 ? 'status-dot online' : 'status-dot'} data-run={run} aria-hidden="true" />
-      <TabLabel text="SQL Workbench" />{run && <span className="visually-hidden">({runLabels[run]})</span>}
+      <span className="workspace-switch-name" data-short="SQL"><TabLabel text="SQL Workbench" /></span>{run && <span className="visually-hidden">({runLabels[run]})</span>}
       {/* Its room is kept while nothing is connected, so the first connection moves nothing. */}
       <span className="workspace-switch-count" data-empty={liveConnections ? undefined : ''} aria-label={liveConnections ? `${liveConnections} live connections` : undefined}>{liveConnections || ''}</span>
     </button>
@@ -82,7 +82,7 @@ export default function WorkspaceSwitcher() {
       onClick={() => workspace.switchTo('ssis')}
     >
       <Icon name="ssis-package" />
-      <TabLabel text="SSIS Studio" />
+      <span className="workspace-switch-name" data-short="SSIS"><TabLabel text="SSIS Studio" /></span>
     </button>
   </div>
 }

@@ -72,7 +72,7 @@ html, body { overflow: clip; }
 .app { display: flex; flex-direction: column; height: 100vh; }
 /* The header: one row of menus, the search box and the Standard toolbar, beside the native window controls. */
 .title-bar { height: var(--varia-header); flex-shrink: 0; background: var(--varia-titleBar-activeBackground); border-bottom: 1px solid var(--varia-titleBar-border); user-select: none; }
-.title-bar-content { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding: 0 8px 0 6px; -webkit-app-region: drag; }
+.title-bar-content { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding: 0 8px 0 6px; container: title-bar / inline-size; -webkit-app-region: drag; }
 /* The overlay stops above the bottom border (windowControls), so the border runs under the window buttons too. */
 .title-bar[data-overlay="true"] { height: calc(env(titlebar-area-height, calc(var(--varia-header) - 1px)) + 1px); }
 .title-bar[data-overlay="true"] .title-bar-content { margin-left: env(titlebar-area-x, 0px); width: env(titlebar-area-width, 100%); }
@@ -91,7 +91,7 @@ html, body { overflow: clip; }
 /* A size container, so the search box shows as much of its label as fits in the room the toolbar leaves it. */
 .title-bar-center { flex: 1 1 0; min-width: var(--varia-control); display: flex; justify-content: center; container-type: inline-size; }
 /* The toolbars of the two workspaces share one place, as wide as the longer one. */
-.title-bar-actions { flex: 0 1 auto; min-width: 0; display: grid; align-items: center; justify-items: start; }
+.title-bar-actions { flex: none; display: grid; align-items: center; justify-items: start; }
 .title-bar-actions > * { grid-area: 1 / 1; }
 .header-toolbar[inert] { visibility: hidden; }
 .command-centre { width: 100%; max-width: 440px; min-width: var(--varia-control); overflow: hidden; background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); border-color: var(--varia-commandCenter-border); -webkit-app-region: no-drag; }
@@ -7317,6 +7317,19 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .title-bar-switcher-sep { margin: 0 var(--varia-space-0); }
   .workspace-switch-btn { padding: 0 5px; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
 }
+
+/* A small window zoomed in: what no longer fits beside the menus folds away, or it would lie under the window's own buttons.
+   First the toolbars' buttons, all of them in the menus too, then the ends of the workspaces' names. macOS has no menus here. */
+@container title-bar (max-width: 739px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="1"] { display: none; } }
+@container title-bar (max-width: 659px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="2"] { display: none; } }
+@container title-bar (max-width: 599px) {
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name { position: relative; display: inline-grid; }
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name::before { content: attr(data-short) / ''; }
+  /* As in .tab-label: the room the open tab's weight takes. */
+  .title-bar:not([data-platform="darwin"]) .workspace-switch-name::after { content: attr(data-short) / ''; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+}
+@container title-bar (max-width: 479px) { .title-bar:not([data-platform="darwin"]) .title-bar-left[data-has-switcher] ~ .title-bar-actions > .header-toolbar { display: none; } }
 
 /* Both Dockview roots stay mounted at full size; the inactive one uses visibility: hidden + pointer-events: none + inert, never display: none. */
 .workspace-stack { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: hidden; }

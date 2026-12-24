@@ -258,6 +258,27 @@ describe('DockShell shared outer dock', () => {
     expect([least(), all()]).toEqual([[200, 320], 711])
     resize(1440)
     expect(widths()).toEqual([own[0], 1440 - own[0]])
+    // Closed or reopened while narrow, a panel still has its own width once there is room.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1440)
+    dock.reset()
+    placePanels(api)
+    for (const reopenAt of [1440, 868, 711]) {
+      resize(868)
+      await flushMicrotasks()
+      expect(widths()[2]).toBeLessThan(own[2]!)
+      dock.forceClose('properties')
+      await flushMicrotasks()
+      resize(reopenAt)
+      await flushMicrotasks()
+      act(() => dock.reveal('properties'))
+      await flushMicrotasks()
+      expect([reopenAt, all()]).toEqual([reopenAt, reopenAt])
+      resize(1440)
+      await flushMicrotasks()
+      expect([reopenAt, widths()]).toEqual([reopenAt, own])
+    }
+    dock.forceClose('properties')
+    await flushMicrotasks()
     // A layout loaded into a narrow window fits at once.
     api.layout(500, 800)
     dock.reset()

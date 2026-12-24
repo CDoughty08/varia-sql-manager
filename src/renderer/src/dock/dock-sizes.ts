@@ -126,6 +126,29 @@ function savedWidths({ root, orientation, width }: SerializedDockview['grid']): 
   return widths
 }
 
+/** What the user gave a group when it was last fitted into the dock as it is now; undefined once either has changed. */
+function heldWidth(api: DockviewApi, group: DockviewGroupPanel): number | undefined {
+  const held = heldWidths.get(api), width = held?.total === api.width ? held.groups.get(group.id) : undefined
+  return width?.now === group.api.width ? width.own : undefined
+}
+
+/**
+ * A group's width to remember when its panes leave the dock, for `sizeNow`. In a dock too narrow for the widths the user gave
+ * its groups that is the one it has in a dock with room for all of them, not the one it was squeezed to.
+ */
+export function widthToKeep(api: DockviewApi, group: DockviewGroupPanel): { readonly size: number; readonly total: number } {
+  const shown = { size: group.api.width, total: api.width }
+  const groups = new Map(docked(api).map(item => [item.id, item])), room = api.getPanel(roomPane)?.group.id
+  const own = (item: DockviewGroupPanel) => heldWidth(api, item) ?? item.api.width
+  if (api.hasMaximizedGroup() || !groups.has(group.id) || ![...groups.values()].some(item => item.id !== room && own(item) > item.api.width)) return shown
+  const tree = tidy(nestingOf(api, groups))
+  if (tree === undefined) return shown
+  const panes = new Map([...groups].map(([id, item]) => [id, { minimum: { width: item.activePanel?.minimumWidth ?? 100, height: item.minimumHeight }, size: { width: own(item), height: item.api.height } }]))
+  // So wide that the pane which takes the room has more than half of it, which leaves the others their widths in any dock.
+  const total = 2 * [...panes.values()].reduce((sum, { size, minimum }) => sum + Math.max(size.width, minimum.width), 0) + 1
+  return { size: arrangeDock(tree, panes, { width: total, height: api.height }, room).get(group.id)!.width, total }
+}
+
 /** The width of `node` when its panes have these. */
 const widthOf = (node: DockTree, pane: (id: string) => number): number =>
   typeof node === 'string' ? pane(node) : node.children.map(child => widthOf(child, pane)).reduce((sum, value) => node.axis === 'width' ? sum + value : Math.max(sum, value), 0)
@@ -214,11 +237,20 @@ export function holdDockSizes(api: DockviewApi, ids: readonly string[]): (wanted
   const now = () => { const groups = new Map(docked(api).map(group => [group.id, group])); return { groups, nesting: nestingOf(api, groups) } }
   const held = now(), nested = JSON.stringify(held.nesting), before = new Map([...held.groups].map(([id, group]) => [id, sizeOf(group)]))
   const stay = new Set([...held.groups.values()].filter(group => group.panels.some(panel => !ids.includes(panel.id))).map(group => group.id))
+  const fitted = heldWidths.get(api)?.total === api.width, own = new Map([...held.groups].map(([id, group]) => [id, heldWidth(api, group) ?? group.api.width]))
   return wanted => {
     const { groups, nesting } = now(), tree = tidy(nesting), unmoved = !wanted && JSON.stringify(nesting) === nested
     if (tree === undefined || !stay.size) return
     const panes = new Map([...groups].map(([id, group]) => [id, { minimum: { width: group.minimumWidth, height: group.minimumHeight }, size: unmoved || stay.has(id) ? before.get(id) : undefined, wanted }]))
-    applySizes(nesting, groups, arrangeDock(tree, panes, { width: api.width, height: api.height }, api.getPanel(roomPane)?.group.id))
+    const room = api.getPanel(roomPane)?.group.id
+    applySizes(nesting, groups, arrangeDock(tree, panes, { width: api.width, height: api.height }, room))
+    if (!fitted) return
+    // What a pane had, or asks for, stays its own width where the dock is too narrow for it. The one that takes the room has none.
+    const longest = [...stay].sort((a, b) => own.get(b)! - own.get(a)!)[0], fill = room !== undefined && stay.has(room) ? room : longest
+    heldWidths.set(api, { total: api.width, groups: new Map([...groups].map(([id, group]) => {
+      const { width } = group.api, usual = id === fill ? undefined : stay.has(id) ? own.get(id) : wanted?.('width')
+      return [id, { own: Math.max(width, usual ?? 0), now: width }]
+    })) })
   }
 }
 

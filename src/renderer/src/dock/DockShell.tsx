@@ -12,7 +12,7 @@ import { paneDrag } from '../popouts/drag'
 import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
 import type { PaneLocation } from '../services/panes'
 import { computeReturnLocation, dockComponents, dockThemes, EmptyWorkspace, PaneContext, paneHost, PaneShellContext, PaneTab, RestoredContext, type DockShellProps, type PanelPlacementDefaults, type PaneHosts, type PaneShellContextValue, type ReturnLocation, type WorkspaceShellHandle } from './dock-chrome'
-import { dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdSavedWidths, keepDockSizes, sizeNow, type DockSizes, type WantedSize } from './dock-sizes'
+import { dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdSavedWidths, keepDockSizes, sizeNow, widthToKeep, type DockSizes, type WantedSize } from './dock-sizes'
 import { DockPopoutManager, type DockPopoutRecord } from './DockPopoutManager'
 import LayoutManagerDialog from './LayoutManagerDialog'
 
@@ -89,7 +89,8 @@ function DockShellInner<
     returnLocations.current[id] = saved
     const axis = dockAxis(saved.position)
     if (!axis || api.hasMaximizedGroup()) return
-    for (const pane of ids) dockSizes.current[pane] = { ...dockSizes.current[pane], [axis]: { size: saved[axis], total: api[axis] } }
+    const size = axis === 'width' ? widthToKeep(api, api.getPanel(id)!.group) : { size: saved.height, total: api.height }
+    for (const pane of ids) dockSizes.current[pane] = { ...dockSizes.current[pane], [axis]: size }
   }
 
   /** The size a pane docked here takes: the one it last had there, or its default. */

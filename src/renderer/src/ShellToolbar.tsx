@@ -19,18 +19,18 @@ export function CommandCentre() {
   </button>
 }
 
-function ToolButton({ id, icon, name, title, className, args, dirty }: { id: CommandId; icon: IconId; name: string; title: string; className?: string; args?: CommandArgs; dirty?: boolean }) {
+function ToolButton({ id, icon, name, title, className, args, dirty, fold }: { id: CommandId; icon: IconId; name: string; title: string; className?: string; args?: CommandArgs; dirty?: boolean; fold?: 1 | 2 }) {
   const { commands } = useWorkbench()
   const enabled = useCommandEnabled(id, args)
   const key = useKeybindingLabel(id)
-  return <button type="button" className={className ? `ui-button icon-button ${className}` : 'ui-button icon-button'} aria-label={name} title={withKey(title, key)} disabled={!enabled}
+  return <button type="button" className={className ? `ui-button icon-button ${className}` : 'ui-button icon-button'} aria-label={name} title={withKey(title, key)} disabled={!enabled} data-fold={fold}
     onClick={() => void commands.execute(id, args, 'toolbar')}><Icon name={icon} />{dirty && <span className="save-dirty-dot" aria-hidden="true" />}</button>
 }
 
 /**
  * The Standard toolbar in the header: Connect, New query, the file commands and Activity Monitor as icon buttons. Each
  * query tab mounts its own QueryBar with Execute, Cancel, Plan and its server and database lists. Every button runs a
- * catalogue command. `covered`, it only holds its place, for the toolbar of SSIS Studio over it.
+ * catalogue command, and those with `fold` give way in a narrow title bar, 1 first. `covered`, it only holds its place, for the toolbar of SSIS Studio over it.
  */
 export default function StandardToolbar({ covered = false }: { readonly covered?: boolean }) {
   const { documents } = useWorkbench()
@@ -40,11 +40,11 @@ export default function StandardToolbar({ covered = false }: { readonly covered?
     <ToolButton id="connection.connect" icon="plug" name="Connect" title="Connect to Server…" />
     <span className="toolbar-divider" aria-hidden="true" />
     <ToolButton id="file.new" icon="new-file" name="New query" title="New Query" />
-    <ToolButton id="file.open" icon="folder-opened" name="Open" title="Open File…" />
-    <ToolButton id="file.save" icon="save" name="Save" title="Save" dirty={dirty} />
-    <ToolButton id="file.saveAll" icon="save-all" name="Save All" title="Save All" />
-    <span className="toolbar-divider" aria-hidden="true" />
+    <ToolButton id="file.open" icon="folder-opened" name="Open" title="Open File…" fold={2} />
+    <ToolButton id="file.save" icon="save" name="Save" title="Save" dirty={dirty} fold={2} />
+    <ToolButton id="file.saveAll" icon="save-all" name="Save All" title="Save All" fold={1} />
+    <span className="toolbar-divider" data-fold={1} aria-hidden="true" />
     {/* SSMS's toolbar button: the server of the active query, else the one selected in Object Explorer. */}
-    <ToolButton id="activity.open" icon="pulse" name="Activity Monitor" title="Activity Monitor" />
+    <ToolButton id="activity.open" icon="pulse" name="Activity Monitor" title="Activity Monitor" fold={1} />
   </div>
 }
