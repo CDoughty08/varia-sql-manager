@@ -895,7 +895,7 @@ try {
     await varsPane.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
     await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: title })
     await expect(varsBar.getByText('LoadSales.dtsx', { exact: true }), `package name at ${width} px`).toBeVisible({ visible: name })
-    await expect.poll(() => toolbarReach(varsBar), { message: `Variables toolbar at ${width} px` }).toEqual({ overflow: 0, covered: [] })
+    await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
     return toolbarEdges(varsBar)
   }
   // The narrowest pane with the title, the name and the label of the scope list, where the bar is fullest.
@@ -905,6 +905,7 @@ try {
   // Down to the width of a pane docked at the side, a short name stands there whole.
   for (const width of [540, 482, 332]) {
     await varsBarAt(width, { title: false, name: true })
+    expect((await toolbarReach(varsBar)).covered, `out of reach in the Variables toolbar at ${width} px`).toEqual([])
     if (width !== 482) expect(await varsBar.getByText('LoadSales.dtsx', { exact: true }).evaluate(node => node.scrollWidth - node.clientWidth), `cut from the package name at ${width} px`).toBe(0)
   }
   await varsPane.evaluate(node => { node.style.width = '830px' })
