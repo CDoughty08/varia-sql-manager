@@ -51,7 +51,7 @@ public sealed class ScriptSourceOperator : IPipelineOperator
 
             cancellationToken.ThrowIfCancellationRequested();
             var rowsEmitted = await Task.Run(
-                () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, outSchema, outScriptSchema, compCtx, EmitBatch),
+                () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, outSchema, outScriptSchema, compCtx, EmitBatch, context.TaskContext.RuntimeState.Options.ScriptComponentUnloadHook),
                 CancellationToken.None).ConfigureAwait(false);
 
             ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: true);
@@ -79,12 +79,14 @@ public sealed class ScriptSourceOperator : IPipelineOperator
         PipelineSchema outSchema,
         IReadOnlyList<SsisColumnSchema> outScriptSchema,
         SsisComponentContext compCtx,
-        Action<PipelineBatch> emitBatch)
+        Action<PipelineBatch> emitBatch,
+        Action<string, WeakReference>? unloadHook)
     {
         var (compType, rowType, alc, weakRef) = ScriptComponentHostHelper.LoadComponentType(
             assemblyPath,
             componentName,
-            typeof(VariaSourceComponent<>));
+            typeof(VariaSourceComponent<>),
+            unloadHook);
 
         try
         {
@@ -101,7 +103,7 @@ public sealed class ScriptSourceOperator : IPipelineOperator
         finally
         {
             alc.Unload();
-            ScriptComponentHostHelper.OnAlcUnloadedForTest?.Invoke(componentName, weakRef);
+            unloadHook?.Invoke(componentName, weakRef);
         }
     }
 

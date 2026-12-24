@@ -117,7 +117,8 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                     ReadNextBatch,
                     EmitOutputBatch,
                     EmitErrorBatch,
-                    compCtx),
+                    compCtx,
+                    context.TaskContext.RuntimeState.Options.ScriptComponentUnloadHook),
                 CancellationToken.None).ConfigureAwait(false);
 
             ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: true);
@@ -219,12 +220,14 @@ public sealed class ScriptTransformOperator : IPipelineOperator
         Func<PipelineBatch?> readNextBatch,
         Action<int, PipelineBatch> emitOutputBatch,
         Action<PipelineBatch> emitErrorBatch,
-        SsisComponentContext compCtx)
+        SsisComponentContext compCtx,
+        Action<string, WeakReference>? unloadHook)
     {
         var (compType, rowType, alc, weakRef) = ScriptComponentHostHelper.LoadComponentType(
             assemblyPath,
             componentName,
-            typeof(VariaTransformComponent<>));
+            typeof(VariaTransformComponent<>),
+            unloadHook);
 
         try
         {
@@ -243,7 +246,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
         finally
         {
             alc.Unload();
-            ScriptComponentHostHelper.OnAlcUnloadedForTest?.Invoke(componentName, weakRef);
+            unloadHook?.Invoke(componentName, weakRef);
         }
     }
 
