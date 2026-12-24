@@ -478,6 +478,40 @@ describe('LiveGrid', () => {
     expect(grid.getSnapshot().selection).toBeUndefined()
   })
 
+  it('never cuts a picked range to a few rows when a read of the rows\' keys failed twice and ended short', async () => {
+    const ids = ['10', '11', '12', '13', '14', '15', '16'], all: GridSelection = { entry: 'a', active: cell(6), blocks: [{ kind: 'rows', anchor: cell(0), focus: cell(6) }] }
+    const failing = () => refuse(table({ ids }), 'SQL_ERROR', 'SQL_ERROR')
+    /** Emits a revision whose first read may fail, and lets it be tried again. */
+    const show = async ({ emit, timers }: ReturnType<typeof harness>, next: LiveTable) => { emit(next); await settle(); timers.advance(gridLimits.busyRetryMs); await settle() }
+    const click = async ({ frame }: ReturnType<typeof harness>, picked: GridSelection) => { frame({ selection: picked }); await settle() }
+    // The first revision's read, a swapped-in one's, and the one a remounted grid was built over.
+    const kept = (): LiveGridState => ({ topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, selection: selection({ active: cell(0) }), keysIn: 'before', rowKeys: new Map([[0, '10']]), rowCount: 1, allKeys: true })
+    for (const from of ['first', 'swapped in', 'remounted']) for (const [extended, after] of [[false, [1]], [true, []]] as const) {
+      const shown = harness(keySpec, { pickedRows: true, ...from === 'remounted' ? { state: kept() } : {} })
+      if (from === 'swapped in') await show(shown, table({ ids }))
+      await show(shown, failing())
+      expect(shown.view.created).toBeDefined()
+      expect(shown.view.swaps).toHaveLength(from === 'swapped in' ? 1 : 0)
+      // The clicked row's key is read for it, so that row is followed; a range extended from it is known in part
+      // only, but for a remounted grid, which reads the rows again once it is built.
+      await click(shown, selection({ active: cell(0) }))
+      if (extended) await click(shown, all)
+      await show(shown, table({ ids: ['9', ...ids] }))
+      expect(selectedRows(shown.grid.getSnapshot().selection), from).toEqual(extended && from === 'remounted' ? [7, 1] : after)
+    }
+    // A range known whole is dropped too when the next revision's read stops part of the way, not cut to the rows it reached.
+    const many = Array.from({ length: 5000 }, (_, row) => String(row)), range = (from: number, to: number): GridSelection => ({ entry: 'a', active: cell(to), blocks: [{ kind: 'rows', anchor: cell(from), focus: cell(to) }] })
+    for (const [picked, after] of [[range(4090, 4100), []], [range(10, 12), [13, 11]]] as const) {
+      const shown = harness(keySpec, { pickedRows: true }), next = table({ ids: ['new', ...many] }), read = next.handle.getWindow.bind(next.handle)
+      next.handle.getWindow = (first, ...rest) => first > 0 ? Promise.reject(new ResultError('SQL_ERROR', 'SQL_ERROR')) : read(first, ...rest)
+      await show(shown, table({ ids: many }))
+      await click(shown, picked)
+      await show(shown, next)
+      expect(shown.view.swaps).toHaveLength(1)
+      expect(selectedRows(shown.grid.getSnapshot().selection)).toEqual(after)
+    }
+  })
+
   it('goes on to a revision that came while an earlier one was read, without waiting for another', async () => {
     /** A table whose first read waits until it is let go, and then answers or fails. */
     const held = (ids: string[]) => {
