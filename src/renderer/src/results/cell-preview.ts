@@ -116,6 +116,9 @@ export function previewChunkEnd(text: string, at: number, size: number = g.docum
   return end
 }
 
+/** The gutter's width in digits (Monaco's `lineNumbersMinChars`) for a value of `lines` lines, at least three. */
+export function previewLineNumberChars(lines: number): number { return Math.max(3, String(lines).length) }
+
 /** A row number can name a different value after a view or BigQuery residence changes. */
 export function previewSource(handle: ResultHandle): string {
   const key = handle.key

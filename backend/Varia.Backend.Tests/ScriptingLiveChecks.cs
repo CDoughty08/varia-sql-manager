@@ -466,7 +466,8 @@ internal static partial class ScriptingLiveChecks
             var locked = Schema("table", "dbo", "a");
             var watch = Stopwatch.StartNew();
             var blocked = await client.Script(locked, "create");
-            check(lockedRun.Status == "completed" && blocked.Error is { Code: "BLOCKED", Retryable: true } && watch.ElapsedMilliseconds is >= 9000 and < 15_000,
+            // SQL Server times the lock wait by its own clock, which has run fast on CI's runners: 10 s took from 7.1 s there.
+            check(lockedRun.Status == "completed" && blocked.Error is { Code: "BLOCKED", Retryable: true } && watch.ElapsedMilliseconds is >= 5000 and < 15_000,
                 "a script blocked by another session's DDL is BLOCKED after the 10 s lock timeout (" + watch.ElapsedMilliseconds + " ms)");
             using var context = new RequestContext(3, "scripting.script", RequestLane.Metadata, 0);
             var cancelWatch = Stopwatch.StartNew();
@@ -560,7 +561,7 @@ internal static partial class ScriptingLiveChecks
                 "behind another session's TRUNCATE the SELECT template answers at once, without a VIEW DEFINITION warning (" + watch.ElapsedMilliseconds + " ms)");
             watch.Restart();
             var create = await client.Script(table, "create");
-            check(create.Error is { Code: "BLOCKED" } && watch.ElapsedMilliseconds is >= 9000 and < 20_000,
+            check(create.Error is { Code: "BLOCKED" } && watch.ElapsedMilliseconds is >= 5000 and < 20_000,
                 "behind another session's TRUNCATE a CREATE is BLOCKED after one 10 s lock timeout (" + watch.ElapsedMilliseconds + " ms, " + create.Error?.Code + ")");
             // The preflight passes at once, so after 2 s SMO's own statement is the one waiting on the lock.
             using var context = new RequestContext(4, "scripting.script", RequestLane.Metadata, 0);

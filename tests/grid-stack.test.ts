@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 import { stylesheetRules } from './fixtures/css-rules'
 import { contentHeight, dragSplitter, minGridHeight, mountedRange, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from '../src/renderer/src/grid/stack'
+import { cpuNow } from './fixtures/cpu-clock'
 
 const min = minGridHeight(15)
 const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0)
@@ -181,9 +182,9 @@ describe('stacked result sets', () => {
     // Tall grids: those within one view either side only.
     const tall = stackLayout(600, 50, Array.from({ length: 50 }, () => 1), 400)
     expect(mountedRange(tall, 4050, 600)).toEqual([8, 12])
-    const started = performance.now()
+    const started = cpuNow()
     for (let index = 0; index < 1000; index++) mountedRange(layout, index * step, 600)
-    expect((performance.now() - started) / 1000).toBeLessThan(2)
+    expect((cpuNow() - started) / 1000).toBeLessThan(2)
   })
   it('size captions, strips and the type gap in styles.css as the layout counts them', () => {
     const value = (selector: string, property: string) => stylesheetRules().find(rule => rule.selector === selector && !rule.at.length && rule.declarations.some(item => item.property === property))

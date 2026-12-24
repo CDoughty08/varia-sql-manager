@@ -22,6 +22,7 @@ import { NotificationService } from '../src/renderer/src/core/notifications'
 import { argsFor } from '../src/renderer/src/menus/targets'
 import { searchHitTarget } from '../src/renderer/src/search/hit-actions'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { cpuNow } from './fixtures/cpu-clock'
 
 const cleanups: (() => void)[] = []
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -232,9 +233,9 @@ describe('unified diff generator', () => {
   it('diffs a 10,000-line pair at 20% churn with exact counts and bounded latency', () => {
     const left10k = Array.from({ length: 10_000 }, (_, i) => `  col_${i} INT NOT NULL,`)
     const right10k = left10k.map((line, i) => (i % 5 === 0 ? `  col_${i} BIGINT NULL,` : line))
-    const t0 = performance.now()
+    const t0 = cpuNow()
     const result = buildUnifiedDiff(left10k.join('\n') + '\n', right10k.join('\n') + '\n', { leftLabel: 'L', rightLabel: 'R' })
-    const elapsedMs = performance.now() - t0
+    const elapsedMs = cpuNow() - t0
     expect(result.identical).toBe(false)
     expect(result.removed).toBe(2000)
     expect(result.added).toBe(2000)
@@ -313,17 +314,16 @@ describe('unified diff generator', () => {
     }
     const leftText = leftLines.join('\n') + '\n'
     const rightText = rightLines.join('\n') + '\n'
-    const cpu0 = process.threadCpuUsage()
+    const t0 = cpuNow()
     const result = buildUnifiedDiff(leftText, rightText, { leftLabel: 'L', rightLabel: 'R' })
-    const cpu = process.threadCpuUsage(cpu0)
+    const elapsedMs = cpuNow() - t0
     expect(result.identical).toBe(false)
     expect(result.removed).toBe(anchors * gap)
     expect(result.added).toBe(anchors * gap)
     expect(result.unified).toContain(' -- ANCHOR_0\n')
     expect(result.unified).toContain(` -- ANCHOR_${anchors - 1}\n`)
-    // Unbounded Myers took >10.4 s here. This thread's CPU time, not the clock's: check.mjs runs the .NET build beside
-    // vitest, and a starved runner has spent 10 s on the bounded work.
-    expect((cpu.user + cpu.system) / 1000).toBeLessThan(4000)
+    // Unbounded Myers took >10.4 s here.
+    expect(elapsedMs).toBeLessThan(4000)
   })
 })
 

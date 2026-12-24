@@ -9,6 +9,7 @@ import { referencesTable, referencesText } from '../src/renderer/src/ssis/SsisRe
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { cpuNow } from './fixtures/cpu-clock'
 
 // Finance › Loads references Finance\Test (relative) and Shared\Prod (absolute). Port is bound to PortVariable, which only Test
 // holds; Path is bound to PathVariable, which both hold; Mode is bound to ModeVariable, which no environment holds.
@@ -82,12 +83,12 @@ describe('References helpers', () => {
       bindings: Array.from({ length: rows }, (_, index) => ({ parameter: `P${index}`, variable: `V${index % 512}` })),
       bindingVariables: Array.from({ length: rows }, (_, index) => ({ folder: `F${index % 64}`, environment: `E${index}`, variable: `V${index % 512}` }))
     }
-    const started = performance.now()
+    const started = cpuNow()
     referencesTable(big)
     for (const filter of ['', 'f1', 'f1\\e1', 'e20']) referenceTree(big, filter)
     lostByRemoving(big, 1)
     // Quadratic derivations took over a second here; linear ones take a few milliseconds.
-    expect(performance.now() - started).toBeLessThan(700)
+    expect(cpuNow() - started).toBeLessThan(700)
   })
   it('shows the list with the environment folder, variables and what each reference supplies', () => {
     expect(referencesTable(project).rows).toEqual([['Test', '.', '2', '2 (Port, Daily.dtsx › Path)', 'Not validated'], ['Prod', 'Shared', '1', '1 (Daily.dtsx › Path)', 'V']])

@@ -610,9 +610,13 @@ internal static partial class BigQueryIndexChecks
         check(refreshed.Status.NamesOnly is null && bare.Status.NamesOnly is null && bare.Status.Definitions,
             "a refresh leaves what the index as a whole holds as the last full build said: names-only, definitions");
         var used = harness.Service.Search.MemoryUsed;
-        await harness.Call("connections.disconnect", new JsonObject { ["connectionId"] = harness.ConnectionId });
-        check(used > 0 && harness.Service.Search.MemoryUsed == 0 && harness.Service.Search.IndexOf(harness.ConnectionId) is null,
-            $"a disconnect drops the BigQuery index and gives back its memory ({used} bytes)");
+        var (disconnected, _, _) = await harness.Call("connections.disconnect", new JsonObject { ["connectionId"] = harness.ConnectionId });
+        check(disconnected == "ok" && harness.Service.Search.IndexOf(harness.ConnectionId) is null, $"a disconnect drops the BigQuery index at once ({disconnected})");
+        // A hold's commit notice leases the read on the thread pool, saving on or off: one still running keeps that read charged until it ends.
+        var atOnce = harness.Service.Search.MemoryUsed;
+        await harness.Service.Search.Store.Idle();
+        var left = harness.Service.Search.MemoryUsed;
+        check(used > 0 && left == 0, $"a disconnect gives back the BigQuery index's memory once no notice leases it ({used} bytes before, {atOnce} at once, {left} left)");
         check(harness.Fake.Unmatched.IsEmpty && !harness.Fake.Seen.Any(request => request.Url.EndsWith("/jobs", StringComparison.Ordinal) && request.Method == "POST" && !request.Body.Contains("dryRun", StringComparison.Ordinal)),
             "the index runs no job and every request it made had a route: " + string.Join(", ", harness.Fake.Unmatched.Select(request => request.Url)));
     }
