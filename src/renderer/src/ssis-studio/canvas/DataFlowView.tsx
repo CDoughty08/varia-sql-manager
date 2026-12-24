@@ -23,7 +23,6 @@ import {
   type SsisExtensionComponentView
 } from '../../../../shared/ssis-studio/extensions'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
-import { observeResize } from '../../core/windows'
 import ModalPortal from '../../kit/ModalPortal'
 import ReservedLabel from '../../kit/ReservedLabel'
 import { SplitSash } from '../../kit/ResizableSplit'
@@ -107,6 +106,7 @@ import type {
   SsisScriptTier,
   SsisSharedScriptIndexEntry
 } from '../../../../shared/ssis-studio/scripts'
+import { useDesignerWidth } from './useDesignerWidth'
 import { minimapToggleProps, useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
@@ -3015,21 +3015,7 @@ export default function DataFlowView({
   }, [connectionsByProject, solutionId, packageGraph.projectId, packageGraph.packageId])
 
   const dfBodyRef = useRef<HTMLDivElement>(null)
-  const [dfBodyWidth, setDfBodyWidth] = useState<number | undefined>(undefined)
-  const hasDataFlowTasks = dataFlowTasks.length > 0
-  useLayoutEffect(() => {
-    if (!hasDataFlowTasks) return
-    const el = dfBodyRef.current
-    if (!el) return
-    const measure = () => {
-      const w = el.clientWidth
-      const next = w > 0 ? w : undefined
-      setDfBodyWidth(prev => (prev === next ? prev : next))
-    }
-    measure()
-    const observer = observeResize(el, measure)
-    return () => observer.dispose()
-  }, [hasDataFlowTasks])
+  const dfBodyWidth = useDesignerWidth(dfBodyRef, dataFlowTasks.length > 0)
 
   const toolboxRoom = toolboxHasRoom(dfBodyWidth)
   const toolboxShown = toolboxRoom && (showToolbox ?? toolboxFits(dfBodyWidth))

@@ -87,6 +87,7 @@ import {
 import { toolboxFits, toolboxHasRoom, toolboxToggleProps, type PackageGraphMeta } from './package-designer-session-types'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 import { buildSingleExecOverflowItems, type SelectionOverflowItem } from './CanvasSelectionOverflow'
+import { useDesignerWidth } from './useDesignerWidth'
 import { minimapToggleProps } from './useMinimapFits'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
@@ -3088,14 +3089,13 @@ export default function PackageDesignerTab({
     readonly height: number | undefined
     readonly headersHeight: number
   }>({ height: undefined, headersHeight: 0 })
-  const [bodyWidth, setBodyWidth] = useState<number | undefined>(undefined)
 
   const designerSurfaceReady = !loading && !loadError && Boolean(model && graphMeta)
+  const bodyWidth = useDesignerWidth(designerBodyRef, designerSurfaceReady)
   useLayoutEffect(() => {
     if (!designerSurfaceReady) return
     const rootEl = designerRootRef.current
     const headersEl = headersWrapRef.current
-    const bodyEl = designerBodyRef.current
     const disposers: Array<{ dispose: () => void }> = []
     if (rootEl && headersEl) {
       const measureVertical = () => {
@@ -3111,15 +3111,6 @@ export default function PackageDesignerTab({
       }
       measureVertical()
       disposers.push(observeResize([rootEl, headersEl], measureVertical))
-    }
-    if (bodyEl) {
-      const measureHorizontal = () => {
-        const w = bodyEl.clientWidth
-        const next = w > 0 ? w : undefined
-        setBodyWidth(prev => (prev === next ? prev : next))
-      }
-      measureHorizontal()
-      disposers.push(observeResize(bodyEl, measureHorizontal))
     }
     return () => {
       for (const d of disposers) d.dispose()

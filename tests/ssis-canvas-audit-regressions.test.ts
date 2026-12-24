@@ -714,6 +714,58 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     raf.mockRestore()
   })
 
+  it.each(['Control Flow', 'Data Flow'])('fits a %s you come back to after the pane changed size', async kind => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    let width = 1400
+    Object.defineProperty(root, 'clientWidth', { get: () => width })
+    Object.defineProperty(root, 'clientHeight', { value: 800 })
+    const place = (x: number) => ({ x, y: 100, width: 228, height: 64 }), dataFlow = kind === 'Data Flow'
+    const control = (gap: number) => buildControlFlowScene([makeTask('t1', 'Alpha'), makeTask('t2', 'Beta')], [], { nodes: { 'Package\\Alpha': place(100), 'Package\\Beta': place(100 + gap) }, annotations: [] })
+    const data = (gap: number) => {
+      const parts = [makeDfComp('1', 'Src', 'Source', 'OleDbSource'), makeDfComp('2', 'Dst', 'Destination', 'OleDbDestination')]
+      return buildDataFlowScene(parts, [], { nodes: { [parts[0]!.refId]: place(100), [parts[1]!.refId]: place(100 + gap) }, annotations: [] })
+    }
+    const mount = async (camera?: ReturnType<SsisCanvasEngine['getCamera']>) => {
+      const flow = { scene: data(420), selectedComponents: new Set<string>(), selectedPaths: new Set<string>(), onSelectComponents() {}, onSelectPath() {} }
+      const engine = new SsisCanvasEngine({
+        root, scene: control(420), colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+        onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {},
+        ...(dataFlow ? { dataFlow: flow as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']> } : {})
+      })
+      if (camera) engine.setCamera(camera)
+      await Promise.resolve()
+      return engine
+    }
+    const engine = await mount()
+    const resized = (next: number) => { width = next; (engine as unknown as { host: { resize(): void } }).host.resize() }
+    const show = (gap: number) => dataFlow ? engine.updateDataFlow(data(gap), new Set(), new Set(), null, null, 'select') : engine.update(control(gap), new Set(), new Set(), 'select')
+    resized(1400)
+    const fitted = engine.getCamera()
+    expect(fitted.fit).toMatchObject({ width: 1400 })
+    show(1_900)
+    engine.zoomToFit()
+    resized(500)
+    engine.setCamera(fitted)
+    show(420)
+    const back = engine.getCamera()
+    expect(back.fit).toMatchObject({ width: 500 })
+    expect(back.x + 100 * back.scale).toBeGreaterThanOrEqual(0)
+    expect(back.x + (520 + 228) * back.scale).toBeLessThanOrEqual(500)
+
+    // The diagram that is shown already, with a camera from before the resize, needs no update to be fitted.
+    engine.setCamera(fitted)
+    expect(engine.getCamera()).toEqual(back)
+    engine.dispose()
+
+    // Nor does a canvas that opens with that camera.
+    const reopened = await mount(fitted)
+    expect(reopened.isReady()).toBe(true)
+    expect(reopened.getCamera()).toEqual(back)
+    reopened.dispose()
+    raf.mockRestore()
+  })
+
   it.each(['Control Flow', 'Data Flow'])('shows an empty %s at 100% whatever its size, and leaves the zoom alone once it has its first item', async kind => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
     const root = document.createElement('div')

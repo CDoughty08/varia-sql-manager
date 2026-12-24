@@ -143,6 +143,12 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
     press: (name: string) => act(async () => { [...document.querySelectorAll('button')].filter(button => button.textContent?.includes(name)).at(-1)!.click() }),
     changeStudio: (change: object) => act(() => { snapshot = { ...snapshot, ...change }; for (const listener of [...studioListeners]) listener() }),
     resize: (next: number) => act(() => { width = next; for (const callback of [...resized]) callback() }),
+    /** Only what is rendered in the resize callback itself, which is what the browser paints next. */
+    resizeUnflushed: (next: number) => {
+      const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      environment.IS_REACT_ACT_ENVIRONMENT = false
+      try { width = next; for (const callback of [...resized]) callback() } finally { environment.IS_REACT_ACT_ENVIRONMENT = true }
+    },
     button: (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!,
     toolbox: () => host.querySelector<HTMLElement>('.ssis-toolbox'),
     at: (id: string) => { const item = engine.items.find(placed => placed.id === id)!; return { x: item.x, y: item.y } }
@@ -281,6 +287,29 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(state(minimap).pressed).toBe('true')
     act(() => button(open).click())
     resize(1000)
+    expect(shown()).toBeNull()
+  })
+
+  it('keeps its Toolbox closed for want of room while it is not displayed and when it is again', async () => {
+    const { button, toolbox: shown, resize, resizeUnflushed } = await mountDesigner(designer), hide = () => { resize(0); expect(shown()).toBeNull() }
+    resize(415)
+    expect(shown()).toBeNull()
+    hide()
+    resize(415)
+    expect(shown()).toBeNull()
+
+    // One the user opened, in a designer with no room for any.
+    act(() => button(`Toggle ${toolbox}`).click())
+    expect(shown()).not.toBeNull()
+    resize(300)
+    hide()
+
+    // Its pane got another size meanwhile: right before it is painted, not a render later.
+    resizeUnflushed(1000)
+    expect(shown()).not.toBeNull()
+    resize(0)
+    expect(shown()).not.toBeNull()
+    resizeUnflushed(300)
     expect(shown()).toBeNull()
   })
 

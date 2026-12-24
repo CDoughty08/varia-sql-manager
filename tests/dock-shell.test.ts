@@ -414,7 +414,7 @@ describe('DockShell shared outer dock', () => {
     }
 
     it('gives its place back when the Data Flow is left', async () => {
-      const { store, front, settle } = await mountWithLineage('properties')
+      const { store, api, front, settle } = await mountWithLineage('properties')
       expect(front()).toBe('properties')
       act(() => store.show('a'))
       expect(front()).toBe('columnLineage')
@@ -423,8 +423,14 @@ describe('DockShell shared outer dock', () => {
       act(() => { store.show('b'); store.leave('a') })
       await settle()
       expect(front()).toBe('columnLineage')
+      // The user works in the designer, so its group stays the active one.
+      const designer = api.getPanel('editor')!
+      act(() => designer.api.setActive())
+      await settle()
+      expect(designer.group).not.toBe(api.getPanel('properties')!.group)
       act(() => store.leave('b'))
       expect(front()).toBe('properties')
+      expect(api.activeGroup).toBe(designer.group)
       act(() => store.show('a'))
       expect(front()).toBe('columnLineage')
     })

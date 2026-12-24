@@ -862,6 +862,33 @@ internal static class SsisEngineControlFlowChecks
             check(File.GetAttributes(renamedFile).HasFlag(FileAttributes.ReadOnly) && File.GetAttributes(srcFile).HasFlag(FileAttributes.ReadOnly)
                 && (!OperatingSystem.IsWindows() || (File.GetAttributes(renamedFile).HasFlag(FileAttributes.Archive) && !File.GetAttributes(srcFile).HasFlag(FileAttributes.System))),
                 "FileSystemTaskRunner sets the file attributes SetAttributes names, also by expression");
+
+            // An unknown name, or a number past SSIS's four flags, fails and leaves the file as it is.
+            foreach (var (attributes, byExpression) in new[] { ("Archive, Encrypted", false), ("16", true) })
+            {
+                var before = File.GetAttributes(renamedFile);
+                var protect = new DtsxExecutable
+                {
+                    ObjectName = "ProtectUnknown",
+                    CreationName = "Microsoft.FileSystemTask",
+                    RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                        new XElement("FileSystemData",
+                            new XAttribute("TaskOperationType", "SetAttributes"),
+                            new XAttribute("TaskFileAttributes", byExpression ? "Hidden" : attributes),
+                            new XAttribute("TaskIsSourceVariable", "True"),
+                            new XAttribute("TaskSourcePath", "User::RenamedFile"))),
+                };
+                if (byExpression) protect.PropertyExpressions.Add(new SsisPropertyExpression("Attributes", attributes));
+                var unknownRes = await executor.ExecutePackageAsync(new DtsxPackage
+                {
+                    ObjectName = "UnknownAttributesPkg",
+                    DtsId = "{60000000-0000-0000-0000-000000000003}",
+                    Variables = { MakeVar("RenamedFile", 8, renamedFile) },
+                    Executables = { protect },
+                }, new SsisExecutionOptions { WorkspaceTrusted = true });
+                check(!unknownRes.Succeeded && unknownRes.Events.Any(e => e.Message.Contains($"unsupported attributes '{attributes}'", StringComparison.Ordinal)) && File.GetAttributes(renamedFile) == before,
+                    $"FileSystemTaskRunner refuses the unknown attributes '{attributes}' and leaves the file unchanged");
+            }
             foreach (var file in new[] { renamedFile, srcFile }) File.SetAttributes(file, FileAttributes.Normal);
             var procOut = fsRes.FinalVariables["User::ProcOut"]?.ToString()?.Trim() ?? "";
             check(procOut.Length > 0 && char.IsDigit(procOut[0]),
@@ -1015,6 +1042,39 @@ internal static class SsisEngineControlFlowChecks
             "SendMailTaskRunner attaches the files of the Attachments element, where SSIS keeps them");
         check(capturedFtp is { ServerName: "ftp.example.test", ServerPort: 2121, Operation: "Send", OverwriteDestination: true },
             "FtpTaskRunner resolves FTP connection and operation parameters");
+
+        // An expression gives the priority's number, and one that is not known sends nothing.
+        foreach (var (value, expected) in new (string Value, System.Net.Mail.MailPriority? Expected)[]
+        {
+            ("1", System.Net.Mail.MailPriority.High), ("3", System.Net.Mail.MailPriority.Normal), ("5", System.Net.Mail.MailPriority.Low), ("2", null),
+        })
+        {
+            SendMailMessageRequest? sent = null;
+            var priorityRes = await executor.ExecutePackageAsync(new DtsxPackage
+            {
+                ObjectName = "PriorityPkg",
+                DtsId = "{70000000-0000-0000-0000-000000000003}",
+                ConnectionManagers = { new ConnectionManagerDocument { ObjectName = "SmtpConn", CreationName = "SMTP", ConnectionString = "SmtpServer=mail.example.test;" } },
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "PriorityMail",
+                        CreationName = "Microsoft.SendMailTask",
+                        PropertyExpressions = { new SsisPropertyExpression("Priority", value) },
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("SendMailTaskData",
+                                new XAttribute("SMTPServer", "SmtpConn"),
+                                new XAttribute("From", "etl@example.test"),
+                                new XAttribute("To", "ops@example.test"))),
+                    },
+                },
+            }, new SsisExecutionOptions { SendMailTransportOverride = (req, _) => { sent = req; return Task.CompletedTask; } });
+            check(expected is null
+                    ? !priorityRes.Succeeded && sent is null && priorityRes.Events.Any(e => e.Message.Contains($"unsupported priority '{value}'", StringComparison.Ordinal))
+                    : priorityRes.Succeeded && sent?.Priority == expected,
+                $"SendMailTaskRunner reads the priority {value} an expression gives as {expected?.ToString() ?? "unsupported, and sends nothing"}");
+        }
 
         // Recursion depth guard check!
         var recursivePkg = new DtsxPackage
