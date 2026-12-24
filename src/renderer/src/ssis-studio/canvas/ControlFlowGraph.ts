@@ -543,6 +543,28 @@ export function buildControlFlowScene(
     }
   }
 
+  /**
+   * The spot a card was given: its saved position, at its saved size where it is drawn larger. An expanded container counts
+   * as its header, because the cards around it may have been placed while it was collapsed.
+   */
+  const savedSpot = (node: PlacedControlFlowNode): Rect => {
+    const shift = shifts.get(node.id) ?? { x: 0, y: 0 }, at = { x: node.x - shift.x, y: node.y - shift.y }
+    if (node.isContainer && !node.collapsed) return { ...at, width: CONTAINER_COLLAPSED_WIDTH, height: CONTAINER_COLLAPSED_HEIGHT }
+    const saved = findGeometry(node.executable, layout.nodes, lowerNodes)
+    return { ...at, width: Math.min(node.width, saved?.width || node.width), height: Math.min(node.height, saved?.height || node.height) }
+  }
+
+  /**
+   * On which side of `a` the card `b` was placed, when the spots of both tell; it then gives way in that direction. One that
+   * was below the header of an expanded container goes below it, unless it is mostly to the right of the container anyway.
+   */
+  const placedSide = (a: PlacedControlFlowNode, b: PlacedControlFlowNode): 'below' | 'right' | undefined => {
+    const from = savedSpot(a), to = savedSpot(b)
+    const below = to.y >= from.y + from.height, right = to.x >= from.x + from.width
+    if (below && right) return !a.isContainer || a.collapsed ? undefined : to.x + b.width / 2 <= from.x + a.width ? 'below' : 'right'
+    return below ? 'below' : right ? 'right' : undefined
+  }
+
   const resolveScopeOverlaps = (scopeIds: readonly string[]): void => {
     if (scopeIds.length < 2) return
     const ordered = [...scopeIds].sort((aId, bId) => {
@@ -556,7 +578,7 @@ export function buildControlFlowScene(
     for (let iter = 0; iter < 8; iter++) {
       let moved = false
       for (let i = 0; i < ordered.length; i++) {
-        const a = nodeById.get(ordered[i]!)!
+        let a = nodeById.get(ordered[i]!)!
         for (let j = i + 1; j < ordered.length; j++) {
           const b = nodeById.get(ordered[j]!)!
           // Separate nodes that overlap OR were squeezed below the minimum clearance along their stacking axis
@@ -564,9 +586,19 @@ export function buildControlFlowScene(
           const { vertically: tooCloseVertically, horizontally: tooCloseHorizontally } = cardsTooClose(a, b, CARD_SPACING)
           if (!tooCloseVertically && !tooCloseHorizontally) continue
 
+          // A card a little above the header of an expanded container, and beside it, makes room for the container.
+          if (tooCloseHorizontally && b.isContainer && !b.collapsed && placedSide(b, a) === 'right' && savedSpot(a).y + savedSpot(a).height > savedSpot(b).y) {
+            shiftPlacedSubtree(a.id, Math.round(b.x + b.width + CARD_SPACING.gapX - a.x), 0)
+            a = nodeById.get(a.id)!
+            moved = true
+            continue
+          }
+
           const dxCenter = (b.x + b.width / 2) - (a.x + a.width / 2)
           const dyCenter = (b.y + b.height / 2) - (a.y + a.height / 2)
-          if (tooCloseVertically && (!tooCloseHorizontally || Math.abs(dyCenter) >= Math.abs(dxCenter) * 0.6)) {
+          const side = placedSide(a, b)
+          const down = side ? side === 'below' || !tooCloseHorizontally : tooCloseVertically && (!tooCloseHorizontally || Math.abs(dyCenter) >= Math.abs(dxCenter) * 0.6)
+          if (down) {
             const dy = Math.round(a.y + a.height + CARD_SPACING.gapY - b.y)
             if (dy > 0) {
               shiftPlacedSubtree(b.id, 0, dy)

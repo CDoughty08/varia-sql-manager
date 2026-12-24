@@ -251,6 +251,39 @@ describe('dropping on the Control Flow canvas', () => {
     expect(places(moved, ['Top'])).toEqual(places(nested, ['Top']))
   })
 
+  it('keeps the tasks after a container below it when a task was added while it was collapsed', () => {
+    const after = (from: string, to: string) => ({ id: `${from}-${to}`, fromRefId: `Package\\${from}`, toRefId: `Package\\${to}`, value: 'Success', evalOp: 'Constraint', logicalAnd: true }) as unknown as GraphScopeState['precedenceConstraints'][number]
+    const inside = (count: number) => Array.from({ length: count }, (_, index) => exec(`In${index}`, undefined, 'Package\\Box'))
+    for (const size of [1, 2, 4]) for (const at of [{ x: 70, y: 60 }, { x: 300, y: 900 }, { x: 900, y: 40 }]) {
+      // One task after the container, and two in a row with a last one below them.
+      for (const [names, links] of [[['Next'], [after('Box', 'Next')]], [['One', 'Two', 'Last'], [after('Box', 'One'), after('Box', 'Two'), after('One', 'Last'), after('Two', 'Last')]]] as const) {
+        let state: GraphScopeState = { ...scope([exec('Box', inside(size)), ...names.map(name => exec(name))], {}), precedenceConstraints: links }
+        const toggle = () => { state = { ...state, layout: toggleContainerCollapsedLayoutOnly(state.executables, links, state.layout, 'Box') } }
+        toggle()
+        const collapsed = places(state), added = addExecutableFromToolbox(state, 'ScriptTask', at, null)
+        state = added.state
+        expect(places(state, [added.created.id])).toEqual(collapsed)
+        toggle()
+        const scene = drawn(state), box = scene.nodeById.get('Box')!, label = `${names.join()} after ${size}, added at ${at.x},${at.y}`
+        expect(box, label).toMatchObject({ x: collapsed['Box']![0], y: collapsed['Box']![1] })
+        for (const name of names) expect(scene.nodeById.get(name)!.y, `${name}: ${label}`).toBeGreaterThanOrEqual(box.y + box.height + 26)
+        if (names.length > 1) {
+          expect(scene.nodeById.get('One')!.y, label).toBe(scene.nodeById.get('Two')!.y)
+          expect(scene.nodeById.get('Last')!.y, label).toBeGreaterThan(scene.nodeById.get('Two')!.y + 64)
+        }
+        toggle()
+        expect(places(state, [added.created.id]), label).toEqual(collapsed)
+      }
+    }
+  })
+
+  it('moves a task to the side of an expanded container that it was on', () => {
+    const beside = scope([exec('Box', [exec('Inside', undefined, 'Package\\Box')]), exec('Right'), exec('Edge')], {
+      'Package\\Box': { x: 0, y: 0, width: 500, height: 700 }, 'Package\\Box\\Inside': saved(24, 46), 'Package\\Right': saved(260, 10), 'Package\\Edge': saved(480, 400)
+    })
+    expect(places(beside, ['Box', 'Inside'])).toEqual({ Right: [526, 10], Edge: [526, 400] })
+  })
+
   it('returns every task to its place when a container in a compact package collapses and expands, however often', () => {
     const above = scope([exec('Top'), exec('Box', [exec('Inside', undefined, 'Package\\Box')]), exec('Below')], {
       'Package\\Top': compactTask(60), 'Package\\Box': { x: 100, y: 126, width: 300, height: 200 }, 'Package\\Box\\Inside': compactTask(190), 'Package\\Below': compactTask(350)

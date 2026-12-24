@@ -512,13 +512,20 @@ export class SsisCanvasEngine {
 
   zoomToFit(userInitiated = true): void {
     const bounds = this.contentBounds(), width = this.width, height = this.height
-    const camera = computeFitCamera(bounds, width, height, this.options.fitTopInset ?? 0, this.options.minimapSize?.())
-    this.moveCamera(bounds.width > 0 ? { ...camera, fit: { width, height, bounds: { ...bounds } } } : camera, true, userInitiated)
+    if (this.isEmpty()) this.moveCamera({ x: 0, y: 0, scale: 1 }, true, userInitiated)
+    else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.options.fitTopInset ?? 0, this.options.minimapSize?.()), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
     if (userInitiated) this.host.requestRehydrate()
   }
 
   private contentBounds(): Rect {
     return this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
+  }
+
+  /** An empty scene still has bounds, which are no content to fit: its first item is to appear at 100%. */
+  private isEmpty(): boolean {
+    const { dataFlow, scene } = this.options
+    const items = dataFlow ? dataFlow.scene.components : scene.nodes, annotations = dataFlow ? dataFlow.scene.annotations : scene.annotations
+    return items.length === 0 && !annotations?.length
   }
 
   /** Keeps a fitted diagram fitted when its canvas changes size (a split, a pane, another window). */

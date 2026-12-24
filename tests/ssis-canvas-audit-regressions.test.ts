@@ -714,6 +714,38 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     raf.mockRestore()
   })
 
+  it.each(['Control Flow', 'Data Flow'])('shows an empty %s at 100% whatever its size, and leaves the zoom alone once it has its first item', async kind => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    let width = 700
+    Object.defineProperty(root, 'clientWidth', { get: () => width })
+    Object.defineProperty(root, 'clientHeight', { value: 420 })
+    const none = { nodes: {}, annotations: [] }, note = { id: 'n1', text: 'Note', x: 900, y: 700, width: 300, height: 80 }
+    const flow = kind === 'Data Flow' ? { scene: buildDataFlowScene([], [], none), selectedComponents: new Set<string>(), selectedPaths: new Set<string>(), onSelectComponents() {}, onSelectPath() {} } : undefined
+    const engine = new SsisCanvasEngine({
+      root, scene: buildControlFlowScene([], [], none), colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+      onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {},
+      ...(flow ? { dataFlow: flow as unknown as NonNullable<ConstructorParameters<typeof SsisCanvasEngine>[0]['dataFlow']> } : {})
+    })
+    await Promise.resolve()
+    const resized = (next: number) => { width = next; (engine as unknown as { host: { resize(): void } }).host.resize(); return engine.getCamera().scale }
+    const show = (executables: Parameters<typeof buildControlFlowScene>[0], components: Parameters<typeof buildDataFlowScene>[0], layout: Parameters<typeof buildControlFlowScene>[2]) => flow
+      ? engine.updateDataFlow(buildDataFlowScene(components, [], layout), new Set(), new Set(), null, null, 'select')
+      : engine.update(buildControlFlowScene(executables, [], layout), new Set(), new Set(), 'select')
+    expect([resized(700), resized(460), resized(290)]).toEqual([1, 1, 1])
+    engine.zoomToFit()
+    expect([resized(200), resized(290)]).toEqual([1, 1])
+    show([makeTask('t1', 'Alpha')], [makeDfComp('1', 'Src', 'Source', 'OleDbSource')], none)
+    expect([engine.getCamera().scale, resized(200)]).toEqual([1, 1])
+    // Annotations alone are content to fit.
+    show([], [], { nodes: {}, annotations: [note, { ...note, id: 'n2', x: 0, y: 0 }] })
+    engine.zoomToFit()
+    expect(engine.getCamera().scale).toBeLessThan(1)
+    expect(engine.getCamera().fit).toBeDefined()
+    engine.dispose()
+    raf.mockRestore()
+  })
+
   it('lets go of the port a connector was dragged from, and brings lost content back on Reset Zoom', async () => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
     const root = document.createElement('div')
