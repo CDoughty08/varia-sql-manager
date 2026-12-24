@@ -29,7 +29,8 @@ export interface InspectorKpi {
   readonly sub?: string
   readonly title?: string
   readonly ratio?: readonly RatioSegment[]
-  /** The longest value (and `sub`) it usually shows: it keeps room for them, so one that arrives later moves none of the ones after it. */
+  /** The longest value (and `sub`) it usually shows: it keeps room for them, so one that arrives later moves none of the ones after it. Several,
+   *  one a line, where the font decides which is longest. */
   readonly reserve?: string
 }
 
@@ -205,7 +206,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     if (reveal) revealSelectedTab(strip)
     const metrics = { scrollLeft: strip.scrollLeft, clientWidth: strip.clientWidth, scrollWidth: strip.scrollWidth }
     const boxes = measureStripTabs(strip)
-    const nextClip = stripClipState(metrics)
+    // Against the whole row: the arrows and +N, once there, narrow the strip, and must leave as soon as the tabs fit without them.
+    const nextClip = stripClipState(metrics, tabBarRef.current?.clientWidth)
     const nextOff = offEdgeTabIds(metrics, boxes)
     const selected = strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.dataset.inspectorTab
     const box = boxes.find(item => item.id === selected)

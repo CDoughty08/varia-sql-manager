@@ -69,13 +69,15 @@ export function inspectorTabKey(key: string, ids: readonly string[], focusedId: 
   }
 }
 
-/** Which edges of the tab strip clip tabs, and whether any horizontal overflow exists. */
-export function stripClipState(metrics: StripMetrics): StripClipState {
+/** Which edges of the tab strip clip tabs, and whether the tabs are wider than the row: the strip, or `rowWidth` where the strip shares it with the
+ *  overflow buttons, which are only there while the tabs do not fit. */
+export function stripClipState(metrics: StripMetrics, rowWidth = 0): StripClipState {
+  if (metrics.scrollWidth - Math.max(metrics.clientWidth, rowWidth) <= 1) return { start: false, end: false, overflow: false }
   const maxScroll = Math.max(0, metrics.scrollWidth - metrics.clientWidth)
   return {
     start: metrics.scrollLeft > 1,
     end: metrics.scrollLeft < maxScroll - 1,
-    overflow: maxScroll > 1
+    overflow: true
   }
 }
 

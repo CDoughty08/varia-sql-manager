@@ -359,9 +359,11 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   **Something new opens clean**, the same for New Job, New Alert, New Operator, New Proxy, New Credential and a new schedule
   (`src/shared/agent/required.ts`): a required field says that it is empty once it is left empty (picking another schedule leaves the one shown) or Save (`Ctrl+S`) is tried, in room kept for it,
   and Create stays unavailable with what is missing in its tooltip. It counts as unsaved, for the tab's dot, the question on closing and hot exit,
-  only once it differs from how it opened (or a password is typed); a copy is unsaved from the start. A value that is wrong rather than missing is said at once.
+  only once it differs from how it opened (or a password is typed); a copy is unsaved from the start. A value that is wrong rather than missing is said at once;
+  a password's confirmation that differs, once **Confirm password** was left, also when the password is what changes afterwards.
   **The keyboard focus stays in the document** (`src/renderer/src/kit/held-focus.ts`, in `ObjectInspectorFrame` and Schedules) while a save or a read turns its controls off:
   the control has it back once it can take it, or the one drawn in its place, or else the section's tab; in Schedules the selected schedule's row, so a schedule just created has it.
+  New Job's first choice passes it to the new job's Name.
   **Create Job Like This…** (AG-6e; a job's menu after New Job…, Job Activity Monitor's bar for the one job selected, the palette, which
   copies the active job document or asks for a job, and New Job's Copy an existing job) opens New Job filled from the job's describe
   ("Copy of …"): General, Notifications and every step with its flow, retries, output and logging, each step new to msdb (its

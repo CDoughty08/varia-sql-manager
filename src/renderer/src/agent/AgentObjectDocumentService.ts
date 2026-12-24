@@ -25,7 +25,7 @@ import { SecretSlot, type SecretSlotField } from './SecretSlot'
 import { decodeKeptState, encodeKeptState, keptAgentText, rebaseKeptDraft, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
-import { leaveFields, markedProblems, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
+import { forgetFields, leaveFields, markedProblems, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
@@ -220,9 +220,9 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const state = this.get(id)
     return !!state?.model && !this.hasObject(state.model) && !state.touched && !state.seen?.saveTried && !this.options.documents.get(id)?.dirty
   }
-  /** The focus left these required fields. */
+  /** The focus left these required fields. A confirmation that holds text was given, so a password changed after it is said not to match. */
   leaveField(id: string, ...fields: readonly string[]): void {
-    const state = this.get(id), seen = state && leaveFields(state.seen, this.problems(id), fields)
+    const state = this.get(id), seen = state && leaveFields(state.seen, this.problems(id), fields, this.slot.holds(id, 'confirm') ? ['confirm'] : [])
     if (state && seen !== state.seen) this.patch(id, { seen })
   }
   /** Why Save cannot run while a field is missing or wrong, for its tooltip. */
@@ -386,6 +386,8 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const state = this.get(id)
     if (!state) return
     this.slot.clear(id)
+    const seen = forgetFields(state.seen, ['secret', 'confirm'])
+    if (seen !== state.seen) this.patch(id, { seen })
     if (state.secrets !== emptySecretFacts || this.slot.holdsSecrets) this.patch(id, { secrets: emptySecretFacts, secretEpoch: state.secretEpoch + 1 })
   }
 

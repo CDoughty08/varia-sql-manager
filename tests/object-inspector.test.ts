@@ -86,6 +86,9 @@ describe('object inspector pure tab and overflow logic', () => {
     ]
     const metrics = { scrollLeft: 0, clientWidth: 250, scrollWidth: 400 }
     expect(stripClipState(metrics)).toEqual({ start: false, end: true, overflow: true })
+    // Tabs that fit the row once the overflow buttons leave it do not overflow, wherever the narrower strip was scrolled.
+    expect(stripClipState({ scrollLeft: 60, clientWidth: 400, scrollWidth: 500 }, 500)).toEqual({ start: false, end: false, overflow: false })
+    expect(stripClipState({ scrollLeft: 60, clientWidth: 400, scrollWidth: 500 }, 498)).toEqual({ start: true, end: true, overflow: true })
     expect([...offEdgeTabIds(metrics, tabs)]).toEqual(['t3', 't4'])
 
     // Already completely visible tab: scrollLeft does not change at all.
@@ -218,6 +221,14 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     setStripGeometry(strip, [140, 100, 100, 100, 100], 300, 200)
     act(() => { root!.render(view(makeTabs(5).map((tab, index) => index ? tab : { ...tab, count: 1000 }))) })
     expect(strip.scrollLeft).toBe(240)
+    // Widened again to where the tabs just fit: the buttons, whose room the strip still lacks, go.
+    Object.defineProperty(el.querySelector('.inspector-tab-bar')!, 'clientWidth', { configurable: true, value: 540 })
+    width(438)
+    observed()
+    expect(more()).toBeNull()
+    width(540)
+    observed()
+    expect([more(), strip.scrollLeft]).toEqual([null, 0])
     vi.unstubAllGlobals()
   })
 
@@ -427,9 +438,10 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(value('.inspector-tab > .inspector-tab-dot', 'inset-inline-start')).toBe('calc(var(--varia-space-2) + var(--varia-space-0))')
     expect([value('.inspector-tab-mark', 'inset-inline-end'), value('.inspector-tab-mark', 'width')]).toEqual(['var(--varia-space-1)', 'var(--varia-space-3)'])
     // The first tab's words start on the document's own inset.
-    expect([value('.inspector-tab:first-child', 'padding'), value('.inspector-tab:first-child', 'margin-left')]).toEqual(['0 var(--varia-space-4)', 'calc(-1 * var(--varia-space-4))'])
+    expect([value('.inspector-tab:first-child', 'padding-inline-start'), value('.inspector-tab:first-child', 'margin-left')]).toEqual(['var(--varia-space-4)', 'calc(-1 * var(--varia-space-4))'])
     expect(value('.inspector-tab:first-child > .inspector-tab-dot', 'inset-inline-start')).toBe('calc(var(--varia-space-1) + var(--varia-space-0))')
-    expect(value('.inspector-tab:first-child > .inspector-tab-mark', 'inset-inline-end')).toBe('var(--varia-space-0)')
+    // After them it has the padding and the mark of every other tab.
+    expect([value('.inspector-tab:first-child', 'padding'), value('.inspector-tab:first-child > .inspector-tab-mark', 'inset-inline-end')]).toEqual([undefined, undefined])
   })
 
   it('gives a field that a save turned off the focus back once it can be typed in again', () => {

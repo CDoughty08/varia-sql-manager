@@ -94,6 +94,11 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     expect(rules.find(rule => rule.selector.includes('.agent-step-edit .field-note:has(> .codicon)'))?.declarations).toContainEqual({ property: 'align-items', value: 'flex-start' })
   })
 
+  it('never lets the command be shorter than its header, editor and note, which the footer would then cover', () => {
+    const command = '.agent-job-steps-fill .varia-split-main .agent-step-command'
+    expect([valueOf(command, 'flex'), valueOf(command, 'min-height')]).toEqual(['1 0 185px', 'max-content'])
+  })
+
   it('keeps the runs and the chosen run readable on a short History page, which then scrolls', () => {
     expect(valueOf('.agent-job-history-fill', 'overflow')).toBe('hidden auto')
     expect(valueOf('.agent-job-history-fill .agent-job-history-split', 'min-height')).toBe('320px')

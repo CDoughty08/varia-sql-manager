@@ -53,7 +53,7 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
   const listed = jobsRead === 'ready'
   const attachable = jobsRead === 'ready' || jobsRead === 'failed' ? (state.model?.jobs ?? []).filter(job => !using.has(job.id.toLowerCase()) && service.canChangeJob(state.id, job)) : []
   const changes = service.changes(state.id), saveable = service.canSave(state.id), blocked = saveable ? undefined : service.saveBlocked(state.id)
-  const busy = !!state.busy
+  const busy = !!state.busy, save = saveVerbLabel(key !== newScheduleKey, changes)
   const idPrefix = `agent-schedules-${state.id}-${key}`
   // A change to a schedule other jobs use moves them too: say so once it is edited, naming them (the owner's copied job changed its source's).
   const sharedCount = service.sharedEdit(state.id)
@@ -72,10 +72,11 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
       <div className="agent-schedules-detail-actions">
         <VerbButton className="document-verb outline" verb={{ label: 'Discard', title: 'Discard', disabled: !state.drafts[key] || busy, run: () => service.discard(state.id) }} />
         <VerbButton className="document-verb primary" verb={{
-          ...saveVerbLabel(key !== newScheduleKey, changes), ...state.busy === 'saving' ? { label: 'Saving…', short: undefined } : sharedCount ? { label: schedulesText.saveShared(sharedCount), short: undefined } : {},
+          ...save, ...state.busy === 'saving' ? { label: 'Saving…', short: undefined } : sharedCount ? { label: schedulesText.saveShared(sharedCount), short: undefined } : {},
           // Only a schedule that several jobs use has the longer words to keep room for: the name beside the button needs it.
           ...!readOnly && service.usedByJobs(state.id) > 1 ? { reserve: schedulesText.saveShared(10) } : {},
-          title: `${key === newScheduleKey ? 'Create this schedule' : 'Save this schedule'}${blocked ? `\n${blocked}` : ''}`, icon: 'save', disabled: !saveable, run: () => { void service.saveSelected(state.id) }
+          // Where the button draws the count alone, its tooltip says what is counted, as a header's Save does.
+          title: `${key === newScheduleKey ? 'Create this schedule' : save.short && !sharedCount ? save.label : 'Save this schedule'}${blocked ? `\n${blocked}` : ''}`, icon: 'save', disabled: !saveable, run: () => { void service.saveSelected(state.id) }
         }} />
       </div>
     </div>

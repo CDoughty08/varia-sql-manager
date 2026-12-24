@@ -15,10 +15,15 @@ export function shownProblems<P extends Problem>(problems: readonly P[], seen?: 
 export function markedProblems<P extends Problem>(shown: readonly P[], untouched: boolean): readonly P[] {
   return untouched ? shown.filter(problem => problem.severity === 'error') : shown
 }
-/** The focus left these fields: the ones still empty are said from now on. The same object when nothing changes. */
-export function leaveFields(seen: RequiredSeen | undefined, problems: readonly Problem[], fields: readonly string[]): RequiredSeen | undefined {
-  const left = fields.filter(field => !seen?.left?.includes(field) && problems.some(problem => problem.required === field))
+/** The focus left these fields: the ones still empty are said from now on, and so is one in `filled`, a value that is fine now and that a change to
+ *  another field can turn wrong. The same object when nothing changes. */
+export function leaveFields(seen: RequiredSeen | undefined, problems: readonly Problem[], fields: readonly string[], filled: readonly string[] = []): RequiredSeen | undefined {
+  const left = fields.filter(field => !seen?.left?.includes(field) && (filled.includes(field) || problems.some(problem => problem.required === field)))
   return left.length ? { ...seen, left: [...seen?.left ?? [], ...left] } : seen
+}
+/** These fields were emptied and start over: they are said once left again. */
+export function forgetFields(seen: RequiredSeen | undefined, fields: readonly string[]): RequiredSeen | undefined {
+  return seen?.left?.some(field => fields.includes(field)) ? { ...seen, left: seen.left.filter(field => !fields.includes(field)) } : seen
 }
 /** What stops Save, in the problems' own words, for its tooltip. */
 export function stillMissing(problems: readonly Problem[]): string | undefined {

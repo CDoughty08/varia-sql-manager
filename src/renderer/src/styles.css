@@ -5175,6 +5175,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    operator document, and the Operators and notifications grid with its side pane. A pressed toggle, a changed cell and the selected operator
    column read from colour and weight, and from the system colours in forced colours. */
 .agent-alert-raise, .agent-alert-condition, .agent-alert-include, .agent-alert-count, .agent-operator-email, .agent-operator-days { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); }
+/* Checkboxes in a value column start where its fields do, on every line they wrap to; the room between two is the row's own gap. */
+:is(.agent-alert-include, .agent-operator-days, .agent-step-inline, .agent-proxy-checks) > label > input, .agent-step-row > label > input { margin-inline-start: 0; }
+.agent-alert-include, .agent-operator-days, .agent-step-inline:has(> label > input) { column-gap: var(--varia-space-3); }
 .agent-alert-condition > .property-input { flex: 1 1 120px; min-width: 0; }
 .agent-alert-condition > select.property-input { flex: 0 0 auto; }
 .agent-alert-wmi { margin: 0; padding: var(--varia-space-2); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); }
@@ -5389,7 +5392,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .inspector-kpi-label { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .inspector-kpi-value { display: inline-flex; align-items: baseline; gap: var(--varia-space-1); margin: 0; color: var(--varia-tab-activeForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
 .inspector-kpi-value[data-reserve] { display: inline-grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 0 var(--varia-space-1); }
-.inspector-kpi-value[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; overflow: hidden; visibility: hidden; white-space: nowrap; }
+.inspector-kpi-value[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
+/* A value alone takes the room of both columns, not the gap before a second one too. */
+.inspector-kpi-value[data-reserve] > :only-child { grid-column: 1 / -1; }
 .inspector-kpi-sub { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 /* Horizontal tab bar with edge fade, contextual steppers and +N jump menu. No CSS scroll-behavior: smooth on the strip. */
 .inspector-tab-bar { position: relative; flex: none; display: flex; align-items: stretch; min-width: 0; border-top: 1px solid var(--varia-panel-border); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
@@ -5416,12 +5421,11 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* The dot of an edit before the words, the problem mark and the key's digit after them, all in the tab's own padding: none moves its words or the
    tabs after it as it comes and goes, and the first tab, whose words start close to the pane's edge, has room for each. */
 .inspector-tab { position: relative; padding: 0 calc(var(--varia-space-4) + var(--varia-space-1)); }
-/* The first tab's words start where the document's do, so its padding is that inset and no more. */
-.inspector-tab:first-child { margin-left: calc(-1 * var(--varia-space-4)); padding: 0 var(--varia-space-4); }
+/* The first tab's words start where the document's do, so its padding before them is that inset and no more. */
+.inspector-tab:first-child { margin-left: calc(-1 * var(--varia-space-4)); padding-inline-start: var(--varia-space-4); }
 .inspector-tab > .inspector-tab-dot { position: absolute; top: calc(50% - 2px); inset-inline-start: calc(var(--varia-space-2) + var(--varia-space-0)); }
 .inspector-tab:first-child > .inspector-tab-dot { inset-inline-start: calc(var(--varia-space-1) + var(--varia-space-0)); }
 .inspector-tab-mark { position: absolute; inset-inline-end: var(--varia-space-1); top: calc(50% - 8px); display: inline-grid; place-items: center; width: var(--varia-space-3); height: 16px; }
-.inspector-tab:first-child > .inspector-tab-mark { inset-inline-end: var(--varia-space-0); }
 .inspector-tab-mark > * { grid-area: 1 / 1; }
 .inspector-tab-mark > .codicon { font-size: var(--varia-glyph-sm); }
 :is(.inspector-tab-mark, .inspector-tab-menu-problem)[data-problem="error"] > .codicon { color: var(--varia-errorForeground); }
@@ -6595,7 +6599,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-row > span:first-child { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-job-steps-fill .varia-split-main .agent-step-inline,
 .agent-job-steps-fill .varia-split-main .segmented { flex-wrap: wrap; max-width: 100%; }
-.agent-job-steps-fill .varia-split-main .agent-step-command { flex: 1 0 185px; min-height: 185px; }
+.agent-job-steps-fill .varia-split-main .agent-step-command { flex: 1 0 185px; min-height: max-content; }
 .agent-job-steps-fill .varia-split-main .agent-step-command-head { flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-2); }
 .agent-job-steps-fill .varia-split-main .agent-step-editor { flex: 1; height: auto; min-height: 110px; resize: none; }
 .agent-job-steps-fill .varia-split-main .agent-step-ssis { flex: none; overflow: visible; }

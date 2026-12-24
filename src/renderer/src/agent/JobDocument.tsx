@@ -256,11 +256,18 @@ function NewAlertForJob({ state, jobId, jobName }: { readonly state: JobDocument
 function StartPanel({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
   const { quickInput } = useWorkbench()
   const copy = useRef<HTMLButtonElement>(null), blank = useRef<HTMLButtonElement>(null)
-  // Reload brings a new job back to this choice, and the button that asked for it went with the job's own frame.
+  // Reload brings a new job back to this choice, and the button that asked for it went with the job's own frame. The choice goes the same way once
+  // it is made: its focus passes to the new job's Name, or to the section's tab where the job opens at another one.
   useEffect(() => {
     const doc = blank.current?.ownerDocument
-    if (doc && (!doc.activeElement || doc.activeElement === doc.body)) blank.current!.focus({ preventScroll: true })
-  }, [])
+    if (!doc) return
+    const dropped = () => !doc.activeElement || doc.activeElement === doc.body
+    if (dropped()) blank.current!.focus({ preventScroll: true })
+    return () => {
+      const frame = dropped() ? doc.querySelector(`[data-agent-job="${CSS.escape(state.id)}"]`) : undefined
+      ;(frame?.querySelector<HTMLElement>('[data-agent-job-focus]') ?? frame?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'))?.focus({ preventScroll: true })
+    }
+  }, [state.id])
   const jobs = state.model?.jobs ?? []
   const pick = () => quickInput.show({
     ariaLabel: 'Copy an existing job', placeholder: 'Select the job to copy', noun: 'jobs', items: jobs.map(name => ({ id: name, label: name, icon: 'agent-job' as const })),
@@ -599,7 +606,8 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id: 'nextRun',
       label: 'Next Run',
       value: nextRun.value,
-      reserve: 'Wed 2026-10-20 20:00',
+      // The widest weekday depends on the font.
+      reserve: 'Mon 2026-10-20 20:00\nWed 2026-10-20 20:00',
       ...nextRun.title ? { title: nextRun.title } : {}
     },
     {

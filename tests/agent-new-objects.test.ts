@@ -200,6 +200,42 @@ describe('a new object\'s document', () => {
     expect(errors(host)).toEqual([agentProxyText.newCredentialName, agentProxyText.newCredentialIdentity, credentialText.secretRequired])
     expect(rowOf(host, 'Identity').querySelector('input')!.getAttribute('aria-invalid')).toBe('true')
   })
+  it('a password corrected after its confirmation matched is said not to match', async () => {
+    const credential = { id: 9, name: 'Cred', identity: 'CONTOSO\\svc', created: '2025-03-02T10:20:00', modified: '2026-11-08T16:02:11.123' }
+    for (const kind of ['new', 'existing', 'proxy'] as const) {
+      const fixture = workbench(kind === 'existing' ? { credentialDocument: { credential, platform: 'box', providers: [], usedBy: [], usedByTruncated: false } } : {})
+      const service = kind === 'proxy' ? fixture.proxyDocuments : fixture.credentialDocuments
+      const id = kind === 'new' ? fixture.credentialDocuments.newCredential('c1') : kind === 'existing' ? fixture.credentialDocuments.openCredential('c1', 'Cred') : fixture.proxyDocuments.newProxy('c1')
+      const again = async (on: boolean) => { await act(async () => {
+        if (kind === 'existing') fixture.credentialDocuments.setChange(id, on)
+        if (kind === 'proxy') fixture.proxyDocuments.setCredentialMode(id, on ? 'new' : 'existing')
+        await settled()
+      }) }
+      await settled()
+      await again(true)
+      const host = await mount(fixture, kind === 'proxy' ? ProxyDocument : CredentialDocument, id)
+      const type = async (field: 'secret' | 'confirm', value: string) => { await act(async () => { service.setSecret(id, field, value); await settled() }) }
+      await type('secret', 'a')
+      await leave(host, 'Password')
+      // Not while the confirmation is still being typed.
+      await type('confirm', 'x')
+      expect(errors(host), kind).toEqual([])
+      await type('confirm', 'a')
+      await leave(host, 'Confirm password')
+      expect(errors(host), kind).toEqual([])
+      await type('secret', 'ab')
+      await leave(host, 'Password')
+      expect(errors(host), kind).toEqual([credentialText.secretMismatch])
+      expect(rowOf(host, 'Confirm password').querySelector('input')!.getAttribute('aria-invalid'), kind).toBe('true')
+      expect(host.querySelector('.inspector-tab [data-problem="error"]'), kind).not.toBeNull()
+      if (kind === 'new') continue
+      // Both fields emptied and asked for again start over.
+      await again(false)
+      await again(true)
+      await type('secret', 'a')
+      expect(errors(host), kind).toEqual([])
+    }
+  })
 })
 
 /** Runs a save with its answer held back, so the focus drops from what it turns off as it does in Chromium, then answers it. */
@@ -215,6 +251,28 @@ const answers = (fixture: Fixture, patch: Partial<ActionDescribeResult>) => fixt
 const buttonOf = (root: ParentNode, words: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === words)!
 
 describe('the keyboard focus after a save or a read', () => {
+  it('goes from New Job\'s first choice to the new job\'s Name, blank or copied, and stays with someone who has gone elsewhere', async () => {
+    const source = {
+      jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+      netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
+    }
+    for (const way of ['blank', 'copy', 'elsewhere'] as const) {
+      const fixture = workbench()
+      const id = fixture.jobDocuments.newJob('c1')
+      await settled()
+      const host = await mount(fixture, JobDocument, id)
+      const choice = host.querySelector<HTMLButtonElement>('.agent-job-start-choice')!, other = document.createElement('button')
+      document.body.append(other)
+      cleanups.push(() => other.remove())
+      ;(way === 'elsewhere' ? other : choice).focus()
+      if (way === 'copy') answers(fixture, { agentJobDocument: { ...jobModel, job: source, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
+      await act(async () => { if (way === 'copy') void fixture.jobDocuments.startCopy(id, 'Nightly'); else fixture.jobDocuments.startBlank(id); await settled() })
+      expect(host.querySelector('.agent-job-start'), way).toBeNull()
+      const field = host.querySelector<HTMLInputElement>('input[data-agent-job-focus]')!
+      expect(field.value, way).toBe(way === 'copy' ? 'Copy of Nightly' : '')
+      expect(document.activeElement, way).toBe(way === 'elsewhere' ? other : field)
+    }
+  })
   const record = { ...defaultSchedule(20261122), id: 4, name: 'Hourly', owner: 'sa', jobCount: 0, version: 1, modified: '2026-11-20T10:00:00.000' } as AgentScheduleRecord
   it('goes to a created schedule\'s row, and back to the field a save turned off', async () => {
     const fixture = workbench()
@@ -303,9 +361,11 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     const duration = headerFact('Duration')
     expect(duration.title).toBe('Reading the run history…')
     // As wide as it gets, so Next Run and Owner stay in place as a run starts and ends.
-    expect(['Last Run', 'Duration', 'Next Run'].map(label => headerFact(label).querySelector('dd')!.dataset.reserve)).toEqual(['Succeeded 2026-10-20 20:00', 'In progress usual 00:00:00', 'Wed 2026-10-20 20:00'])
+    expect(['Last Run', 'Duration', 'Next Run'].map(label => headerFact(label).querySelector('dd')!.dataset.reserve)).toEqual(['Succeeded 2026-10-20 20:00', 'In progress usual 00:00:00', 'Mon 2026-10-20 20:00\nWed 2026-10-20 20:00'])
     const room = stylesheetRules().find(rule => rule.selector === '.inspector-kpi-value[data-reserve]::after')?.declarations
-    expect(room).toEqual(expect.arrayContaining([{ property: 'content', value: "attr(data-reserve) / ''" }, { property: 'height', value: '0' }, { property: 'visibility', value: 'hidden' }, { property: 'white-space', value: 'nowrap' }]))
+    expect(room).toEqual(expect.arrayContaining([{ property: 'content', value: "attr(data-reserve) / ''" }, { property: 'height', value: '0' }, { property: 'visibility', value: 'hidden' }, { property: 'white-space', value: 'pre' }]))
+    // A value alone is not wider than the same words kept as room, by the gap before a second one.
+    expect(stylesheetRules().find(rule => rule.selector === '.inspector-kpi-value[data-reserve] > :only-child')?.declarations).toEqual([{ property: 'grid-column', value: '1 / -1' }])
     expect(host.textContent).not.toContain('Multi-server')
   })
   it('marks the tab of a saved alert or operator whose notifications reach no one with a warning', async () => {
@@ -396,6 +456,10 @@ describe('the Agent\'s fields and facts', () => {
       expect(value(fact, 'grid-template-columns')).toBe(`calc(160px + ${gap}) minmax(0, 1fr)`)
       expect(value(`${fact} .fact-grid-row > dt`, 'padding-right')).toBe(gap)
     }
+    // Checkboxes too, without the browser's own margin before them.
+    const boxes = rules.find(rule => rule.selector.includes('.agent-alert-include') && rule.selector.includes('> label > input'))!
+    for (const group of ['.agent-alert-include', '.agent-operator-days', '.agent-step-inline', '.agent-proxy-checks', '.agent-step-row > label > input']) expect(boxes.selector).toContain(group)
+    expect(boxes.declarations).toEqual([{ property: 'margin-inline-start', value: '0' }])
   })
   it('gives the words of a job\'s Schedules rail one edge, with the search under the heading of what it searches', async () => {
     const fixture = workbench()
