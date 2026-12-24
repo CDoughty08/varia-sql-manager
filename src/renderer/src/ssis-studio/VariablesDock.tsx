@@ -156,6 +156,15 @@ export default function VariablesDock({
   }, [dirty, dirtyRevision])
 
   const scopes: readonly SsisPackageScopeView[] = snapshot?.scopes ?? []
+  const scopeFilters = [
+    { value: 'all', label: `All Scopes (${scopes.length})` },
+    { value: 'kind:package', label: 'Package Scope' },
+    { value: 'kind:container', label: 'Containers' },
+    { value: 'kind:dataFlow', label: 'Data Flow' },
+    { value: 'kind:task', label: 'Tasks' },
+    { value: 'kind:eventHandler', label: 'Event Handlers' },
+    ...scopes.map(scope => ({ value: scope.id, label: scope.path }))
+  ]
 
   const updateRow = (localKey: string, patch: Partial<EditableVariableRow>) => {
     activeStore.updateRow(packageId, localKey, patch)
@@ -271,16 +280,11 @@ export default function VariablesDock({
           <select
             className="ui-field ssis-compact-select"
             aria-label="Filter variables by scope"
+            title={scopeFilters.find(option => option.value === scopeFilter)?.label}
             value={scopeFilter}
             onChange={event => activeStore.setScopeFilter(packageId, event.target.value)}
           >
-            <option value="all">All Scopes ({scopes.length})</option>
-            <option value="kind:package">Package Scope</option>
-            <option value="kind:container">Containers</option>
-            <option value="kind:dataFlow">Data Flow</option>
-            <option value="kind:task">Tasks</option>
-            <option value="kind:eventHandler">Event Handlers</option>
-            {scopes.map(s => <option key={s.id} value={s.id}>{s.path}</option>)}
+            {scopeFilters.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </label>
 

@@ -179,6 +179,11 @@ export default function ProjectParamsTab({
     filter,
     envPreset
   } = session
+  const envPresets = [
+    ...(ssisdbEnvName && ssisdbOverrides ? [{ value: 'custom', label: `SSISDB Ref: ${ssisdbEnvName}` }] : []),
+    { value: 'none', label: 'Design Defaults (Local)' },
+    { value: 'simulated', label: 'Preview Env Bindings (Simulated)' }
+  ]
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
@@ -292,12 +297,11 @@ export default function ProjectParamsTab({
         <select
           className="ui-field ssis-compact-select"
           aria-label="SSISDB Environment Override Preview"
+          title={envPresets.find(preset => preset.value === envPreset)?.label}
           value={envPreset}
           onChange={event => activeStore.setEnvPreset(projectId, event.target.value)}
         >
-          {ssisdbEnvName && ssisdbOverrides && <option value="custom">SSISDB Ref: {ssisdbEnvName}</option>}
-          <option value="none">Design Defaults (Local)</option>
-          <option value="simulated">Preview Env Bindings (Simulated)</option>
+          {envPresets.map(preset => <option key={preset.value} value={preset.value}>{preset.label}</option>)}
         </select>
       </label>
 

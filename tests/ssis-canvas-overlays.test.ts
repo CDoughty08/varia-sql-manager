@@ -363,6 +363,7 @@ describe('designer layout rules', () => {
     expect(block('.ssis-props-action-btn')).toMatch(/position: absolute;[\s\S]*opacity: 0;\n {2}pointer-events: none;/)
     expect(block('.ssis-props-select + .ssis-props-action-btn')).toContain('inset-inline-end: 24px;')
     // Text of several lines grows over the rows below it; at rest it ends in an ellipsis where it is cut.
+    for (const selector of ['.ssis-props-input,\n.ssis-props-select', '.ssis-props-picker-select']) expect(block(selector), selector).toContain('text-overflow: ellipsis;')
     for (const selector of ['.ssis-props-textarea', '.ssis-props-lines']) expect(block(selector), selector).toMatch(/overflow: hidden;[\s\S]*text-overflow: ellipsis;/)
     expect(block('.ssis-props-lines:has(+ :focus)')).toContain('display: none;')
     expect(block('.ssis-props-textarea:focus')).toContain('position: absolute;')
@@ -377,6 +378,16 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-grid-select')).toContain('text-overflow: ellipsis;')
     // The level itself says enough where the words before it would cut it.
     expect(css).toContain('@container ssis-params (max-width: 879px) { .ssis-protection-kind { display: none; } }')
+  })
+
+  it('ends the lists in narrow bars in an ellipsis, and names their choice in a tooltip', () => {
+    // On the rule itself: Chromium does not draw an ellipsis that only a container query adds to a list already on screen.
+    for (const selector of ['.ssis-compact-select', '.ssis-eh-field > select', '.ssis-df-task-picker select']) expect(rule(selector), selector).toContain('text-overflow: ellipsis;')
+    expect(css).not.toMatch(/^ +[^{\n]*select[^{\n]*\{[^}\n]*text-overflow/m)
+    for (const [file, label] of [['ProjectParamsTab', 'SSISDB Environment Override Preview'], ['VariablesDock', 'Filter variables by scope'], ['canvas/DataFlowView', 'Active Data Flow Task'], ['properties/SsisPropertiesObjectPicker', 'Inspected SSIS object']]) {
+      const list = readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8').split('<select').find(text => text.includes(`aria-label="${label}"`))!
+      expect(list.slice(0, list.indexOf('<option')), file).toContain('title={')
+    }
   })
 
   it('gives the expression preview one height', () => {

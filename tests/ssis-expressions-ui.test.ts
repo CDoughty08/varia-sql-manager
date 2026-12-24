@@ -187,6 +187,12 @@ describe('ProjectParamsTab', () => {
     // Defaults to Design Defaults (Local) — zero hardcoded RetailDW mock overrides
     expect(host.textContent).toContain('(Design default)')
     expect(host.textContent).not.toContain('RetailDW_Prod')
+    // A narrow bar cuts the list, so its tooltip names the choice
+    const presetSelect = host.querySelector<HTMLSelectElement>('select[aria-label="SSISDB Environment Override Preview"]')!
+    expect(presetSelect.title).toBe('Design Defaults (Local)')
+    act(() => { presetSelect.value = 'simulated'; presetSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(presetSelect.title).toBe('Preview Env Bindings (Simulated)')
+    act(() => { presetSelect.value = 'none'; presetSelect.dispatchEvent(new Event('change', { bubbles: true })) })
 
     // Toggling Sensitive off then back on preserves existing persisted secret state (#6)
     const sensToggle = host.querySelector<HTMLInputElement>('input[aria-label="Sensitive toggle for ApiKey"]')!
@@ -325,10 +331,12 @@ describe('VariablesDock', () => {
 
     // Filter to Container scope -> hides Package-scoped StagingRowCount and keeps Container-scoped ArchivePath
     const scopeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Filter variables by scope"]')!
+    expect(scopeSelect.title).toMatch(/^All Scopes \(\d+\)$/)
     act(() => {
       scopeSelect.value = 'kind:container'
       scopeSelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
+    expect(scopeSelect.title).toBe('Containers')
     expect(host.querySelector('input[aria-label="Variable name StagingRowCount"]')).toBeNull()
     expect(host.querySelector('input[aria-label="Variable name ArchivePath"]')).not.toBeNull()
 

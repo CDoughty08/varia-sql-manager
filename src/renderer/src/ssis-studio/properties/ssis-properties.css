@@ -322,6 +322,7 @@
   font-size: var(--varia-size-sm);
   line-height: var(--varia-line-sm);
   box-sizing: border-box;
+  text-overflow: ellipsis;
 }
 
 /* Chromium insets a list's text by 4px itself. */
@@ -728,6 +729,7 @@
   min-width: 0;
   height: var(--varia-control);
   font-size: var(--varia-size-sm);
+  text-overflow: ellipsis;
 }
 
 .ssis-props-picker-action {

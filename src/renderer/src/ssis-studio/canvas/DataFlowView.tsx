@@ -3057,6 +3057,7 @@ export default function DataFlowView({
         <Icon name="ssis-dataflow" />
         <span>Data Flow</span>
         <select
+          title={dataFlowTasks.find(task => task.id === resolvedTaskId)?.objectName}
           aria-label="Active Data Flow Task"
           value={resolvedTaskId ?? ''}
           onChange={event => onSelectTask(event.target.value)}

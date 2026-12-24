@@ -7642,7 +7642,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-eh-bar > :is(.ui-button, .ssis-pill) { flex: none; }
 /* With Delete Handler folded, More actions takes its place at the end of the row. */
 .ssis-eh-bar > .ssis-toolbar-overflow > button { margin-left: auto; }
-.ssis-eh-field > select { flex: 1 1 auto; max-width: 280px; height: 24px; min-width: 0; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
+.ssis-eh-field > select { flex: 1 1 auto; max-width: 280px; height: 24px; min-width: 0; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); text-overflow: ellipsis; }
 .ssis-eh-delete { margin-left: auto; }
 /* In half a window the lists say what they are for by their choices. Delete Handler folds before they get too short to read. */
 @container ssis-eh-view (max-width: 639px) {
@@ -7826,7 +7826,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-toolbar-grow { flex: 1; min-width: 6px; }
 .ssis-vars-filters { display: contents; }
 .ssis-toolbar-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; flex: none; }
-.ssis-compact-select { height: 24px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); max-width: 175px; }
+.ssis-compact-select { height: 24px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); max-width: 175px; text-overflow: ellipsis; }
 /* The scope list says what it is for by its choices, so its label gives way before the package name is cut or Save has to scroll out of view. */
 @container ssis-variables (width < 960px) {
   .ssis-vars-filters > .ssis-toolbar-field > span { display: none; }
@@ -7868,7 +7868,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* The two filters give way before the title does, and the title before Save has to. With no package open it always fits. */
 @container ssis-variables (width < 800px) {
   .ssis-vars-filters > .ssis-toolbar-field { flex: 0 1 auto; min-width: 72px; }
-  .ssis-dock-bar .ssis-compact-select { min-width: 0; text-overflow: ellipsis; }
+  .ssis-dock-bar .ssis-compact-select { min-width: 0; }
   .ssis-vars-filters > .ssis-dock-search { min-width: 72px; }
 }
 @container ssis-variables (width < 700px) { .ssis-vars-add-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
@@ -8168,7 +8168,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* The picker gives up width first; then buttons fold into More actions, and Save always stays. */
 .ssis-df-bar > .ui-button { flex: none; }
 .ssis-df-task-picker { display: inline-flex; flex: 0 1 auto; min-width: 160px; align-items: center; white-space: nowrap; gap: 6px; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); }
-.ssis-df-task-picker select { flex: 1 1 auto; height: 24px; min-width: 0; max-width: 260px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); font-weight: 500; }
+.ssis-df-task-picker select { flex: 1 1 auto; height: 24px; min-width: 0; max-width: 260px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); font-weight: 500; text-overflow: ellipsis; }
 
 /* The narrowest pane keeps the picker, the Toolbox button, the save state as a dot, Save and More actions. */
 @container ssis-df-view (max-width: 539px) {
