@@ -78,7 +78,7 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 
 ## Moving documents
 
-Drag a tab along a strip to reorder, onto another strip to move (on a strip's empty part it lands last in that row), onto the docking compass (the workspace's SSMS-style
+Drag a tab along a strip to reorder, onto another strip to move (on a strip's empty part, or the count and buttons after it, it lands last in that row), onto the docking compass (the workspace's SSMS-style
 guides over the group under the pointer) to tab into that group or split it, or past the window's edge to tear a text tab
 into a new OS query window. Dragging a text tab over another Varia window lights up that window's live docking compass
 (docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is
@@ -110,7 +110,8 @@ Last Query, or results while focus is in the results pane):
   the palette the active document's. A brief hint reports the row count, when all tabs fit, or the one-row minimum. A
   one-row shelf scrolls horizontally; a taller one uses its last slot for **… N more**, listing tabs outside the shown
   rows. A count beside **+** gives the number of tabs scrolled out of the strip and
-  opens a list of them; its slot is there with or without a count, so tabs never move for it. An entry in either list shows
+  opens a list of them; its slot is there with or without a count, so tabs never move for it (only a lone tab in a group
+  under 280 px has the slot for its name). An entry in either list shows
   the tab's icon, read-only, running and unsaved marks and its environment (its entries have no tab context menu); Down and Up on the
   button go to the list's first and last tab, and the arrows, Home and End move through it. Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
@@ -118,23 +119,24 @@ Last Query, or results while focus is in the results pane):
 - **Disconnected queries** show their connection's name (the server's when it has none), as the query and status bars do, and an
   unplugged icon in place of the session chip; the tab's tooltip and description say Disconnected. A preset environment
   such as PROD is never cut short there: a long name gives way.
-- **Least width.** A group is at least 200 px wide, so its tab still shows a name, or an equal share of a pane too narrow for
-  that (`EditorAreaController.fitGroups`). A tab under 140 px hides Pin (its menu still pins) and the environment.
+- **Least width.** A group is at least 240 px wide, so its tab still shows a whole name, or four fifths of an equal share of
+  a pane too narrow for that, so the dividers can always move (`EditorAreaController.fitGroups`). A tab under 140 px hides Pin (its menu still pins) and the environment.
 - **Dialect icons & active tab emphasis.** Query document tabs display distinct `16×16` engine glyphs (`query-tsql`,
   `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
   the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,
   `floatingPill`, `leftBar`, `contrastSplit`, or `baseline`) configured in **Tools › Options › Text Editor › Editor Tab
   and Status Bar**. The style applies to SSIS Studio's tabs and to every window too.
-- **Closing the panel.** With Panel Tabs shown, the editor's own panel menu says **Close Query Editor Panel** (**Close SSIS
-  Editor Panel** in SSIS Studio): it hides the panel with every open document in it, while **Close** on a tab closes one.
+- **Closing the panel.** The editor's panel menu (the **⋯** button at the right end of the top tab strip, or its panel tab
+  when Panel Tabs are shown) says **Close Query Editor Panel** (**Close SSIS Editor Panel** in SSIS Studio): it hides the panel with every open document in it, while **Close** on a tab closes one.
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and
   reconcile); Move Left and Right never cross that boundary. A pinned tab dragged to another group joins its pinned shelf.
   Pins survive hot exit and Reload Window with the groups (docs/hot-exit.md).
 - **Close All But This** and **Close to the Right** leave pinned tabs open.
-- **Closing several unsaved documents** (Close All, Close All But This, Close to the Right) asks once: **Save Changes**
+- **Closing several unsaved documents** in SQL Workbench (Close All, Close All But This, Close to the Right) asks once: **Save Changes**
   lists them with their files, all checked. Save Selected saves the checked ones and closes the rest without saving,
   Don't Save Any closes them all, and Cancel closes nothing. Canceling a file dialog on the way stops there. A single
   unsaved document has its own prompt, as when it is closed alone (`UnsavedReviewService`, `FileService.closeMany`).
+  SSIS Studio asks about each unsaved document in turn: Cancel stops there, and the documents before it stay closed.
 - **Closing** a group's shown document shows the next one in that group (the one before at the strip's end):
   `DocumentService` asks `EditorGroupService.successor`, so the active document changes once. An emptied group goes and
   the next document in order shows. A tab closed while focused hands focus to the tab shown next.

@@ -199,6 +199,7 @@ try {
     main.setBounds({ x: area.x, y: area.y, width: Math.min(900, area.width - 400), height: Math.min(700, area.height - 40) })
   })
   await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(900)
+  const explorerWidth = async () => (await pane(page, 'explorer').boundingBox())?.width, dockedWidth = await explorerWidth()
   const explorer = await popsOut(async () => {
     const tab = await paneTab(page, 'explorer').boundingBox(), width = await page.evaluate(() => window.innerWidth)
     await page.mouse.move(tab.x + 20, tab.y + tab.height / 2); await page.mouse.down()
@@ -237,6 +238,7 @@ try {
   await expect.poll(windowCount).toBe(1)
   await expect(page.locator(part.dockingGuides)).toBeHidden()
   expect((await pane(page, 'explorer').boundingBox()).x).toBeGreaterThan(editor.x)
+  await expect.poll(explorerWidth, { message: 'a panel dropped back on the main window keeps the width it had there' }).toBeCloseTo(dockedWidth, 0)
   console.log('Popout checks: a tab dragged past the edge pops out, and a popout tab dropped on the main window docks there.')
 
   // 5. Closing a query window while a menu or palette is open dismisses it.
@@ -264,6 +266,7 @@ try {
   await movePane(auxiliary, 'explorer', 'main')
   await expect(pane(page, 'explorer')).toBeVisible()
   await expect.poll(windowCount).toBe(1)
+  await expect.poll(explorerWidth).toBeCloseTo(dockedWidth, 0)
   console.log('Popout checks: closing a popout docks its panel back and takes its palette and context menu along, and Move Back docks the panel too.')
 
   // 5b. OS query popout window: Move into New Window from the query tab menu, security boundary, Monaco 0.58.0 editing
@@ -411,7 +414,7 @@ try {
   console.log('Popout checks: OS query popout (menu out, secure no-preload, Monaco chord, F5 without focus steal, Go To Line, Dockview split/resize/sash, and dock back) works.')
 
   // 5c. Cross-window drag & drop: tear-off onto empty desktop, non-EditorArea cancel (over Main Object Explorer),
-  // live 9-cell compass across OS windows into a Main split, empty Main EditorArea drop preview, and HTML5 header handle dock-back.
+  // live 9-cell compass across OS windows into a Main split, empty Main EditorArea drop preview, and the Move window back button dragged onto Main.
   const openQueryPopout = async action => {
     const opened = application.waitForEvent('window', { timeout: 30000 })
     opened.catch(() => {})
@@ -573,7 +576,7 @@ try {
   await expect(documentTab(page, 'SQLQuery1.sql')).toBeVisible()
   await expect(page.locator(part.dockingGuides)).toBeHidden()
 
-  // HTML5 header drag handle (Wayland fallback) docks an OS query popout back into Main Window.
+  // The Move window back button, dragged as HTML5 (Wayland fallback), docks an OS query popout back into Main Window.
   const waylandPop = await openQueryPopout(async () => {
     await documentTab(page, 'SQLQuery1.sql').click({ button: 'right' })
     await expect(openMenus(page)).toBeVisible()
@@ -600,7 +603,7 @@ try {
   await expect(documentTab(page, 'SQLQuery1.sql')).toBeVisible()
   await expect(page.locator(part.dockingGuides)).toBeHidden()
   await expect.poll(() => editorText(page).then(text => text.replaceAll(nbsp, ' ').trim())).toBe('-- varia-fake: sets=W1*5')
-  console.log('Popout checks: cross-window query drag & drop (tear-off, non-EditorArea cancel, live split compass, empty Main preview, and Wayland header handle) works.')
+  console.log('Popout checks: cross-window query drag & drop (tear-off, non-EditorArea cancel, live split compass, empty Main preview, and the Wayland window drag) works.')
 
   // 6. A popout survives a restart: the layout keeps its window, and the next launch opens it again.
   await popsOut(() => movePane(page, 'explorer', 'window'))

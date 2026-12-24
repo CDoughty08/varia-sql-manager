@@ -181,7 +181,7 @@ export function patchMonacoHoverService(code: string): string {
  * Patches Dockview 8.9.0 `main.esm.mjs` for same-renderer `about:blank` popouts: element-window resize observers and
  * animation frames, cross-realm DOM/event checks (including `isInDocument`, `allTagsNamesInclusiveOfShadowDoms`, and
  * `disableTextSelection`), per-window `Tabs` pointer-drag filtering, `PopupService` window tracking, and `groupApi.getWindow()`.
- * Also lets a tab drop on the empty part of a wrapped strip.
+ * Also lets a tab drop on the empty part of a wrapped strip and on the actions beside it.
  */
 export function patchDockviewMultiWindow(code: string): string {
   let next = replaceExact(
@@ -334,8 +334,9 @@ export function patchDockviewMultiWindow(code: string): string {
     ].join('\n'),
     'patchDockviewMultiWindow(Tabs.PointerDragController)'
   )
-  // A tab dropped on the empty part of a wrapped strip (Varia's tab shelves) lands at the end of the row under the
-  // pointer. Dockview only commits drags that began in the strip, and never starts tracking those in a wrapped one.
+  // A tab dropped on the empty part of a wrapped strip (Varia's tab shelves), or on the count and buttons after it, lands at
+  // the end of the row under the pointer. Dockview only commits drags that began in the strip, and never starts tracking
+  // those in a wrapped one.
   next = replaceExact(
     next,
     [
@@ -354,6 +355,24 @@ export function patchDockviewMultiWindow(code: string): string {
       '\t\t\tthis._onDragEnd.fire(dragEvent);'
     ].join('\n'),
     'patchDockviewMultiWindow(PointerDragController.dropped)'
+  )
+  next = replaceExact(
+    next,
+    'if (!(!!elAtPoint && (this._tabsList.contains(elAtPoint) || ',
+    'if (!(!!elAtPoint && (this._isInStrip(elAtPoint) || ',
+    'patchDockviewMultiWindow(TabReorderController.handlePointerDragMove strip)'
+  )
+  next = replaceExact(
+    next,
+    '\t\treturn !!el && this._tabsList.contains(el);\n\t}',
+    [
+      '\t\treturn !!el && this._isInStrip(el);',
+      '\t}',
+      '\t_isInStrip(el) {',
+      '\t\treturn (this._wrapMode && this._tabsList.parentElement || this._tabsList).contains(el);',
+      '\t}'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.isPointInsideTabsList)'
   )
   next = replaceExact(
     next,
@@ -412,6 +431,19 @@ export function patchDockviewMultiWindow(code: string): string {
       '\t\tconst entries = this._wrappedDragEntries();'
     ].join('\n'),
     'patchDockviewMultiWindow(TabReorderController.computeWrappedInsertionIndex)'
+  )
+  // Before a tab scrolled out past the strip's end is after the last one in view, where the line can be seen.
+  next = replaceExact(
+    next,
+    '\t\tfor (const item of items) if (mainPointer < mainStart(item.rect) + mainSize(item.rect) / 2) return item.index;',
+    [
+      '\t\tconst stripEnd = mainStart(this._tabsList.getBoundingClientRect()) + mainSize(this._tabsList.getBoundingClientRect());',
+      '\t\tfor (const [at, item] of items.entries()) if (mainStart(item.rect) >= stripEnd - 1 || mainPointer < mainStart(item.rect) + mainSize(item.rect) / 2) {',
+      '\t\t\tif (at > 0 && mainStart(item.rect) >= stripEnd - 1) this._wrapRowEnd = this._tabs[items[at - 1].index].value.element;',
+      '\t\t\treturn item.index;',
+      '\t\t}'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.stripEnd)'
   )
   next = replaceExact(
     next,

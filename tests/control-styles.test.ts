@@ -43,8 +43,11 @@ describe('shared control styles', () => {
     const narrow = rules.filter(({ selector, at }) => selector.startsWith('.explorer-') && at.some(rule => rule.startsWith('@container (')))
     expect(narrow.map(({ selector, at, declarations }) => [at.at(-1), selector, ...declarations.map(({ property, value: set }) => `${property}: ${set}`)])).toEqual([
       ['@container (width < 270px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-state', 'display: none'],
-      ['@container (width < 216px)', '.explorer-freshness-scope, .explorer-freshness-separator', 'display: none']
+      ['@container (width < 216px)', '.explorer-freshness-scope, .explorer-freshness-separator', 'display: none'],
+      ['@container (width < 216px)', '.explorer-freshness .stale-badge', 'max-width: 100%']
     ])
+    // Beside a long name only the name gives way: a badge that shrank with it would lose its last letters to an ellipsis.
+    expect(value('.explorer-freshness .stale-badge', 'flex')).toBe('none')
   })
 
   it('gives an empty editor group\'s message the whole group to center in', () => {

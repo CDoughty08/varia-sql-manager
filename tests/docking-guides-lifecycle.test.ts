@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DockviewApi, DockviewGroupPanel, IDockviewPanel, PositionResolverArgs } from 'dockview-react'
-import { DockingGuides, clientFromPointerDip, contains, findTargetWindow, isDegenerateWaylandRects, pointerDipFromClient, type CrossWindowDragHost } from '../src/renderer/src/docking-guides'
+import { DockingGuides, clientFromPointerDip, contains, findTargetWindow, isDegenerateWaylandRects, pointerDipFromClient, type CrossWindowDragHost, type DropSizes } from '../src/renderer/src/docking-guides'
 import type { WindowRect, WindowRectsSnapshot } from '../src/shared/contracts'
 
 const cleanups: (() => void)[] = []
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); vi.useRealTimers() })
 
-function fixture() {
+function fixture(sizes?: DropSizes) {
   const root = document.createElement('div'), element = document.createElement('div')
   root.append(element); document.body.append(root)
   const rect = { x: 0, y: 0, width: 800, height: 600 }
@@ -26,7 +26,7 @@ function fixture() {
     onWillDrop: (listener: typeof willDrop) => { willDrop = listener; return disposable() }
   }
   const failed = vi.fn(), popOut = vi.fn(() => false), ended = vi.fn()
-  const guides = new DockingGuides(api as unknown as DockviewApi, root, failed, popOut, ended)
+  const guides = new DockingGuides(api as unknown as DockviewApi, root, failed, popOut, ended, undefined, undefined, sizes)
   cleanups.push(() => { guides.dispose(); root.remove() })
   const layer = document.querySelector<HTMLElement>('.docking-guides')!
   const preview = layer.querySelector<HTMLElement>('.docking-preview')!
@@ -219,6 +219,29 @@ describe('docking guide drag cleanup', () => {
     expect(f.api.addGroup).toHaveBeenCalledExactlyOnceWith({ direction: 'right' })
     expect(f.moveTo).toHaveBeenCalledExactlyOnceWith({ group: f.group, position: 'center' })
     expect(f.popOut).not.toHaveBeenCalled()
+  })
+
+  it('shows and drops a panel at the size it keeps, whichever of Dockview and the compass commits the drop', async () => {
+    const settled = vi.fn(), hold = vi.fn(() => settled), f = fixture({ landing: (_ids, side) => side === 'right' ? 278 : undefined, hold })
+    f.start(472, 300)
+    expect([f.preview.style.left, f.preview.style.width]).toEqual(['522px', '278px'])
+    f.root.dispatchEvent(f.pointer('pointerup', 0, 472, 300))
+    vi.runAllTimers()
+    expect(f.api.addGroup).toHaveBeenCalledOnce()
+    expect(hold).toHaveBeenCalledExactlyOnceWith(['query-1'], 'right')
+    expect(settled).toHaveBeenCalledOnce()
+    expect(hold.mock.invocationCallOrder[0]).toBeLessThan(f.api.addGroup.mock.invocationCallOrder[0]!)
+    expect(settled.mock.invocationCallOrder[0]).toBeGreaterThan(f.moveTo.mock.invocationCallOrder[0]!)
+    // Dockview's own drop: the sizes are set once it has moved the panel.
+    f.start()
+    f.root.dispatchEvent(f.pointer('pointerup', 0))
+    expect(f.drop()).not.toHaveBeenCalled()
+    expect(hold).toHaveBeenLastCalledWith(['query-1'], 'center')
+    expect(settled).toHaveBeenCalledOnce()
+    await Promise.resolve()
+    expect(settled).toHaveBeenCalledTimes(2)
+    vi.runAllTimers()
+    expect(settled).toHaveBeenCalledTimes(2)
   })
 
   it.each(['pointermove', 'pointerup', 'pointercancel'])('ignores %s from a different pointer while a tab is held', type => {

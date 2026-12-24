@@ -1751,26 +1751,37 @@ try {
   await select('server-a', 'Databases', 'AppData')
   await press('ArrowLeft', 'AppData')
   await expect(await explorerRow(page, 'server-a', 'Databases', 'AppData')).toHaveAttribute('aria-expanded', 'false')
-  // The footer never shows a fragment: the server count shows whole beside a long listing name, or not at all, at the
-  // default width and in a 200 px pane, which drops whole words and cuts none.
+  // The footer never shows a fragment: the server count and the listing's age show whole beside a long listing name, or not
+  // at all, at the default width and in a 200 px pane, which drops whole words and cuts none.
   const serverObjects = await explorerRow(page, 'server-a', 'Server Objects'), wasExpanded = await serverObjects.getAttribute('aria-expanded')
   await expandExplorerPath(page, 'server-a', 'Server Objects')
   await select('server-a', 'Server Objects')
   await expect(explorerFreshnessScope(page)).toHaveText('Server Objects')
-  const footerFit = () => page.evaluate(part => {
+  // A listing named after a server can be longer than the pane, which only the name gives way to. scrollWidth is whole
+  // pixels, but a fraction of one is enough to end the age in an ellipsis, so its text is measured.
+  const footerFit = name => page.evaluate(({ part, name }) => {
     const footer = document.querySelector(part.explorerFooter), box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom)
     const count = footer.querySelector(part.explorerServers), servers = count.getBoundingClientRect(), clipped = element => element.scrollWidth > element.clientWidth
-    return {
+    const scope = footer.querySelector(part.explorerFreshnessScope), badge = footer.querySelector(part.staleBadge), text = badge.firstChild
+    const before = [scope.firstChild.nodeValue, text.nodeValue]
+    if (name) { scope.firstChild.nodeValue = name; text.nodeValue = 'Updated 23 min ago' }
+    const range = document.createRange()
+    range.selectNodeContents(badge)
+    const fit = {
       servers: servers.top >= bottom ? 'hidden' : servers.bottom <= bottom && servers.right <= box.right && !clipped(count) ? 'whole' : 'fragment',
-      clipped: [...footer.querySelectorAll(`${part.explorerFreshnessScope}, ${part.staleBadge}`)].filter(clipped).map(element => element.className)
+      clipped: [...!name && clipped(scope) ? ['name'] : [], ...range.getBoundingClientRect().width > badge.getBoundingClientRect().width + 0.01 ? ['age'] : []]
     }
-  }, part)
+    scope.firstChild.nodeValue = before[0]; text.nodeValue = before[1]
+    return fit
+  }, { part, name })
   const pane = explorerFooter(page).locator('..')
   for (const width of [undefined, 200]) {
     if (width) await pane.evaluate((element, value) => { element.style.width = value }, `${width}px`)
-    const fit = await footerFit()
-    expect(fit.servers).not.toBe('fragment')
-    expect(fit.clipped).toEqual([])
+    for (const name of [undefined, 'sql-reporting-production-01.warehouse.example.com']) {
+      const fit = await footerFit(name)
+      expect(fit.servers).not.toBe('fragment')
+      expect(fit.clipped).toEqual([])
+    }
   }
   await pane.evaluate(element => { element.style.width = '' })
   // RowEnd's slot holds E2's environment tag and E3's live chips (none here: the stub's connections have no live status):

@@ -41,9 +41,9 @@ export function groupColumns(json: SerializedDockview): number {
   return Math.max(1, columns(json.grid.root, json.grid.orientation === 'HORIZONTAL'))
 }
 
-/** A group's least width: room for a tab's name beside the strip's own buttons, or an equal share of a pane too narrow for
- *  that, down to Dockview's own minimum. */
-export const groupMinimumWidth = (paneWidth: number, columns: number): number => Math.min(200, Math.max(100, Math.floor(paneWidth / columns)))
+/** A group's least width: room for a tab's name beside the strip's count and buttons. A pane too narrow for that asks for
+ *  less than an equal share, so the dividers can still move, down to Dockview's own minimum. */
+export const groupMinimumWidth = (paneWidth: number, columns: number): number => Math.min(240, Math.max(100, Math.floor(paneWidth / columns * 0.8)))
 
 type LeafNode = Extract<EditorGroupNode, { type: 'leaf' }>
 

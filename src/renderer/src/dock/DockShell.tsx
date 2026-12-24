@@ -12,7 +12,7 @@ import { paneDrag } from '../popouts/drag'
 import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
 import type { PaneLocation } from '../services/panes'
 import { computeReturnLocation, dockComponents, dockThemes, EmptyWorkspace, PaneContext, paneHost, PaneShellContext, PaneTab, RestoredContext, type DockShellProps, type PanelPlacementDefaults, type PaneHosts, type PaneShellContextValue, type ReturnLocation, type WorkspaceShellHandle } from './dock-chrome'
-import { dockAxis, keepDockSizes, sizeNow, type DockSizes } from './dock-sizes'
+import { dockAxis, holdDockSizes, keepDockSizes, sizeNow, type DockSizes, type WantedSize } from './dock-sizes'
 import { DockPopoutManager, type DockPopoutRecord } from './DockPopoutManager'
 import LayoutManagerDialog from './LayoutManagerDialog'
 
@@ -75,18 +75,25 @@ function DockShellInner<
     for (const host of Object.values(paneHosts.hosts)) if (!host.parentElement) parking.current?.append(host)
   }, [paneHosts])
 
-  function rememberDock(id: TPaneId) {
-    const saved = computeReturnLocation(apiRef.current, root.current, id)
-    if (!saved) return
+  function rememberDock(id: TPaneId, ids: readonly TPaneId[] = [id]) {
+    const api = apiRef.current, saved = computeReturnLocation(api, root.current, id, ids)
+    // A pane alone in the dock fills it: the side and size it had beside another one are still the ones to return to.
+    if (!api || !saved?.reference) return
     returnLocations.current[id] = saved
     const axis = dockAxis(saved.position)
-    if (axis) dockSizes.current[id] = { ...dockSizes.current[id], [axis]: { size: saved[axis], total: apiRef.current![axis] } }
+    if (!axis || api.hasMaximizedGroup()) return
+    for (const pane of ids) dockSizes.current[pane] = { ...dockSizes.current[pane], [axis]: { size: saved[axis], total: api[axis] } }
   }
 
   /** The size a pane docked here takes: the one it last had there, or its default. */
   function dockSize(api: DockviewApi, id: TPaneId, axis: 'width' | 'height', defaults: PanelPlacementDefaults): number | undefined {
     const saved = dockSizes.current[id]?.[axis]
     return saved ? sizeNow(saved, api[axis]) : axis === 'width' ? defaults.initialWidth : defaults.initialHeight
+  }
+
+  /** What a pane docked on this side asks for: its size along that axis, and the rest as Dockview gives it. */
+  function sizeOn(api: DockviewApi, id: TPaneId, side: string | undefined, defaults = propsRef.current.panelDefaults(id, api)): WantedSize {
+    return axis => axis === dockAxis(side) ? dockSize(api, id, axis, defaults) : undefined
   }
 
   function popOut(id: TPaneId, ids: readonly string[], at?: { x: number; y: number }): boolean {
@@ -169,11 +176,11 @@ function DockShellInner<
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!drop || (!drop.group && drop.position === 'center') || !api || !panel) return
     try {
-      if (drop.group) { if (drop.group !== panel.group || drop.position !== 'center') panel.api.moveTo({ group: drop.group, position: drop.position }) }
-      else {
+      keepDockSizes(api, id, () => {
+        if (drop.group) { if (drop.group !== panel.group || drop.position !== 'center') panel.api.moveTo({ group: drop.group, position: drop.position }); return }
         const group = api.addGroup({ direction: drop.position === 'top' ? 'above' : drop.position === 'bottom' ? 'below' : drop.position === 'center' ? 'right' : drop.position })
         panel.api.moveTo({ group, position: 'center' })
-      }
+      }, sizeOn(api, id, drop.position))
     } catch (err) { reportLayoutError(errorText(err)) }
   }
 
@@ -183,12 +190,11 @@ function DockShellInner<
     if (!api || !panel) return
     const reference = propsRef.current.dockReference(id, api.panels.map(item => ({ id: item.id, location: item.api.location.type, panel: item })))?.panel
     rememberDock(id)
-    const defaults = propsRef.current.panelDefaults(id, api)
     keepDockSizes(api, id, () => {
       if (reference) { panel.api.moveTo({ group: reference.group, position: side }); return }
       const group = api.addGroup({ direction: side === 'top' ? 'above' : side === 'bottom' ? 'below' : side })
       panel.api.moveTo({ group, position: 'center' })
-    }, axis => axis === dockAxis(side) ? dockSize(api, id, axis, defaults) : undefined)
+    }, sizeOn(api, id, side))
   }
 
   function tabWith(id: TPaneId, other: TPaneId) {
@@ -260,7 +266,7 @@ function DockShellInner<
           position: defaults.position
         })
         if (previous?.edge) panel.group.api.moveTo({ position: previous.position })
-      }, axis => axis === dockAxis(side) ? dockSize(api, id, axis, defaults) : undefined)
+      }, sizeOn(api, id, side, defaults))
       panel = api.getPanel(id)!
       defaults.afterAdd?.(panel)
     }
@@ -486,11 +492,20 @@ function DockShellInner<
         shellRoot,
         err => reportLayoutError(errorText(err)),
         (ids, at) => popOut(ids[0] as TPaneId, ids, at),
-        () => shellRoot.classList.remove('dock-dragging')
+        () => shellRoot.classList.remove('dock-dragging'),
+        undefined,
+        undefined,
+        {
+          landing: (ids, side) => { const axis = dockAxis(side), id = ids[0] as TPaneId; return axis && dockSize(api, id, axis, propsRef.current.panelDefaults(id, api)) },
+          hold: (ids, side) => {
+            const id = ids[0] as TPaneId, settle = holdDockSizes(api, ids)
+            return () => settle(sizeOn(api, id, side))
+          }
+        }
       )
       api.updateOptions({ dropPositionResolver: guides.current })
-      const dragging = () => shellRoot.classList.add('dock-dragging')
-      const passThrough = [api.onWillDragPanel(dragging), api.onWillDragGroup(dragging)]
+      const dragging = (ids: readonly string[]) => { shellRoot.classList.add('dock-dragging'); rememberDock(ids[0] as TPaneId, ids as readonly TPaneId[]) }
+      const passThrough = [api.onWillDragPanel(({ panel }) => dragging([panel.id])), api.onWillDragGroup(({ group }) => dragging(group.panels.map(panel => panel.id)))]
       const carried = (ev: DragEvent) => {
         if (hiddenRef.current) return undefined
         const pane = paneDrag.carried(ev.dataTransfer, workspace) as TPaneId | undefined

@@ -18,6 +18,8 @@ import { afterPointer } from './pointer'
 import type { ExternalStore, TabDialect, TabDocumentItem, TabDocumentSnapshot, TabMarks, TabRenameHost } from './tab-document-host'
 
 const tabWidth = 196
+/** The place for the count of tabs out of view, and the group width under which a lone tab, never out of view, takes it for its name. */
+const countWidth = 40, roomyGroup = 280
 const wheelGestureMs = 220
 const feedbackMs = 1400
 
@@ -218,6 +220,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
 
   readonly refresh = (): void => {
     if (this.disposed) return
+    this.fitCount()
     // Batch all geometric reads up front before any DOM style writes to avoid forced synchronous layouts.
     const width = this.list.clientWidth
     if (!width) return
@@ -323,6 +326,13 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
       if (heightChanged) this.group.relayout()
       this.changed(this.shelves, outside)
     }
+  }
+
+  /** Before the strip is measured: it gets what the count leaves. The width follows the group's, so a divider moves it evenly. */
+  private fitCount(): void {
+    const width = this.group.element.clientWidth, alone = this.group.panels.length < 2
+    const count = `${width && alone ? Math.max(0, Math.min(countWidth, countWidth + width - roomyGroup)) : countWidth}px`
+    if (this.header.style.getPropertyValue('--tab-count-width') !== count) this.header.style.setProperty('--tab-count-width', count)
   }
 
   /** The tabs scrolled out of the strip, in its order: more than half of each is out of view. A shelf's own "… N more" has the rest. */

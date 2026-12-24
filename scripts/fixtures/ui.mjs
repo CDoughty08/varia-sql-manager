@@ -566,6 +566,8 @@ export const editorGroupForDocument = (page, document) => typeof document === 's
   ? page.getByRole('region', { name: `Editor group: ${document}`, exact: true })
   : editorGroups(page).filter({ has: documentTabs(page).getByRole('tab', { selected: true }).locator(tabIdSelector(document.id)) })
 export const editorGroupTabs = group => group.getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab')
+/** The divider beside Object Explorer in the workbench's dock, whose own dividers come before an editor group's. */
+export const dockPanelSash = page => page.locator('.dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:not(.dv-disabled)').first()
 export const editorGroupSash = (page, orientation = 'horizontal') =>
   page.locator(part.editorArea).locator(`.dv-split-view-container.dv-${orientation} > .dv-sash-container > .dv-sash:not(.dv-disabled)`)
 export const documentTabFullyShown = tab => tab.evaluate(tab => {
@@ -590,6 +592,8 @@ export const emptyQueryStripPoint = group => group.getByRole('tablist', { name: 
   }
   return null
 })
+/** The place beside a strip for its count of tabs out of view, blank while every tab shows. */
+export const tabCountPlace = group => group.locator('.tab-strip-more')
 /** The count of tabs a strip has scrolled out of view, and the list it opens. */
 export const tabsOutOfViewButton = group => group.getByRole('button', { name: /^Show [1-9]\d* tabs? out of view$/ })
 export const tabsOutOfViewList = group => group.getByRole('group', { name: 'Tabs out of view', exact: true })

@@ -11,7 +11,7 @@ import type { EditorStatusService } from '../services/editor-status'
 import { captureMultiWindowLayout, hydratePendingPopoutPane, pendingPopoutGroups, placeDocumentsInPane } from './editor-layout-serialization'
 import { EditorPopoutCoordinator, type PaneRuntime, type PopoutWorkbench } from './EditorPopoutCoordinator'
 import { groupColumns, groupMinimumWidth, groupsOf } from './layout-bounds'
-import { addOptions, bindPopoutHeaderDrag, chooseFocusedTabs, followFocus, nameGroupRegions, paneKey, panelOptions } from './pane-dom'
+import { addOptions, bindPopoutWindowDrag, chooseFocusedTabs, followFocus, nameGroupRegions, paneKey, panelOptions } from './pane-dom'
 import type { EditorPopoutRecord, EditorPopoutWindowActions, TabDocumentAdapter, TabDocumentItem } from './tab-document-host'
 
 export type EditorAreaWorkbench = PopoutWorkbench & Pick<Workbench, 'gestures'>
@@ -144,7 +144,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     api.updateOptions({ dropPositionResolver: guides })
     const regions = nameGroupRegions(root)
     const pane: PaneRuntime = { key, windowId, api, root, guides, disposables: [], regions, localStatus, focusInArea: true, sortingPins: false }
-    const headerDrag = bindPopoutHeaderDrag({
+    const windowDrag = bindPopoutWindowDrag({
       root,
       windowId,
       workspace: this.adapter.workspace,
@@ -168,7 +168,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     pane.disposables.push(
       guides,
       regions,
-      headerDrag,
+      windowDrag,
       ...onStripDoubleClick ? [{ dispose: () => root.removeEventListener('dblclick', onStripDoubleClick) }] : [],
       { dispose: () => { if (windowId) view?.removeEventListener('focus', onWindowFocus) } },
       ...adapterMount ? [adapterMount] : [],

@@ -72,11 +72,19 @@ export function guideCells(rect: Rect): GuideCell[] {
   return cells
 }
 export function contains(rect: Rect, x: number, y: number) { return rect.width > 0 && rect.height > 0 && x >= rect.x && y >= rect.y && x <= rect.x + rect.width && y <= rect.y + rect.height }
-export function landingRect(rect: Rect, position: Position): Rect {
+export function landingRect(rect: Rect, position: Position, size?: number): Rect {
   if (position === 'center') return { ...rect }
-  const horizontal = position === 'left' || position === 'right'
-  return { x: rect.x + (position === 'right' ? rect.width / 2 : 0), y: rect.y + (position === 'bottom' ? rect.height / 2 : 0),
-    width: rect.width / (horizontal ? 2 : 1), height: rect.height / (horizontal ? 1 : 2) }
+  const horizontal = position === 'left' || position === 'right', whole = horizontal ? rect.width : rect.height
+  const length = size !== undefined && size < whole ? size : whole / 2
+  return { x: rect.x + (position === 'right' ? whole - length : 0), y: rect.y + (position === 'bottom' ? whole - length : 0),
+    width: horizontal ? length : rect.width, height: horizontal ? rect.height : length }
+}
+/** How a dock whose panels keep their sizes takes a drop. Without it a dropped panel takes half of its target. */
+export interface DropSizes {
+  /** The length the dragged panels take when they dock on this side, for the preview. */
+  landing(ids: readonly string[], position: Position): number | undefined
+  /** Called before a drop on this side (none for a tab strip); the result sets the sizes after it. */
+  hold(ids: readonly string[], position: Position | undefined): () => void
 }
 function sameRect(a: Rect | undefined, b: Rect): boolean {
   return a !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
@@ -140,7 +148,8 @@ export class DockingGuides implements PositionResolver {
     private popOut: (ids: string[], at: { x: number; y: number }) => boolean = () => false,
     private dragEnded: () => void = () => {},
     private readonly crossWindow?: CrossWindowDragHost,
-    workspace?: WorkspaceId) {
+    workspace?: WorkspaceId,
+    private readonly sizes?: DropSizes) {
     this.doc = root.ownerDocument ?? document
     this.view = this.doc.defaultView ?? window
     this.layer = this.doc.createElement('div')
@@ -180,7 +189,12 @@ export class DockingGuides implements PositionResolver {
           const guided = this.source && (hit || event.kind === 'content' || event.kind === 'edge')
           // An overlapping source can cover the compass's destination. Do not let its content or tab strip steal the drop.
           if (guided && (!hit || event.position !== hit.position || (hit.edge ? event.kind !== 'edge' : event.group !== this.target || event.kind !== 'content'))) event.preventDefault()
-          else this.dropped = true
+          else {
+            this.dropped = true
+            // Dockview moves the panels once this returns, before the page is drawn again.
+            const settle = this.source && this.sizes?.hold([...this.sourceIds], hit?.position)
+            if (settle) queueMicrotask(() => { if (!this.disposed) settle() })
+          }
         }
       }))
     this.view.addEventListener('pointermove', this.move, true)
@@ -417,7 +431,7 @@ export class DockingGuides implements PositionResolver {
       this.activeCell = nextActive
     }
     if (hit) {
-      place(this.preview, landingRect(hit.cell.edge ? rootRect : rect, hit.cell.position))
+      place(this.preview, landingRect(hit.cell.edge ? rootRect : rect, hit.cell.position, this.sizes?.landing([...this.sourceIds], hit.cell.position)))
       this.preview.hidden = false
     }
   }
@@ -454,8 +468,10 @@ export class DockingGuides implements PositionResolver {
         if (!this.dropped && sourceIds.every(id => this.api.getPanel(id))) {
           if (hit && target) {
             // Dockview may have hit an overlapping source instead. Commit the destination our compass actually showed.
+            const settle = this.sizes?.hold(sourceIds, hit.position)
             const group = hit.edge ? this.api.addGroup({ direction: positionToDirection(hit.position) }) : target
             source.api.moveTo({ group, position: hit.edge ? 'center' : hit.position })
+            settle?.()
             return
           }
           const view = this.view

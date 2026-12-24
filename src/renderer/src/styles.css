@@ -384,13 +384,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-footer { container-type: inline-size; flex-shrink: 0; display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-freshness { display: flex; align-items: center; gap: var(--varia-space-1); flex: 1 1 0; height: 20px; min-width: 0; overflow: hidden; }
 .explorer-freshness-scope { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
-.explorer-freshness .stale-badge { flex: 0 1 auto; min-width: 0; }
+/* All of the badge, or what the pane has: shrinking it beside the name would cost it a fraction of a pixel, and so its last letters. */
+.explorer-freshness .stale-badge { flex: none; max-width: calc(100% - var(--varia-space-3)); min-width: 0; }
 /* The age is the badge's own text, which only a block can end in an ellipsis. */
 .explorer-freshness .stale-badge:not([data-stale]), .explorer-freshness .stale-badge > span:not(.codicon) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* A narrow pane drops whole words, first the count's "connected", then the listing's name (each still in a tooltip), so the age and
    the count stay readable. The first width is the least that fits a common name beside them. */
 @container (width < 270px) { .explorer-freshness ~ .explorer-servers .explorer-servers-state { display: none; } }
-@container (width < 216px) { .explorer-freshness-scope, .explorer-freshness-separator { display: none; } }
+@container (width < 216px) {
+  .explorer-freshness-scope, .explorer-freshness-separator { display: none; }
+  .explorer-freshness .stale-badge { max-width: 100%; }
+}
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 /* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */
 .explorer-live { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
@@ -1134,7 +1138,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups-dock { --dv-tabs-and-actions-container-height: var(--varia-documentTab); --dv-tab-font-size: var(--varia-size-sm); }
 .editor-groups .dv-tabs-and-actions-container { background: var(--varia-documentTabs-background); }
 .editor-groups .dv-tab { padding: 0; background: none; }
-.editor-groups .query-shelves-header { align-items: flex-start; }
+/* The bottom shelf's line goes on under the count and the group's buttons, to the group's edge. */
+.editor-groups .query-shelves-header { align-items: flex-start; box-shadow: inset 0 -1px 0 var(--varia-documentTabs-border); }
 .editor-groups .dv-tabs-container.query-shelves.dv-tabs-container--wrap { position: relative; flex: 1 1 0; min-width: 0; overflow: hidden; scrollbar-width: none; container-type: inline-size; }
 .editor-groups .query-shelves-header > .dv-void-container { flex: none; width: 0; }
 .editor-groups .query-shelves > .dv-tab { position: absolute; min-width: 0; box-sizing: border-box; }
@@ -1149,9 +1154,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The unsaved dot's place is always there, so the marks before it line up. */
 .query-shelf-overflow-dirty { display: flex; flex: 0 0 6px; }
 .query-shelf-overflow > button:hover { background: var(--varia-list-hoverBackground); }
-/* Beside the strip, at its size whether or not a tab is out of view, so its button never moves the tabs. */
+/* Beside the strip, at its size whether or not a tab is out of view, so its button never moves the tabs. TabShelves gives
+   it less in a narrow group with one tab. */
 .dv-react-part:has(> .tab-strip-more) { display: flex; }
-.tab-strip-more { flex: none; align-self: stretch; display: flex; align-items: center; justify-content: flex-end; width: 40px; }
+.tab-strip-more { flex: none; align-self: stretch; display: flex; align-items: center; justify-content: flex-end; width: var(--tab-count-width, 40px); }
 .tab-strip-more > button { display: flex; align-items: center; justify-content: center; height: var(--varia-control); min-width: 32px; padding: 0 2px 0 4px; color: var(--varia-documentTabs-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .tab-strip-more > button:hover { color: var(--varia-foreground); }
 .tab-strip-more .codicon { font-size: var(--varia-glyph-sm); }
@@ -1200,7 +1206,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab::before,
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active) { opacity: var(--tab-inactive-opacity); }
-.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { background: var(--varia-list-hoverBackground); opacity: max(0.94, var(--tab-inactive-opacity)); transition: opacity var(--varia-motion-fast) var(--varia-motion-ease); }
+.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); opacity: max(0.94, var(--tab-inactive-opacity)); transition: opacity var(--varia-motion-fast) var(--varia-motion-ease); }
+.query-tab:not(.active):is([data-pinned], :hover) :is(.tab-sid, .tab-multi-summary) { color: inherit; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active)::after { box-shadow: inset 0 2px 0 var(--tab-accent, transparent); opacity: var(--tab-stripe-opacity); }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active { opacity: 1; color: var(--varia-tab-activeForeground); transition: none; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-sid,
@@ -1303,7 +1310,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-tab:not([data-pinned]) .tab-pin:focus-visible { opacity: 1; transition: none; }
 /* Pinned tabs come first in their group, filled as the pinned shelf was. */
 .query-tab[data-pinned]:not(.active) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
-.query-tab[data-pinned]:not(.active) :is(.tab-sid, .tab-multi-summary) { color: inherit; }
 .query-tab[data-pinned] .tab-pin { opacity: 1; color: var(--varia-tab-activeBorderTop); }
 .tab-icon { color: var(--varia-documentTabs-iconForeground); }
 .query-tab[data-dialect="tsql"] .tab-icon, .query-shelf-overflow > [data-dialect="tsql"] .tab-icon, .tab-studio-legend-item[data-dialect="tsql"] .tab-icon { color: var(--varia-documentTabs-tsqlIconForeground); }

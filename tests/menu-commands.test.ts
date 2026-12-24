@@ -7,6 +7,7 @@ import { descriptor } from './fixtures/results'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import type { Platform } from '../src/shared/commands/keybindings'
 import { KeybindingService, type KeyDownEvent } from '../src/renderer/src/core/keybindings'
+import type { SsisShellHost } from '../src/renderer/src/contributions/shell'
 import type { CommandArgs } from '../src/renderer/src/core/types'
 import { selectAll, type GridSelection } from '../src/renderer/src/grid/selection'
 import { argsFor, outputTarget, type ExplorerMenuNode, type InputTarget, type LiveOutput, type OutputTarget, type OutputView } from '../src/renderer/src/menus/targets'
@@ -294,6 +295,16 @@ describe('context menu commands', () => {
     expect([vi.mocked(host.movePaneToWindow).mock.calls, vi.mocked(host.movePaneToMainWindow).mock.calls, vi.mocked(host.closePane).mock.calls]).toEqual([[['explorer']], [['explorer']], [['editor']]])
     vi.mocked(host.paneLocation).mockReturnValue('closed')
     expect(enabled(tab('explorer'))).toEqual([])
+  })
+  it('closes SSIS Studio\'s editor panel from its own menu, and leaves SQL Workbench\'s alone', async () => {
+    const ssisHost = { paneLocation: vi.fn(() => 'grid' as const), closePane: vi.fn() }
+    const { commands, host, menus, workspace } = setup({ ssisHost: ssisHost as unknown as SsisShellHost })
+    workspace.switchTo('ssis')
+    const target = { kind: 'dockTab', pane: 'editor', workspace: 'ssis', popout: false } as const
+    expect(menus.resolve('dockTab.context', target).flatMap(item => item.kind === 'command' && item.title.startsWith('Close') ? [item.title] : [])).toEqual(['Close SSIS Editor Panel'])
+    expect(await commands.execute('pane.closeSsisEditor', { target }, 'menu')).toBe(true)
+    expect(ssisHost.closePane.mock.calls).toEqual([['editor']])
+    expect(host.closePane).not.toHaveBeenCalled()
   })
   it('docks SQL panels together only when both are present', async () => {
     const { commands, host, menus } = setup()

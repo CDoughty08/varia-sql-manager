@@ -22,21 +22,28 @@ export function lineSizes<T>(line: readonly { readonly pane: T; readonly size: n
   return line.slice(0, -1).map(item => [item.pane, item.pane === fill ? total - rest : wanted.get(item.pane) ?? item.size] as const)
 }
 
+/** What a pane that is added or moved asks for along each axis; undefined leaves it what Dockview gave it. */
+export type WantedSize = (axis: Axis) => number | undefined
+
 /**
- * Runs a change that adds, moves or removes the pane `id`. Dockview shares the dock out evenly on each; here the other
- * panes keep the sizes they had, the pane takes what `wanted` asks for, and the largest other pane gives or takes the difference.
+ * Call before a change that adds, moves or removes the panes `ids` (together, when a group moves), and the result after it.
+ * Dockview shares the dock out evenly on each; here the other panes keep the sizes they had, the changed ones take what
+ * `wanted` asks for, and the largest other pane gives or takes the difference.
  */
-export function keepDockSizes(api: DockviewApi, id: string, change: () => void, wanted: (axis: Axis) => number | undefined = () => undefined): void {
+export function holdDockSizes(api: DockviewApi, ids: readonly string[]): (wanted?: WantedSize) => void {
   const docked = () => api.groups.filter(group => group.api.location.type === 'grid' && group.api.isVisible)
   const sizeOf = (group: DockviewGroupPanel): Sizes => ({ width: group.api.width, height: group.api.height })
-  if (api.hasMaximizedGroup()) { change(); return }
-  const before = new Map(docked().filter(group => group.panels.some(panel => panel.id !== id)).map(group => [group, sizeOf(group)]))
-  change()
-  const groups = docked(), kept = groups.filter(group => before.has(group))
+  if (api.hasMaximizedGroup()) return () => {}
+  const before = new Map(docked().filter(group => group.panels.some(panel => !ids.includes(panel.id))).map(group => [group, sizeOf(group)]))
+  return (wanted = () => undefined) => settle(api, ids, docked(), before, wanted)
+}
+
+function settle(api: DockviewApi, ids: readonly string[], groups: readonly DockviewGroupPanel[], before: ReadonlyMap<DockviewGroupPanel, Sizes>, wanted: WantedSize): void {
+  const kept = groups.filter(group => before.has(group))
   if (!kept.length) return
   const area = (group: DockviewGroupPanel) => before.get(group)!.width * before.get(group)!.height
   const fill = kept.reduce((largest, group) => area(group) > area(largest) ? group : largest)
-  const moved = api.getPanel(id)?.group
+  const moved = ids.map(id => api.getPanel(id)?.group).find(group => group)
   for (const axis of ['width', 'height'] as const) {
     const across = axis === 'width', box = fill.element.getBoundingClientRect()
     const middle = across ? box.y + box.height / 2 : box.x + box.width / 2
@@ -48,4 +55,11 @@ export function keepDockSizes(api: DockviewApi, id: string, change: () => void, 
     if (moved && !before.has(moved)) sizes.set(moved, wanted(axis) ?? moved.api[axis])
     for (const [group, size] of lineSizes(line, sizes, fill)) if (group.api[axis] !== size) group.api.setSize({ [axis]: size })
   }
+}
+
+/** Runs a change of the pane `id` between the two halves of `holdDockSizes`. */
+export function keepDockSizes(api: DockviewApi, id: string, change: () => void, wanted?: WantedSize): void {
+  const settled = holdDockSizes(api, [id])
+  change()
+  settled(wanted)
 }

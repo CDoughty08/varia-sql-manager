@@ -193,7 +193,8 @@ function EmptyEditor({ group, windowId, restored }: { readonly group?: IWatermar
   return <div className="editor-empty">{!windowId && !group && <div className="editor-group-actions"><PaneMenuButton pane="editor" workspace="sql" /></div>}{state}</div>
 }
 
-function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost): TabDocumentAdapter {
+/** SQL Workbench's side of the shared editor area: its documents, their tabs and marks, and what a group offers. */
+export function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost): TabDocumentAdapter {
   const itemCache = new WeakMap<QueryTab, TabDocumentItem>()
   const toItem = (tab: QueryTab): TabDocumentItem => {
     const cached = itemCache.get(tab)

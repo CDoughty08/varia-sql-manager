@@ -18,5 +18,11 @@ describe('SSMS docking guide geometry', () => {
     expect(landingRect(rect, 'right')).toEqual({ x: 150, y: 80, width: 100, height: 100 })
     expect(landingRect(rect, 'bottom')).toEqual({ x: 50, y: 130, width: 200, height: 50 })
     expect(landingRect(rect, 'center')).toEqual(rect)
+    // A panel that keeps its size lands at it, or at half where the target has no room for it.
+    expect(landingRect(rect, 'left', 60)).toEqual({ x: 50, y: 80, width: 60, height: 100 })
+    expect(landingRect(rect, 'right', 60)).toEqual({ x: 190, y: 80, width: 60, height: 100 })
+    expect(landingRect(rect, 'top', 30)).toEqual({ x: 50, y: 80, width: 200, height: 30 })
+    expect(landingRect(rect, 'bottom', 30)).toEqual({ x: 50, y: 150, width: 200, height: 30 })
+    expect(landingRect(rect, 'right', 200)).toEqual(landingRect(rect, 'right'))
   })
 })

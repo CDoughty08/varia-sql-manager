@@ -158,14 +158,16 @@ export function PaneTab(props: IDockviewPanelHeaderProps) {
   </div>
 }
 
+/** Where the pane `id` is docked, beside which other one. `ids` are the panes that leave with it, when its group moves. */
 export function computeReturnLocation<TPaneId extends string>(
   api: DockviewApi | null,
   root: HTMLElement | null,
-  id: TPaneId
+  id: TPaneId,
+  ids: readonly TPaneId[] = [id]
 ): ReturnLocation<TPaneId> | undefined {
   const panel = api?.getPanel(id)
   if (!panel || panel.api.location.type !== 'grid' || !root) return undefined
-  const box = panel.group.element.getBoundingClientRect(), sibling = panel.group.panels.find(item => item.id !== id)
+  const box = panel.group.element.getBoundingClientRect(), sibling = panel.group.panels.find(item => !ids.includes(item.id as TPaneId))
   const reference = sibling ?? api?.panels.filter(item => item.group !== panel.group && item.api.location.type === 'grid').sort((a, b) => {
     const score = (item: typeof a) => {
       const other = item.group.element.getBoundingClientRect()

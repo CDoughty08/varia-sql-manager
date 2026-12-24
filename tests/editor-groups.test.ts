@@ -40,9 +40,14 @@ describe('the least width of an editor group', () => {
     expect(columns(split(split(leaf([0]), leaf([1])), split(leaf([2]), split(leaf([3]), leaf([4])))), 'HORIZONTAL')).toBe(3)
   })
 
-  it('leaves room for a tab name, but never asks for more than the pane has', () => {
-    expect(groupMinimumWidth(1160, 2)).toBe(200)
-    expect(groupMinimumWidth(470, 3)).toBe(156)
+  it('leaves room for a tab name beside the strip\'s buttons, and slack to move the dividers in a pane too narrow for that', () => {
+    expect(groupMinimumWidth(1160, 2)).toBe(240)
+    // The least window beside Object Explorer, or the whole of it: every number of groups down to Dockview's minimum can move.
+    for (const [pane, columns] of [[746, 3], [746, 4], [1024, 4], [1024, 5]] as const) {
+      const least = groupMinimumWidth(pane, columns)
+      expect(least).toBeGreaterThan(100)
+      expect(pane - least * columns, `${columns} groups in ${pane}px`).toBeGreaterThan(100)
+    }
     expect(groupMinimumWidth(200, 4)).toBe(100)
   })
 })

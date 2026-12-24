@@ -260,12 +260,29 @@ try {
     else await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
   }
   await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
-  console.log('Layout checks: a panel keeps its width when it closes and opens or docks elsewhere and back.')
+  // So does one that was tabbed with the editor, or that had the whole window to itself once the editor closed.
+  await movePane(page, 'explorer', 'tab:editor')
+  await expect(pane('editor')).toBeHidden()
+  await movePane(page, 'explorer', 'left')
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  await closePaneButton(page, 'editor').click()
+  await expect.poll(explorerWidth).toBeGreaterThan(resizedWidth * 2)
+  await closePaneButton(page, 'explorer').click()
+  await expect(pane('explorer')).toBeHidden()
+  await windowPane('results')
+  await expect(pane('editor')).toBeVisible()
+  await windowPane('explorer')
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
+  console.log('Layout checks: a panel keeps its width when it closes and opens, docks elsewhere and back, or was tabbed or alone.')
   // Real pointer docking, followed by a keyboard-accessible move action.
   await aimGuide(paneTab(page, 'explorer'), 'editor', 'right')
   await page.screenshot({ path: resolve('artifacts', 'docking-guides.png') })
+  // The compass shows and gives the panel the width it keeps, not half of the editor.
+  await expect.poll(async () => (await page.locator(part.dockingPreview).filter({ visible: true }).boundingBox()).width).toBeCloseTo(resizedWidth, 0)
   await page.mouse.up()
   await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
   await expect(page.locator(part.dockingGuides)).toBeHidden()
   console.log('Layout checks: pointer docking passed.')
 

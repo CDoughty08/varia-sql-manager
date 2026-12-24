@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown, tabDropCaret, tabsOutOfViewButton, tabsOutOfViewList } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, dockPanelSash, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, paneMenuButton, partiallyVisibleDocumentTab, tabCountPlace, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown, tabDropCaret, tabsOutOfViewButton, tabsOutOfViewList } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -773,21 +773,36 @@ try {
   await selectOpenDocument(page, firstTab)
   await page.keyboard.press('Control+Shift+PageUp')
   await expect.poll(pair).toEqual([firstTab, secondTab])
-  // The empty part of a strip takes a drop too, after its last tab: in the tab's own strip and in another group's.
-  const dropOnSpace = async (name, group) => {
-    const space = await emptyQueryStripPoint(group)
-    expect(space, 'a blank tab-strip target').not.toBeNull()
-    await drag(documentTab(page, name), space, () => expect(tabDropCaret(group)).toHaveCount(1))
-    await expect(tabDropCaret(page)).toHaveCount(0)
+  // The empty part of a strip takes a drop too, after its last tab, and so do the count's blank place and the buttons
+  // beside it: in the tab's own strip and in another group's.
+  const middleOf = async locator => { const box = await locator.boundingBox(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 } }
+  for (const spaceIn of [emptyQueryStripPoint, group => middleOf(tabCountPlace(group)), group => middleOf(newQueryInGroupButton(group))]) {
+    const dropOnSpace = async (name, group) => {
+      const space = await spaceIn(group)
+      expect(space, 'a blank tab-strip target').not.toBeNull()
+      await drag(documentTab(page, name), space, () => expect(tabDropCaret(group)).toHaveCount(1))
+      await expect(tabDropCaret(page)).toHaveCount(0)
+    }
+    await dropOnSpace(firstTab, editorGroups(page).first())
+    await expect.poll(pair).toEqual([secondTab, firstTab])
+    await expect.poll(() => activeDocumentName(page)).toBe(firstTab)
+    await textbox().focus()
+    await page.keyboard.press('Control+\\')
+    await expect(editorGroups(page)).toHaveCount(2)
+    await dropOnSpace(secondTab, editorGroups(page).nth(1))
+    await expect(editorGroups(page)).toHaveCount(1)
+    await expect.poll(pair).toEqual([firstTab, secondTab])
   }
-  await dropOnSpace(firstTab, editorGroups(page).first())
-  await expect.poll(pair).toEqual([secondTab, firstTab])
-  await expect.poll(() => activeDocumentName(page)).toBe(firstTab)
-  await textbox().focus()
-  await page.keyboard.press('Control+\\')
-  await expect(editorGroups(page)).toHaveCount(2)
-  await dropOnSpace(secondTab, editorGroups(page).nth(1))
-  await expect(editorGroups(page)).toHaveCount(1)
+  // The line that says where a tab lands goes once the pointer leaves the strip for the editor.
+  const countPlace = await middleOf(tabCountPlace(editorGroups(page).first())), heldTab = await middleOf(documentTab(page, firstTab)), overEditor = await middleOf(editorGroups(page).first())
+  await page.mouse.move(heldTab.x, heldTab.y)
+  await page.mouse.down()
+  await page.mouse.move(countPlace.x, countPlace.y, { steps: 10 })
+  await expect(tabDropCaret(page)).toHaveCount(1)
+  await page.mouse.move(overEditor.x, overEditor.y, { steps: 5 })
+  await expect(tabDropCaret(page)).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
   await expect.poll(pair).toEqual([firstTab, secondTab])
   // Closing a group's shown query shows the next one in that group (the one before, at the strip's end), not the next in
   // order, which is in another group. New Query takes the keyboard from the tab it was pressed on.
@@ -1218,6 +1233,16 @@ try {
   await expect.poll(editorText).toBe('424344')
   console.log('Editor checks: a tab\'s X leaves the keyboard in the query, and typing goes on in the next query when the shown one closes.')
 
+  // New Query opens a closed Query Editor panel, with the keyboard in the new query.
+  await paneMenuButton(page, 'editor').click()
+  await menu('Panel tab').getByRole('menuitem', { name: 'Close Query Editor Panel', exact: true }).click()
+  await expect(textbox()).toBeHidden()
+  await page.keyboard.press('Control+N')
+  await expect(textbox()).toBeFocused()
+  expect(await activeDocumentName(page)).not.toBe(typedIn)
+  await closeDocumentButton(page, await activeDocumentName(page)).click()
+  await expect.poll(() => activeDocumentName(page)).toBe(typedIn)
+
   // A real Production query with a five-digit SID keeps its entire badge and actions in a 114 px split tab.
   const dockedQueries = await documentTabs(page).getByRole('tab').count()
   await page.keyboard.press('Control+N')
@@ -1260,6 +1285,15 @@ try {
   }, part)
   const narrowFit = { badge: true, text: true, actions: true, dirtyCentered: true }
   const narrowSplitGroup = editorGroupForDocument(page, narrowName)
+  const dragSash = async (sash, distance) => {
+    const box = await sash.boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + distance, y, { steps: 10 })
+    await page.mouse.up()
+  }
+  const widthOf = async locator => (await locator.boundingBox()).width
+  const widePane = await widthOf(page.locator(part.editorArea))
   // Measure wider glyphs while full width, before splitting and resizing: observing only the strip would leave that wider badge stale.
   const tabFamily = await page.evaluate(() => { const root = document.documentElement, family = root.style.fontFamily; root.style.fontFamily = 'Verdana, DejaVu Sans, sans-serif'; return family })
   try {
@@ -1270,14 +1304,12 @@ try {
     await narrowTab.focus()
     await page.keyboard.press('Control+\\')
     await expect(editorGroups(page)).toHaveCount(2)
-    const sash = editorGroupSash(page).first()
-    const sashBox = await sash.boundingBox()
-    const sashX = sashBox.x + sashBox.width / 2, sashY = sashBox.y + sashBox.height / 2
-    const currentStripWidth = await documentTabs(narrowSplitGroup).evaluate(el => el.clientWidth)
-    await page.mouse.move(sashX, sashY)
-    await page.mouse.down()
-    await page.mouse.move(sashX + currentStripWidth - 114, sashY, { steps: 10 })
-    await page.mouse.up()
+    // Only a narrow editor panel lets a group be this narrow: a wide one keeps room for a whole name.
+    await dragSash(dockPanelSash(page), widePane - 420)
+    await expect.poll(() => widthOf(page.locator(part.editorArea))).toBeCloseTo(420, 0)
+    // A lone tab in a narrow group has the count's place too, so its strip ends at the group's buttons.
+    await expect.poll(() => widthOf(tabCountPlace(narrowSplitGroup))).toBe(0)
+    await dragSash(editorGroupSash(page).first(), await widthOf(documentTabs(narrowSplitGroup)) - 114)
     await expect.poll(async () => (await narrowTab.boundingBox()).width).toBe(114)
     await expect(narrowTab).toHaveAttribute('aria-description', /Production environment/)
     await expect(narrowTab.locator(part.tabSid)).toHaveCSS('font-family', 'Verdana, "DejaVu Sans", sans-serif')
@@ -1300,21 +1332,43 @@ try {
   await expect.poll(narrowTabFit, { message: '114 px with the platform font' }).toEqual(narrowFit)
   await narrowSplitGroup.screenshot({ path: resolve('artifacts', 'query-tabs-narrow-split.png') })
   // Dragged as narrow as it goes, a group still shows the query's name: Pin gives up its place and the edge keeps a gap.
-  const narrowSash = await editorGroupSash(page).first().boundingBox()
-  await page.mouse.move(narrowSash.x + narrowSash.width / 2, narrowSash.y + narrowSash.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(narrowSash.x + 600, narrowSash.y + narrowSash.height / 2, { steps: 10 })
-  await page.mouse.up()
-  await expect.poll(async () => Math.round((await narrowSplitGroup.boundingBox()).width), { message: 'the least width of an editor group' }).toBe(200)
+  await dragSash(editorGroupSash(page).first(), 400)
+  await expect.poll(() => widthOf(narrowSplitGroup), { message: 'the least width of an editor group in a narrow panel' }).toBeLessThan(174)
   await expect(pinDocumentButton(page, narrowName)).toBeHidden()
   const narrowTitle = await narrowTab.evaluate((tab, part) => {
     const outer = tab.getBoundingClientRect(), name = tab.querySelector(part.tabName).getBoundingClientRect(), close = tab.querySelector('button[aria-label^="Close "]').getBoundingClientRect()
     return { gap: name.left - outer.left >= 5, room: name.width >= 48, clear: name.right <= close.left + 0.5 }
   }, part)
   expect(narrowTitle).toEqual({ gap: true, room: true, clear: true })
+  // With room for it, the least width shows the whole name: the part that tells one query from another is its end.
+  await dragSash(dockPanelSash(page), 420 - widePane)
+  await expect.poll(() => widthOf(page.locator(part.editorArea))).toBeCloseTo(widePane, 0)
+  await dragSash(editorGroupSash(page).first(), 1000)
+  await expect.poll(async () => Math.round(await widthOf(narrowSplitGroup)), { message: 'the least width of an editor group' }).toBe(240)
+  expect(await narrowTab.locator(part.tabName).evaluate(name => name.scrollWidth - name.clientWidth)).toBeLessThanOrEqual(0)
   await page.keyboard.press('Control+Alt+ArrowLeft')
   await expect(editorGroups(page)).toHaveCount(1)
   await expect(environmentPill(narrowTab, 'tab')).toBeVisible()
+  // In the least window four groups are narrower than that, and the dividers between them still move.
+  const fullWindow = await page.evaluate(() => [innerWidth, innerHeight]), sideBySide = []
+  await resizeContent(application, page, 1024, 700)
+  for (let groups = 2; groups <= 4; groups++) {
+    await page.keyboard.press('Control+N')
+    await expect.poll(() => activeDocumentName(page)).not.toBe(sideBySide.at(-1) ?? narrowName)
+    sideBySide.push(await activeDocumentName(page))
+    await page.keyboard.press('Control+\\')
+    await expect(editorGroups(page)).toHaveCount(groups)
+  }
+  const divider = editorGroupSash(page).nth(1), dividerAt = async () => (await divider.boundingBox()).x
+  await dragSash(divider, -400)
+  const leftmost = await dividerAt()
+  await dragSash(divider, 400)
+  await expect.poll(dividerAt, { message: 'a divider between four groups at 1024 px moves' }).toBeGreaterThan(leftmost + 100)
+  for (const name of sideBySide.reverse()) await closeDocumentButton(page, name).click()
+  await expect(editorGroups(page)).toHaveCount(1)
+  await resizeContent(application, page, ...fullWindow)
+  await selectOpenDocument(page, narrowName)
+  await expect(textbox()).toBeFocused()
   console.log('Editor checks: a plan tab without metadata aligns its icon with its title, and a group dragged to its least width still shows the name of its query, and a 114 px split Production tab preserves the full five-digit SID, action targets and centred unsaved dot with platform and wider fonts, including rename and chip restoration after joining.')
 
   // Case-insensitive selectionHighlight, Ctrl+D / Ctrl+K Ctrl+D / Ctrl+F2 multi-cursor replace, and line operations (Alt+Up/Down, Shift+Alt+Down, Ctrl+Shift+K, F1 Sort Lines).

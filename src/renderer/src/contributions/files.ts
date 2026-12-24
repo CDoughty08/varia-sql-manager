@@ -121,9 +121,10 @@ export function filesContribution({ files, commands, documents, context, explore
     if (refused(sqlServer, target?.connectionId ?? documents.active?.connectionId)) return
     if (!(target ? files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql) : files.newFile(undefined, undefined, sql))) return
     // Focus stays in the tree, or on the tab last clicked, otherwise; SSMS puts it in the new query window. At once, so the
-    // next key is typed there; a palette or menu still closing gives focus back first, so its new query waits a frame.
+    // next key is typed there; and again a frame later, when a palette or menu has closed and given focus back, or the
+    // closed Query Editor panel shows the new query.
     if (!focusHeld()) documents.focusActive()
-    else focusWhenDrawn(nextFrame, () => documents.focusActive(), { preserveUserInput: true })
+    focusWhenDrawn(nextFrame, () => documents.focusActive(), { preserveUserInput: true })
   }
   const listed = (id: string) => !!recentFiles?.getSnapshot().some(file => file.id === id)
   /** Open Recent File… from the palette: the list, newest first, filtered by name or path. */

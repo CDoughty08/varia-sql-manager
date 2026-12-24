@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -930,6 +931,22 @@ describe('editor group tab shelves', () => {
       act(() => { root.unmount() })
       host.remove()
     }
+  })
+
+  it('gives a lone tab the count\'s place in a narrow group, and draws the strip\'s line to the group\'s edge', () => {
+    const count = (tabs: number, width: number) => {
+      const view = fixture(0, tabs)
+      Object.defineProperty(view.element, 'clientWidth', { value: width })
+      view.layout.refresh()
+      return view.header.style.getPropertyValue('--tab-count-width')
+    }
+    // One tab is never out of view, so its name gets the room; the place comes back evenly as the group widens.
+    expect([150, 240, 260, 280, 600].map(width => count(1, width))).toEqual(['0px', '0px', '20px', '40px', '40px'])
+    expect(count(2, 150)).toBe('40px')
+    const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(styles).toMatch(/\.tab-strip-more \{[^}]*width: var\(--tab-count-width, 40px\)/)
+    // Under the count and the group's buttons, which are not part of a shelf, at the bottom of a strip of any height.
+    expect(styles).toMatch(/\.query-shelves-header \{[^}]*box-shadow: inset 0 -1px 0 var\(--varia-documentTabs-border\)/)
   })
 
   it('keeps each hidden tab\'s marks in the list, and moves through the list with the arrow keys', async () => {
