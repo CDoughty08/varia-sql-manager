@@ -8649,7 +8649,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 @container ssis-designer (max-width: 299px) {
   .ssis-studio-run-bar { padding-inline: var(--varia-space-1); }
-  .ssis-studio-run-bar .ssis-port-target-label-compact { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-studio-run-bar .ssis-port-target-label-compact, .ssis-studio-run-bar > .ssis-run-timer { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 /* The Toolbox has no room this narrow anyway, and Stop says whether a package runs; More actions stays. */
 @container ssis-designer (max-width: 239px) {

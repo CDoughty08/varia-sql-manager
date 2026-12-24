@@ -257,6 +257,8 @@ describe('designer layout rules', () => {
     expect(inContainer('ssis-designer (max-width: 439px)')).toMatch(/\.ssis-run-package > span:not\(\.codicon\) \{ position: absolute;/)
     expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-designer-bar > .ssis-bar-sep')
     expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-studio-run-bar { padding-inline: var(--varia-space-1); }')
+    // The timer is there from the start, so the narrowest bars need its room.
+    expect(inContainer('ssis-designer (max-width: 299px)')).toMatch(/\.ssis-studio-run-bar > \.ssis-run-timer \{ position: absolute;/)
     expect(inContainer('ssis-designer (max-width: 239px)')).toMatch(/\[aria-label="Toggle SSIS Toolbox"\] \{ display: none; \}\s*\.ssis-bar-spacer \{ min-width: 0; \}\s*\.ssis-studio-run-bar > \.ssis-run-status-chip:not\(\.ssis-attach-chip\) \{ position: absolute;/)
     expect(toolboxHasRoom(239)).toBe(false)
   })
