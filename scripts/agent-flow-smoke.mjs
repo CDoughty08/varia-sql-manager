@@ -159,7 +159,8 @@ try {
   await expect(editor.getByLabel('Step name', { exact: true })).toBeInViewport({ ratio: 1 })
   // The graph is out of view, so its keys (Delete) are not in reach either.
   await expect(editor.getByLabel('Step name', { exact: true })).toBeFocused()
-  await editor.getByLabel('Step name', { exact: true }).hover()
+  // Also over the command's text, which has nothing of its own to scroll.
+  await editorSurface(editor).hover()
   await page.mouse.wheel(0, -4000)
   await expect(flowToolbar).toBeInViewport({ ratio: 1 })
   await job.getByRole('button', { name: 'Close editor' }).click()

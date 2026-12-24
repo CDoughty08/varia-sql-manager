@@ -14,6 +14,7 @@ import {
 } from '../src/renderer/src/kit/object-inspector'
 import { contrastPairs } from '../src/shared/theme/contrast-pairs'
 import PropertyField, { FieldHints, FieldHintStrip } from '../src/renderer/src/kit/PropertyField'
+import { VerbButton } from '../src/renderer/src/kit/DocumentFrame'
 import RatioBar, { ratioShares } from '../src/renderer/src/kit/RatioBar'
 import { selectorParts } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -471,12 +472,31 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     act(() => { other.focus() })
     act(() => { root!.render(view(false)) })
     expect(document.activeElement).toBe(other)
+    // Another window taking the focus meanwhile leaves the field the document's active element.
+    act(() => { field.focus() })
+    act(() => { field.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null })) })
+    act(() => { root!.render(view(true)) })
+    expect(dropDisabledFocus()).toBe(true)
+    act(() => { root!.render(view(false)) })
+    expect(document.activeElement).toBe(field)
     // Nor when they left the field before.
     act(() => { field.focus() })
     act(() => { field.blur() })
     act(() => { root!.render(view(true)) })
     act(() => { root!.render(view(false)) })
     expect(document.activeElement).toBe(document.body)
+  })
+
+  it('keeps Save focusable while it saves, also when another window takes the focus meanwhile', () => {
+    const view = (disabled: boolean) => createElement(VerbButton, { className: 'document-verb', verb: { label: 'Save', title: 'Save', disabled, run: () => {} } })
+    const el = mount(view(false)), save = el.querySelector('button')!
+    act(() => { save.focus() })
+    act(() => { root!.render(view(true)) })
+    expect([save.disabled, save.getAttribute('aria-disabled')]).toEqual([false, 'true'])
+    act(() => { save.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null })) })
+    expect([save.disabled, save.getAttribute('aria-disabled')]).toEqual([false, 'true'])
+    act(() => { save.blur() })
+    expect([save.disabled, save.getAttribute('aria-disabled')]).toEqual([true, null])
   })
 
   it('gives the focus of a field drawn anew to the one in its place, or to the section\'s tab when there is none', () => {

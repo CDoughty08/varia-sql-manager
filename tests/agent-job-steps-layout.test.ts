@@ -368,6 +368,46 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     expect(fixture.notifications.getSnapshot().visible.filter(item => item.message.includes('Deleted step'))).toEqual([])
   })
 
+  it("deletes a step in Flow's docked editor once: the focus goes to the editor, now of the next step, whose text lets the wheel scroll the page", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const jobModel: AgentJobDocumentModel = {
+      job: {
+        jobId: '11111111-1111-1111-1111-111111111111', name: 'Nightly', enabled: true, description: '', category: '[Uncategorized (Local)]', owner: 'sa',
+        emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0,
+        created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 1, startStepId: 1
+      },
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'],
+      steps: [{ id: 1, name: 'Check', subsystem: 'TSQL', command: 'SELECT 1', onSuccessAction: 3, onFailAction: 2 }, { id: 2, name: 'Load', subsystem: 'TSQL', command: 'SELECT 2', onSuccessAction: 3, onFailAction: 2 }],
+      alertsEditable: true, mail: { checked: false, sysadmin: true }, subsystems: ['TSQL']
+    }
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: jobModel, elapsedMs: 1 } as ActionDescribeResult }))
+    const id = fixture.jobDocuments.openJob('c1', 'Nightly'), jobDocuments = fixture.jobDocuments
+    await settled()
+    jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, section: 'steps' })
+    jobDocuments.setStepsView(id, 'flow')
+    jobDocuments.openStepEditor(id, 's1')
+    const monaco = fakeMonaco()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, theme: { getSnapshot: () => fixture.theme.state, subscribe: () => () => {} }, monaco, platform: 'win32' } as unknown as Workbench, children: createElement(JobDocument, { documentId: id }) })); await settled() })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const remove = [...host.querySelectorAll<HTMLButtonElement>('.agent-step-edit button')].find(item => item.textContent === 'Delete')!
+    remove.focus()
+    await act(async () => { remove.click(); await settled() })
+    expect(jobDocuments.get(id)!.draft!.steps.steps.map(step => step.name)).toEqual(['Load'])
+    // Another Enter is the editor's, not the next step's Delete.
+    const editor = host.querySelector<HTMLElement>('.agent-step-edit')!
+    expect(editor.getAttribute('aria-label')).toBe('Step 1: Load')
+    expect(document.activeElement).toBe(editor)
+    // Monaco takes this only before its first model draws a view.
+    const command = monaco.editor.create.mock.results[0]!.value as { updateOptions: ReturnType<typeof vi.fn> }
+    expect(command.updateOptions.mock.calls).toContainEqual([{ scrollbar: { alwaysConsumeMouseWheel: false } }])
+  })
+
   it("brings the stacked Flow editor into view with the focus in it, opened from History's Edit step as well as in Flow", async () => {
     // Flow's own layout: the pane's top at 100, and the panel under the graph at 700 until the pane scrolls.
     let width = 900

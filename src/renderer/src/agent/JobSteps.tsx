@@ -102,6 +102,8 @@ function StepCommandEditor({ owner, epoch, stepKey: key, value, subsystem, conne
     const element = host.current
     if (!element) return
     instance.current = createQueryEditor(workbench, element, { compact: true, ariaLabel: label, contextKey: stepEditorContextKey, inEditorPane: false })
+    // Before its first model, since Monaco reads this only as it draws a view: at the end of the text the wheel goes on to the page around it.
+    instance.current.instance.updateOptions({ scrollbar: { alwaysConsumeMouseWheel: false } })
     const syncModelOptions = () => {
       if (!workbench.settings) return
       const opts = settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions()

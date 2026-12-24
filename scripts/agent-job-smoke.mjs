@@ -246,6 +246,24 @@ try {
   await section.getByRole('button', { name: 'Weekdays at…', exact: true }).click()
   await expect(section.getByRole('spinbutton', { name: 'Every how many weeks', exact: true })).toBeVisible()
   expect(await runsUnderName(), 'a preset moves none of the fields under it').toBe(dailyPlace)
+  // Nor does any frequency, at widths where the longest take two, three and more lines.
+  const [scheduleW, scheduleH] = await page.evaluate(() => [window.innerWidth, window.innerHeight])
+  const occurs = section.getByLabel('Occurs', { exact: true })
+  for (const width of [scheduleW, 1364, 1180, 1040]) {
+    await resizeContent(app, page, width, scheduleH)
+    const places = new Set()
+    for (const frequency of ['Daily', 'Weekly', 'Monthly', 'Monthly, relative']) {
+      await occurs.selectOption({ label: frequency })
+      for (const every of ['Every', 'Once at']) {
+        await section.getByRole('radio', { name: every, exact: true }).click()
+        places.add(await runsUnderName())
+      }
+    }
+    expect([...places], `the fields under a frequency stay in place at ${width}`).toHaveLength(1)
+  }
+  await resizeContent(app, page, scheduleW, scheduleH)
+  await section.getByRole('button', { name: 'Every day at…', exact: true }).click()
+  await section.getByRole('button', { name: 'Weekdays at…', exact: true }).click()
   await expect(section.getByText('Occurs every week on Monday, Tuesday, Wednesday, Thursday, Friday at 00:00.', { exact: false })).toBeVisible()
   await expect(section.getByRole('region', { name: 'Next 5 runs', exact: true }).getByRole('listitem')).toHaveCount(5)
   await section.getByRole('searchbox', { name: 'Search shared schedules', exact: true }).fill('quarter')

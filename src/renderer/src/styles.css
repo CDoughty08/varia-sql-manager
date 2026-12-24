@@ -5250,9 +5250,10 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* The words and fields that read as one ("every 1 week(s) on") go to the next line together. */
 .agent-schedule-phrase { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-2); max-width: 100%; white-space: nowrap; }
 .agent-schedule-row > .chip-group { flex: 1 0 100%; }
-/* Room for the row's second line whether the frequency chosen needs it or not, so a preset moves none of the fields under it. */
-.agent-schedule-row[data-kept] { min-height: calc(2 * var(--varia-control) + var(--varia-space-2)); }
-@container schedule-editor (min-width: 860px) { .agent-schedule-row[data-kept="narrow"] { min-height: 0; } }
+/* A row over the unseen variants of itself that wrap most: as tall as the tallest at this width, so a preset moves none of the fields under it. */
+.agent-schedule-rows { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; }
+.agent-schedule-rows > .agent-schedule-row { grid-area: 1 / 1; }
+.agent-schedule-row[data-kept] { visibility: hidden; }
 .agent-schedule-number { width: 72px; }
 .agent-schedules-doc { display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; height: 100%; min-height: 360px; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
 .agent-schedules-time { margin-left: auto; white-space: nowrap; }

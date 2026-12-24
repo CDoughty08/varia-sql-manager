@@ -32,7 +32,7 @@ import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import CreateSeveral, { SeveralBanner, SeveralState } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
 import { jobCopySection, jobLastRun, jobLastRunDuration, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
-import JobHistory from './JobHistory'
+import JobHistory, { jobHistoryCopy } from './JobHistory'
 import JobSchedules from './JobSchedules'
 import JobSteps from './JobSteps'
 
@@ -600,7 +600,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       value: lastRunDuration ?? '—',
       ...(historyView?.loaded && usualSeconds !== undefined ? { sub: `usual ${durationText(usualSeconds)}` } : {}),
       reserve: 'In progress usual 00:00:00',
-      ...(lastRunDuration ? usualSeconds !== undefined ? { title: `Usual: ${usualTimeHint.toLowerCase()}` } : {} : { title: !lastRun.started ? 'The job has not run yet.' : historyEnded ? `The run history could not be read. ${historyEnded.message}` : historyView?.loaded && !state.lastRunReads ? 'History does not list this run.' : 'Reading the run history…' })
+      ...(lastRunDuration ? usualSeconds !== undefined ? { title: `Usual: ${usualTimeHint.toLowerCase()}` } : {} : { title: !lastRun.started ? 'The job has not run yet.' : historyEnded ? `The run history could not be read. ${historyEnded.message}` : historyView?.loaded && !state.lastRunReads ? 'History does not list this run.' : !jobDocuments.history.connected(state.id) ? jobHistoryCopy.disconnected : 'Reading the run history…' })
     },
     {
       id: 'nextRun',

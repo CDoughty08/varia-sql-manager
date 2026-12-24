@@ -18,6 +18,7 @@ import AlertDocument from '../src/renderer/src/agent/AlertDocument'
 import CredentialDocument from '../src/renderer/src/agent/CredentialDocument'
 import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
+import { jobHistoryCopy } from '../src/renderer/src/agent/JobHistory'
 import OperatorDocument from '../src/renderer/src/agent/OperatorDocument'
 import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
 import ProxyDocument from '../src/renderer/src/agent/ProxyDocument'
@@ -67,7 +68,7 @@ async function mount(fixture: Fixture, document: ComponentType<{ documentId: str
   const host = window.document.createElement('div')
   window.document.body.append(host)
   const root = createRoot(host)
-  await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, platform: 'win32' } as unknown as Workbench, children: createElement(document, { documentId }) })); await settled() })
+  await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, theme: { getSnapshot: () => fixture.theme.state, subscribe: () => () => {} }, platform: 'win32' } as unknown as Workbench, children: createElement(document, { documentId }) })); await settled() })
   cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
   return host
 }
@@ -133,6 +134,21 @@ describe('a new object\'s document', () => {
     expect(host.querySelector('[data-problem]')).toBeNull()
     expect(host.querySelector('[aria-invalid="true"]')).toBeNull()
     expect(fixture.documents.get(id)?.dirty).toBe(false)
+    // Vitals never says that all is well while Create is unavailable.
+    if (title === 'New Job') {
+      const problems = [...host.querySelectorAll<HTMLElement>('.vitals-block')].find(block => block.querySelector('h4')!.textContent === 'Problems')!
+      expect(problems.querySelector('.field-note')!.textContent).toBe(name)
+      await act(async () => { fixture.jobDocuments.updateDraft(id, { name: 'Fresh' }); await settled() })
+      expect(problems.querySelector('.field-note')!.textContent).toBe('No problems found.')
+      await act(async () => { fixture.jobDocuments.updateDraft(id, { name: '' }); await settled() })
+    }
+    // A name typed and taken back leaves nothing unsaved.
+    const rename = title === 'New Alert' ? (to: string) => fixture.alertDocuments.updateDraft(id, draft => ({ ...draft, name: to }))
+      : title === 'New Operator' ? (to: string) => fixture.operatorDocuments.updateDraft(id, draft => ({ ...draft, name: to })) : undefined
+    if (rename) for (const [typed, dirty] of [['Disk', true], ['', false]] as const) {
+      await act(async () => { rename(typed); await settled() })
+      expect(fixture.documents.get(id)?.dirty, `name "${typed}"`).toBe(dirty)
+    }
     // Unavailable, with why.
     const create = [...host.querySelectorAll<HTMLButtonElement>('.document-verb')].find(button => button.textContent === 'Create')!
     expect(create.disabled).toBe(true)
@@ -385,6 +401,12 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     const headerFact = (label: string) => [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === label)!
     const duration = headerFact('Duration')
     expect(duration.title).toBe('Reading the run history…')
+    // The run box is in the panel before the first sample, so nothing moves as History arrives.
+    await act(async () => { fixture.jobDocuments.setFrame(id, { ...fixture.jobDocuments.get(id)!.frame, section: 'steps' }); fixture.jobDocuments.setStepsView(id, 'flow'); fixture.jobDocuments.setFlowOverlay(id, 'last'); await settled() })
+    const panel = host.querySelector<HTMLElement>('.agent-flow-side .agent-flow-sec')!
+    expect(fixture.jobDocuments.history.get(id)?.loaded).toBe(false)
+    expect(panel.querySelector<HTMLSelectElement>('select[aria-label="Run to draw"]')?.disabled).toBe(true)
+    expect(panel.querySelector('[role="status"]')!.textContent).toBe("Reading the job's history…")
     // As wide as it gets, so Next Run and Owner stay in place as a run starts and ends.
     expect(['Last Run', 'Duration', 'Next Run'].map(label => headerFact(label).querySelector('dd')!.dataset.reserve)).toEqual(['Succeeded 2026-10-20 20:00', 'In progress usual 00:00:00', 'Mon 2026-10-20 20:00\nWed 2026-10-20 20:00'])
     const room = stylesheetRules().find(rule => rule.selector === '.inspector-kpi-value[data-reserve]::after')?.declarations
@@ -392,6 +414,37 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     // A value alone is not wider than the same words kept as room, by the gap before a second one.
     expect(stylesheetRules().find(rule => rule.selector === '.inspector-kpi-value[data-reserve] > :only-child')?.declarations).toEqual([{ property: 'grid-column', value: '1 / -1' }])
     expect(host.textContent).not.toContain('Multi-server')
+  })
+  it('says of a job without runs that it has not run yet, in place of its duration', async () => {
+    const job = {
+      jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+      netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
+    }
+    const fixture = workbench({ agentJobDocument: { ...jobModel, job, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
+    const host = await mount(fixture, JobDocument, fixture.jobDocuments.openJob('c1', 'Nightly'))
+    const duration = [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === 'Duration')!
+    expect([duration.querySelector('dd')!.textContent, duration.title]).toEqual(['—', 'The job has not run yet.'])
+  })
+  it('says of a job reopened without its connection that its history waits for it, not that it is being read', async () => {
+    const job = {
+      jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+      netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastRun: '2026-11-20T02:00:00', lastOutcome: 0
+    }
+    const first = workbench({ agentJobDocument: { ...jobModel, job, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
+    const kept = first.jobDocuments.openJob('c1', 'Nightly')
+    await settled()
+    first.jobDocuments.updateDraft(kept, { description: 'Mine' })
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    const id = fixture.documents.reopenKept('agentJob', { name: 'Job Properties - Nightly', state: first.documents.keepCustom(kept)!, targetId: '00000000-0000-4000-8000-000000000001' }).id
+    const host = await mount(fixture, JobDocument, id)
+    const duration = [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === 'Duration')!
+    expect(fixture.jobDocuments.get(id)?.restored).toBe(true)
+    expect([duration.querySelector('dd')!.textContent, duration.title]).toEqual(['—', jobHistoryCopy.disconnected])
+    await act(async () => { fixture.jobDocuments.setFrame(id, { ...fixture.jobDocuments.get(id)!.frame, section: 'steps' }); fixture.jobDocuments.setStepsView(id, 'flow'); fixture.jobDocuments.setFlowOverlay(id, 'last'); await settled() })
+    expect(host.querySelector('.agent-flow-side')!.textContent).toContain(jobHistoryCopy.disconnected)
+    expect(host.textContent).not.toMatch(/Reading the /)
   })
   it('marks the tab of a saved alert or operator whose notifications reach no one with a warning', async () => {
     const quiet = { ...operator, email: '' }

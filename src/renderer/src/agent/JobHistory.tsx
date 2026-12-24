@@ -591,7 +591,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
             </tr>
           })}</tbody>
         </table>
-      </div> : <Skeleton rows={2} label="Reading the run's steps" />}
+      </div> : history.connected(state.id) ? <Skeleton rows={2} label="Reading the run's steps" /> : <p className="field-note">{jobHistoryCopy.disconnected}</p>}
       {rows.length > 0 && view.stepsCut && <p className="field-note">{jobHistoryCopy.stepsCut(rows.length)}</p>}
     </div>
     {chosen && <section className="agent-job-history-message" aria-label={`Step ${chosen.stepId} message`}>
