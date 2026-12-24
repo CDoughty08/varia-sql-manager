@@ -760,6 +760,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.pausedPlaces.delete(oldest.key)
     }
     this.closeLiveExecution(id)
+    this.sizeAgain(id, place.key)
     const old = state.preview
     this.patch(id, { preview: place, missingPreview: false, liveExecution: undefined, failedStreamKey: undefined })
     this.syncStops()
@@ -1285,9 +1286,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
 
   /** A run's messages measure their columns again where it is opened with other room than it had (a preview's page, its own
-   *  tab); those the user sized stay. */
+   *  tab, the preview again after the window changed); those the user sized stay. */
   private sizeAgain(id: string, placeKey: string): void {
-    const live = this.execGridStates.get(`${id}:${placeKey}`), read = this.options.places.run(placeKey)?.grids.messages
+    const live = this.execGridStates.get(`${id}:${placeKey}`), read = (this.options.places.run(placeKey)?.grids ?? this.savedGrids.get(placeKey))?.messages
     if (live) live.sized = false
     if (read) read.sized = false
   }

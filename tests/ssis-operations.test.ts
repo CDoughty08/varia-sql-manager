@@ -282,6 +282,12 @@ describe('Integration Services Operations documents', () => {
     const { messages } = ssisPlaces.run(key)!.grids, live = service.executionGridState(id, key), userSized = new Set([2])
     Object.assign(messages, { sized: true, userSized })
     live.sized = true
+    // Another run previewed between, and back.
+    service.preview(id, 82)
+    service.preview(id, 81)
+    expect(ssisPlaces.run(key)!.grids.messages).toBe(messages)
+    expect([messages.sized, live.sized]).toEqual([false, false])
+    messages.sized = live.sized = true
     service.go(id, { kind: 'execution', executionId: 81 })
     expect(service.place(id)!.key).toBe(key)
     expect([messages.sized, live.sized, messages.userSized]).toEqual([false, false, userSized])
