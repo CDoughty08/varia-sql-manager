@@ -454,9 +454,9 @@ accessible name say as of when; they come back by themselves once a slot frees. 
 end that gives way: a preset environment's tag (PROD, STAGING), the item count and connection dot keep their size, a custom
 environment's tag is capped, and the label gives up the row's empty space first. A narrowing pane drops whole parts
 instead of cutting them: a pinned row's chips first leave out their glyphs, then every chip becomes its glyph and count
-(its words are in the row's tooltip), and a chip without room for those is not shown. In the footer, the count of
-connected servers gives way first, then the listing's name; how old the listing is always shows whole, except that a live
-status notice comes before both.
+(its words are in the row's tooltip), and a chip without room for those is not shown. In the footer, the listing's
+name shortens first, then the count of connected servers is not shown; how old the listing is shows whole, except that a
+live status notice comes before both.
 
 A connected BigQuery connection has its own background view, of the `bigquery.explorer` source, under the same rules: its
 node's chip counts the principal's own pending and running jobs in the billing project, from jobs.list (a free API call,

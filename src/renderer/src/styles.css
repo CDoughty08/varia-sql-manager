@@ -380,13 +380,14 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  * The footer: how fresh the selection's listing is, then the connected servers pinned right, so the server count stays beside
  * a long listing name, which ellipsizes. Height stays fixed to the stale badge's 20 px pill so a failed refresh never moves
  * the tree's bottom edge. A narrow pane drops whole parts, never part of one: what does not fit wraps to a line of its own
- * that the fixed height hides. The listing's name goes first, then the count (which would cut "Updated 2 m ago"). A reversed
- * wrap hides the first part instead of the last: the name before the badge, and all of it before a live view's word.
+ * that the fixed height hides. The listing's name takes the room the others leave and shortens to 4em, then the count goes
+ * (it would cut "Updated 2 m ago"). A reversed wrap hides the first part instead of the last: the name before the badge,
+ * and all of it before a live view's word.
  */
 .explorer-footer { position: relative; flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-footer:has(> .explorer-live) { flex-wrap: wrap-reverse; align-content: flex-end; }
 .explorer-freshness { display: flex; flex-wrap: wrap-reverse; align-content: flex-end; align-items: center; column-gap: var(--varia-space-1); flex: 1 1 min-content; height: 20px; min-width: 0; overflow: hidden; }
-.explorer-freshness-scope { display: flex; gap: var(--varia-space-1); flex: 0 1 4em; width: 4em; max-width: max-content; min-width: 0; height: 20px; line-height: 20px; }
+.explorer-freshness-scope { display: flex; gap: var(--varia-space-1); flex: 1 1 4em; width: 4em; max-width: max-content; min-width: 0; height: 20px; line-height: 20px; }
 .explorer-freshness-scope > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .explorer-freshness .stale-badge { flex-shrink: 0; }
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
