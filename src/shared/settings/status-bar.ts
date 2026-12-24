@@ -32,7 +32,7 @@ export const statusBarSettings = [
   {
     key: 'textEditor.statusBar.queryWindow', page: 'textEditor.editorTabAndStatusBar', group: 'Status Bar Layout and Colors', label: 'Show query window status bar', type: 'boolean', default: false,
     keywords: ['classic', 'legacy', 'query status bar', 'spid'],
-    description: 'Shows the active query’s state, server, login, database, time and row count around the main editor area. When off, the window status bar shows connection details and the output toolbar shows the run summary. Separate query windows keep their own footer.'
+    description: 'Shows the active query’s state, server, login, database, time and row count around the main editor area. The bar stays, empty, beside other pages such as Activity Monitor. When off, the window status bar shows connection details and the output toolbar shows the run summary. Separate query windows keep their own footer.'
   },
   {
     key: 'textEditor.statusBar.location', page: 'textEditor.editorTabAndStatusBar', group: 'Status Bar Layout and Colors', label: 'Status bar location', type: 'enum', default: 'bottom', enabledBy: 'textEditor.statusBar.queryWindow',

@@ -1371,10 +1371,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-tab[data-dirty]:hover .tab-close .codicon, .query-tab[data-dirty] .tab-close:focus-visible .codicon { visibility: visible; }
 /* SSMS's query window status bar: the run's state, then server (version), login (SPID), database, time and rows. The
    server gives way first when the bar is narrow; the tooltip holds the whole text. A value's document names its kind. */
-.query-status-bar { display: flex; align-items: center; gap: 16px; height: var(--varia-status); padding: 0 12px; flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; background: var(--varia-queryStatusBar-background); color: var(--varia-queryStatusBar-foreground); }
+.query-status-bar { position: relative; display: flex; align-items: center; gap: 16px; height: var(--varia-status); padding: 0 12px; flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; background: var(--varia-queryStatusBar-background); color: var(--varia-queryStatusBar-foreground); }
 .query-status-bar[data-tone="value"] { background: none; color: var(--varia-breadcrumb-foreground); padding: 0 20px; }
 .query-status-bar[data-tone="executing"] { background: var(--varia-queryStatusBar-executingBackground); color: var(--varia-queryStatusBar-executingForeground); }
 .query-status-bar[data-tone="error"] { background: var(--varia-queryStatusBar-errorBackground); color: var(--varia-queryStatusBar-errorForeground); }
+/* The connection color is drawn over the bar, not as its border, so the text sits at one height with and without it. */
+.query-status-bar[data-connection-accent]::after { content: ''; position: absolute; inset: 0 0 auto; border-top: 3px solid var(--status-accent); pointer-events: none; }
+.query-status-bar[data-connection-accent][data-location="top"]::after { inset: auto 0 0; }
 .query-status-state { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .query-status-state .codicon { font-size: var(--varia-glyph-sm); }
 .query-status-segments { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; margin-left: auto; }
@@ -2724,7 +2727,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .memory-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-2); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 /* Discard results after execution (DiscardStatus): shown only while it is on, as plain as the memory control beside it. */
 .discard-status { display: flex; margin-left: var(--varia-space-2); }
-.discard-status-button { display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); color: inherit; font-size: inherit; border-color: transparent; background: transparent; cursor: pointer; }
+.discard-status-button { display: flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); color: inherit; font-size: inherit; border: 0; background: transparent; cursor: pointer; }
 .discard-status-button:focus-visible { outline-offset: -2px; }
 .discard-status-button .codicon { font-size: var(--varia-glyph-sm); }
 .memory-indicator { anchor-name: --status-memory; display: flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); color: inherit; font-size: inherit; font-variant-numeric: tabular-nums; }
@@ -2869,9 +2872,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   :is(.memory-bar > span, .memory-swatch)[data-part="stubs"] { background: repeating-linear-gradient(90deg, CanvasText 0 1px, Canvas 1px 3px); }
   :is(.memory-bar > span, .memory-swatch):is([data-part="returned"], [data-part="reading"]) { background: repeating-linear-gradient(-45deg, CanvasText 0 2px, Canvas 2px 4px); }
 }
-.update-status { display: flex; align-items: center; margin-left: 12px; white-space: nowrap; }
-.update-status > button, .update-status > span { display: flex; align-items: center; gap: 4px; }
-.update-status > button { color: inherit; border-color: transparent; padding: 0 4px; font-size: var(--varia-size-xs); line-height: 14px; cursor: pointer; }
+.update-status { display: flex; align-items: center; margin-left: var(--varia-space-2); white-space: nowrap; }
+.update-status > button, .update-status > span { display: flex; align-items: center; gap: 4px; padding: 0 var(--varia-space-2); }
+.update-status > button { height: 20px; color: inherit; border: 0; font-size: var(--varia-size-xs); line-height: 14px; cursor: pointer; }
 .update-status .codicon { font-size: var(--varia-glyph-sm); }
 
 .connection-modal.layout-dialog { width: min(560px, calc(100vw - 40px)); }
@@ -2888,8 +2891,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .layout-dialog .ui-button[aria-disabled="true"] { opacity: .5; cursor: default; }
 @media (forced-colors: active) { .layout-dialog .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; } }
 
-/* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart; a connection color replaces it. */
+/* The bar shares the chrome fill with Object Explorer, so its own top line keeps it apart. A connection color takes that
+   line and one more pixel, drawn over the bar: a wider border would move the contents down. */
 .status-bar { position: relative; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; height: var(--varia-status); overflow: hidden; background: var(--varia-statusBar-background); color: var(--varia-statusBar-foreground); border-top: 1px solid var(--varia-statusBar-border); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; padding: 0 13px; }
+.status-bar[data-connection-accent] { border-top-color: var(--status-accent); }
+.status-bar[data-connection-accent]::after { content: ''; position: absolute; inset: 0 0 auto; border-top: 1px solid var(--status-accent); pointer-events: none; }
 .status-bar[data-state="executing"] { background: var(--varia-statusBar-executingBackground); color: var(--varia-statusBar-executingForeground); }
 .status-bar[data-state="disconnected"] { background: var(--varia-statusBar-disconnectedBackground); color: var(--varia-statusBar-disconnectedForeground); }
 .status-bar[data-state="error"] { background: var(--varia-statusBar-errorBackground); color: var(--varia-statusBar-errorForeground); }
@@ -2916,6 +2922,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-status-position { display: flex; gap: 8px; }
 .editor-status-action { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); font-size: inherit; line-height: inherit; color: inherit; border: 0; }
 .editor-status-action:focus-visible { outline-offset: -2px; }
+/* Beside a separator, a button's own padding reaches into the gap, so its text stands as far from the line as plain text does. */
+.editor-status-mode { margin-right: calc(-1 * var(--varia-space-1)); }
+.editor-status-size-warning, .editor-status-sql { margin: 0 calc(-1 * var(--varia-space-1)); }
 .editor-status-file { gap: 0; }
 .editor-status-file > * + *::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
@@ -4023,7 +4032,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-job-status::before, .agent-stopped-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-1); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 .agent-job-status .codicon, .agent-stopped-status .codicon { font-size: var(--varia-glyph-sm); }
 .agent-job-status .icon { font-size: var(--varia-glyph-sm); }
-.agent-job-status button, .agent-stopped-status button { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; }
+.agent-job-status button, .agent-stopped-status button { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; }
 .agent-job-status button:focus-visible, .agent-stopped-status button:focus-visible { outline-offset: -2px; transition: none; }
 .agent-job-status-text { min-width: 0; max-width: 48ch; overflow: hidden; text-overflow: ellipsis; }
 .agent-job-status-more { color: inherit; opacity: 0.8; flex-shrink: 0; }

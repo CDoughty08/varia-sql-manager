@@ -3,7 +3,7 @@ import { targetServerName } from '../../../shared/connection-targets'
 import { isLiveConnection } from '../services/connection-availability'
 import { isQueryDocument, type QueryTab } from '../documents'
 import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
-import { statusBarAppearance } from '../status-bar-appearance'
+import { connectionEdge, statusBarAppearance } from '../status-bar-appearance'
 import { BackendReadyDot } from '../BackendBanner'
 import EnvironmentTag from '../EnvironmentTag'
 import QueryStatusBar from '../QueryStatusBar'
@@ -86,7 +86,7 @@ export default function QueryPopoutWindow({ record, controller }: {
     </main>
     <footer className="status-bar query-popout-footer" aria-label="Status bar"
       data-state={backendDown ? 'error' : activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready'}
-      style={{ borderTop: accent ? `2px solid ${accent}` : undefined }}
+      {...connectionEdge(accent)}
       onPointerDown={activateOnPrimaryPress} onFocus={activateWindow}>
       {appearance.environment && <span className="status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={appearance.environment} place="status" about={appearance.environmentAbout} /></span>}
       {compact && <BackendReadyDot tooltip={`SQL backend: ${runtime}`} />}

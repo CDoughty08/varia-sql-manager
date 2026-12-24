@@ -1,6 +1,5 @@
-import type { CSSProperties } from 'react'
 import type { QueryMultiStatus } from '../../shared/contracts'
-import { documentKind, kindInfo, runsFresh, type QueryTab } from './documents'
+import { documentKind, isCustomKind, kindInfo, runsFresh, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { useTicker } from './core/useTicker'
 import { environmentPreset, environmentTag } from '../../shared/environments'
@@ -16,6 +15,7 @@ import { datasetOverride } from './BigQuerySessionChip'
 import BigQuerySpendChip from './bigquery/BigQuerySpendChip'
 import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import { queryConnectionPresentation } from './query-connection'
+import { connectionEdge } from './status-bar-appearance'
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
 const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
@@ -47,7 +47,8 @@ interface Props {
   /**
    * 'segment' (the default): the active query's facts in the window's status bar. 'bar': SSMS's query window status bar,
    * below the query (or above it: Tools › Options › Text Editor › Editor Tab and Status Bar), with the connection's
-   * colour as a 3px edge on the side facing the query.
+   * colour as a 3px edge on the side facing the query. Without a query or value to describe it is an empty row of the same
+   * height, so the editor area keeps its place.
    */
   readonly variant?: 'segment' | 'bar'
   /**
@@ -88,8 +89,8 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   const bar = variant === 'bar', top = values['textEditor.statusBar.location'] === 'top'
   const className = bar ? 'query-context query-status-bar' : 'query-status'
   const location = bar ? top ? 'top' : 'bottom' : undefined
-  const edge: CSSProperties | undefined = bar && accent ? top ? { borderBottom: `3px solid ${accent}` } : { borderTop: `3px solid ${accent}` } : undefined
   const kind = documentKind(tab)
+  if (bar && (!tab.id || isCustomKind(kind))) return <div className="query-status-bar" data-location={location} />
   if (kind !== 'sql') return <div className={className} role="status" aria-label="Query status" data-tone="value" data-location={location}><span>{kindInfo[kind].label}</span></div>
 
   let model
@@ -139,7 +140,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   const barEnvironment = isMulti ? 'Production' : presentation.environment
   const barEnvironmentAbout = isMulti ? `${multiProdCount} Production ${multiProdCount === 1 ? 'target' : 'targets'}` : undefined
 
-  return <div className={className} role="status" aria-label="Query status" data-tone={model.tone} data-location={location} data-compact={quietReady ? 'true' : undefined} data-multi-server={isMulti ? 'true' : undefined} style={edge} title={[model.place, versions].filter(Boolean).join('\n')}>
+  return <div className={className} role="status" aria-label="Query status" data-tone={model.tone} data-location={location} data-compact={quietReady ? 'true' : undefined} data-multi-server={isMulti ? 'true' : undefined} {...connectionEdge(bar ? accent : undefined)} title={[model.place, versions].filter(Boolean).join('\n')}>
     <span className={quietReady ? 'query-status-state visually-hidden' : 'query-status-state'}>{!quietReady && <Icon name={model.icon} spin={model.icon === 'loading'} />}<span className="query-status-text">{model.text}</span></span>
     <span className="query-status-segments">
       {!isMulti && <ConnectedOpenTransactionChip tabId={tab.id} placement={bar && top ? 'below' : 'above'} variant="status" />}

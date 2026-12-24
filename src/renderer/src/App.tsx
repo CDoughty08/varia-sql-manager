@@ -62,7 +62,7 @@ import { focusWhenDrawn } from './core/modal'
 import { guardModals } from './core/modal-guard'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
-import { statusBarAppearance } from './status-bar-appearance'
+import { connectionEdge, statusBarAppearance } from './status-bar-appearance'
 import EnvironmentDialog from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
 import { environmentTag } from '../../shared/environments'
@@ -207,12 +207,12 @@ function AppTitleBar({ activeWorkspace, ssisEnabled }: { readonly activeWorkspac
   />
 }
 
+/** The query window status bar around the main editor area. It stays while the setting is on, so going between documents moves nothing. */
 function EditorQueryStatusBar({ versions }: { readonly versions?: string }) {
   const workbench = useWorkbench()
   const shownId = useMainWindowDocument()
   const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connection = useServiceSelector(workbench.connections, list => active.connectionId ? list.find(value => value.id === active.connectionId) : undefined)
-  if (!active.id || isCustomKind(documentKind(active))) return null
   return <QueryStatusBar tab={active} connection={connection} versions={versions} variant="bar" compact={false} />
 }
 
@@ -342,8 +342,7 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
 
   return <footer className="status-bar" aria-label="Status bar"
     data-state={activeWorkspace === 'ssis' ? (backendDown ? 'error' : 'ready') : sqlDataState}
-    data-ssis-accent={activeWorkspace === 'ssis' && ssisAccent ? '' : undefined}
-    style={effectiveAccent ? { borderTop: `2px solid ${effectiveAccent}` } : undefined}>
+    {...connectionEdge(effectiveAccent)}>
     {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
     <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} tooltip={backendTooltip} />
     {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}

@@ -132,6 +132,20 @@ describe('the query status facts\' environment tag', () => {
     expect(render('segment')).not.toContain('PROD')
   })
 
+  it('keeps an empty row for a document that is no query, and with none open, so the editor area stays where it is', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const theme = { subscribe: () => () => {}, getSnapshot: () => 0, accent: (color?: string) => color }
+    const workbench = { ...fixture, theme } as unknown as Workbench
+    const query: QueryTab = fixture.documents.create('SQLQuery1.sql', 'SELECT 1', 'master', 'c1')
+    const bar = (tab: QueryTab) => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(QueryStatusBar, { tab, variant: 'bar' }) }))
+    expect(bar(query)).toContain('role="status"')
+    for (const tab of [{ ...query, kind: 'activityMonitor' }, { ...query, id: '' }] as QueryTab[]) expect(bar(tab)).toBe('<div class="query-status-bar" data-location="bottom"></div>')
+    // Its height is the filled bar's, and does not come from what is in it.
+    expect(stylesheetRules().find(({ selector }) => selector === '.query-status-bar')?.declarations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ property: 'height', value: 'var(--varia-status)' }), expect.objectContaining({ property: 'flex-shrink', value: '0' })]))
+  })
+
   it('collapses the redundant plug icon and Connected label when compact is enabled for a ready connection, while keeping non-ready states prominent', () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
@@ -319,7 +333,7 @@ describe('the query status facts\' environment tag', () => {
       ]
     })
     const prodHtml = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(QueryStatusBar, { tab: prodTab, variant: 'bar' }) }))
-    expect(prodHtml).toContain('border-top:3px solid var(--varia-connection-red)')
+    expect(prodHtml).toContain('data-connection-accent="" style="--status-accent:var(--varia-connection-red)"')
 
     const crossTab = fixture.documents.openMultiQuery({
       mode: 'cross',
@@ -329,7 +343,7 @@ describe('the query status facts\' environment tag', () => {
       ]
     })
     const crossHtml = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(QueryStatusBar, { tab: crossTab, variant: 'bar' }) }))
-    expect(crossHtml).toContain('border-top:3px solid var(--varia-connection-purple)')
+    expect(crossHtml).toContain('data-connection-accent="" style="--status-accent:var(--varia-connection-purple)"')
   })
 })
 
@@ -467,6 +481,34 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     const popover = rules.find(rule => rule.selector === '.intellisense-popover')
     expect(popover?.declarations.find(d => d.property === 'inset')?.value).toBe('auto clamp(8px, anchor(right), max(8px, calc(100vw - 432px))) anchor(top) auto')
     expect(popover?.declarations.find(d => d.property === 'width')?.value).toBe('min(424px, calc(100vw - 16px))')
+  })
+
+  it('draws a connection color over the bars, so their contents stay where a plain bar has them', () => {
+    const rules = stylesheetRules().filter(rule => /^\.(?:query-)?status-bar\[data-connection-accent\]/.test(rule.selector))
+    const on = (selector: string) => Object.fromEntries(rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations.map(d => [d.property, d.value])))
+    // The bar itself changes only its line's color: a border of another width would move what is in it.
+    expect(on('.status-bar[data-connection-accent]')).toEqual({ 'border-top-color': 'var(--status-accent)' })
+    expect(on('.query-status-bar[data-connection-accent]')).toEqual({})
+    for (const [bar, width] of [['.status-bar', '1px'], ['.query-status-bar', '3px']]) {
+      expect(on(`${bar}[data-connection-accent]::after`), bar).toMatchObject({ position: 'absolute', 'border-top': `${width} solid var(--status-accent)`, 'pointer-events': 'none' })
+    }
+  })
+
+  it('leaves the same room on both sides of every separator in the status bar', () => {
+    const rules = stylesheetRules().filter(rule => !rule.at.length)
+    const value = (selector: string, property: string) => rules.filter(rule => rule.selector.split(', ').includes(selector)).flatMap(rule => rule.declarations).filter(d => d.property === property).at(-1)?.value
+    const step = 'var(--varia-space-1)', wide = 'var(--varia-space-2)'
+    // A button's inner space reaches into the gap of its group, so its text stands where plain text would.
+    expect(value('.editor-status-action', 'padding')).toBe(`0 ${step}`)
+    expect(value('.editor-status-mode', 'margin-right')).toBe(`calc(-1 * ${step})`)
+    for (const button of ['.editor-status-size-warning', '.editor-status-sql']) expect(value(button, 'margin'), button).toBe(`0 calc(-1 * ${step})`)
+    // Before memory and the Agent items: the neighbor's own space and the item's margin; after: the same two again.
+    expect([value('.memory-status', 'margin-left'), value('.memory-status::before', 'margin-right')]).toEqual([wide, wide])
+    for (const button of ['.memory-indicator', '.discard-status-button', '.update-status > button', '.agent-job-status button', '.agent-stopped-status button']) {
+      expect(value(button, 'border'), button).toBe('0')
+      expect(value(button, 'padding'), button).toBe(`0 ${wide}`)
+    }
+    for (const item of ['.agent-job-status', '.agent-stopped-status']) expect([value(item, 'margin-left'), value(item, 'gap'), value(`${item}::before`, 'margin-right')], item).toEqual([wide, step, step])
   })
 
   it('keeps the server\'s name beside the dot in a narrow query window, ahead of the login, line endings and encoding', () => {

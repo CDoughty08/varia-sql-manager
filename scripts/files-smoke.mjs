@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path'
 import electronPath from 'electron'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
 import { codePageName, legacyCodePage } from '../src/main/text-encoding.ts'
-import { activeDocument, backendReady, banner as bannerOf, caretStatus, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputPane, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocument, backendReady, banner as bannerOf, caretStatus, closeDocumentButton, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputPane, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'files-profile-'))
@@ -339,6 +339,15 @@ try {
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.statusBar.location': 'top', 'textEditor.statusBar.showRowCount': false, 'textEditor.statusBar.showLogin': false }))).toMatchObject({ ok: true })
   await expect(queryBar()).toHaveAttribute('data-location', 'top')
   expect(await order()).toEqual(['bar', 'editor groups'])
+  // Activity Monitor has no such facts: the bar's row stays, empty, and the editor area does not move.
+  const area = page.locator(part.editorArea), areaBox = await area.boundingBox()
+  await toolbarButton(page, 'Activity Monitor').click()
+  await expect(activeTab()).toHaveAttribute('aria-label', /Activity Monitor/)
+  await expect(queryBar()).toHaveCount(0)
+  expect(await area.boundingBox()).toEqual(areaBox)
+  await closeDocumentButton(page, await activeTab().getAttribute('aria-label')).click()
+  await expect(queryBar()).toHaveCount(1)
+  expect(await area.boundingBox()).toEqual(areaBox)
   await expect(queryBar().locator(part.querySegment)).toHaveCount(3)
   await expect(queryFact(page, 'rows')).toHaveCount(0)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.statusBar.location': null, 'textEditor.statusBar.showRowCount': null, 'textEditor.statusBar.showLogin': null }))).toMatchObject({ ok: true })

@@ -83,6 +83,7 @@
 - **See a query's progress from SSIS Studio:** While a query runs in the main window's SQL Workbench, its tab in the title bar shows a spinning ring, and a dot in the accent color once it has finished, until you go back.
 - **Notifications make room:** A notification moves above an open status bar panel, such as Memory usage, or beside one as tall as the window, instead of covering it.
 - **Your login from the start:** The status bar shows your login as soon as a query is connected. The first Execute adds only the session number, so the database name no longer jumps.
+- **Nothing moves between documents:** With the query window status bar turned on, going from a query to Activity Monitor or another page keeps the bar's row, so tabs and results stay where they are. A connection color no longer nudges the text of the status bars, and the lines between the status bar's items have the same space on both sides.
 - **Clear IntelliSense status:** The label at the top of the IntelliSense panel shows only how IntelliSense is doing, so it stays green when your query has a typo. The line that counts the errors or warnings has the color instead.
 
 #### Connections
