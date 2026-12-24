@@ -6527,8 +6527,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 /* === AP-2: Job Document === */
 /* The header's Compare, Copy and Start are as tall as its verbs, so the header does not grow as a created job gets them. */
-.agent-job-tool, .agent-job-start-split > button { height: var(--varia-control); }
-.agent-job-start-split > button { padding: 0 var(--varia-space-2); }
+.agent-job-tool { height: var(--varia-control); }
+.agent-job-start-split > button { height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .agent-job-start-split > button:first-child:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .agent-job-start-split > button + button { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
 .agent-job-start-split > button:focus-visible { position: relative; z-index: 1; transition: none; }
