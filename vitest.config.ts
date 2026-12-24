@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import { classifyVitestIsolation, classifyVitestOsScope } from './scripts/vitest-scope.mjs'
 
@@ -9,6 +10,8 @@ const filter = (files: string[]) => allowed ? files.filter(file => allowed.has(f
 const sharedTest = {
   testTimeout: 20000,
   hookTimeout: 20000,
+  // Importing the real package downloads Electron when its binary is missing (tests/fixtures/electron.ts says more).
+  alias: [{ find: /^electron$/, replacement: fileURLToPath(new URL('./tests/fixtures/electron.ts', import.meta.url)) }],
   // Monaco's ESM imports its CSS; inlining lets Vite turn those imports into empty modules for tests that load the editor.
   server: { deps: { inline: [/monaco-editor/] } }
 }

@@ -27,9 +27,9 @@ const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profi
 delete env.ELECTRON_RUN_AS_NODE
 const linux = process.platform === 'linux', eol = process.platform === 'win32' ? '\r\n' : '\n'
 // Renderer tasks in the measured segments, from a trace of the renderer's main thread: none with 50 ms of CPU time on
-// Linux (100 ms elsewhere), and none of 250 ms by the clock; a segment over either runs once more before it fails. A
-// shared machine stretches short tasks by the clock (a 36 ms task had 7 ms of CPU time), which made clock-only limits
-// flaky; the CPU time is what the grid itself spends.
+// Linux (100 ms elsewhere; up to twice that on a slow runner, where a segment says so in plain blocks), and none of 250 ms
+// by the clock; a segment over either runs once more before it fails. A shared machine stretches short tasks by the clock
+// (a 36 ms task had 7 ms of CPU time), which made clock-only limits flaky; the CPU time is what the grid itself spends.
 const cpuLimit = linux ? 50 : 100, clockLimit = 250
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
 if (process.env.VARIA_TEST_SQL_SERVER && liveUser && process.env.VARIA_TEST_SQL_PASSWORD === undefined) throw new Error('VARIA_TEST_SQL_PASSWORD is required when VARIA_TEST_SQL_USER is set.')
@@ -131,7 +131,11 @@ const loadingInView = (name = 'Result 1') => grid(name).evaluate((root, gridPart
   }).length
 }, gridPart)
 let tracer
-/** Traces the renderer from now on; the returned function stops and gives each main-thread task's clock and CPU ms. */
+/**
+ * Traces the renderer from now on; the returned function stops and gives the main thread's `tasks` (clock and CPU ms, and
+ * what each did), the CPU ms its animation frames took after the page's last `console.timeStamp(mark)` (`framesAfter`), and
+ * the CPU ms between each `mark` and the next `mark end` (`spans`).
+ */
 async function startTrace() {
   if (tracer?.page !== page) tracer = { page, cdp: await page.context().newCDPSession(page) }
   const { cdp } = tracer, events = []
@@ -139,7 +143,7 @@ async function startTrace() {
   cdp.on('Tracing.dataCollected', collect)
   const complete = new Promise(done => cdp.once('Tracing.tracingComplete', done))
   // DevTools' timeline category names the main thread's tasks RunTask, with their thread (CPU) time.
-  await cdp.send('Tracing.start', { traceConfig: { includedCategories: ['toplevel', 'disabled-by-default-devtools.timeline'] }, transferMode: 'ReportEvents' })
+  await cdp.send('Tracing.start', { traceConfig: { includedCategories: ['toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline'] }, transferMode: 'ReportEvents' })
   return async () => {
     await cdp.send('Tracing.end')
     await complete
@@ -150,22 +154,46 @@ async function startTrace() {
     const main = threads.map(tasks).sort((a, b) => b.length - a.length)[0] ?? []
     // A segment runs thousands of tasks: none would mean the trace missed the page, not that the page was idle.
     if (main.length === 0) throw new Error('The trace holds no tasks of the renderer\'s main thread.')
-    return main.map(event => ({ clock: event.dur / 1000, cpu: (event.tdur ?? event.dur) / 1000 }))
+    const { pid, tid } = main[0]
+    // What a task did: the longest of the timeline's own events in it ("EventDispatch keydown", "FireAnimationFrame", "MajorGC").
+    const did = task => {
+      const inside = events.filter(event => event.ph === 'X' && event.pid === pid && event.tid === tid && event.name !== 'RunTask' && event.cat?.includes('devtools.timeline') && event.ts >= task.ts && event.ts + event.dur <= task.ts + task.dur)
+      const longest = inside.sort((a, b) => b.dur - a.dur)[0]
+      return longest ? [longest.name, longest.args?.data?.type].filter(Boolean).join(' ') : 'nothing traced'
+    }
+    const inThread = events.filter(event => event.pid === pid && event.tid === tid).sort((a, b) => a.ts - b.ts)
+    const marks = name => inThread.filter(event => event.name === 'TimeStamp' && event.args?.data?.message === name)
+    return {
+      tasks: main.map(event => ({ clock: event.dur / 1000, cpu: (event.tdur ?? event.dur) / 1000, did: () => did(event) })),
+      framesAfter: mark => {
+        const from = marks(mark).at(-1).ts
+        return inThread.filter(event => event.ph === 'X' && event.name === 'FireAnimationFrame' && event.ts >= from).reduce((sum, event) => sum + (event.tdur ?? event.dur) / 1000, 0)
+      },
+      spans: mark => { const ends = marks(`${mark} end`); return marks(mark).map((start, index) => (ends[index].tts - start.tts) / 1000) }
+    }
   }
 }
 /**
  * Runs `segment` with the renderer traced; a segment over a limit runs once more before it fails. `over` names a
- * segment's own timing limit it went over (its frames' p95, say), or returns '': it gets the same second run.
+ * segment's own timing limit it went over (its frames' p95, say) from its trace, or returns '': it gets the same second
+ * run. `blocks` lets a task have that many plain blocks of CPU time on a runner so slow that they take longer than the CPU
+ * limit, up to twice the limit.
  */
-async function measured(name, segment, over = () => '') {
+async function measured(name, segment, over = () => '', blocks = 0) {
   for (let attempt = 1; ; attempt++) {
     const stop = await startTrace()
     await segment()
-    const tasks = await stop(), long = tasks.filter(task => task.clock >= 50 || task.cpu >= 50)
-    const shown = JSON.stringify(long.map(task => `${Math.round(task.clock)}/${Math.round(task.cpu)}`))
+    const trace = await stop(), { tasks } = trace, long = tasks.filter(task => task.clock >= 50 || task.cpu >= 50)
+    const shown = JSON.stringify(long.map(task => `${Math.round(task.clock)}/${Math.round(task.cpu)} ${task.did()}`))
     console.log(`Results ${name}: of ${tasks.length} tasks, those of 50 ms by the clock / of CPU time: ${shown} (attempt ${attempt}).`)
-    const exceeded = long.some(task => task.cpu >= cpuLimit || task.clock >= clockLimit)
-      ? `renderer tasks ${shown} (limits ${cpuLimit} ms of CPU time, ${clockLimit} ms by the clock)` : await over()
+    let cpu = cpuLimit
+    if (blocks && long.some(task => task.cpu >= cpuLimit)) {
+      const plain = await plainBlock()
+      cpu = Math.round(Math.min(2 * cpuLimit, Math.max(cpuLimit, blocks * plain)))
+      console.log(`Results ${name}: a plain block takes ${plain.toFixed(2)} ms of CPU time here, so a task may take ${cpu} ms.`)
+    }
+    const exceeded = long.some(task => task.cpu >= cpu || task.clock >= clockLimit)
+      ? `renderer tasks ${shown} (limits ${cpu} ms of CPU time, ${clockLimit} ms by the clock)` : await over(trace)
     if (!exceeded) return
     if (attempt === 2) throw new Error(`${name}: ${exceeded}`)
     console.log(`Results ${name}: ${exceeded}; running it once more.`)
@@ -173,6 +201,38 @@ async function measured(name, segment, over = () => '') {
 }
 /** `over` for `measured`: the frames' p95 when it is over `limit` ms on Linux, where the limits apply. */
 const framesOver = (frames, limit) => linux && p95(frames) > limit ? `frames p95 ${p95(frames).toFixed(2)} ms (limit ${limit} ms)` : ''
+/**
+ * The median CPU ms this page takes to build and lay out a plain block of 800 cells: fixed work of the kind the grid and the
+ * editor do, which no product code can slow. A limit in ms fails on a slow runner; one in plain blocks holds on all of them.
+ */
+async function plainBlock() {
+  const stop = await startTrace()
+  await page.evaluate(async () => {
+    for (let round = 0; round < 15; round++) {
+      await new Promise(done => setTimeout(done))
+      console.timeStamp('plain block')
+      const block = document.createElement('div')
+      block.style.cssText = 'position: fixed; left: -5000px; top: 0; width: 2000px; height: 800px'
+      for (let row = 0; row < 40; row++) {
+        const line = block.appendChild(document.createElement('div'))
+        line.style.cssText = `position: absolute; top: ${row * 20}px; width: 2000px; height: 20px`
+        for (let column = 0; column < 20; column++) {
+          const item = line.appendChild(document.createElement('div'))
+          item.style.cssText = `position: absolute; left: ${column * 100}px; width: 100px; height: 20px; overflow: hidden`
+          item.textContent = `${round} ${row} ${column}`
+        }
+      }
+      document.body.append(block)
+      block.getBoundingClientRect()
+      console.timeStamp('plain block end')
+      block.remove()
+    }
+  })
+  const median = (await stop()).spans('plain block').sort((a, b) => a - b)[7]
+  // Every comparison with NaN passes.
+  if (!(median > 0)) throw new Error('The trace holds no CPU time for the plain block.')
+  return median
+}
 /** A theme token's color as computed styles report it, for comparison with an element's computed color. */
 const tokenColor = name => page.evaluate(value => {
   const probe = document.createElement('div')
@@ -338,12 +398,17 @@ try {
   // A sticky element inside a pooled row makes every row slot a composited layer, which made scroll bar jumps long tasks.
   const stickyInRows = () => grid().evaluate((root, row) => [...root.querySelectorAll(`${row}, ${row} *`)].filter(item => getComputedStyle(item).position === 'sticky').length, gridPart.row)
   const last = shapes.X1.row(0)[299]
-  for (const cap of [undefined, 50_000]) {
+  // The limits are on the frames' total CPU time, in plain blocks: the slowest of a dozen frames varies twofold from run to
+  // run, and time by the clock grows on a busy runner. On a quiet, a busy, a two-core and a half-speed machine, healthy runs
+  // took 1.8 to 3.9 with native scrolling and 2.1 to 7 with virtual (mostly 4 to 5.7); one forced layout for each row drawn
+  // takes 14 and 20 at the least.
+  for (const [cap, limit] of [[undefined, 6], [50_000, 9]]) {
+    let block = await plainBlock(), plain, drawn
     await page.evaluate(value => window.__variaGrid.setScrollCap(value), cap)
     await measured(`300 columns (${cap ? 'virtual' : 'native'})`, async () => {
       await run('-- varia-fake: sets=X1*5000')
       await cell(0, 0).click()
-      await page.evaluate(() => window.__variaGrid.reset())
+      await page.evaluate(() => { window.__variaGrid.reset(); console.timeStamp('wide grid') })
       await page.keyboard.press('End')
       await expect.poll(async () => (await active()).text).toBe(last)
       expect(await active()).toMatchObject({ row: 0, column: 299 })
@@ -360,9 +425,16 @@ try {
       await expect.poll(loadingInView).toBe(0)
       expect(await rowHeaderAtLeft()).toBe(true)
       expect(await stickyInRows()).toBe(0)
-    }, async () => framesOver((await stats()).frames, 16))
+    }, async trace => {
+      // A block timed on each side of the segment follows a runner whose speed changes under it.
+      const after = await plainBlock()
+      plain = (block + after) / 2
+      block = after
+      drawn = trace.framesAfter('wide grid') / plain
+      return linux && drawn > limit ? `frames took ${drawn.toFixed(2)} plain blocks of ${plain.toFixed(2)} ms (limit ${limit})` : ''
+    })
     const wide = await stats()
-    console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}.`)
+    console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}, all of them ${drawn.toFixed(2)} plain blocks of ${plain.toFixed(2)} ms.`)
     expect(wide.nodes).toBeLessThanOrEqual(4000)
   }
   await page.evaluate(() => window.__variaGrid.setScrollCap())
@@ -1741,7 +1813,9 @@ try {
   expect((await editorText()).startsWith('{\n  "items": [\n    {\n      "id": 1,\n      "name": "Item 1",\n')).toBe(true)
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
-  // A 2 MB XML value (about 2.9 million characters formatted) fills in a chunk a frame without blocking the window.
+  // A 2 MB XML value (about 2.9 million characters formatted) fills in a chunk a frame without blocking the window. Closing
+  // it draws the query's tab again in one task, whatever the value's size. That task takes 5 to 10 plain blocks, which came to
+  // 75 ms on a slow runner.
   const items = shapes.L1.row(2)[1].split('<item ').length - 1
   let opened = 0
   await measured('opening a 2 MB value', async () => {
@@ -1753,7 +1827,7 @@ try {
     await expect(unsavedMark(activeDocument(page))).toHaveCount(0)
     await page.keyboard.press('Control+W')
     await expect(queryTabs()).toHaveCount(1)
-  })
+  }, undefined, 12)
   await cellPreview(page).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
   await expect(cellPreview(page)).toHaveCount(0)
   expect(await calls('query.session.close')).toBe(sessionCloses)

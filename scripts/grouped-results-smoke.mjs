@@ -487,7 +487,10 @@ try {
   }
   const popoutWidth = width => popoutSize(popout, width, 600)
   const measuredWidth = async () => (await outputPane(popout).boundingBox()).width
+  // Below its minimum the Right split lies below the editor, and turns back a moment after the window has grown. Sizing it
+  // before that read the pane's height for its width and dragged it to its maximum.
   const checkWidth = async width => {
+    await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
     await sizeOutput(popout, width)
     await expect.poll(measuredWidth).toBe(width)
     await expect(hideOutput(popout)).toBeInViewport({ ratio: 1 })
