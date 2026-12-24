@@ -75,7 +75,14 @@ function DockShellInner<
     for (const host of Object.values(paneHosts.hosts)) if (!host.parentElement) parking.current?.append(host)
   }, [paneHosts])
 
+  /** Before the pane `id` (with the rest of its group, `ids`) closes, moves or pops out. The others are remembered too: the
+   *  one left alone by it has no side to remember by the time it closes itself. */
   function rememberDock(id: TPaneId, ids: readonly TPaneId[] = [id]) {
+    rememberPlace(id, ids)
+    for (const { id: other } of apiRef.current?.panels ?? []) if (!ids.includes(other as TPaneId)) rememberPlace(other as TPaneId)
+  }
+
+  function rememberPlace(id: TPaneId, ids: readonly TPaneId[] = [id]) {
     const api = apiRef.current, saved = computeReturnLocation(api, root.current, id, ids)
     // A pane alone in the dock fills it: the side and size it had beside another one are still the ones to return to.
     if (!api || !saved?.reference) return

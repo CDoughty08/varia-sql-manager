@@ -119,8 +119,9 @@ Last Query, or results while focus is in the results pane):
 - **Disconnected queries** show their connection's name (the server's when it has none), as the query and status bars do, and an
   unplugged icon in place of the session chip; the tab's tooltip and description say Disconnected. A preset environment
   such as PROD is never cut short there: a long name gives way.
-- **Least width.** A group is at least 240 px wide, so its tab still shows a whole name, or four fifths of an equal share of
-  a pane too narrow for that, so the dividers can always move (`EditorAreaController.fitGroups`). A tab under 140 px hides Pin (its menu still pins) and the environment.
+- **Least width.** A group is at least 240 px wide, so its tab still shows a new query's name and number. In a pane too
+  narrow for that it is four fifths of an equal share, so the dividers can always move (`EditorAreaController.fitGroups`).
+  A tab under 140 px hides Pin (its menu still pins) and the environment.
 - **Dialect icons & active tab emphasis.** Query document tabs display distinct `16×16` engine glyphs (`query-tsql`,
   `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
   the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,

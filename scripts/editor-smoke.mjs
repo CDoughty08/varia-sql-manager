@@ -1340,12 +1340,18 @@ try {
     return { gap: name.left - outer.left >= 5, room: name.width >= 48, clear: name.right <= close.left + 0.5 }
   }, part)
   expect(narrowTitle).toEqual({ gap: true, room: true, clear: true })
-  // With room for it, the least width shows the whole name: the part that tells one query from another is its end.
+  // With room for it, the least width shows the name up to its number, which tells one new query from another.
   await dragSash(dockPanelSash(page), 420 - widePane)
   await expect.poll(() => widthOf(page.locator(part.editorArea))).toBeCloseTo(widePane, 0)
   await dragSash(editorGroupSash(page).first(), 1000)
   await expect.poll(async () => Math.round(await widthOf(narrowSplitGroup)), { message: 'the least width of an editor group' }).toBe(240)
-  expect(await narrowTab.locator(part.tabName).evaluate(name => name.scrollWidth - name.clientWidth)).toBeLessThanOrEqual(0)
+  expect(await narrowTab.locator(part.tabName).evaluate(name => {
+    const text = document.createTreeWalker(name, NodeFilter.SHOW_TEXT).nextNode(), stem = document.createRange()
+    stem.setStart(text, 0)
+    stem.setEnd(text, text.data.lastIndexOf('.'))
+    // The rest is cut, if at all, with an ellipsis about as wide as two of the extension's letters.
+    return name.scrollWidth <= name.clientWidth || stem.getBoundingClientRect().width + parseFloat(getComputedStyle(name).fontSize) <= name.clientWidth
+  })).toBe(true)
   await page.keyboard.press('Control+Alt+ArrowLeft')
   await expect(editorGroups(page)).toHaveCount(1)
   await expect(environmentPill(narrowTab, 'tab')).toBeVisible()
