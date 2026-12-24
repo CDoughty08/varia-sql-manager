@@ -389,7 +389,7 @@ try {
   const stickyInRows = () => grid().evaluate((root, row) => [...root.querySelectorAll(`${row}, ${row} *`)].filter(item => getComputedStyle(item).position === 'sticky').length, gridPart.row)
   const last = shapes.X1.row(0)[299]
   // The limits are on the frames' total, in plain blocks: the slowest of a dozen frames varies twofold from run to run, their
-  // total hardly. Healthy runs took 2.3 to 3.1 with native scrolling and 4.5 to 4.9 with virtual, at full CPU speed and
+  // total hardly. Healthy runs took 2 to 3.1 with native scrolling and 4.5 to 4.9 with virtual, at full CPU speed and
   // throttled to a quarter of it; one forced layout for each row drawn takes 14 and 18.
   for (const [cap, limit] of [[undefined, 4], [50_000, 7]]) {
     let block = await plainBlock(), plain, drawn
