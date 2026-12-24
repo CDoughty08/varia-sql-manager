@@ -3711,10 +3711,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .document-frame { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; background: var(--varia-editor-background); color: var(--varia-foreground); }
 /* One row wherever the document is wider than the narrow layout: a live document's pill changes its words while people
    read, so the header's height must not follow them. The crumbs give way first, then the subtitle, the state's words and last the
-   title: the shrink factors are far enough apart that each gives nothing (a hair would already end it in an ellipsis) before the one ahead has given all. */
+   title: the shrink factors are so far apart that what falls to the next one rounds to nothing (a hair would already end it in an ellipsis) before the one ahead has given all. */
 .document-header { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); flex: none; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-2); }
 .document-heading { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--varia-space-0) var(--varia-space-2); flex: 1 1 0; min-width: 0; }
-.document-crumbs { flex: 0 1e11 auto; min-width: 0; overflow: hidden; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
+.document-crumbs { flex: 0 1e15 auto; min-width: 0; overflow: hidden; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
 /* Each chevron sits as far from the crumb before it as from what follows it, the title included. */
 /* One line of whole steps, the connection first: each is cut down to a few letters, and one without room for those goes with its chevron
    to a line below, out of view. The empty box before them is what leaves the line empty rather than the first one cut through. */
@@ -3726,10 +3726,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .document-crumb { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .document-crumbs .codicon { flex: none; color: var(--varia-breadcrumb-separatorForeground); font-size: var(--varia-size-sm); }
 .document-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-tab-activeForeground); unicode-bidi: isolate; }
-.document-subtitle { flex: 0 1e5 auto; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
+.document-subtitle { flex: 0 1e10 auto; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
 .document-heading > .status-pill, .document-heading > .live-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
 /* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
-.document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e2; min-width: 30px; }
+.document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e5; min-width: 30px; }
 /* A pill without an icon would leave a cut letter, so its word or two stay whole. */
 .document-heading > .status-pill:not(:has(> .icon, > .codicon)) { flex-shrink: 0; }
 /* As tall as a state pill, so a header without buttons does not grow with it. */

@@ -1498,8 +1498,9 @@ export const livePill = scope => scope.locator(part.livePill)
 export const documentTitle = frame => frame.getByRole('heading', { level: 1 })
 /** What the document is doing now ("Saving the job…"), in the room its header has left over. */
 export const documentProgress = frame => documentHeader(frame).locator(part.documentProgress)
-/** What is wrong with where a header's parts are: a path cut while the progress has room, a chevron without its step's words, a title that is cut, or a part of the heading that runs past it towards the buttons. Empty when all fit. */
-export const documentHeadingProblems = frame => documentTitle(frame).evaluate((title, progress) => {
+/** What is wrong with where a header's parts are: a path cut while the progress has room, a chevron without its step's words, a part cut before the one that
+ *  gives way ahead of it has gone, a title that is cut, or a part of the heading that runs past it towards the buttons. Empty when all fit. */
+export const documentHeadingProblems = frame => documentTitle(frame).evaluate((title, { progress, pill, pillLabel, subtitle }) => {
   const heading = title.parentElement, end = heading.getBoundingClientRect().right, room = heading.querySelector(progress)?.getBoundingClientRect().width ?? 0
   const cut = [...heading.querySelectorAll('nav li > :first-child')].filter(crumb => crumb.scrollWidth > crumb.clientWidth).map(crumb => crumb.textContent)
   // What shows of a box inside the path, which hides the steps it has no room for.
@@ -1511,10 +1512,20 @@ export const documentHeadingProblems = frame => documentTitle(frame).evaluate((t
     const words = shown(step.firstElementChild), chevron = shown(step.lastElementChild), whole = step.lastElementChild.getBoundingClientRect().width
     return words + chevron > 0 && (words < Math.min(16, step.firstElementChild.scrollWidth) - 1 || chevron < whole - 1)
   }).map(step => step.textContent)
-  return [...bare.length ? [`the path shows a chevron without its words (${bare.join(', ')})`] : [], ...cut.length && room > 1 ? [`the path is cut (${cut.join(', ')}) beside ${Math.round(room)} px kept for progress`] : [],
+  // Exact widths: a hundredth of a pixel too few already ends the text in an ellipsis, which the whole pixels of clientWidth do not show.
+  const isCut = item => {
+    const text = document.createRange()
+    text.selectNodeContents(item)
+    return text.getBoundingClientRect().width > item.getBoundingClientRect().width + 0.005
+  }
+  const words = [...heading.children].filter(item => item.matches(pill)).flatMap(item => [...item.querySelectorAll(pillLabel)]), widthOf = item => item?.getBoundingClientRect().width ?? 0
+  const about = widthOf(heading.querySelector(subtitle))
+  const early = [...words.filter(label => isCut(label) && about > 1).map(label => `the state "${label.textContent}" is cut beside ${about.toFixed(1)} px of the words after the title`),
+    ...isCut(title) ? words.filter(label => widthOf(label) > 1).map(label => `the title is cut beside ${widthOf(label).toFixed(1)} px of the state "${label.textContent}"`) : []]
+  return [...early, ...bare.length ? [`the path shows a chevron without its words (${bare.join(', ')})`] : [], ...cut.length && room > 1 ? [`the path is cut (${cut.join(', ')}) beside ${Math.round(room)} px kept for progress`] : [],
     ...title.scrollWidth > title.clientWidth ? [`the title is cut to ${title.clientWidth} of ${title.scrollWidth} px`] : [],
     ...[...heading.children].filter(item => item.getBoundingClientRect().right > end + 0.5).map(item => `${item.textContent} ends ${Math.round(item.getBoundingClientRect().right - end)} px past the heading`)]
-}, part.documentProgress)
+}, { progress: part.documentProgress, pill: part.statusPill, pillLabel: part.statusPillLabel, subtitle: part.documentSubtitle })
 /** The header's controls and verbs, a group named after the document's title. */
 export const documentActions = (frame, title) => frame.getByRole('group', named(title + ' actions'))
 export const documentContent = frame => frame.locator(part.documentContent)

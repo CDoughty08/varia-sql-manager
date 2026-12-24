@@ -9,7 +9,7 @@ import {
   groupFleetSelection, serverHasIssue,
   type FleetBulkPlan, type FleetJobRow, type FleetOutcomeFilter, type FleetServerState
 } from '../../../shared/agent/fleet'
-import { agentBulkTitles, type AgentBulkVerb } from '../../../shared/agent/jobs'
+import { agentBulkCommands, agentBulkFormVerbs, agentBulkTitles, type AgentBulkVerb } from '../../../shared/agent/jobs'
 import { environmentTag } from '../../../shared/environments'
 import { maxClipboardText, type ResultDescriptor } from '../../../shared/contracts'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
@@ -488,7 +488,12 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   const historyWhy = workbench.commands.unavailableReason('agent.viewHistory', { tabId: documentId })
   const moreMenuItems: JobMenuItem[] = [
     ...folded,
-    { id: 'openJob', label: 'Open Job', icon: 'go-to-file', separatorBefore: folded.length > 0, disabled: !singleSelected, title: singleSelected ? `Open ${singleSelected.name} on ${singleSelected.serverLabel}` : 'Select one job to open its properties', onSelect: run('agent.openJob') },
+    // Job Activity Monitor's forms, which open there, on the jobs' server.
+    ...agentBulkFormVerbs.map((verb, at): JobMenuItem => {
+      const why = workbench.commands.unavailableReason(agentBulkCommands[verb], { tabId: documentId })
+      return { id: verb, label: agentBulkTitles[verb].button, icon: bulkIcon(verb), separatorBefore: at === 0 && folded.length > 0, disabled: !!why, title: why ?? agentBulkTitles[verb].dialog, onSelect: run(agentBulkCommands[verb]) }
+    }),
+    { id: 'openJob', label: 'Open Job', icon: 'go-to-file', separatorBefore: true, disabled: !singleSelected, title: singleSelected ? `Open ${singleSelected.name} on ${singleSelected.serverLabel}` : 'Select one job to open its properties', onSelect: run('agent.openJob') },
     { id: 'viewHistory', label: 'View History', icon: 'history', disabled: !!historyWhy, title: historyWhy ?? 'Open the Log File Viewer with the selected jobs checked', onSelect: run('agent.viewHistory') },
     { id: 'createJobLike', label: 'Create Job Like This…', icon: 'copy', disabled: !singleSelected, title: singleSelected ? `Create a job like ${singleSelected.name}` : 'Select one job to create a job like it', onSelect: run('agent.createJobLike') },
     {

@@ -676,6 +676,26 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
       expect(openJob).toHaveBeenCalledWith('prod', 'Nightly')
       await commands.execute('agent.viewHistory', args, 'menu')
       expect(openLog).toHaveBeenCalledWith('prod', { jobs: [live.jobId] })
+      // What copies, compares or scripts one job reaches that job, not its namesake on the other server.
+      const script = vi.spyOn(fixture.scripting, 'run').mockResolvedValue(undefined), like = vi.spyOn(jobDocuments, 'createLike').mockReturnValue('')
+      const compare = vi.spyOn(fixture.jobDiff, 'pickAndCompare').mockReturnValue(undefined), copy = vi.spyOn(jobDocuments, 'promoteJob').mockReturnValue('')
+      const compareTwo = vi.spyOn(fixture.jobDiff, 'openDiff').mockReturnValue(''), pickers = vi.spyOn(fixture.quickInput, 'show').mockReturnValue(undefined)
+      await commands.execute('agent.scriptJob', args, 'menu')
+      expect(script.mock.calls).toEqual([['create', 'newQuery', expect.objectContaining({ connectionId: 'prod', ref: { type: 'object', object: { kind: 'agentJob', name: 'Nightly' } } })]])
+      await commands.execute('agent.createJobLike', args, 'menu')
+      expect(like.mock.calls).toEqual([['prod', 'Nightly']])
+      await commands.execute('agent.compareJob', args, 'menu')
+      expect(compare.mock.calls).toEqual([[{ connectionId: 'prod', jobName: 'Nightly' }]])
+      expect(pickers).not.toHaveBeenCalled()
+      await commands.execute('agent.copyJobToServer', args, 'menu')
+      const destination = pickers.mock.calls[0]![0], servers = await (destination.items as unknown as (() => readonly { id: string }[]) | readonly { id: string }[])
+      expect((typeof servers === 'function' ? servers() : servers).map(item => item.id)).toEqual(['test'])
+      destination.onDidAccept!({ id: 'test', label: 'test' })
+      expect(copy.mock.calls).toEqual([['prod', 'Nightly', 'test', undefined]])
+      fleetJobActivity.setSelection([nightly, live])
+      await commands.execute('agent.compareJob', args, 'menu')
+      expect(compareTwo.mock.calls).toEqual([[{ connectionId: 'test', jobName: 'Nightly' }, { connectionId: 'prod', jobName: 'Nightly' }]])
+      pickers.mockRestore()
 
       // As many of one server's jobs as the viewer checks one by one; with more the menu says why, and the palette opens every job.
       const several = (count: number) => Array.from({ length: count }, (_, at) => ({ ...job('test', `Job ${at}`, 1), jobId: `00000000-0000-4000-9000-${String(at).padStart(12, '0')}`, rowKey: `test|${at}` }))
@@ -709,6 +729,12 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
       await commands.execute('agent.changeJobCategory', args, 'menu')
       expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'test' })
       expect(openForm).toHaveBeenCalledWith(documents.active!.id, 'changeCategory', [expect.objectContaining({ id: nightly.jobId }), expect.objectContaining({ id: backup.jobId })])
+      // A monitor that cannot open the form now says why, as nothing else would.
+      const reported = vi.spyOn(commands, 'reportError')
+      openForm.mockResolvedValueOnce('Another action runs there.')
+      documents.activate(tabId)
+      await commands.execute('agent.changeJobCategory', args, 'menu')
+      expect(reported.mock.calls).toEqual([['Another action runs there.']])
 
       // So do Change Job Owner and Attach Schedule, from the palette.
       for (const [command, verb] of [['agent.changeJobOwner', 'changeOwner'], ['agent.attachJobSchedule', 'attachSchedule']] as const) {

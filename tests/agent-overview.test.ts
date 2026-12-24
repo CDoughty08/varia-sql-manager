@@ -127,7 +127,7 @@ describe("the Agent overview's checks", () => {
     const check = notifyCheck(facts({
       jobs: [job('Index maintenance', { notifyEmail: 0 }), job('Purge', { notifyEmail: 1, notifyPage: 1 }), job('Paged', { notifyEmail: 0, notifyPage: 3 }), job('Off', { enabled: false, notifyEmail: 0 })]
     }))
-    expect(check).toMatchObject({ severity: 'warning', title: '2 jobs notify no one when they fail', detail: 'Index maintenance and Purge.', fix: { label: 'Set notifications…', action: { kind: 'notifications', job: 'Index maintenance' } } })
+    expect(check).toMatchObject({ severity: 'warning', title: '2 jobs notify no one when they fail', detail: 'Index maintenance and Purge.', fix: { label: 'Set Notifications…', action: { kind: 'notifications', job: 'Index maintenance' } } })
     expect(notifyCheck(facts({ jobs: [job('One', { notifyEmail: 0 })] })).title).toBe('1 job notifies no one when it fails')
     expect(notifyCheck(facts()).severity).toBe('ok')
   })
@@ -136,7 +136,7 @@ describe("the Agent overview's checks", () => {
     // 100 rows per job, a job writing 2 rows a run every 15 minutes: its 100 rows cover about 12 hours.
     const busy = job('Log backup – Sales', { historyRows: 100, historyRuns: 50, historyOldest: '2026-11-23T00:00:00' })
     const check = historyCheck(facts({ jobs: [busy, job('Nightly')] }))
-    expect(check).toMatchObject({ severity: 'warning', title: 'History keeps only about 12 hours for Log backup – Sales', fix: { label: 'History settings…', action: { kind: 'agentProperties' } } })
+    expect(check).toMatchObject({ severity: 'warning', title: 'History keeps only about 12 hours for Log backup – Sales', fix: { label: 'History Settings…', action: { kind: 'agentProperties' } } })
     expect(check.detail).toBe('History is capped at 1,000 rows, 100 per job. Log backup – Sales writes about 2 rows a run, so its history covers about 12 hours.')
     // Under the per-job cap and the total cap, a short history is just a young job.
     expect(historyShortfalls(facts({ jobs: [job('New', { historyRows: 4, historyRuns: 2, historyOldest: '2026-11-23T10:00:00' })] }))).toEqual([])
@@ -156,7 +156,7 @@ describe("the Agent overview's checks", () => {
   it('lists the missing recommended alerts, offers Add recommended alerts only to sysadmin, and is not checked off Windows', () => {
     const present = facts().alerts.filter(alert => [17, 24].includes(alert.severity) || alert.messageId === 823)
     const check = alertsCheck(facts({ alerts: present }))
-    expect(check).toMatchObject({ severity: 'warning', title: 'Recommended alerts are missing', fix: { label: 'Add recommended alerts…', action: { kind: 'recommendedAlerts' } } })
+    expect(check).toMatchObject({ severity: 'warning', title: 'Recommended alerts are missing', fix: { label: 'Add Recommended Alerts…', action: { kind: 'recommendedAlerts' } } })
     expect(check.detail).toBe('Missing: severity 019, 020, 021, 022, 023 and 025, and errors 824 and 825. Severity 017 and 024, and error 823 exist.')
     // An alert on the same severity under another name counts, as Add recommended alerts' own dialog counts it.
     expect(alertsCheck(facts({ alerts: [...facts().alerts.slice(1), { name: 'Sev 17 renamed', enabled: true, messageId: 0, severity: 17, notifies: false }] })).severity).toBe('ok')

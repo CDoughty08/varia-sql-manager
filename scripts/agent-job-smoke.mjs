@@ -176,10 +176,10 @@ try {
     await expect.poll(() => documentHeadingProblems(job('Nightly')), { message: `the ${state} job's header at 1440 px` }).toEqual([])
     await resizeContent(app, page, 1024, 900)
     await expect.poll(async () => (await documentHeadingProblems(job('Nightly'))).filter(problem => problem.includes('past the heading')), { message: `the ${state} job's header at 1024 px` }).toEqual([])
-    // The path gives way in whole steps: no width leaves a chevron without its words.
+    // The path gives way in whole steps, and what follows it in turn: no width leaves a chevron without its words, or cuts the state or the title early.
     for (const width of [1240, 1180, 1100, 1060, 1024]) {
       await resizeContent(app, page, width, 900)
-      await expect.poll(async () => (await documentHeadingProblems(job('Nightly'))).filter(problem => problem.includes('chevron')), { message: `the ${state} job's path at ${width} px` }).toEqual([])
+      await expect.poll(async () => (await documentHeadingProblems(job('Nightly'))).filter(problem => /chevron|is cut beside/.test(problem)), { message: `the ${state} job's header at ${width} px` }).toEqual([])
     }
     // The tools for another server are icons there, still named.
     for (const name of ['Compare…', 'Copy to Server…']) expect(await job('Nightly').getByRole('button', { name, exact: true }).evaluate(button => button.firstElementChild.getBoundingClientRect().width), name).toBeGreaterThan(8)

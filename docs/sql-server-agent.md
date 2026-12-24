@@ -150,10 +150,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   chips, deferred search and outcome filters, double-click/Enter to open a server's native Job Document, a global **`Suspended (N)`** chip
   listing all active snapshots across servers, and safe per-server bulk Start, Stop, Enable, Disable (and single-server Maintenance Suspend)
   through `ActionService` with Production confirmation. The toolbar is Job Activity Monitor's (`JobToolbar.tsx`): Start, Stop,
-  Enable / Disable ▾, Suspend Jobs…, View run and More actions ▾ (Open Job, View History, Create Job Like This…, Compare Job…, Copy Job to
-  Server…). So is the list's row menu (`agent.jobs.context`), which Shift+F10 opens at the picked job, or at the column headers while none is picked: it acts on the jobs selected here, each on its own server, F5 refreshes (Refresh Fleet Jobs), and an
+  Enable / Disable ▾, Suspend Jobs…, View run and More actions ▾ (Change Owner…, Attach Schedule…, Change Category…, Open Job, View History,
+  Create Job Like This…, Compare Job…, Copy Job to Server…). So is the list's row menu (`agent.jobs.context`), which Shift+F10 opens at the picked job, or at the column headers while none is picked: it acts on the jobs selected here, each on its own server, F5 refreshes (Refresh Fleet Jobs), and an
   item that needs one job or jobs of one server says so (`contributions/agent.ts`). Production is asked about first from either
-  (`FleetJobActivityService`'s `request`). Whatever chips show, the toolbar's end keeps to its own width: chips drop their words, then cut their text, before they reach the commands or the selection count. Change Category… opens its form in the Job Activity Monitor of the jobs' server. A value a server has none of reads NULL.
+  (`FleetJobActivityService`'s `request`). Whatever chips show, the toolbar's end keeps to its own width: chips drop their words, then cut their text, before they reach the commands or the selection count. Change Owner…, Attach Schedule… and Change Category… open their form in the Job Activity Monitor of the jobs' server. A value a server has none of reads NULL.
 - **Messages from Agent documents** (`document-feedback.ts`, `DocumentState.tsx`). Jobs, schedules, alerts, operators, proxies, credentials,
   Agent Overview and the Log File Viewer say what a save, a switch, a send, a delete or a recycle did, and why one failed, in a notification named for the object (or, for a list or an object not created yet, for the document and its server), one per document
   with the newest replacing the last; an error stays until the document no longer has it, and Reload clears what it made out of date. Only the warning that kept schedule changes were dropped, because their schedule was deleted, stands beside it. A started job has the one notification every Start has
@@ -212,11 +212,11 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     Monitor's AG-3b form for exactly those jobs (the first `startJobs` of more, saying so; a monitor running a bulk action or
     off its server says why no form opened). Sysadmin only.
   - **Jobs that notify no one**: an enabled job with no e-mail, pager or net send notification on failure or completion
-    (the event log and success-only notifications count as no one); Set notifications… opens the first job's Notifications.
+    (the event log and success-only notifications count as no one); Set Notifications… opens the first job's Notifications.
   - **History retention**: a job at its per-job cap, or every job together at the total cap, whose history covers less than
-    a week, unless the job was created within the week; History settings… opens SQL Server Agent Properties' History page.
+    a week, unless the job was created within the week; History Settings… opens SQL Server Agent Properties' History page.
     Unlimited history passes. Sysadmin only.
-  - **Recommended alerts**: the alerts Add recommended alerts… would create (counted as its own dialog counts them); the
+  - **Recommended alerts**: the alerts Add Recommended Alerts… would create (counted as its own dialog counts them); the
     fix opens Operators and Notifications with it, for sysadmin. A recommended alert that exists but is disabled is named, and
     is a warning even when none is missing. Windows only; elsewhere the check says the server has no alerts.
   - **Agent mail**: the job document's Database Mail check (Database Mail XPs, a profile, Agent's mail profile set and still
@@ -533,7 +533,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   edits kept. The Script drawer shows the same calls with literal values. **Operators and Notifications…** (the Alerts and Operators folders'
   menus or the palette) opens a two-tab inspector (**Alerts Matrix** and **Jobs Notifying Operators**, read-only past the notifications it reads at once): one row per alert, one column per operator, each pill cell cycling none, E-mail, E-mail and Pager,
   Pager; Save sends one `agentAlert` save per changed alert, in turn, and says how many saved if one is refused. Its resizable side pane opens
-  the selected operator, sends a test e-mail or deletes and reassigns it (not while the grid is read-only, when it cannot count what notifies the operator), and the **Jobs Notifying Operators** tab lists the jobs that notify operators. **Add recommended alerts…**
+  the selected operator, sends a test e-mail or deletes and reassigns it (not while the grid is read-only, when it cannot count what notifies the operator), and the **Jobs Notifying Operators** tab lists the jobs that notify operators. **Add Recommended Alerts…**
   creates any of severity 17 and 19 to 25 and errors 823 to 825 the server has no alert for (any name), each with an operator if
   one is picked. **Send test e-mail** runs `sp_notify_operator` through Agent's own Database Mail profile, refused before anything
   is sent when Agent has none, the operator is disabled or Database Mail XPs is off; the Agent mail check (Database Mail XPs, a profile, Agent using it) shows on the operator document

@@ -142,6 +142,34 @@ describe('Agent current run navigation', () => {
     expect(item().title).toBe('Select at most 64 jobs to view their history.')
   })
 
+  it("offers Job Activity Monitor's forms in the Fleet monitor's More actions, greyed with their commands' own reasons", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, commands, connections, fleetJobActivity, live } = fixture
+    api.push(readyBackend())
+    for (const server of ['one', 'two']) connections.add({ ...connectionInfo(server), server, displayName: server, engineEdition: 3 }, connectionOptions)
+    const documentId = fleetJobActivity.open()
+    live.handles.forEach((handle, at) => {
+      handle.set({ status: 'live' })
+      handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable([[`Job ${at}`, 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', `00000000-0000-4000-8000-00000000000${at}`, '2025-01-01', '']]) as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    })
+    await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(2))
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More actions"] [role="menuitem"]')]
+    const forms = () => items().filter(item => /^(Change|Attach)/.test(item.textContent)).map(item => [item.textContent, item.disabled, item.title])
+    await act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows) })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
+    expect(items().map(item => item.textContent)).toEqual(['Change Owner…', 'Attach Schedule…', 'Change Category…', 'Open Job', 'View History', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
+    const why = 'Select jobs from one server to change them.'
+    expect(forms()).toEqual([['Change Owner…', true, why], ['Attach Schedule…', true, why], ['Change Category…', true, why]])
+    await act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows.slice(1)) })
+    expect(forms()).toEqual([['Change Owner…', false, 'Change Job Owner'], ['Attach Schedule…', false, 'Attach Schedule'], ['Change Category…', false, 'Change Job Category']])
+    const execute = vi.spyOn(commands, 'execute').mockResolvedValue(true)
+    await act(async () => { items().find(item => item.textContent === 'Change Category…')!.click() })
+    expect(execute.mock.calls).toEqual([['agent.changeJobCategory', { tabId: documentId }, 'toolbar']])
+  })
+
   it('keeps exactly the picked Fleet job when the list is built again over rows that changed while its tab was hidden', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
@@ -296,6 +324,28 @@ describe('Create several without its server', () => {
     const chip = [...header.querySelectorAll('button')].find(button => button.textContent === 'Disconnected')!
     await act(async () => { chip.click() })
     expect(document.querySelector('[aria-label="Server disconnected"]')?.textContent).toContain(createSeveralText.disconnected)
+  })
+
+  it('compares a copy with its source only while the comparison is open, and follows the edits there', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, jobDocuments } = fixture
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    api.describeObject.mockImplementation(async params => ({ ok: true, value: (params.dialog !== 'agentJob' ? { elapsedMs: 1 }
+      : { elapsedMs: 1, agentJobDocument: params.target.kind === 'agent' ? { ...sourceJob, job: undefined, steps: [], alerts: undefined, schedules: [], jobs: ['Nightly'], jobIds: [sourceJob.job!.jobId] } : sourceJob }) as ActionDescribeResult }))
+    const id = jobDocuments.createLike('c1', 'Nightly')
+    await settled()
+    const compared = vi.spyOn(jobDocuments, 'compareRows')
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(JobDocument, { documentId: id }))
+    const compare = [...host.querySelectorAll('button')].find(button => button.textContent === 'Compare with source')!
+    await act(async () => { jobDocuments.updateDraft(id, { description: 'Edited' }) })
+    expect(compared).not.toHaveBeenCalled()
+    await act(async () => { compare.click() })
+    const table = () => document.querySelector('[role="dialog"][aria-label="Compare with source"] table')?.textContent
+    expect(table()).toContain('Edited')
+    await act(async () => { jobDocuments.updateDraft(id, { description: 'Edited again' }) })
+    expect(table()).toContain('Edited again')
   })
 })
 
