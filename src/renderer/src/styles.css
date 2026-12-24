@@ -7734,14 +7734,14 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-toolbar-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; flex: none; }
 .ssis-compact-select { height: 24px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); max-width: 175px; }
 /* The scope list says what it is for by its choices, so its label gives way before the package name is cut or Save has to scroll out of view. */
-@container ssis-variables (width < 900px) {
+@container ssis-variables (width < 960px) {
   .ssis-dock-bar > .ssis-toolbar-field > span { display: none; }
   .ssis-dock-bar .ssis-compact-select { max-width: 120px; }
   /* While its tab is in front, that names the package. */
   .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name.is-front { display: none; }
 }
 /* Otherwise the name stands exactly where the title was, so nothing on the bar moves or folds as tabs come to the front. */
-@container ssis-variables (630px <= width < 900px) {
+@container ssis-variables (630px <= width < 960px) {
   .ssis-variables-dock .ssis-dock-title-group { display: inline-grid; grid-template-columns: repeat(3, auto); align-items: center; }
   .ssis-variables-dock .ssis-dock-title-group > * { grid-row: 1; margin-left: 0; }
   .ssis-dock-title-group > .ssis-dock-title { grid-column: 2; }
