@@ -11,6 +11,7 @@ import {
   type SsisExecutableDto
 } from '../../../../shared/ssis-studio/graph.ts'
 import type { IconId } from '../../../../shared/icons.ts'
+import type { SsisPropertyDescriptor } from '../../../../shared/ssis-studio/properties-contracts.ts'
 
 export type ControlFlowEditorKind =
   | 'executeSql'
@@ -192,4 +193,25 @@ export function resolveDataFlowEditorRoute(
         isNativeEditor: false
       }
   }
+}
+
+/** What the property grid says when it cannot list the item's own settings, only the ones every item has; null otherwise. */
+export function unlistedSettingsNote(item: {
+  readonly executable?: SsisExecutableDto
+  readonly component?: SsisDataFlowComponentDto
+  readonly descriptors: readonly SsisPropertyDescriptor[]
+  /** Whether the editor offers the native SSIS editor. */
+  readonly nativeEditor?: boolean
+}): string | null {
+  const { executable, component, descriptors } = item
+  if (descriptors.some(({ category }) => category === 'Task Properties' || category === 'Component Properties' || category === 'Input & Output Properties')) return null
+  if (executable) {
+    if (executable.isContainer || resolveExecutableEditorRoute(executable).isNativeEditor) return null
+    const native = item.nativeEditor ? ' The native SSIS editor below edits them on Windows.' : ''
+    return executable.hasProtectedObjectData
+      ? `The settings of this task are encrypted in the package, so only its common properties are listed.${native}`
+      : `Only the common properties of this task are listed, not its own settings.${native}`
+  }
+  if (component && !resolveDataFlowEditorRoute(component).isNativeEditor) return 'Only the common properties are listed: the package holds no other settings for this component.'
+  return null
 }

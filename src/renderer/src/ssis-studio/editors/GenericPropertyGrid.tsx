@@ -14,6 +14,7 @@ import {
   type SsisPropertyDescriptor
 } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
+import { unlistedSettingsNote } from './editor-router'
 import SsisPropertyGrid from '../properties/SsisPropertyGrid'
 
 export interface GenericExecutablePropertyGridProps {
@@ -69,17 +70,22 @@ function GenericExecutableGrid({
   const handleEditExpression = (descriptor: SsisPropertyDescriptor) => {
     const exprName = (descriptor.expressionName ?? descriptor.label).trim()
     if (!exprName) return
+    // The value itself is the expression, not a property expression that overrides it.
+    const isValue = Boolean(descriptor.expressionEditor && !descriptor.supportsExpression)
     void openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
       targetLabel: draft.objectName.trim() || executable.objectName,
       propertyName: exprName,
-      initialExpression: descriptor.expression ?? ''
+      initialExpression: isValue ? descriptor.value : (descriptor.expression ?? ''),
+      ...(isValue && descriptor.expressionAssigns ? { allowAssignment: true } : {})
     }).then(res => {
       if (!res.accepted) return
       const trimmed = res.expression.trim()
       setDraft(prev => {
-        const next = applyExecutableExpressionChange(prev, exprName, trimmed || undefined)
+        const next = isValue
+          ? applyExecutablePropertyChange(prev, descriptor.id, trimmed ? res.expression : undefined)
+          : applyExecutableExpressionChange(prev, exprName, trimmed || undefined)
         if (next !== prev) onDirtyChange?.(true)
         return next
       })
@@ -105,7 +111,9 @@ function GenericExecutableGrid({
     })
   }
 
+  const note = unlistedSettingsNote({ executable, descriptors, nativeEditor: Boolean(onOpenWinForms) })
   return <div className="ssis-ed-shell">
+    {note && <p className="ssis-ed-hint ssis-ed-unlisted">{note}</p>}
     <SsisPropertyGrid
       descriptors={descriptors}
       targetKey={executable.id}
@@ -168,7 +176,9 @@ function GenericDataFlowGrid({
     })
   }
 
+  const note = unlistedSettingsNote({ component, descriptors })
   return <div className="ssis-ed-shell">
+    {note && <p className="ssis-ed-hint ssis-ed-unlisted">{note}</p>}
     <SsisPropertyGrid
       descriptors={descriptors}
       targetKey={component.id}

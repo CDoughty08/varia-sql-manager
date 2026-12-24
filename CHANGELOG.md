@@ -95,7 +95,14 @@
 - **Plain words in the SSIS connection editor:** The password note and hints say what happens to a saved password, and badges in section headings are no longer in capitals.
 - **Honest SSIS start page:** The start page no longer shows the .NET SDK and the SSIS runtime as ready without having looked for them.
 
-<!-- ui-fixes:ssisdesign -->
+- **Data Flow stays inside its pane:** In a narrow pane the Data Flow designer no longer runs past the edge; its toolbar buttons fold into **More actions** and Save stays visible.
+- **More tasks and components can be edited:** The property grid now has the settings of Expression, File System, Send Mail and Execute Package tasks and of components such as Aggregate, Sort, Merge Join and Row Count, listed right after the general ones. It says so when it cannot list an item's own settings.
+- **Assignments in the Expression Editor:** The expression of an Expression Task and the initial and assign expressions of a For Loop are checked as assignments instead of being marked as errors.
+- **New items appear where you can see them:** A task, component, shared script or blueprint you insert is brought into view when it lands off screen or under the minimap, and a selected component is no longer faded by a column trace.
+- **Right-click the canvas background:** It opens the menu of the canvas and clears the selection, instead of the menu of whatever was selected.
+- **Quieter save state:** Moving around a canvas no longer flashes "Saving", and the save state keeps its width so the buttons beside it stay put.
+- **Your side pane comes back:** Column Lineage still opens with a Data Flow, and leaving it brings back Properties, or whichever tab was there, unless you chose a tab yourself.
+- **The minimap keeps out of the way:** It hides on a canvas too small for it instead of covering the zoom buttons, and Zoom to Fit keeps the content clear of it.
 
 <!-- ui-fixes:ssisrun -->
 

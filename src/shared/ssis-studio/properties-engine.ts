@@ -16,7 +16,9 @@ import {
   type SsisTargetServerVersion
 } from './contracts.ts'
 import type {
+  SsisDataFlowColumnDetailDto,
   SsisDataFlowComponentDto,
+  SsisDataFlowComponentKind,
   SsisDataFlowPathDto,
   SsisDataFlowPropertyDto
 } from './dataflow.ts'
@@ -32,6 +34,7 @@ import {
   type SqlSourceType,
   type StandardExecutableAttributeSpec
 } from './editor-codecs.ts'
+import { readTaskSettings, writeTaskSetting } from './task-settings.ts'
 import {
   ssisConstraintEvalOps,
   ssisConstraintValues,
@@ -1063,6 +1066,35 @@ export function buildExecutablePropertyDescriptors(exec: SsisExecutableDto): rea
     )
   }
 
+  const task = readTaskSettings(exec)
+  for (const { spec, value } of task?.settings ?? []) {
+    descriptors.push({
+      id: `task:${spec.key}`,
+      xmlKey: spec.key,
+      label: spec.label,
+      category: 'Task Properties',
+      type: spec.type,
+      value: spec.type === 'boolean' ? normalizeBooleanAttr(value, spec.defaultValue) : value,
+      defaultValue: spec.defaultValue,
+      ...(spec.options ? { options: [...(spec.options.includes(value) ? [] : [value]), ...spec.options].map(v => ({ value: v, label: v })) } : {}),
+      ...(spec.expressionName ? { supportsExpression: true, expressionName: spec.expressionName, expression: findExpression(exec.propertyExpressions, spec.expressionName) } : {}),
+      ...(spec.assignment ? { expressionEditor: true, expressionAssigns: true } : {}),
+      description: spec.description
+    })
+  }
+  if (task && task.parameterAssignments.length > 0) {
+    descriptors.push({
+      id: 'task:parameterAssignments',
+      xmlKey: 'ParameterAssignment',
+      label: 'ParameterAssignments',
+      category: 'Task Properties',
+      type: 'readonly',
+      value: task.parameterAssignments.join('; '),
+      readOnly: true,
+      description: 'Parameters of the child package and the variables or parameters they take their values from.'
+    })
+  }
+
   descriptors.push(...buildCustomAttributeDescriptors(exec.attributes, handledAttrKeys, reservedExecutableAttrLocals))
   return descriptors
 }
@@ -1131,6 +1163,9 @@ export function applyExecutablePropertyChange(
       return exec
     }
     return { ...exec, objectDataXml: serializeExecuteSqlConfig(nextCfg) }
+  }
+  if (descriptorId.startsWith('task:')) {
+    return writeTaskSetting(exec, descriptorId.slice('task:'.length), nextValue)
   }
   if (descriptorId.startsWith('forLoop:')) {
     const cfg = parseForLoopConfig(exec.attributes)
@@ -1523,6 +1558,119 @@ function inferDataFlowPropertyType(prop: SsisDataFlowPropertyDto): SsisPropertyV
   return 'string'
 }
 
+interface KnownComponentProperty {
+  readonly name: string
+  readonly dataType: 'System.String' | 'System.Int32' | 'System.Boolean'
+  readonly defaultValue: string
+  readonly description: string
+  readonly options?: readonly SsisPropertyOption[]
+}
+
+/**
+ * Properties of the components without an editor of their own that Varia offers even when the package does not have them,
+ * as for one just added from the toolbox. Any other property shows as soon as the package has it.
+ */
+const knownComponentProperties: Partial<Record<SsisDataFlowComponentKind, readonly KnownComponentProperty[]>> = {
+  Sort: [
+    { name: 'EliminateDuplicates', dataType: 'System.Boolean', defaultValue: 'false', description: 'Passes on one row for each set of sort key values.' }
+  ],
+  MergeJoin: [
+    { name: 'JoinType', dataType: 'System.Int32', defaultValue: '2', options: [{ value: '2', label: 'Inner join' }, { value: '1', label: 'Left outer join' }, { value: '0', label: 'Full outer join' }], description: 'How rows of the left and the right input are joined.' },
+    { name: 'NumKeyColumns', dataType: 'System.Int32', defaultValue: '0', description: 'Number of sorted columns the inputs are joined on, starting with sort position 1.' },
+    { name: 'TreatNullsAsEqual', dataType: 'System.Boolean', defaultValue: 'true', description: 'Joins rows whose keys are both null.' }
+  ],
+  RowCount: [
+    { name: 'VariableName', dataType: 'System.String', defaultValue: '', description: 'Variable that receives the row count, such as User::RowCount.' }
+  ],
+  AdoNetSource: [
+    { name: 'AccessMode', dataType: 'System.Int32', defaultValue: '2', options: [{ value: '0', label: 'Table or view' }, { value: '2', label: 'SQL command' }], description: 'Whether rows come from TableOrViewName or from SqlCommand.' },
+    { name: 'TableOrViewName', dataType: 'System.String', defaultValue: '', description: 'Table or view to read.' },
+    { name: 'SqlCommand', dataType: 'System.String', defaultValue: '', description: 'Query to run.' }
+  ],
+  AdoNetDestination: [
+    { name: 'TableOrViewName', dataType: 'System.String', defaultValue: '', description: 'Table or view to write to.' }
+  ]
+}
+
+const columnPropertyOptions: Readonly<Record<string, readonly SsisPropertyOption[]>> = {
+  AggregationType: ['Group by', 'Count', 'Count all', 'Count distinct', 'Sum', 'Average', 'Minimum', 'Maximum'].map((label, value) => ({ value: String(value), label }))
+}
+
+/** Kinds with a designed editor, where column properties are edited with their meaning rather than as a list. */
+const kindsWithColumnEditors: ReadonlySet<SsisDataFlowComponentKind> = new Set<SsisDataFlowComponentKind>([
+  'DerivedColumn', 'Lookup', 'ConditionalSplit', 'ScriptComponent', 'OleDbSource', 'OleDbDestination', 'FlatFileSource', 'FlatFileDestination'
+])
+const maxColumnPropertyRows = 500
+
+const matchesNoOption = (options: readonly SsisPropertyOption[], value: string) => !options.some(option => option.value === value)
+
+function dataFlowPropertyDescriptor(
+  prop: SsisDataFlowPropertyDto,
+  place: Pick<SsisPropertyDescriptor, 'id' | 'xmlKey' | 'label' | 'category'>,
+  extra?: { readonly options?: readonly SsisPropertyOption[]; readonly defaultValue?: string; readonly description?: string }
+): SsisPropertyDescriptor {
+  const sensitive = isSensitiveDataFlowProperty(prop)
+  const type = inferDataFlowPropertyType(prop)
+  const editable = type !== 'secret' && type !== 'readonly'
+  const options = editable ? extra?.options : undefined
+  const value = prop.value ?? ''
+  return {
+    ...place,
+    type: options ? 'enum' : type,
+    value: sensitive ? '' : type === 'boolean' ? normalizeBooleanAttr(prop.value, 'False') : value,
+    ...(options ? { options: matchesNoOption(options, value) ? [{ value, label: value }, ...options] : options } : {}),
+    ...(editable && extra?.defaultValue !== undefined ? { defaultValue: type === 'boolean' ? normalizeBooleanAttr(extra.defaultValue) : extra.defaultValue } : {}),
+    readOnly: Boolean(prop.isReadOnly || sensitive),
+    ...(sensitive ? { hasSecret: true } : {}),
+    description: prop.description || extra?.description || `Component property '${prop.name}' (${prop.dataType ?? 'System.String'}).`
+  }
+}
+
+/** The property with a new value, or the same object when the value is not allowed for its type. */
+function withDataFlowPropertyValue(prop: SsisDataFlowPropertyDto, nextValue: string | undefined): SsisDataFlowPropertyDto {
+  if (prop.isReadOnly || isSensitiveDataFlowProperty(prop)) return prop
+  const type = inferDataFlowPropertyType(prop)
+  if (type === 'boolean') {
+    const parsed = parseStrictBoolString(nextValue ?? '')
+    return parsed === null ? prop : { ...prop, value: parsed ? 'true' : 'false' }
+  }
+  if (type === 'number') {
+    const dt = (prop.dataType ?? '').toLowerCase()
+    if (dt.includes('int') || dt.includes('byte')) {
+      const parsed = parseStrictInt(nextValue ?? '')
+      return parsed === null ? prop : { ...prop, value: String(parsed) }
+    }
+    const trimmed = (nextValue ?? '').trim()
+    return /^-?\d+(?:\.\d+)?$/.test(trimmed) ? { ...prop, value: trimmed } : prop
+  }
+  return { ...prop, value: nextValue ?? '' }
+}
+
+/** Calls `visit` for every property of an output or of an input or output column; returns the component with what it changed. */
+function mapColumnProperties(comp: SsisDataFlowComponentDto, visit: (prop: SsisDataFlowPropertyDto, owner: string, id: string) => SsisDataFlowPropertyDto): SsisDataFlowComponentDto {
+  if (kindsWithColumnEditors.has(comp.kind)) return comp
+  const mapSame = <T,>(items: readonly T[], map: (item: T, index: number) => T): readonly T[] => {
+    const next = items.map(map)
+    return next.some((item, index) => item !== items[index]) ? next : items
+  }
+  const properties = (items: readonly SsisDataFlowPropertyDto[] | undefined, owner: string, key: string) =>
+    items && mapSame(items, prop => visit(prop, owner, `dfCol:${key}:${prop.name}`))
+  const columns = (items: readonly SsisDataFlowColumnDetailDto[], key: string) => mapSame(items, (column, index) => {
+    const next = properties(column.properties, column.name || column.cachedName || 'Column', `${key}.${index}`)
+    return next === column.properties ? column : { ...column, properties: next }
+  })
+  const inputDetails = comp.inputDetails && mapSame(comp.inputDetails, (input, index) => {
+    const inputColumns = columns(input.inputColumns, `in${index}`)
+    return inputColumns === input.inputColumns ? input : { ...input, inputColumns }
+  })
+  const outputDetails = comp.outputDetails && mapSame(comp.outputDetails, (output, index) => {
+    const own = properties(output.properties, output.name, `out${index}`)
+    const outputColumns = columns(output.outputColumns, `out${index}`)
+    return own === output.properties && outputColumns === output.outputColumns ? output : { ...output, properties: own, outputColumns }
+  })
+  return inputDetails === comp.inputDetails && outputDetails === comp.outputDetails ? comp : { ...comp, inputDetails, outputDetails }
+}
+
 export function buildDataFlowComponentPropertyDescriptors(
   comp: SsisDataFlowComponentDto
 ): readonly SsisPropertyDescriptor[] {
@@ -1568,23 +1716,35 @@ export function buildDataFlowComponentPropertyDescriptors(
     }
   ]
 
-  for (const prop of comp.properties ?? []) {
-    const sensitive = isSensitiveDataFlowProperty(prop)
-    const type = inferDataFlowPropertyType(prop)
-    descriptors.push({
+  const known = knownComponentProperties[comp.kind] ?? []
+  const present = comp.properties ?? []
+  const missing = known.filter(item => !present.some(prop => prop.name === item.name)).map(item => ({ name: item.name, dataType: item.dataType, value: item.defaultValue }))
+  for (const prop of [...present, ...missing]) {
+    descriptors.push(dataFlowPropertyDescriptor(prop, {
       id: `dfProp:${prop.name}`,
       xmlKey: `property[@name="${prop.name}"]`,
       label: prop.name,
-      category: 'Component Properties',
-      type,
-      value: sensitive
-        ? ''
-        : type === 'boolean'
-          ? normalizeBooleanAttr(prop.value, 'False')
-          : (prop.value ?? ''),
-      readOnly: Boolean(prop.isReadOnly || sensitive),
-      ...(sensitive ? { hasSecret: true } : {}),
-      description: prop.description || `Component property '${prop.name}' (${prop.dataType ?? 'System.String'}).`
+      category: 'Component Properties'
+    }, known.find(item => item.name === prop.name)))
+  }
+
+  let columnRows = 0
+  mapColumnProperties(comp, (prop, owner, id) => {
+    if (++columnRows <= maxColumnPropertyRows) {
+      descriptors.push(dataFlowPropertyDescriptor(prop, { id, xmlKey: `property[@name="${prop.name}"]`, label: `${owner}: ${prop.name}`, category: 'Input & Output Properties' }, { options: columnPropertyOptions[prop.name] }))
+    }
+    return prop
+  })
+  if (columnRows > maxColumnPropertyRows) {
+    descriptors.push({
+      id: 'dfColMore',
+      xmlKey: 'property',
+      label: 'More properties',
+      category: 'Input & Output Properties',
+      type: 'readonly',
+      value: `${columnRows - maxColumnPropertyRows} not shown`,
+      readOnly: true,
+      description: 'This component has more input and output column properties than the list can show.'
     })
   }
 
@@ -1606,33 +1766,22 @@ export function applyDataFlowComponentPropertyChange(
   if (descriptorId.startsWith('dfProp:')) {
     const propName = descriptorId.slice('dfProp:'.length)
     const existing = comp.properties ?? []
+    const known = knownComponentProperties[comp.kind]?.find(item => item.name === propName)
+    if (known && !existing.some(prop => prop.name === propName)) {
+      const added = withDataFlowPropertyValue({ name: known.name, dataType: known.dataType, value: known.defaultValue }, nextValue ?? known.defaultValue)
+      return added.value === known.defaultValue ? comp : { ...comp, properties: [...existing, added] }
+    }
     let changed = false
-    const nextProps = existing.map(p => {
-      if (p.name !== propName || p.isReadOnly || isSensitiveDataFlowProperty(p)) return p
-      const type = inferDataFlowPropertyType(p)
-      if (type === 'boolean') {
-        const parsed = parseStrictBoolString(nextValue ?? '')
-        if (parsed === null) return p
-        changed = true
-        return { ...p, value: parsed ? 'true' : 'false' }
-      }
-      if (type === 'number') {
-        const dt = (p.dataType ?? '').toLowerCase()
-        if (dt.includes('int') || dt.includes('byte')) {
-          const parsed = parseStrictInt(nextValue ?? '')
-          if (parsed === null) return p
-          changed = true
-          return { ...p, value: String(parsed) }
-        }
-        const trimmed = (nextValue ?? '').trim()
-        if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return p
-        changed = true
-        return { ...p, value: trimmed }
-      }
-      changed = true
-      return { ...p, value: nextValue ?? '' }
+    const nextProps = existing.map(prop => {
+      if (prop.name !== propName) return prop
+      const next = withDataFlowPropertyValue(prop, nextValue ?? known?.defaultValue)
+      changed ||= next !== prop
+      return next
     })
     return changed ? { ...comp, properties: nextProps } : comp
+  }
+  if (descriptorId.startsWith('dfCol:')) {
+    return mapColumnProperties(comp, (prop, _owner, id) => id === descriptorId ? withDataFlowPropertyValue(prop, nextValue) : prop)
   }
   return comp
 }

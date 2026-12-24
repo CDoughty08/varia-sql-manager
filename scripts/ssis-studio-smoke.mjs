@@ -967,9 +967,23 @@ try {
     await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark', { timeout: 10_000 })
   }
+  // The Data Flow designer ends where its canvas pane does, with Save still on its toolbar.
+  await expect.poll(async () => {
+    const [bar, save, pane] = await Promise.all([dfToolbar.boundingBox(), dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true }).boundingBox(), propsRightTab.boundingBox()])
+    return !!bar && !!save && !!pane && bar.x + bar.width <= pane.x + 1 && save.x + save.width <= bar.x + bar.width
+  }).toBe(true)
   await propsRightTab.click()
   await expect(propsPane).toBeVisible()
   await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('Load Sales Data (Data Flow Task)')
+  // Properties comes back when the Data Flow is left, having been in front when it was entered.
+  await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
+  await expect(propsPane).toBeVisible()
+  await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
+  await expect(lineageInspector).toBeVisible()
+  await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
+  await expect(propsPane).toBeVisible()
+  await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
+  await expect(lineageInspector).toBeVisible()
   await lineageRightTab.click()
   await expect(lineageInspector).toBeVisible()
   // Toggle Column Lineage off via the Data Flow toolbar button so only Properties remains in the right dock.

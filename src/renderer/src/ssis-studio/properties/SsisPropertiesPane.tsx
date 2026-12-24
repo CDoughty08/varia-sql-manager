@@ -417,7 +417,8 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       ...(scopeId ? { scopeId } : {}),
       targetLabel,
       propertyName: expressionName,
-      initialExpression: isDirectValueExpression ? descriptor.value : (descriptor.expression ?? '')
+      initialExpression: isDirectValueExpression ? descriptor.value : (descriptor.expression ?? ''),
+      ...(isDirectValueExpression && descriptor.expressionAssigns ? { allowAssignment: true } : {})
     }).then(res => {
       if (!res.accepted) return
       const trimmed = res.expression.trim()

@@ -1297,7 +1297,7 @@ internal sealed class EvaluateExpressionHandler(SsisStudioWorkspaceState state) 
         }
 
         var ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides);
-        var eval = SsisExpressionEngine.Evaluate(args.Expression, ctx, SsisExpressionLimits.Default);
+        var eval = SsisExpressionEngine.Evaluate(args.Expression, ctx, SsisExpressionLimits.Default, args.AllowAssignment);
 
         var tokenDtos = eval.Tokens
             .Where(t => t.Kind != SsisExpressionTokenKind.EndOfFile)
@@ -1308,6 +1308,8 @@ internal sealed class EvaluateExpressionHandler(SsisStudioWorkspaceState state) 
             .Select(d => new SsisStudioExprDiagnosticDto(d.Code, d.Severity.ToString().ToLowerInvariant(), d.Message, d.Start, d.Length))
             .ToList();
 
+        // An assignment changes the variable in the context it was evaluated in; the references show the values before it.
+        if (args.AllowAssignment) ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides);
         var refDtos = new List<SsisStudioExprRefDto>();
         var seenRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in eval.References)

@@ -540,6 +540,15 @@ internal static class SsisExpressionChecks
             check(rootEvalShadowed.Valid && rootEvalShadowed.ResultValue == "pkgVal",
                 "Omitted scopeId resolves package-root variable value without sibling shadowing");
 
+            async Task<SsisStudioEvaluateExpressionResult> EvaluateAssignment(bool allow) => (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::Shadowed] = \"next\"", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, AllowAssignment: allow), json),
+                json, CancellationToken.None);
+            var assigned = await EvaluateAssignment(allow: true);
+            check(assigned.Valid && assigned.ResultValue == "next" && assigned.ReferencedVariables.Single().ResolvedValue == "pkgVal" && !(await EvaluateAssignment(allow: false)).Valid,
+                "An assignment evaluates only where the expression may assign a variable");
+
             var rootEvalSiblingLeak = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
                 "ssisStudio.evaluateExpression",
                 JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(

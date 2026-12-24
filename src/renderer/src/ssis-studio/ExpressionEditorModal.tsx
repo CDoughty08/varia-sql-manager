@@ -247,7 +247,8 @@ export default function ExpressionEditorModal({
         ...(request.packageId ? { packageId: request.packageId } : {}),
         ...(request.scopeId ? { scopeId: request.scopeId } : {}),
         expression,
-        ...(Object.keys(ipcOverrides).length > 0 ? { overrides: ipcOverrides } : {})
+        ...(Object.keys(ipcOverrides).length > 0 ? { overrides: ipcOverrides } : {}),
+        ...(request.allowAssignment ? { allowAssignment: true } : {})
       }).then(res => {
         if (evalSeqRef.current !== seq) return
         window.clearTimeout(spinnerTimer)
@@ -268,7 +269,7 @@ export default function ExpressionEditorModal({
       window.clearTimeout(debounceTimer)
       window.clearTimeout(spinnerTimer)
     }
-  }, [evaluate, expression, ipcOverrides, ipcOverridesKey, request.packageId, request.projectId, request.scopeId])
+  }, [evaluate, expression, ipcOverrides, ipcOverridesKey, request.allowAssignment, request.packageId, request.projectId, request.scopeId])
 
   const highlightSegments = useMemo(() => tokenizeSsisExpressionForHighlight(expression), [expression])
 

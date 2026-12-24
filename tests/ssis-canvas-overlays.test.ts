@@ -134,6 +134,8 @@ describe('designer layout rules', () => {
   it('lets the Data Flow view shrink with its pane and folds its toolbar instead of scrolling it', () => {
     expect(rule('.ssis-df-view')).toContain('min-width: 0;')
     expect(rule('.ssis-df-bar')).not.toContain('overflow-x')
+    expect(rule('.ssis-bar-sep:has(+ [data-overflowed])')).toContain('display: none;')
+    expect(css).toContain('@container ssis-df-view (max-width: 459px)')
     const view = readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')
     const bar = view.slice(view.indexOf('className="ssis-df-bar"'), view.indexOf('<ToolbarOverflow />'))
     for (const label of ['Undo Data Flow', 'Toggle Data Flow Toolbox', 'Toggle Column Lineage Panel', 'Toggle Data Flow Minimap']) {

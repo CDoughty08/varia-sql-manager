@@ -7323,6 +7323,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-sub-tab.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
 .ssis-sub-tab-count { font-size: var(--varia-size-xs); line-height: 15px; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
 .ssis-bar-sep { width: 1px; height: 16px; background: var(--varia-toolbar-separatorBackground); margin: 0 4px; flex: none; }
+/* Its whole group is folded into More actions. */
+.ssis-bar-sep:has(+ [data-overflowed]) { display: none; }
 .ssis-bar-spacer { flex: 1; min-width: 8px; }
 .reserved-label { display: inline-grid; justify-items: center; white-space: nowrap; }
 .reserved-label > span { grid-area: 1 / 1; }
@@ -7905,12 +7907,18 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-winforms-danger:hover:not(:disabled) { filter: brightness(1.06); }
 
 /* PR 3B: SSIS Studio PixiJS Data Flow Canvas, Metadata Refresh Drawer & Interactive Column Lineage Panel */
-.ssis-df-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); }
+.ssis-df-view { container: ssis-df-view / inline-size; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .ssis-df-bar { flex: none; height: 34px; padding: 0 var(--varia-space-2); display: flex; align-items: center; gap: var(--varia-space-1); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
 /* The picker gives up width first; then buttons fold into More actions, and Save always stays. */
 .ssis-df-bar > .ui-button { flex: none; }
-.ssis-df-task-picker { display: inline-flex; flex: 0 1 auto; min-width: 190px; align-items: center; white-space: nowrap; gap: 6px; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); }
+.ssis-df-task-picker { display: inline-flex; flex: 0 1 auto; min-width: 160px; align-items: center; white-space: nowrap; gap: 6px; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-df-task-picker select { flex: 1 1 auto; height: 24px; min-width: 0; max-width: 260px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); font-weight: 500; }
+
+/* The narrowest pane keeps the picker, Save and More actions; the tab and Save still show unsaved changes. */
+@container ssis-df-view (max-width: 459px) {
+  .ssis-df-bar > .ssis-clean-git-status, .ssis-df-task-picker > span { display: none; }
+  .ssis-df-task-picker { min-width: 110px; }
+}
 
 .ssis-df-refresh-drawer { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-df-refresh-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
@@ -8228,6 +8236,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-ed-section-head strong { font-size: var(--varia-size-sm); color: var(--varia-settings-headerForeground); }
 .ssis-ed-section-head > .ui-button, .ssis-ed-section-head .ssis-ed-row-actions > .ui-button { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
 .ssis-ed-hint { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); margin: 0; }
+.ssis-ed-unlisted { flex: none; padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 
 .ssis-ed-table-wrap { flex: 1 1 auto; min-height: 120px; border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-sm); overflow: auto; background: var(--varia-editor-background); }
 .ssis-ed-table-wrap.is-split { flex: 1 1 160px; min-height: 110px; max-height: 240px; }

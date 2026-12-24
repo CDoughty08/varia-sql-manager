@@ -48,7 +48,8 @@ export function ForLoopEditor({
       packageId,
       targetLabel: objectName.trim() || executable.objectName,
       propertyName: label,
-      initialExpression: loop[field]
+      initialExpression: loop[field],
+      allowAssignment: field !== 'evalExpression'
     })
     if (res.accepted) {
       onDirtyChange?.(true)

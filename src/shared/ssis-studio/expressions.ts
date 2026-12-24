@@ -199,6 +199,8 @@ export interface SsisEvaluateExpressionInput {
   readonly scopeId?: string
   readonly expression: string
   readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+  /** Accepts `@[User::X] = ...`, which only some expressions may do. */
+  readonly allowAssignment?: boolean
   readonly requestId?: string
 }
 
@@ -294,6 +296,7 @@ export interface SsisStudioExpressionMainMethods {
       readonly projectKey?: string
       readonly scopeId?: string
       readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+      readonly allowAssignment?: boolean
     }
     result: SsisEvaluateExpressionResult
   }
@@ -380,6 +383,7 @@ export const ssisEvaluateExpressionSchema = z.object({
   scopeId: z.string().max(ssisStudioLimits.maxPathChars).optional(),
   expression: z.string().max(ssisExpressionLimits.maxExpressionChars),
   overrides: boundedRecord(z.record(z.string().min(1).max(ssisExpressionLimits.maxOverrideKeyChars), ssisExpressionOverrideSchema), ssisExpressionLimits.maxOverrides, 'Too many overrides.').optional(),
+  allowAssignment: z.boolean().optional(),
   requestId: opaqueId.optional()
 }).strict()
 

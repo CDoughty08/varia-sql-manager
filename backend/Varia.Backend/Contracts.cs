@@ -2394,7 +2394,8 @@ internal sealed record SsisStudioEvaluateExpressionArgs(
     string? ProjectPath = null,
     string? ProjectKey = null,
     string? ScopeId = null,
-    Dictionary<string, SsisStudioExpressionOverrideDto>? Overrides = null);
+    Dictionary<string, SsisStudioExpressionOverrideDto>? Overrides = null,
+    bool AllowAssignment = false);
 internal sealed record SsisStudioExprTokenDto(string Kind, int Start, int Length);
 internal sealed record SsisStudioExprDiagnosticDto(string Code, string Severity, string Message, int Start, int Length);
 internal sealed record SsisStudioExprRefDto(

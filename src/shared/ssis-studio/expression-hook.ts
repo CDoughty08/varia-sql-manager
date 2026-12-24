@@ -14,6 +14,8 @@ export interface SsisExpressionEditorRequest {
   readonly targetLabel: string
   readonly propertyName: string
   readonly initialExpression: string
+  /** The expression may assign a variable (`@[User::X] = ...`): an Expression Task or a For Loop's init and assign. */
+  readonly allowAssignment?: boolean
   readonly variables?: readonly SsisExpressionVariableRef[]
 }
 

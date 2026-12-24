@@ -1,0 +1,169 @@
+// @vitest-environment happy-dom
+// The property grid's rows for tasks and components that have no editor of their own.
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
+import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
+import { ssisEvaluateExpressionSchema } from '../src/shared/ssis-studio/expressions'
+import type { SsisExecutableDto, SsisExecutableKind } from '../src/shared/ssis-studio/graph'
+import { applyDataFlowComponentPropertyChange, applyExecutablePropertyChange, buildDataFlowComponentPropertyDescriptors, buildExecutablePropertyDescriptors } from '../src/shared/ssis-studio/properties'
+import { readTaskSettings } from '../src/shared/ssis-studio/task-settings'
+import { applyDataFlowPropertyEditToModel } from '../src/renderer/src/ssis-studio/canvas/dataflow-properties'
+import { unlistedSettingsNote } from '../src/renderer/src/ssis-studio/editors/editor-router'
+import GenericPropertyGrid from '../src/renderer/src/ssis-studio/editors/GenericPropertyGrid'
+import { ForLoopEditor } from '../src/renderer/src/ssis-studio/editors/LoopEditors'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+afterEach(() => { while (cleanups.length) cleanups.pop()!() })
+
+const task = (kind: SsisExecutableKind, objectDataXml?: string, over?: Partial<SsisExecutableDto>): SsisExecutableDto => ({
+  id: 't1', refId: 'Package\\Task', dtsId: '{T1}', objectName: 'Task', creationName: `Microsoft.${kind}`, kind, isContainer: false, disabled: false, delayValidation: false,
+  hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: [], ...(objectDataXml ? { objectDataXml } : {}), ...over
+})
+const component = (kind: SsisDataFlowComponentDto['kind'], over?: Partial<SsisDataFlowComponentDto>): SsisDataFlowComponentDto => ({
+  id: 'c1', refId: 'Package\\DFT\\C', name: 'C', componentClassId: `Microsoft.${kind}`, kind, role: 'Transform', displayLabel: kind, inputs: [], outputs: [], columns: [], ...over
+})
+const rows = (exec: SsisExecutableDto) => Object.fromEntries(buildExecutablePropertyDescriptors(exec).filter(item => item.category === 'Task Properties').map(item => [item.label, item.value]))
+const dts = 'xmlns:DTS="www.microsoft.com/SqlServer/Dts"'
+const mount = (element: ReturnType<typeof createElement>) => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  act(() => root.render(element))
+  cleanups.push(() => { act(() => root.unmount()); host.remove() })
+  return host
+}
+const button = (host: HTMLElement, label: string) => [...host.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === label)!
+
+describe('settings of tasks without an editor', () => {
+  it('reads what SSIS wrote', () => {
+    expect(rows(task('ExpressionTask', `<DTS:ObjectData ${dts}><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>`))).toEqual({ Expression: '@[User::X] = 1' })
+    expect(rows(task('FileSystem', `<DTS:ObjectData ${dts}><FileSystemData TaskOperationType="DeleteFile" TaskIsSourceVariable="True" TaskSourcePath="User::File" /></DTS:ObjectData>`))).toEqual({
+      Operation: 'DeleteFile', IsSourcePathVariable: 'True', Source: 'User::File', IsDestinationPathVariable: 'False', Destination: '', OverwriteDestination: 'False'
+    })
+    expect(rows(task('SendMail', `<DTS:ObjectData ${dts}><SendMailTask:SendMailTaskData SendMailTask:SMTPServer="Smtp" SendMailTask:To="ops@example.test" SendMailTask:Subject="Done" xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" /></DTS:ObjectData>`)))
+      .toMatchObject({ SmtpConnection: 'Smtp', To: 'ops@example.test', Subject: 'Done', From: '', MessageSourceType: 'DirectInput', Priority: 'Normal' })
+    expect(rows(task('ExecutePackage', `<DTS:ObjectData ${dts}><ExecutePackageTask><UseProjectReference>True</UseProjectReference><PackageName>Child.dtsx</PackageName><ParameterAssignment><ParameterName>Tag</ParameterName><BindedVariableOrParameterName>User::Tag</BindedVariableOrParameterName></ParameterAssignment></ExecutePackageTask></DTS:ObjectData>`)))
+      .toEqual({ ExecuteOutOfProcess: 'False', UseProjectReference: 'True', PackageName: 'Child.dtsx', Connection: '', ParameterAssignments: 'Tag = User::Tag' })
+  })
+
+  it('writes one setting and leaves the rest of the task as it was', () => {
+    const mail = task('SendMail', `<DTS:ObjectData ${dts}><!-- kept --><SendMailTask:SendMailTaskData SendMailTask:To="a@example.test" SendMailTask:Custom="kept" xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" /></DTS:ObjectData>`)
+    const edited = applyExecutablePropertyChange(applyExecutablePropertyChange(mail, 'task:To', 'b@example.test'), 'task:Subject', 'Rows & more')
+    expect(edited.objectDataXml).toContain('<!-- kept -->')
+    expect(edited.objectDataXml).toContain('SendMailTask:Custom="kept"')
+    expect(edited.objectDataXml).toContain('SendMailTask:To="b@example.test"')
+    expect(edited.objectDataXml).toContain('SendMailTask:Subject="Rows &amp; more"')
+    expect(rows(edited)).toMatchObject({ To: 'b@example.test', Subject: 'Rows & more' })
+
+    const child = task('ExecutePackage', `<DTS:ObjectData ${dts}><ExecutePackageTask><PackageName>Child.dtsx</PackageName><ParameterAssignment><ParameterName>Tag</ParameterName><BindedVariableOrParameterName>User::Tag</BindedVariableOrParameterName></ParameterAssignment></ExecutePackageTask></DTS:ObjectData>`)
+    const referenced = applyExecutablePropertyChange(child, 'task:UseProjectReference', 'True').objectDataXml!
+    expect(referenced.indexOf('<UseProjectReference>True<')).toBeGreaterThan(0)
+    expect(referenced.indexOf('<UseProjectReference>')).toBeLessThan(referenced.indexOf('<PackageName>Child.dtsx<'))
+    expect(referenced).toContain('<BindedVariableOrParameterName>User::Tag<')
+  })
+
+  it('starts the settings of a task that has none yet, and writes nothing for a default', () => {
+    const fresh = task('ExpressionTask')
+    expect(rows(fresh)).toEqual({ Expression: '' })
+    expect(applyExecutablePropertyChange(fresh, 'task:Expression', '')).toBe(fresh)
+    const edited = applyExecutablePropertyChange(fresh, 'task:Expression', '@[User::X] = 2')
+    expect(edited.objectDataXml).toBe(`<DTS:ObjectData ${dts}>\n  <ExpressionTask Expression="@[User::X] = 2" />\n</DTS:ObjectData>`)
+    expect(rows(applyExecutablePropertyChange(edited, 'task:Expression', undefined))).toEqual({ Expression: '' })
+    expect(applyExecutablePropertyChange(task('SendMail'), 'task:To', 'a@example.test').objectDataXml).toContain('<SendMailTask:SendMailTaskData xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" SendMailTask:To="a@example.test" />')
+  })
+
+  it('refuses values the setting cannot have and leaves unreadable or encrypted settings alone', () => {
+    const file = task('FileSystem')
+    expect(applyExecutablePropertyChange(file, 'task:TaskOperationType', 'Nonsense')).toBe(file)
+    expect(applyExecutablePropertyChange(file, 'task:Unknown', 'x')).toBe(file)
+    for (const exec of [task('FileSystem', '<DTS:ObjectData'), task('FileSystem', undefined, { hasProtectedObjectData: true }), task('Ftp')]) {
+      expect(readTaskSettings(exec)).toBeNull()
+      expect(rows(exec)).toEqual({})
+      expect(applyExecutablePropertyChange(exec, 'task:TaskSourcePath', 'x')).toBe(exec)
+    }
+  })
+})
+
+describe('properties of components without an editor', () => {
+  it('offers the settings of a component just added and stores only what differs from the default', () => {
+    const join = component('MergeJoin')
+    const joinType = buildDataFlowComponentPropertyDescriptors(join).find(item => item.label === 'JoinType')!
+    expect(joinType).toMatchObject({ type: 'enum', value: '2', category: 'Component Properties' })
+    expect(joinType.options?.map(option => option.label)).toEqual(['Inner join', 'Left outer join', 'Full outer join'])
+    expect(applyDataFlowComponentPropertyChange(join, joinType.id, '2')).toBe(join)
+    const left = applyDataFlowComponentPropertyChange(join, joinType.id, '1')
+    expect(left.properties).toEqual([{ name: 'JoinType', dataType: 'System.Int32', value: '1' }])
+    expect(applyDataFlowComponentPropertyChange(left, joinType.id, undefined).properties?.[0]?.value).toBe('2')
+    expect(applyDataFlowComponentPropertyChange(component('Sort'), 'dfProp:EliminateDuplicates', 'True').properties).toEqual([{ name: 'EliminateDuplicates', dataType: 'System.Boolean', value: 'true' }])
+  })
+
+  const aggregate = component('Aggregate', {
+    outputDetails: [{
+      id: 'o1', name: 'Aggregate Output 1', isErrorOut: false, properties: [{ name: 'Keys', dataType: 'System.Int32', value: '0' }], externalMetadataColumns: [],
+      outputColumns: [{ name: 'Region', properties: [{ name: 'AggregationType', dataType: 'System.Int32', value: '0' }] }, { name: 'Total', properties: [{ name: 'AggregationType', dataType: 'System.Int32', value: '4' }] }]
+    }]
+  })
+
+  it('lists and edits the properties of outputs and columns', () => {
+    const listed = buildDataFlowComponentPropertyDescriptors(aggregate).filter(item => item.category === 'Input & Output Properties')
+    expect(listed.map(item => item.label)).toEqual(['Aggregate Output 1: Keys', 'Region: AggregationType', 'Total: AggregationType'])
+    expect(listed[2]).toMatchObject({ type: 'enum', value: '4' })
+    expect(listed[2]!.options!.find(option => option.value === '4')!.label).toBe('Sum')
+    const state = { components: [aggregate], paths: [], layout: { nodes: {}, annotations: [] } } as unknown as Parameters<typeof applyDataFlowPropertyEditToModel>[0]
+    const edited = applyDataFlowPropertyEditToModel(state, { kind: 'dfComponent', packageId: 'p', taskId: 't', componentId: 'c1' } as unknown as Parameters<typeof applyDataFlowPropertyEditToModel>[1], listed[2]!.id, '7')
+    expect(edited.applied).toBe(true)
+    const columns = edited.state.components[0]!.outputDetails![0]!.outputColumns
+    expect(columns[1]!.properties![0]!.value).toBe('7')
+    expect(columns[0]).toBe(aggregate.outputDetails![0]!.outputColumns[0])
+    expect(applyDataFlowComponentPropertyChange(aggregate, listed[2]!.id, 'many')).toBe(aggregate)
+  })
+
+  it('bounds the list, and leaves components with an editor to it', () => {
+    const wide = component('Aggregate', { outputDetails: [{ ...aggregate.outputDetails![0]!, outputColumns: Array.from({ length: 700 }, (_, index) => ({ name: `C${index}`, properties: [{ name: 'AggregationType', value: '0' }] })) }] })
+    const listed = buildDataFlowComponentPropertyDescriptors(wide).filter(item => item.category === 'Input & Output Properties')
+    expect(listed).toHaveLength(501)
+    expect(listed.at(-1)).toMatchObject({ label: 'More properties', value: '201 not shown', readOnly: true })
+    expect(buildDataFlowComponentPropertyDescriptors({ ...aggregate, kind: 'DerivedColumn' }).some(item => item.category === 'Input & Output Properties')).toBe(false)
+  })
+})
+
+describe('the property grid editor', () => {
+  it('edits the expression of an Expression Task as its value, as an assignment', async () => {
+    const requests: SsisExpressionEditorRequest[] = []
+    cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted: true, expression: '@[User::X] = 3' } }))
+    const onApply = vi.fn()
+    const host = mount(createElement(GenericPropertyGrid, { mode: 'executable', packageId: 'p', executable: task('ExpressionTask', `<DTS:ObjectData ${dts}><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>`), onApply, onCancel: vi.fn() }))
+    await act(async () => { button(host, 'Edit expression for Expression').click(); await Promise.resolve() })
+    expect(requests[0]).toMatchObject({ propertyName: 'Expression', initialExpression: '@[User::X] = 1', allowAssignment: true })
+    act(() => { button(host, 'Apply Changes').click() })
+    const applied = onApply.mock.calls[0]![0] as SsisExecutableDto
+    expect(applied.propertyExpressions).toEqual([])
+    expect(applied.objectDataXml).toContain('Expression="@[User::X] = 3"')
+    expect(ssisEvaluateExpressionSchema.parse({ expression: 'x', allowAssignment: true })).toMatchObject({ allowAssignment: true })
+  })
+
+  it('accepts assignments where a For Loop makes them, and not in its condition', async () => {
+    const requests: SsisExpressionEditorRequest[] = []
+    cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted: false, expression: '' } }))
+    const host = mount(createElement(ForLoopEditor, { packageId: 'p', executable: task('ForLoop', undefined, { isContainer: true }), onApply: vi.fn(), onCancel: vi.fn() }))
+    for (const field of ['InitExpression', 'EvalExpression', 'AssignExpression']) await act(async () => { button(host, `Edit ${field}`).click(); await Promise.resolve() })
+    expect(requests.map(request => request.allowAssignment)).toEqual([true, false, true])
+  })
+
+  it('says when the settings of an item are not listed', () => {
+    const note = (executable: SsisExecutableDto, nativeEditor = false) => unlistedSettingsNote({ executable, descriptors: buildExecutablePropertyDescriptors(executable), nativeEditor })
+    expect(note(task('Ftp'), true)).toMatch(/not its own settings.*native SSIS editor/)
+    expect(note(task('Ftp'))).not.toMatch(/native/)
+    expect(note(task('SendMail', undefined, { hasProtectedObjectData: true }))).toMatch(/encrypted/)
+    for (const exec of [task('SendMail'), task('Sequence', undefined, { isContainer: true }), task('ScriptTask')]) expect(note(exec)).toBeNull()
+    const componentNote = (item: SsisDataFlowComponentDto) => unlistedSettingsNote({ component: item, descriptors: buildDataFlowComponentPropertyDescriptors(item) })
+    expect(componentNote(component('Multicast'))).toMatch(/common properties/)
+    expect(componentNote(component('Sort'))).toBeNull()
+    expect(componentNote(component('DerivedColumn'))).toBeNull()
+    const host = mount(createElement(GenericPropertyGrid, { mode: 'executable', packageId: 'p', executable: task('Ftp'), onApply: vi.fn(), onCancel: vi.fn() }))
+    expect(host.querySelector('.ssis-ed-unlisted')?.textContent).toMatch(/common properties of this task/)
+  })
+})
