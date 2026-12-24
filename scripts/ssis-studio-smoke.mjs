@@ -894,6 +894,11 @@ try {
     await expect(varsBar.getByRole('button', { name: 'Add Variable', exact: true })).toBeInViewport({ ratio: 1 })
   }
   await resizeContent(application, page, 1600, 1000)
+  // Properties took the width the window got back; the editor needs it for the widths below.
+  await nativeLayout('layout.reset')
+  await salesCard.getByRole('button', { name: 'Variables', exact: true }).click()
+  await expect(varsGrid).toBeVisible()
+  await expect.poll(async () => (await ssisPane(page, 'editor').boundingBox()).width).toBeGreaterThan(800)
   // With Overview in front the pane names its package; with the package in front it says what it is, for as long as that
   // leaves Save in view. The rest of the bar stays where it is.
   const varsPane = page.getByRole('region', { name: /^Package Variables — / })
