@@ -649,7 +649,7 @@ describe('Save and Test Connection', () => {
     await act(async () => remember(view).click())
     expect(text(view)).toContain('Save or Connect forgets the saved password.')
     await type(view, '#connect-password', 'typed')
-    expect(text(view)).toContain('Save keeps the settings and forgets the saved password; it does not keep this one either.')
+    expect(text(view)).toContain('Save forgets the saved password and does not keep this one.')
     const check = discover({ ok: true, value: [] })
     view.saveConnectionProfile.mockImplementationOnce(async () => ({ ok: true, value: { library: { version: 1, profiles: view.profiles() }, savedPasswords: [], passwordForgotten: true } }))
     await act(async () => view.button('Save').click())
@@ -668,7 +668,7 @@ describe('Save and Test Connection', () => {
     } })
     await view.choose('Sql profile')
     await type(view, '#connect-password', 'new-secret')
-    expect(text(view)).toContain('If it differs from the saved one, Object Explorer connections that use the saved one will need the new password entered when they next connect.')
+    expect(text(view)).toContain('Save remembers it. Connections that use the old one will ask for it.')
     // After Save, the notice says they need it only when main replaced the password.
     discover({ ok: true, value: [] })
     view.saveConnectionProfile.mockImplementationOnce(async () => ({ ok: true, value: { library: { version: 1, profiles: view.profiles() }, savedPasswords: [saved.id], passwordSaved: true, passwordReplaced: true } }))
@@ -964,6 +964,74 @@ describe('Save and Test Connection', () => {
   })
 })
 
+describe('a server typed by hand that a saved connection already names', () => {
+  const labelled = (): ConnectionProfile => {
+    const plain = profile('Sales production', 1, 'off')
+    return { ...plain, options: { ...plain.options, server: 'sql-prod', color: '#e66b73', environment: 'Production', readOnly: true } }
+  }
+  const blank = () => ({ ...connectionDefaults('win32'), server: '' })
+  const field = <T extends HTMLElement>(view: Awaited<ReturnType<typeof mount>>, selector: string) => view.host.querySelector<T>(selector)!
+  const name = (view: Awaited<ReturnType<typeof mount>>) => field<HTMLInputElement>(view, '#connect-name').value
+
+  it('shows all the saved labels, so closing asks nothing and Connect changes none', async () => {
+    const saved = labelled()
+    const view = await mount(undefined, { profiles: [saved], initial: blank() })
+    await pick(view, '#connect-server', 'sql-prod')
+    expect(name(view)).toBe('Sales production')
+    expect(field<HTMLSelectElement>(view, '#connect-environment').value).toBe('Production')
+    await act(async () => view.button('Cancel').click())
+    expect(prompt()).toBeNull()
+    expect(view.closed).toHaveBeenCalledOnce()
+    await act(async () => view.button('Connect').click())
+    const { displayName, color, environment, readOnly } = saved.options
+    expect(view.onConnected.mock.calls[0]?.[1]).toMatchObject({ displayName, color, environment, readOnly })
+    expect(view.onConnected.mock.calls[0]?.[6]).toEqual([])
+    expect(view.saveConnectionProfile).not.toHaveBeenCalled()
+  })
+
+  it('takes the labels back when the server becomes another one', async () => {
+    const view = await mount(undefined, { profiles: [labelled()], initial: blank() })
+    await pick(view, '#connect-server', 'sql-prod')
+    await pick(view, '#connect-server', 'sql-prod-2')
+    expect(name(view)).toBe('')
+    await act(async () => view.button('Connect').click())
+    const options = view.api.connect.mock.calls[0]?.[0] as ConnectionOptions
+    expect([options.color, options.environment, options.readOnly].filter(Boolean)).toEqual([])
+  })
+
+  it('keeps a name typed before the server, and one cleared after it', async () => {
+    const view = await mount(undefined, { profiles: [labelled()], initial: blank() })
+    await pick(view, '#connect-name', 'My name')
+    await pick(view, '#connect-server', 'sql-prod')
+    expect(name(view)).toBe('My name')
+    await pick(view, '#connect-server', 'sql-prod-2')
+    expect(name(view)).toBe('My name')
+    await act(async () => view.button('Reset').click())
+    await pick(view, '#connect-server', 'sql-prod')
+    expect(name(view)).toBe('Sales production')
+    await pick(view, '#connect-name', '')
+    await pick(view, '#connect-database', 'Other')
+    await pick(view, '#connect-database', '')
+    expect(name(view)).toBe('')
+  })
+})
+
+describe('the lines kept for notes', () => {
+  it('has the password and database lines there before they say anything, under what they are about', async () => {
+    const view = await mount(undefined, { profiles: [], initial: { ...connectionDefaults('win32'), server: 'sql-new', authentication: 'sql', username: 'reader' } })
+    const rows = () => [...view.host.querySelectorAll('.connect-form-scroll [role="tabpanel"]:not([hidden]) .property-row, .connect-form-scroll .property-grid:not([hidden]) .property-row')].map(row => row.className)
+    const before = rows()
+    expect(before.filter(name => name.includes('connect-note-row')).length).toBeGreaterThanOrEqual(2)
+    await pick(view, '#connect-password', 'typed')
+    expect(rows()).toEqual(before)
+    const note = view.host.querySelector('#connect-password-save-note')!
+    expect(note.textContent).not.toBe('')
+    // Under Remember password, which decides what it says.
+    expect(note.closest('.property-row')!.previousElementSibling!.textContent).toBe('Remember password')
+    expect(view.host.querySelector('#connect-password')!.getAttribute('aria-describedby')).toBe('connect-password-save-note')
+  })
+})
+
 describe('closing with a new, unsaved connection', () => {
   const prompt = () => document.body.querySelector<HTMLElement>('.sub-dialog')
   const promptButton = (label: string) => [...prompt()!.querySelectorAll('button')].find(value => value.textContent === label)!
@@ -1161,7 +1229,10 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(view.button('Save').disabled).toBe(true)
     expect(view.button('Test Connection').disabled).toBe(true)
     expect(view.button('Modified (0)').textContent).toBe('Modified (0)')
-    expect(view.host.querySelector('[role="alert"]')?.textContent).toContain('Packet size must be between 512 and 32767.')
+    // One message, above the footer whose buttons it disables, that the field and the buttons point at.
+    const alerts = [...view.host.querySelectorAll('[role="alert"]')].filter(alert => alert.textContent)
+    expect(alerts.map(alert => [alert.id, !!alert.closest('.connect-outcome'), alert.textContent])).toEqual([['connect-advanced-error', true, 'Packet size must be between 512 and 32767.']])
+    for (const described of [view.host.querySelector('#advanced-packetSize')!, view.button('Connect'), view.button('Save'), view.button('Test Connection')]) expect(described.getAttribute('aria-describedby')).toBe('connect-advanced-error')
     // Switching tabs keeps the validation guard active and surfaces the warning in the outcome area.
     await act(async () => view.button('Connection Properties').click())
     expect(view.button('Connect').disabled).toBe(true)

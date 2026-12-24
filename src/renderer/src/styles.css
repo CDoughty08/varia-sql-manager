@@ -498,7 +498,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-count { flex: none; color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .oe-dot { flex: none; box-sizing: border-box; width: 8px; height: 8px; margin: 0 var(--varia-space-1); border: 2px solid var(--varia-objectExplorer-connectedIndicator); border-radius: 50%; background: var(--varia-objectExplorer-connectedIndicator); }
 .oe-dot[data-state="error"] { border-color: var(--varia-objectExplorer-connectionErrorIndicator); background: transparent; }
-.oe-dot[data-state="lost"] { border-color: var(--varia-objectExplorer-disconnectedIndicator); background: transparent; }
+.oe-dot[data-state="lost"], .oe-dot[data-state="connecting"], .oe-dot[data-state="disconnecting"] { border-color: var(--varia-objectExplorer-disconnectedIndicator); background: transparent; }
 /* The active query's server: a small accent glyph, on every row state (the dot says the connection, the weight a server). */
 .oe-active { flex: none; display: grid; place-items: center; color: var(--varia-objectExplorer-activeConnectionForeground); }
 .oe-active > .codicon { font-size: var(--varia-glyph-sm); }
@@ -1084,9 +1084,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
   /* The connection dot keeps its shape: filled while connected, a ring otherwise. */
   .oe-dot { forced-color-adjust: none; border-color: CanvasText; background: CanvasText; }
-  .oe-dot[data-state="error"], .oe-dot[data-state="lost"] { border-color: CanvasText; background: Canvas; }
+  .oe-dot[data-state="error"], .oe-dot[data-state="lost"], .oe-dot[data-state="connecting"], .oe-dot[data-state="disconnecting"] { border-color: CanvasText; background: Canvas; }
   .explorer-row[aria-selected="true"] .oe-dot { border-color: HighlightText; background: HighlightText; }
-  .explorer-row[aria-selected="true"] .oe-dot[data-state="error"], .explorer-row[aria-selected="true"] .oe-dot[data-state="lost"] { border-color: HighlightText; background: Highlight; }
+  .explorer-row[aria-selected="true"] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
   .explorer-row[aria-selected="true"] .oe-count, .explorer-row[aria-selected="true"] .oe-active { color: HighlightText; }
   /* Offline, inaccessible and disabled rows stay dimmed, as disabled menu items are. */
   .explorer-row.dimmed:not([aria-selected="true"]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"]) .oe-sublabel { color: GrayText; }
@@ -1104,7 +1104,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-pinned-server[data-multi-selected] .oe-sublabel, .explorer-pinned-server[data-multi-selected] .oe-icon, .explorer-pinned-server[data-multi-selected] .oe-twistie, .explorer-pinned-server[data-multi-selected] .oe-active { color: HighlightText; }
   .explorer-pinned-server[data-multi-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
   .explorer-pinned-server[data-multi-selected] .oe-dot { border-color: HighlightText; background: HighlightText; }
-  .explorer-pinned-server[data-multi-selected] .oe-dot[data-state="error"], .explorer-pinned-server[data-multi-selected] .oe-dot[data-state="lost"] { border-color: HighlightText; background: Highlight; }
+  .explorer-pinned-server[data-multi-selected] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
   /* The theme's outline can vanish on the system's selection colour; the focused row gets a 2 px outline in CanvasText, or HighlightText when selected. */
   .explorer-tree:focus .explorer-row[data-focused] { outline: 2px solid CanvasText; outline-offset: -2px; }
   .explorer-tree:focus .explorer-row[data-focused][aria-selected="true"] { outline: 2px solid HighlightText; outline-offset: -2px; }
@@ -2960,7 +2960,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connection-sources summary { padding: 4px 2px; color: var(--varia-settings-headerForeground); font-size: var(--varia-size-xs); font-weight: 600; }
 .connect-folders-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); margin-bottom: var(--varia-space-1); }
 .connect-new-folder-btn { display: inline-flex; align-items: center; gap: 4px; }
-.connect-folder-form { display: flex; align-items: center; gap: var(--varia-space-1); margin-bottom: var(--varia-space-2); }
+.connect-folder-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); margin-bottom: var(--varia-space-1); }
+/* Why a name was refused, under its field, on a line the form always has. */
+.connect-folder-note { flex: 1 0 100%; min-height: calc(var(--varia-size-xs) * 1.6); }
 .connect-folder-input { flex: 1; min-width: 0; }
 .connect-folder-section { border-radius: var(--varia-radius-sm); padding: 1px 0; }
 /* Padding, not margin, below a folder: the space under its last row is part of it, so a connection drops there last. */
@@ -2971,7 +2973,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connect-folder-summary:hover .connect-folder-actions,
 .connect-folder-summary:focus-within .connect-folder-actions { opacity: 1; }
 .connect-folder-renaming { margin: 2px 0 8px; }
-.connect-folder-rename { display: flex; align-items: center; gap: var(--varia-space-1); padding: 4px 2px; min-width: 0; }
+.connect-folder-rename { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); padding: 4px 2px; min-width: 0; }
 .connect-folder-drop-active { outline: 1px dashed var(--varia-focusBorder); outline-offset: -1px; background: var(--varia-list-hoverBackground); }
 .connect-folder-drop-before { box-shadow: inset 0 2px 0 0 var(--varia-focusBorder); }
 .connect-folder-drop-after { box-shadow: inset 0 -2px 0 0 var(--varia-focusBorder); }
@@ -3031,6 +3033,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }
 @media (forced-colors: active) { label.checkbox-label:has(input:disabled) { color: GrayText; } }
 .field-note { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin: 0; }
+/* A warning reads in its own color, wherever it is; its icon leads the first line. */
+.field-note[data-tone="warning"] { color: var(--varia-warningForeground); }
+.field-note[data-tone="warning"]:has(> [data-icon]) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
+.field-note[data-tone="warning"] > [data-icon] { flex: none; height: calc(var(--varia-size-xs) * 1.6); }
 .connect-error { font-size: var(--varia-size-sm); line-height: 1.6; color: var(--varia-inputValidation-errorForeground); background: var(--varia-inputValidation-errorBackground); padding: 10px; border-radius: var(--varia-radius-sm); overflow-wrap: anywhere; }
 /* A failed connect: the error with its fix and Copy details, then SQL Server's facts; next to Connect, at the form's end. */
 .connect-failure { display: flex; flex-direction: column; gap: var(--varia-space-1); scroll-margin-bottom: var(--varia-space-3); }
@@ -3070,8 +3076,11 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-form-header > .connection-property-tabs { flex: none; margin: 0; }
 .connect-form-header > .connection-property-tabs > button { margin-bottom: -1px; }
 .connect-tab-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 5px; margin-inline-start: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
-.connect-form-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--varia-space-3) var(--varia-space-4); }
+/* The scroll bar's 8 px are always kept, out of the side padding, so the fields end where the header does with or without it. */
+.connect-form-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: var(--varia-space-3) calc(var(--varia-space-4) - 8px) var(--varia-space-3) var(--varia-space-4); }
 .connect-dialog .property-row { grid-template-columns: 164px minmax(0, 1fr); }
+/* A line for a field's note, there before it has one, so a note that comes or goes moves nothing below. */
+.connect-dialog .connect-note-row { align-items: start; min-height: calc(var(--varia-size-xs) * 1.6 + var(--varia-space-1)); margin-top: calc(-1 * var(--varia-space-1)); }
 .connect-dialog .property-row > label { font-size: var(--varia-size-sm); }
 .connect-pw-saved { display: inline-flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; padding: 2px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-size: var(--varia-size-xs); font-weight: 500; }
 .connect-change-password { margin-top: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-widget-border); border-inline-start: 3px solid var(--varia-focusBorder); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); display: flex; flex-direction: column; gap: var(--varia-space-2); scroll-margin-block: var(--varia-space-3); }
@@ -3125,7 +3134,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-tested { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .connect-tested > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; }
 .connect-tested > .field-note[data-tone="success"] [data-icon] { color: var(--varia-successForeground); }
-.connect-tested > .field-note[data-tone="warning"] [data-icon] { color: var(--varia-warningForeground); }
 /* A narrow window stacks the panes (saved servers above the form) in one scroll so neither is starved. */
 .connection-modal.connect-dialog.is-stacked { grid-template-columns: minmax(0, 1fr); }
 .connection-modal.connect-dialog.is-stacked .connect-panes { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
@@ -3133,7 +3141,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connection-modal.connect-dialog.is-stacked .connect-sources-pane { flex: none; border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
 .connection-modal.connect-dialog.is-stacked .connect-sources-pane .connection-sources { flex: none; height: 156px; }
 .connection-modal.connect-dialog.is-stacked .connect-form-pane { flex: 1 0 auto; min-height: auto; }
-.connection-modal.connect-dialog.is-stacked .connect-form-scroll { flex: none; min-height: auto; overflow-y: visible; }
+.connection-modal.connect-dialog.is-stacked .connect-form-scroll { flex: none; min-height: auto; overflow-y: visible; padding-inline-end: var(--varia-space-4); }
 .connection-modal.connect-dialog.is-stacked .connect-actions { grid-column: 1; }
 @media (max-width: 720px) {
   .connection-modal.connect-dialog { grid-template-columns: minmax(0, 1fr); }
@@ -3142,7 +3150,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .connect-sources-pane { flex: none; border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
   .connect-sources-pane .connection-sources { flex: none; height: 156px; }
   .connect-form-pane { flex: 1 0 auto; min-height: auto; }
-  .connect-form-scroll { flex: none; min-height: auto; overflow-y: visible; }
+  .connect-form-scroll { flex: none; min-height: auto; overflow-y: visible; padding-inline-end: var(--varia-space-4); }
   .connect-actions { grid-column: 1; }
 }
 .keybinding { display: inline-flex; gap: 3px; flex-shrink: 0; }
@@ -3496,7 +3504,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .load-sample-rows input { width: 120px; flex: none; }
 .load-sample-label { font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); }
 .load-sample-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-dialog-descriptionForeground); }
-.load-sample-dialog .field-note[data-tone="warning"] { color: var(--varia-warningForeground); }
 .bigquery-cost-sentence { margin: 0; }
 .bigquery-cost-opt-out { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; }
 .bigquery-cost-opt-out > .checkbox-label { flex: none; }

@@ -969,7 +969,17 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       await act(async () => { setNativeValue(dupInput, 'production') })
       const createBtn2 = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Create')!
       await act(async () => createBtn2.click())
-      expect(host.textContent).toContain('A folder with this name already exists.')
+      // Beside the field it is about, which names it, and not down at the form's foot.
+      const refusal = host.querySelector('#connect-folder-name-error')!
+      expect(refusal.textContent).toBe('A folder with this name already exists.')
+      expect(refusal.getAttribute('role')).toBe('alert')
+      expect(refusal.closest('.connect-folder-form')).toBe(dupInput.closest('.connect-folder-form'))
+      expect(dupInput.getAttribute('aria-describedby')).toBe(refusal.id)
+      expect(dupInput.getAttribute('aria-invalid')).toBe('true')
+      expect(host.querySelector('.connect-outcome')).toBeNull()
+      await act(async () => { setNativeValue(dupInput, 'production 2') })
+      expect(refusal.textContent).toBe('')
+      expect(dupInput.hasAttribute('aria-invalid')).toBe(false)
       const cancelCreate = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel')!
       await act(async () => cancelCreate.click())
 

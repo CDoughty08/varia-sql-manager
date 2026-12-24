@@ -1193,8 +1193,8 @@
         },
         "objectExplorer.disconnectedIndicator": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Ring at the end of a server's row once its connection was lost with the SQL backend. Default $textMuted (Dark #9298a4, Light #5c6370).",
-          "markdownDescription": "(Varia) Ring at the end of a server's row once its connection was lost with the SQL backend. Default `$textMuted` (Dark `#9298a4`, Light `#5c6370`)."
+          "description": "(Varia) Ring at the end of a server's row while it connects or disconnects, and once its connection was lost with the SQL backend. Default $textMuted (Dark #9298a4, Light #5c6370).",
+          "markdownDescription": "(Varia) Ring at the end of a server's row while it connects or disconnects, and once its connection was lost with the SQL backend. Default `$textMuted` (Dark `#9298a4`, Light `#5c6370`)."
         },
         "searchKind.foreground": {
           "$ref": "#/definitions/value",

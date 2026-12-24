@@ -64,7 +64,16 @@
 
 #### Connections
 
-<!-- ui-fixes:connect -->
+- **Typed connections show their saved labels:** typing the server and sign-in of a saved connection fills in its name,
+  color and read-only choice along with its environment. Cancel no longer asks to save changes you did not make, and
+  Connect no longer offers to clear those labels.
+- **A steady Connect form:** typing a password, checking Remember password and loading databases no longer move the fields
+  below. What Save does with the password is now said under Remember password.
+- **Why Connect is off:** when an Advanced value is out of range, the reason shows above the buttons on every tab.
+- **Warnings that look like warnings:** warnings in the Connect dialog have a warning color and icon, and a folder name that
+  is taken says so right under its field.
+- **Honest connection dots:** a server that is still connecting or disconnecting shows a gray ring in Object Explorer, not
+  the green dot of a connected one.
 
 #### Query editor
 

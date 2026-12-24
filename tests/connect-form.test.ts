@@ -64,6 +64,14 @@ describe('Connect dialog v2 form', () => {
     expect(rowTitle({ displayName: 'Production Finance Reporting Cluster Primary', server: 'prod-sql-01', database: 'FinanceDW' })).toBe('Production Finance Reporting Cluster Primary\nprod-sql-01 · FinanceDW')
     expect(rowTitle({ displayName: '', server: 'localhost', database: '' })).toBe('localhost')
   })
+  it('keeps a line for each note and room for the scroll bar, so neither moves a field', () => {
+    expect(valueOf('.connect-dialog .connect-note-row', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6 + var(--varia-space-1))')
+    expect(valueOf('.connect-folder-note', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6)')
+    expect(valueOf('.connect-form-scroll', 'scrollbar-gutter')).toBe('stable')
+  })
+  it('gives every warning note the warning color', () => {
+    expect(valueOf('.field-note[data-tone="warning"]', 'color')).toBe('var(--varia-warningForeground)')
+  })
   it('keeps one bounded two-pane size, stacking the panes in a narrow window', () => {
     expect(valueOf('.connection-modal.connect-dialog', 'width')).toBe('min(900px, calc(100vw - 40px))')
     expect(valueOf('.connection-modal.connect-dialog', 'height')).toBe('min(730px, calc(100vh - 40px))')

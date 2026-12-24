@@ -107,6 +107,25 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
 }
 
 /** Limits for Connect's resizable saved-connections rail; shared between CSS/layout and tests. */
+/** The labels of a connection the Connect form shows beside its settings. */
+export type FormLabels = Pick<ConnectionOptions, 'displayName' | 'color' | 'environment' | 'readOnly'>
+export type FormLabel = keyof FormLabels
+/**
+ * The labels to show for the saved `entry` a form's typed settings name, as choosing it from History would, so blanks
+ * nobody chose never read as a wish to clear them. A label the user edited, or one the form began with, stays; one filled in
+ * here (`filled`) follows the settings to another entry, and goes again when they name none.
+ */
+export function fillEntryLabels(fields: readonly FormLabel[], form: FormLabels, entry: FormLabels | undefined, edited: ReadonlySet<FormLabel>, filled: ReadonlySet<FormLabel>): { readonly patch: Partial<FormLabels>; readonly filled: ReadonlySet<FormLabel> } {
+  const patch: Partial<FormLabels> = {}, next = new Set<FormLabel>()
+  for (const field of fields) {
+    if (edited.has(field) || form[field] && !filled.has(field)) continue
+    const value = entry?.[field] || undefined
+    if (value) next.add(field)
+    if (value !== (form[field] || undefined)) Object.assign(patch, { [field]: value })
+  }
+  return { patch, filled: next }
+}
+
 export const connectRailLimits = { defaultWidth: 320, minWidth: 220, maxWidth: 480, minFormWidth: 420, stackBelow: 720 } as const
 
 export interface SqlAdvancedNumericRule {

@@ -96,6 +96,22 @@ describe('Connect dialog: BigQuery', () => {
     expect(() => view.button('Undo')).toThrow('Missing button')
   })
 
+  it('shows all the labels of the saved connection a typed project names, and takes them back for another project', async () => {
+    const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName: 'Alpha billing', color: '#e66b73', environment: 'Production' }, favorite: false }
+    const view = await mount({ bigQuery: [saved], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    const labels = () => [view.$<HTMLInputElement>('#connect-name')!.value, view.$<HTMLSelectElement>('#connect-environment')!.value]
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect(labels()).toEqual(['Alpha billing', 'Production'])
+    await view.click('Cancel')
+    expect(document.body.querySelector('.sub-dialog')).toBeNull()
+    expect(view.onClose).toHaveBeenCalledOnce()
+    await view.set('#connect-bq-project', 'varia-alphabet')
+    expect(labels()).toEqual(['', ''])
+    await view.set('#connect-name', 'Mine')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect(labels()).toEqual(['Mine', 'Production'])
+  })
+
   it('opens with the type used last, and shows the account gcloud signs in as', async () => {
     const profile: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }, favorite: false, lastConnected: '2026-11-10T10:00:00.000Z' }
     const view = await mount({ bigQuery: [profile], sqlLastConnected: '2026-11-09T10:00:00.000Z' })
@@ -293,6 +309,10 @@ describe('Connect dialog: BigQuery', () => {
     await view.set('#bq-impersonate', 'svc@proj.iam')
     await view.set('#bq-impersonate', 'svc@proj.iam.')
     expect(view.button('Connect').disabled).toBe(true)
+    // Said once, above the footer, and the field points at it beside its own note.
+    const alerts = [...view.host.querySelectorAll('[role="alert"]')].filter(alert => alert.textContent)
+    expect(alerts.map(alert => [alert.id, !!alert.closest('.connect-outcome')])).toEqual([['connect-advanced-error', true]])
+    expect(view.$('#bq-impersonate')!.getAttribute('aria-describedby')).toBe('connect-advanced-error bq-impersonate-note')
     await view.click('Connection Properties')
     expect(view.button('Connect').disabled).toBe(true)
     expect(view.button('Save').disabled).toBe(true)

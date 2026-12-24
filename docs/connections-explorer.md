@@ -177,7 +177,15 @@ but need the new one entered when they next connect, as after Connect with a new
 and saving forgets the saved password, as Connect does. A remembered password belongs to its login settings: saving
 others (authentication, login, Encrypt, Trust server certificate, Host name in certificate, or the Advanced server
 certificate, failover partner or network protocol) forgets it, and Save says so. Without Remember password, Save keeps the settings and says the password was not kept. A line under
-Password says which applies.
+Remember password says which applies. That line, and the one under Database Name, keep their place while empty, so typing
+a password or loading the databases moves no field.
+
+Typing the settings of a saved connection fills in its labels too (Name, Color, Environment and Open tabs read-only by
+default), as choosing it from the list does, so Connect and Cancel do not ask about labels you never changed. A label you
+set or cleared yourself stays as you left it, and typing another server takes the filled-in ones away.
+
+An Advanced value out of range turns off Connect, Save and Test Connection, and a line above them says which value and
+what it may be, on every tab. A folder name that cannot be used says why under its field.
 
 **Test Connection**, beside Reset, signs in with the form as it is (a typed or remembered password included) through
 the same path and limits as Load databases, so like Load databases it signs in to the login's default database first
