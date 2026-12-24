@@ -6931,7 +6931,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-doc > .inline-error, .agent-schedules-doc > .field-note { margin: var(--varia-space-2) var(--varia-space-3) 0; }
 .agent-schedules-split { flex: 1; min-height: 0; }
 .agent-schedules-grid-wrap { flex: 1; min-width: 0; min-height: 0; overflow: auto; border: 0; }
-.agent-schedules-note { padding: var(--varia-space-3); }
+.agent-schedules-note { padding: var(--varia-space-3) var(--varia-space-2); }
 .agent-schedules-grid th { font-weight: 600; }
 /* As wide as a run's date and time, so switching a schedule off or on does not move the columns before it. */
 .agent-schedules-grid .agent-schedules-next { min-width: 22ch; }

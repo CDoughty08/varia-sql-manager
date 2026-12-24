@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, chooseJamSuspend, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, seeToast, toolbarOverlaps, liveGridView, gridColumnPlace } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, chooseJamSuspend, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, searchFieldOf, seeToast, toolbarOverlaps, liveGridView, gridColumnPlace } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -643,8 +643,8 @@ try {
   expect((await documentHeader(viewer()).boundingBox()).height, 'the narrow header stays one row').toBe(wideHeader.height)
   for (const name of wideNames) await expect(documentHeader(viewer()).getByRole('button', { name, exact: true })).toBeVisible()
   // The filters keep one row there, and the text filter is the widest box of the row.
-  const filterBox = name => viewer().getByRole('toolbar', { name: 'History filters', exact: true }).getByRole(name === 'Step' ? 'spinbutton' : 'searchbox', { name, exact: true }).boundingBox()
-  const [textFilter, stepFilter] = [await filterBox('Job, step or message contains'), await filterBox('Step')]
+  const filters = viewer().getByRole('toolbar', { name: 'History filters', exact: true })
+  const [textFilter, stepFilter] = [await searchFieldOf(filters.getByRole('searchbox', { name: 'Job, step or message contains', exact: true })).boundingBox(), await filters.getByRole('spinbutton', { name: 'Step', exact: true }).boundingBox()]
   expect(textFilter.y, 'the narrow filters stay on one row').toBe(stepFilter.y)
   expect(textFilter.width, 'the narrow text filter is wider than Step #').toBeGreaterThan(stepFilter.width)
   await resizeContent(app, page, ...fullSize)
