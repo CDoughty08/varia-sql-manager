@@ -948,7 +948,7 @@ try {
   await expect(activeTrace).toContainText('Dst FactSales')
   // Verify Schema Propagation / Refresh Metadata surface & Diagnostics inspector tab on Data Flow.
   const dfToolbar = page.getByRole('toolbar', { name: 'Data Flow designer toolbar' })
-  await expect(toolbarAction(dfToolbar, 'Refresh Metadata')).toBeEnabled()
+  await expect(dfToolbar.locator('button').filter({ hasText: 'Refresh Metadata' })).toBeEnabled()
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
   await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()
