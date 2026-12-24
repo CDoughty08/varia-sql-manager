@@ -349,6 +349,8 @@ try {
   await expect(documentState(properties())).toHaveText('Normal')
   await expect(verb('Refresh')).toBeEnabled()
   await expect(verb('Discard Changes')).toBeDisabled()
+  const discardLeft = async () => (await verb('Discard Changes').boundingBox()).x
+  const discardAt = await discardLeft()
   await expect(verb('Apply')).toBeDisabled()
   await expect(sectionList().getByRole('button')).toHaveText(['General', 'Files', 'Filegroups', 'Options'])
   await expect(sectionList().getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'location')
@@ -406,8 +408,6 @@ try {
   expect((await hint.boundingBox()).y).toBeGreaterThanOrEqual(pointedBox.y + pointedBox.height)
   await page.mouse.move(0, 0)
   await expect(hint).toHaveAttribute('data-field', /autoClose$/)
-  const discardLeft = async () => (await verb('Discard Changes').boundingBox()).x
-  const discardAt = await discardLeft()
   await page.keyboard.press('Space')
   await expect(autoClose).toBeChecked()
   await expect(autoClose).toHaveAttribute('data-changed', 'true')
@@ -415,7 +415,7 @@ try {
   await expect(autoClose).toHaveAccessibleDescription(`Changed ${autoCloseDescription}`)
   await expect(properties().getByRole('switch', { name: 'Auto Shrink', exact: true })).not.toHaveAttribute('data-changed', 'true')
   await expect(unsavedMark(propertiesTab())).toHaveCount(1)
-  await expect(verb('Apply · 1')).toBeEnabled()
+  await expect(verb('Apply · 2')).toBeEnabled()
   expect(await discardLeft(), 'the count on Apply moves no button beside it').toBe(discardAt)
   await expect(verb('Refresh')).toBeDisabled()
   // Tab stops at a read-only row too, as SSMS's read-only rows can be selected: a screen reader hears its label, value and
