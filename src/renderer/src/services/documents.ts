@@ -33,7 +33,8 @@ export const isWelcomeQuery = (text: string): boolean => welcomeTexts.some(welco
 /** A Monaco model for a document's text in its language ('sql', 'xml' or 'json'). */
 export type ModelFactory = (text: string, uri: string, language: string) => editor.ITextModel
 /** A large text still being appended, one chunk a frame; edits the user makes meanwhile keep the document dirty. */
-interface Fill { appending: boolean; userEdited: boolean; done: Promise<void>; finish: () => void }
+/** `lines`: how many the whole value has, counted with its second chunk. */
+interface Fill { appending: boolean; userEdited: boolean; lines?: number; done: Promise<void>; finish: () => void }
 /** `plain`: a large value document, shown without bracket matching and colours. */
 interface DocumentEntry {
   model: editor.ITextModel
@@ -197,6 +198,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   private successor?: (closing: string) => string | undefined
   /** The bracket matching mode applied to each editor, so it changes only when it must. */
   private readonly matching = new Map<editor.IStandaloneCodeEditor, 'always' | 'near' | 'never'>()
+  /** The gutter's least digits set on each editor (Monaco's `lineNumbersMinChars`), when not Monaco's own. */
+  private readonly gutters = new WeakMap<editor.IStandaloneCodeEditor, number>()
   private disposed = false
   private queryCounter = 1
   private readonly closedQueries: ClosedQuery[] = []
@@ -948,6 +951,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const fill: Fill = entry.fill = { appending: false, userEdited: false, done, finish }
     const step = () => {
       if (this.disposed || this.entries.get(id) !== entry || entry.fill !== fill) { fill.finish(); return }
+      if (fill.lines === undefined) { fill.lines = lineCount(text); this.reserveGutters(entry) }
       const { model } = entry, end = chunkEnd(text, at), line = model.getLineCount(), column = model.getLineMaxColumn(line)
       fill.appending = true
       try { model.applyEdits([{ range: { startLineNumber: line, startColumn: column, endLineNumber: line, endColumn: column }, text: text.slice(at, end) }]) }
@@ -955,6 +959,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       at = end
       if (at < text.length) { this.frame(step); return }
       entry.fill = undefined
+      this.reserveGutters(entry)
       // Typing during the fill is not part of the value, so it leaves the document dirty.
       this.replace(id, { savedVersionId: fill.userEdited ? null : model.getAlternativeVersionId(), dirty: fill.userEdited })
       fill.finish()
@@ -986,12 +991,22 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const mode: 'always' | 'near' | 'never' = entry?.plain ? 'never' : configured === true ? 'always' : configured === false ? 'never' : configured
     if (mode !== (this.matching.get(instance) ?? 'always')) { this.matching.set(instance, mode); instance.updateOptions({ matchBrackets: mode }) }
   }
+  /** Room for a filling value's last line number, from the start: a gutter that widens during the fill makes Monaco wrap
+   *  every line again under Word Wrap, in the same task as a chunk. A full value's own line count keeps the room. */
+  private reserveGutter(instance: editor.IStandaloneCodeEditor, entry: DocumentEntry | undefined): void {
+    const digits = Math.max(monacoGutterDigits, String(entry?.fill?.lines ?? 0).length)
+    if (digits !== (this.gutters.get(instance) ?? monacoGutterDigits)) { this.gutters.set(instance, digits); instance.updateOptions({ lineNumbersMinChars: digits }) }
+  }
+  private reserveGutters(entry: DocumentEntry): void {
+    for (const [instance, shown] of this.shown) if (shown.pane === 'primary' && this.entries.get(shown.id) === entry) this.reserveGutter(instance, entry)
+  }
   private showModel(instance: editor.IStandaloneCodeEditor, id: string, pane: 'primary' | 'secondary' = 'primary'): void {
     const entry = this.entries.get(id)
     const model = pane === 'secondary' ? entry?.secondaryModel : entry?.model
     this.matchBrackets(instance, entry)
     this.shown.set(instance, model ? { id, pane } : { id: '', pane })
     instance.setModel(model ?? null)
+    this.reserveGutter(instance, pane === 'primary' ? entry : undefined)
     const viewState = pane === 'secondary' ? entry?.secondaryViewState : entry?.viewState
     if (model && viewState) instance.restoreViewState(viewState)
     if (model) this.applyPendingReveal(instance, id)
@@ -1379,6 +1394,15 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   }
 }
 
+/** Monaco's own `lineNumbersMinChars`. */
+const monacoGutterDigits = 5
+/** The lines a model of `text` has: a CRLF, an LF or a lone CR ends one. */
+function lineCount(text: string): number {
+  let lines = 1
+  for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) lines++
+  for (let at = text.indexOf('\r'); at >= 0; at = text.indexOf('\r', at + 1)) if (text.charCodeAt(at + 1) !== 10) lines++
+  return lines
+}
 /** Where the chunk of `text` that starts at `at` ends: never inside a surrogate pair or a CRLF, which the model would split. */
 function chunkEnd(text: string, at: number, size: number = gridLimits.documentChunk): number {
   let end = Math.min(text.length, at + size)

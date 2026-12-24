@@ -54,7 +54,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     const split = read('src', 'renderer', 'src', 'results', 'QuerySplit.tsx')
     expect(split).toContain('const shown = useServiceSelector(output, () => output.get(tabId).shown)')
     expect(split).toMatch(/\{shown && <div ref=\{sash\} className="output-sash"/)
-    expect(split).toMatch(/\{shown && <div className="query-output-slot">\s*\{visible && <OutputPane/)
+    expect(split).toMatch(/\{shown && <div className="query-output-slot">\s*\{visible && outputReady && <OutputPane/)
     expect(split).not.toMatch(/\{visible && <div className="query-(?:split|output-slot)/)
     const css = read('src', 'renderer', 'src', 'styles.css')
     expect(css).toMatch(/^\.query-bar \{[^}]*\bheight: var\(--varia-bar\);[^}]*\bflex-shrink: 0;/m)
