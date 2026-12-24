@@ -386,10 +386,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-freshness .stale-badge { flex: 0 1 auto; min-width: 0; }
 /* The age is the badge's own text, which only a block can end in an ellipsis. */
 .explorer-freshness .stale-badge:not([data-stale]), .explorer-freshness .stale-badge > span:not(.codicon) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* A narrow pane drops whole words, first the listing's name (still in the tooltip), so the age and the count stay readable. */
-@container (width < 240px) {
-  .explorer-freshness-scope, .explorer-freshness-separator, .explorer-servers-state { display: none; }
-}
+/* A narrow pane drops whole words, first the count's "connected", then the listing's name (each still in a tooltip), so the age and
+   the count stay readable. The first width is the least that fits a common name beside them. */
+@container (width < 270px) { .explorer-freshness ~ .explorer-servers .explorer-servers-state { display: none; } }
+@container (width < 216px) { .explorer-freshness-scope, .explorer-freshness-separator { display: none; } }
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
 /* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */
 .explorer-live { flex: 0 0 auto; margin-left: auto; line-height: 20px; }

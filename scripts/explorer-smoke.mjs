@@ -1752,7 +1752,7 @@ try {
   await press('ArrowLeft', 'AppData')
   await expect(await explorerRow(page, 'server-a', 'Databases', 'AppData')).toHaveAttribute('aria-expanded', 'false')
   // The footer never shows a fragment: the server count shows whole beside a long listing name, or not at all, at the
-  // default width and in a 200 px pane, where only the listing's name may give way.
+  // default width and in a 200 px pane, which drops whole words and cuts none.
   const serverObjects = await explorerRow(page, 'server-a', 'Server Objects'), wasExpanded = await serverObjects.getAttribute('aria-expanded')
   await expandExplorerPath(page, 'server-a', 'Server Objects')
   await select('server-a', 'Server Objects')
@@ -1770,7 +1770,7 @@ try {
     if (width) await pane.evaluate((element, value) => { element.style.width = value }, `${width}px`)
     const fit = await footerFit()
     expect(fit.servers).not.toBe('fragment')
-    if (!width) expect(fit.clipped).toEqual([])
+    expect(fit.clipped).toEqual([])
   }
   await pane.evaluate(element => { element.style.width = '' })
   // RowEnd's slot holds E2's environment tag and E3's live chips (none here: the stub's connections have no live status):

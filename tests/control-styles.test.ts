@@ -40,9 +40,11 @@ describe('shared control styles', () => {
 
   it('drops words, not letters, from Object Explorer\'s footer when the pane is narrow', () => {
     expect(value('.explorer-footer', 'container-type')).toBe('inline-size')
-    const narrow = rules.find(({ selector, at }) => selector.includes('.explorer-servers-state') && at.some(rule => rule.includes('container')))
-    expect(narrow?.selector.split(',').map(part => part.trim())).toEqual(['.explorer-freshness-scope', '.explorer-freshness-separator', '.explorer-servers-state'])
-    expect(narrow?.declarations.map(({ property, value: set }) => `${property}: ${set}`)).toEqual(['display: none'])
+    const narrow = rules.filter(({ selector, at }) => selector.startsWith('.explorer-') && at.some(rule => rule.startsWith('@container (')))
+    expect(narrow.map(({ selector, at, declarations }) => [at.at(-1), selector, ...declarations.map(({ property, value: set }) => `${property}: ${set}`)])).toEqual([
+      ['@container (width < 270px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-state', 'display: none'],
+      ['@container (width < 216px)', '.explorer-freshness-scope, .explorer-freshness-separator', 'display: none']
+    ])
   })
 
   it('gives an empty editor group\'s message the whole group to center in', () => {
