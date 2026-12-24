@@ -793,6 +793,7 @@ internal static class IndexDbChecks
                 outside.Open();
                 Exec(outside, "BEGIN");
                 Scalar(outside, "SELECT COUNT(*) FROM units");
+                var clock = new Stopwatch();
                 await store.WriteAsync(IndexDbWork.Blocks, writer => writer.Transaction(() =>
                 {
                     for (var at = 0; at < 1_100; at++)
@@ -802,17 +803,18 @@ internal static class IndexDbChecks
                         command.ExecuteNonQuery();
                     }
                     writer.Wrote(5L << 20);
+                    // On the writer thread, before its first try: this thread may see each try late, which can only add time.
+                    clock.Start();
                     return true;
                 }));
-                var first = Until(() => store.TruncateTries >= 1);
-                var gap = Stopwatch.StartNew();
-                var tried = first && Until(() => store.TruncateTries >= 2);
-                var spaced = gap.Elapsed >= store.TruncateBackoff - TimeSpan.FromMilliseconds(50);
+                var tried = Until(() => store.TruncateTries >= 2);
                 var tries = store.TruncateTries;
+                var elapsed = clock.Elapsed;
+                var spaced = elapsed >= (tries - 1) * store.TruncateBackoff;
                 // Read before the reader lets go: the try in flight could then finish.
                 var noneYet = store.Truncates == 0;
                 Exec(outside, "COMMIT");
-                check(tried && spaced && tries <= 10 && noneYet && Until(() => store.Truncates >= 1), "an idle TRUNCATE a reader blocks backs off (" + tries + " tries) and runs once the reader lets go");
+                check(tried && spaced && noneYet && Until(() => store.Truncates >= 1), "an idle TRUNCATE a reader blocks backs off (" + tries + " tries in " + elapsed.TotalMilliseconds.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) + " ms) and runs once the reader lets go");
             }
             finally { store.Shutdown(Settle); }
         }

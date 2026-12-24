@@ -1,5 +1,5 @@
-// The SQL Server Agent proxy document and the Credential document (AG-8b, docs/agent-plan.md › Alerts, operators, proxies, credentials,
-// docs/agent-ui-rethink.md › rx-proxy, rx-credential). What their describes read, the drafts the documents edit, what Save sends, the problems
+// The SQL Server Agent proxy document and the Credential document
+// (docs/sql-server-agent.md › Proxies and credentials). What their describes read, the drafts the documents edit, what Save sends, the problems
 // they show and their commands. A proxy is one screen (General, Subsystems, Principals, References were SSMS's pages) whose credential can be
 // created in place: Save runs CREATE CREDENTIAL, then sp_add_proxy or sp_update_proxy, then the subsystem grants and revokes, in one
 // transaction, and then the principal grants and revokes without one (msdb's principal check dooms a user transaction). A credential's secret never enters a model, a draft or a snapshot: it lives in the renderer's secret slot, travels only in

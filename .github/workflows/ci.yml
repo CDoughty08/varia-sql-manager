@@ -29,9 +29,10 @@ env:
 
 # After the scope check, every validation job starts at once and builds what it needs itself: the checks, the live SQL Server checks, the smoke shards and
 # the benchmarks run side by side, so a failure in one hides nothing in the others and the run takes as long as its
-# longest job. Every code-changing pull request runs every platform, drafts included: the repository is public, so runners cost nothing.
+# longest job. Every code-changing pull request runs on Linux and Windows, drafts included: the repository is public, so runners cost nothing.
+# macOS runs on main pushes and full manual runs only, for now: GitHub is short of macOS runners, and a job none picks up is cancelled.
 # What a public repository does pay in is concurrency (20 jobs at once across the account, 5 of them macOS). A code-changing PR
-# runs 14 jobs: 12 validation jobs plus scope and result. Three smoke shards per platform and two live jobs (the second running
+# runs 13 jobs: 11 validation jobs plus scope and result. Three smoke shards per platform and two live jobs (the second running
 # groups 2/3 and 3/3 concurrently against two SQL containers) keep every job within budget while freeing runner slots; no job repeats
 # another's work. Report-only work stays off pull requests: Linux's 1024x768 repeats of suites the
 # Windows shards already run at that size run on main only, and the desktop benchmarks run daily (bench-desktop.yml).
@@ -87,6 +88,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
+        # The main push checks macOS before a release: release-gate.mjs needs that commit's CI result (docs/ci.md, Layout).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
     runs-on: ${{ matrix.os }}
     # Room for every timed step below (tests/ci-workflow.test.ts) plus the setup before them.
     timeout-minutes: 30

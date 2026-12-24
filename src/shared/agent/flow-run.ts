@@ -1,4 +1,4 @@
-// The Flow view's run overlays (docs/sql-server-agent.md › Steps › Flow; docs/agent-ui-rethink.md › Flow view, decisions 4 and 5): a run's
+// The Flow view's run overlays (docs/sql-server-agent.md › Steps › Flow): a run's
 // history rows as passes over the steps, and what the graph draws for them. Run draws one finished (or running) run: the path it took
 // in bold with the order on each edge, each step's outcome and duration (×N and each pass for a step a loop ran more than once), and the
 // steps it never reached faded. Live run adds the current step, from the job header's live state, and the two ways it can go next.

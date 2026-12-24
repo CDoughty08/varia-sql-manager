@@ -4,7 +4,7 @@ using Varia.Backend.Agent;
 
 namespace Varia.Backend.Explorer;
 
-/// <summary>The SQL Server Agent node's listings (docs/agent-plan.md › Object Explorer): its pre-folder step, and the msdb
+/// <summary>The SQL Server Agent node's listings (docs/sql-server-agent.md › Object Explorer): its pre-folder step, and the msdb
 /// catalog listings of jobs, alerts, operators, proxy subsystems and proxies, all constant <see cref="CatalogSql"/> text run in
 /// msdb through the scope wrapper and checked by its lint; the error logs list through <see cref="AgentReader"/>
 /// (<c>xp_enumerrorlogs</c>), since CatalogSql stays free of EXEC.</summary>

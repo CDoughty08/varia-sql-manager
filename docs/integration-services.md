@@ -8,7 +8,7 @@ package or environment, as in SSMS) opens its properties as a document tab, whic
 and environment variables (never querying or storing sensitive values), with dedicated **SSIS Packages** and **SSIS Catalog**
 filter chips, double-click/Enter opening their Properties tab, and a live details pane showing properties, parameters,
 variables, references and recent package runs. Varia writes to the catalog in five ways: **Create Catalog** (Integration
-Services Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does; **Execute Package** (package › Execute…,
+Services Catalogs › Create Catalog…), which creates `SSISDB` as SSMS 22 does; **Execute Package** (package › Execute…,
 Execute… on a package's runs page, or Re-run… on a past run page); **Stop Operation** (`ssis.execute`), offered both in
 Operations' list and directly on a running execution's run page; Project Properties' **References** section (Project
 references, below), which adds and removes a project's environment references; and **Catalog Properties** (below).
@@ -295,7 +295,7 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
 
 This page records what is known about the catalog that the SSIS work builds on, how it was found out, and the test
 fixtures that stand in for a catalog where there is none; its last part, generated from `src/shared/ssis/catalog.ts`,
-is the reference for the tree, the reads, the catalog's code tables and the limits. The design is D-ssis (wave 4).
+is the reference for the tree, the reads, the catalog's code tables and the limits.
 
 ## Fixtures
 
@@ -314,13 +314,13 @@ row-level security, no `internal` schema and no CLR, and nothing in it runs a pa
 execution to Running and `varia_fake_finish` ends it as the package runner would. `catalog.event_messages` is a view of
 `operation_messages` LEFT JOIN the fake's `varia_event_messages`, as the real view joins `internal.event_messages`, so
 a message whose event row is not there yet, or an operation-only message, reads with NULL event columns there as it
-does in a real catalog (14.3). The fake has the catalog's `ssis_admin` and `ssis_logreader` roles. Later SSIS work
+does in a real catalog. The fake has the catalog's `ssis_admin` and `ssis_logreader` roles. Later SSIS work
 points the backend at it through an internal test option, never a request field. Checks against it never claim real
 SSIS behaviour.
 
 The fake has no `internal` schema, so `SsisProfile` finds its features in the catalog's views instead, which the fake
 has as tables with the manifest's columns: `eventMessageGuid` is `catalog.event_messages.event_message_guid` and
-`executedCount` is `catalog.executions.executed_count` (D-ssis 4.1 named `internal` tables), so the fake reads as the
+`executedCount` is `catalog.executions.executed_count`, so the fake reads as the
 2025 catalog does. It has none of the catalog's functions and only eight of its procedures, so `operationLogSize` and
 `checkSchemaVersion` read as absent there.
 
@@ -455,52 +455,83 @@ What the checks prove:
   `VariaScratch_…_ssisref` database. Neither creates, changes or drops `SSISDB`; the restored copy is never named
   `SSISDB` and gets no master key, CLR, logins or jobs. Run it once per server version that has Integration Services.
 
-## Verified on
+## Verified catalog facts
 
-SQL Server 2025 RTM (17.0.1000.7) Enterprise Developer on Windows 11, with Integration Services 2025 installed
-(`MsDtsServer170`). The catalog had not been created yet (2026-10-21), so the facts below come from its catalog backup,
-`C:\Program Files\Microsoft SQL Server\170\DTS\Binn\SSISDBBackup.bak` (catalog schema version 8, build 17.0.1000.7),
-restored under a scratch name: the same file Create Catalog restores. They describe the catalog's schema and procedure
-code, not its behaviour under load. "Backup" marks what the backup shows, "fake" what the fake catalog reproduces, and
-"open" what still needs a real catalog (the probe, the drift check and the fixture project), another version or Azure.
+Most of these come from SQL Server 2025's catalog backup (`SSISDBBackup.bak`, schema version 8, build 17.0.1000.7),
+the file Create Catalog restores, and from SSMS 22's object model. They describe the catalog's schema and procedure
+code, not its behaviour under load.
 
-| Item | Question (D-ssis 14) | Answer | Status |
-| --- | --- | --- | --- |
-| 14.1 | SSISDB's compatibility level, RCSI default and collation | 2025's backup: compatibility level 170, READ_COMMITTED_SNAPSHOT off, snapshot isolation off, `SQL_Latin1_General_CP1_CI_AS`. So live reads default to READ UNCOMMITTED with `LOCK_TIMEOUT 1000` (owner decision 4). Whether Create Catalog changes any of these, and other versions, are not known; the drift check prints the real catalog's | Backup; open for a created catalog and 2016 to 2022 |
-| 14.2 | Indexes the tails read, and the cost of row-level security | `internal.operation_messages`: clustered `operation_message_id`, nonclustered `operation_id` (whose key carries the clustered key, so `operation_id = @op AND operation_message_id > @after` is a range seek); the same pair on `event_messages`; `executable_statistics` has `execution_id`; `execution_component_phases` has (`execution_id`, `sequence_id`); `execution_data_statistics` has only its clustered `data_stats_id`. Every view filters with `operation_id IN (SELECT id FROM internal.current_user_readable_operations) OR IS_MEMBER('ssis_admin') = 1 OR IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('ssis_logreader') = 1`. Its cost on a large catalog is not measured | Backup; open for timings |
-| 14.3 | Out-of-order identity commits; is `event_message_id` the `operation_message_id`? | Yes: `FK_EventMessages_OperationMessageId_OperationMessage` (`event_messages.event_message_id` to `operation_messages.operation_message_id`, cascade), and `internal.event_messages` has no identity. More: `catalog.event_messages` is `operation_messages LEFT JOIN event_messages` on that id, so it lists every operation message (event columns NULL when there is no event, as for the operation-only messages `internal.append_operation_message` writes), and one tail of `catalog.event_messages` reads every message. But `internal.append_event_message` inserts the operation message and then the event row as two separate statements, with no transaction, so the operation message commits first: for a moment, in every isolation mode, the view lists the message with its `message` and NULL `package_name`, `event_name`, `message_source_name`, `execution_path`, `threadID` and `message_code`. A tail that keys on the id must read again the rows whose event columns were NULL within the settle window (S4), or it keeps the incomplete row and drops the complete one as a duplicate; the fake reproduces it (`varia_fake_run @event_after_lock`). Scale Out messages come from `*_scaleout` tables with `operation_message_id = -1` and `event_message_id` NULL, so an id keyset never reads them; a Scale Out execution needs `event_message_guid`. `operation_message_id` is an identity, so concurrent writers can commit out of id order; the fake reproduces that, while ISServerExec's real ordering under load is not measured | Backup and fake; open for real load (fixture package Chatty) |
-| 14.4 | `execution_id` = `operation_id`, and for validations | Yes: `FK_Executions_ExecutionId_Operations` and `FK_Validations_ValidationId_Operations`, both cascading from `internal.operations`. A Stop Operation is an operation of its own (type 202) | Backup |
-| 14.5 | Does `validate_*` hold the call, does `deploy_project` return before ISServerExec finishes, can the procedures run inside a caller's transaction? | `deploy_project` holds it: after starting the deployment it polls every second until the deploy operation leaves Running (or its ISServerExec process is gone). It runs at SERIALIZABLE, and like `internal.prepare_stop` it takes a savepoint when the caller has a transaction open. `create_execution` serializes on the application lock `MS_ISServer_Create_Execution` (5 s, twice, then 27195). `start_execution` moves an execution to Pending (5) and leaves Running (2) to ISServerExec. Validation runs in CLR (`internal.validate_project_internal`), so whether it waits is not visible | Backup for deploy, create and start; open for validate and nesting in general |
-| 14.6 | Catalog property defaults, ranges, the startup-procedure default, `get_operation_log_size` and `check_schema_version` | 2025's backup: `RETENTION_WINDOW` 365, `MAX_PROJECT_VERSIONS` 10, `SERVER_LOGGING_LEVEL` 1, `OPERATION_CLEANUP_ENABLED` and `VERSION_CLEANUP_ENABLED` TRUE, `ENCRYPTION_ALGORITHM` AES_256, `SERVER_OPERATION_ENCRYPTION_LEVEL` 2, `DEFAULT_EXECUTION_MODE` 0, `SERVER_CUSTOMIZED_LOGGING_LEVEL` empty, `SCHEMA_VERSION` 8. There is no `VALIDATION_TIMEOUT` property. `catalog.get_operation_log_size()` and `get_version_log_size()` are scalar functions without parameters returning bigint; `check_schema_version` is a procedure taking `@use32bitruntime smallint`. Ranges are not known. SSMS 22's Create Catalog dialog checks its startup-procedure box when the server's `scan for startup procs` is on (its object model, S9a), so Varia's does too | Backup and SSMS's object model; open for ranges |
-| 14.7 | The SQL Server authentication error, and which procedures refuse | Error 27123, "The operation cannot be started by an account that uses SQL Server Authentication. Start the operation with an account that uses Integrated Authentication." 42 of the 56 catalog procedures raise it, themselves or through what they call (manifest `sqlAuthRefused`): every execution, validation, deployment, Export (`get_project`), version, folder, project, environment, reference, parameter, permission and Stop Operation procedure, `configure_catalog`, `check_schema_version` and the data-tap procedures. Only `get_parameter_values`, the customized logging level procedures, the Scale Out worker procedures, `update_logdb_info`, `update_master_address` and `startup` do not. The test is the caller's login being a SQL Server login, or a database user of type SQL with the login's sid. So D-ssis 8.3's "allowed" row (Configure, Environments, Folders, Stop Operation, Catalog Properties) is wrong for box servers: everything that changes the catalog needs Windows authentication | Backup and fake; open for a live call with a SQL login |
-| 14.8 | SSIS data type to SQL type mapping | `internal.data_type_mapping` (58 rows, manifest `typeMapping`): Boolean and the integer types accept bigint, bit, int, smallint and tinyint; DateTime datetime, datetime2 and smalldatetime; Decimal, Double and Single decimal, float, numeric and real; String char, nchar and nvarchar. The `SqlDbType` Varia must send for `set_execution_parameter_value` (sql_variant) is not checked yet | Backup; open (S6) |
-| 14.9 | Create Catalog: finding the backup and assembly, and post-restore steps | The backup is in the version's `DTS\Binn` folder next to `Microsoft.SqlServer.IntegrationServices.Server.dll` (see 14.12). It holds the `ISSERVER` and `Microsoft.SqlServer.Types` assemblies (UNSAFE), the `MS_SQLISSigningCertificate` certificate, the `ssis_admin`, `ssis_logreader`, `ssis_cluster_executor`, `ssis_cluster_worker` and `ssis_failover_monitoring_agent` roles and the `ddl_cleanup_object_permissions` database trigger, but no master key or symmetric key, and its `dbo` is `sa`. Restoring it upgrades it from database version 984 to the engine's. S9a read SSMS 22's object model (`Catalog.Create` and `CatalogHelper` in its Integration Services assemblies): sysadmin; the backup from the registry's `DTSPath` (`xp_regread` on the server, so a remote server works) checked with `xp_fileexist`; `DatabaseCheck.sql`; CLR in use; the new files beside `master.mdf`, refused if they exist; `RESTORE FILELISTONLY` and `RESTORE DATABASE … WITH REPLACE, MOVE …` with parameters, then `SET READ_WRITE` if needed; `DropMasterKey.sql` and the master key; `CreateCatalog.sql` (assembly trust, `sp_ssis_startup`, `sp_procoption`); `CreateCleanupJobLogin.sql` and `CreateMaintenanceJob.sql`; and on a failure from the restore on, `DropCatalog.sql` and `DropSSISDB.sql`. The dialog enables CLR through SMO first. Varia's Create Catalog does the same, except where noted under Create Catalog below; its dry run restores the backup and creates the master key on this machine, and its destructive live check (`VARIA_TEST_SSIS_CREATE=1`) the rest | SSMS's object model; dry run on 2025; open for the full create (the owner's first Create Catalog) |
-| 14.10 | Azure: SQL authentication and Entra for writes, a stopped IR, `SCHEMA_VERSION_AZURE` | Not checked: no Azure-SSIS IR was available | Open |
-| 14.11 | Lock behaviour of the row-level security under READ UNCOMMITTED, and error 601 during cleanup | The security filter reads `internal.current_user_readable_operations` and role functions (14.2), and `IS_MEMBER` waits on an uncommitted change to its role's members even under READ UNCOMMITTED (see the role functions below). In the fake, a READ COMMITTED read waits on a writer's row until `LOCK_TIMEOUT` (1222) while READ UNCOMMITTED reads through; how the real views behave under load and how often 601 occurs during the nightly cleanup are not measured | Fake; open for a real catalog |
-| 14.12 | The default path of `SSISDBBackup.bak` | `<shared features>\<major>0\DTS\Binn\SSISDBBackup.bak` on every version: SSMS 22's `Catalog.Create` and `EnableSupportForAlwaysOnSecondary` pass the one literal `SSISDBBackup.bak` to `CatalogHelper.GetCatalogBackupPath`, with no version branch, and no SSMS assembly names `SSISDB.bak` (U3's name, which an earlier S9a draft and owner decision "Create Catalog moves forward" took for the files of 2016 to 2022). The .NET check takes the shared-features folder to be the folder above `MSSQL<n>.<instance>` in the engine's service command line (`sys.dm_server_services`), which holds only when Setup put the instance root (`INSTANCEDIR`) and the shared features (`INSTALLSHAREDDIR`, where `DTS` goes) in one folder, as the defaults do and as on this machine; with custom folders it finds no backup and skips its drift check, saying why. The authoritative location is the registry's `HKLM\SOFTWARE\Microsoft\Microsoft SQL Server\<major>0\SSIS\Setup\DTSPath` (`C:\Program Files\Microsoft SQL Server\170\DTS\` here). Create Catalog reads `DTSPath` on the server as SSMS 22 does, so custom folders work; the path is not editable (SSMS's is not either) | Backup on 2025 with default folders; SSMS 22's object model for the name on 2016 to 2022 (no such server here) |
+- **Database settings.** Compatibility level 170, READ_COMMITTED_SNAPSHOT and snapshot isolation off,
+  `SQL_Latin1_General_CP1_CI_AS`. So live reads default to READ UNCOMMITTED with `LOCK_TIMEOUT 1000`.
+- **Indexes the tails read.** `internal.operation_messages` and `event_messages` each have a clustered message id and a
+  nonclustered `operation_id`, so `operation_id = @op AND operation_message_id > @after` is a range seek.
+  `executable_statistics` has `execution_id`; `execution_component_phases` has (`execution_id`, `sequence_id`);
+  `execution_data_statistics` has only its clustered `data_stats_id`.
+- **Row-level security.** Every view filters with `operation_id IN (SELECT id FROM
+  internal.current_user_readable_operations) OR IS_MEMBER('ssis_admin') = 1 OR IS_SRVROLEMEMBER('sysadmin') = 1 OR
+  IS_MEMBER('ssis_logreader') = 1`.
+- **Messages.** `event_message_id` is the `operation_message_id` (`FK_EventMessages_OperationMessageId_OperationMessage`,
+  cascade). `catalog.event_messages` is `operation_messages LEFT JOIN event_messages`, so one tail of it reads every
+  message, with NULL event columns for operation-only messages. `internal.append_event_message` inserts the operation
+  message and then the event row with no transaction, so for a moment, in every isolation mode, the view lists the
+  message without its `package_name`, `event_name`, `message_source_name`, `execution_path`, `threadID` and
+  `message_code`. A tail keyed on the id must read such rows again within the settle window, or it keeps the incomplete
+  row. The id is an identity, so concurrent writers can commit out of id order.
+- **Scale Out** messages come from `*_scaleout` tables with `operation_message_id = -1` and a NULL `event_message_id`,
+  so an id keyset never reads them; a Scale Out execution needs `event_message_guid`.
+- **Ids.** `execution_id` and `validation_id` are operation ids (foreign keys to `internal.operations`, cascading). A Stop
+  Operation is an operation of its own (type 202).
+- **Which calls hold.** `deploy_project` polls every second until its operation leaves Running or its ISServerExec
+  process is gone. It runs at SERIALIZABLE and, like `internal.prepare_stop`, takes a savepoint when the caller has a
+  transaction open. `create_execution` serializes on the application lock `MS_ISServer_Create_Execution` (5 s, twice, then
+  27195). `start_execution` moves an execution to Pending (5) and leaves Running (2) to ISServerExec.
+- **Property defaults.** `RETENTION_WINDOW` 365, `MAX_PROJECT_VERSIONS` 10, `SERVER_LOGGING_LEVEL` 1,
+  `OPERATION_CLEANUP_ENABLED` and `VERSION_CLEANUP_ENABLED` TRUE, `ENCRYPTION_ALGORITHM` AES_256,
+  `SERVER_OPERATION_ENCRYPTION_LEVEL` 2, `DEFAULT_EXECUTION_MODE` 0, `SERVER_CUSTOMIZED_LOGGING_LEVEL` empty,
+  `SCHEMA_VERSION` 8. There is no `VALIDATION_TIMEOUT`. `catalog.get_operation_log_size()` and `get_version_log_size()` are
+  scalar functions returning bigint; `check_schema_version` is a procedure taking `@use32bitruntime smallint`.
+- **SQL Server Authentication** is refused with error 27123 by 42 of the 56 catalog procedures (manifest
+  `sqlAuthRefused`): everything that changes the catalog, runs, validates, deploys, exports or stops needs Windows
+  authentication on box servers. Only `get_parameter_values`, the customized logging level procedures, the Scale Out
+  worker procedures, `update_logdb_info`, `update_master_address` and `startup` accept it. The test is the caller's login
+  being a SQL Server login, or a database user of type SQL with the login's sid.
+- **SSIS to SQL types** (`internal.data_type_mapping`, manifest `typeMapping`). Boolean and the integer types accept bigint,
+  bit, int, smallint and tinyint; DateTime accepts datetime, datetime2 and smalldatetime; Decimal, Double and Single accept
+  decimal, float, numeric and real; String accepts char, nchar and nvarchar.
+- **The backup's contents.** The `ISSERVER` and `Microsoft.SqlServer.Types` assemblies (UNSAFE), the
+  `MS_SQLISSigningCertificate` certificate, the `ssis_admin`, `ssis_logreader`, `ssis_cluster_executor`,
+  `ssis_cluster_worker` and `ssis_failover_monitoring_agent` roles and the `ddl_cleanup_object_permissions` trigger, but no
+  master key or symmetric key; its `dbo` is `sa`.
+- **How SSMS 22 creates a catalog.** As sysadmin: it finds the backup through the registry's `DTSPath` (`xp_regread` on the
+  server, checked with `xp_fileexist`); runs `DatabaseCheck.sql`; needs CLR in use (the dialog enables it first); refuses
+  files that exist beside `master.mdf`; restores with `REPLACE, MOVE`, then `SET READ_WRITE` if needed; runs
+  `DropMasterKey.sql` and makes the master key; then `CreateCatalog.sql` (assembly trust, `sp_ssis_startup`,
+  `sp_procoption`), `CreateCleanupJobLogin.sql` and `CreateMaintenanceJob.sql`. A failure from the restore on runs
+  `DropCatalog.sql` and `DropSSISDB.sql`. Its startup-procedure box is checked when the server's `scan for startup procs` is
+  on. Varia does the same, except where [Create Catalog](#create-catalog) says otherwise.
+- **The backup's path** is `SSISDBBackup.bak` in `DTSPath`'s `Binn` folder on every version
+  (`HKLM\SOFTWARE\Microsoft\Microsoft SQL Server\<major>0\SSIS\Setup\DTSPath`), so custom folders work. The .NET drift
+  check looks above the engine's instance folder instead (`sys.dm_server_services`), so with custom folders it finds no
+  backup and skips, saying why.
+- **Role functions wait on locks.** While another session holds an uncommitted change to a role's members, `IS_MEMBER` of
+  that role waits for it, under READ UNCOMMITTED too (1222 at `LOCK_TIMEOUT 1000`; without a timeout, until the change
+  ends). `IS_SRVROLEMEMBER('sysadmin')` and fixed database roles answer. So `SsisProfile` reads the roles under
+  `LOCK_TIMEOUT 1000`, evaluates `IS_MEMBER` only for logins that are not sysadmin, and answers a lock timeout `BLOCKED`.
+  Every catalog view calls the same `IS_MEMBER`s, so a view read can wait too.
+- **New connections can wait as well.** While another session's transaction creates a user in the catalog's database and
+  adds it to a role, a new connection there from a login without sysadmin waits in the post-login phase until its connect
+  timeout (15 s by default), which no `LOCK_TIMEOUT` bounds. The SSIS pool answers `CONNECTION_LOST`, retryable; a pooled
+  connection opened before is reused without the wait.
 
-Not yet done: the probe against a created catalog, the drift check against it, and the fixture project
-(`tests/fixtures/ssis/VariaFixtures/` with its `.ispac`), which needs Visual Studio's SSIS Projects extension. Each
-"open" item above is settled by one of them or by the PR named. Two more belong to later PRs:
+Not verified:
 
-- **The settle window (C-critic G15).** Whether 2 ticks and 5,000 ms, with a dedupe bound of 10,000 ids, cover how late
-  a real catalog's messages commit (14.3) and how long an event row trails its operation message. The fake only
-  reproduces the hazards; measuring them needs the fixture project's Chatty package on a created catalog. S4 settles
-  it before it ships the defaults.
-- **Role functions under locks (D-ssis 4.1).** D-ssis assumed `IS_MEMBER('ssis_admin')`, `IS_SRVROLEMEMBER('sysadmin')`
-  and `IS_MEMBER('ssis_logreader')` never wait on locks. Not so: while another session holds an uncommitted change to
-  a role's members, `IS_MEMBER` of that role waits for it, under READ UNCOMMITTED too (1222 at `LOCK_TIMEOUT 1000`;
-  without a timeout, until the change ends), as the fake catalog checks and a probe in tempdb showed for a sysadmin
-  caller. `IS_SRVROLEMEMBER('sysadmin')` and fixed database roles answered. That is the engine's behaviour, so
-  `SsisProfile` reads the roles under the live reads' `LOCK_TIMEOUT 1000`, evaluates `IS_MEMBER` only for logins that
-  are not sysadmin, and answers a lock timeout `BLOCKED` like any other read (checked against the fake with a SQL
-  Server login). S1b found that it reaches further: while another session's transaction creates a user in the
-  catalog's database and adds it to a role, a new connection that a login without sysadmin opens into that database
-  waits in the post-login phase until its connect timeout (15 s by default), which no `LOCK_TIMEOUT` bounds; the SSIS
-  pool answers that as `CONNECTION_LOST` ("Could not connect to the server"), retryable, and a pooled connection opened
-  before is reused without the wait. The fake checks warm the pool before they hold the change.
-  Every catalog view's row-level security filter calls the same `IS_MEMBER`s (14.2), so a view read can wait on such
-  a change too (14.11); how the real catalog's `grant_permission` and cleanup touch the roles is not checked.
+- Behaviour under real load: the cost of row-level security on a large catalog, how late messages commit (and so
+  whether a settle window of 2 ticks and 5,000 ms with a dedupe bound of 10,000 ids covers them), and how often error 601
+  occurs during the nightly cleanup. The fake only reproduces the hazards.
+- Whether validation holds its call (it runs in CLR), the catalog properties' ranges, a live 27123 from a SQL Server login,
+  and how `grant_permission` and cleanup touch the roles.
+- The database settings of a created catalog and of SQL Server 2016 to 2022.
+- Azure: SQL Server and Entra authentication for writes, a stopped integration runtime, `SCHEMA_VERSION_AZURE`.
 
 <!-- Generated below from src/shared/ssis/catalog.ts. Regenerate with: npx vitest run tests/ssis-catalog.test.ts -u -->
 
