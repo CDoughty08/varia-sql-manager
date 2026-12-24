@@ -57,7 +57,8 @@ describe('the query status bar', () => {
     expect(segment({})).toEqual(['ready', 'plug', 'Connected.', ...facts])
     expect(segment({ running: true, run: run('running'), now: 63_500 })).toEqual(['ready', 'plug', 'Connected.', ...facts])
     for (const status of ['completed', 'completedWithErrors', 'failed', 'cancelled', 'timedOut', 'lost', 'closed'] as const) expect(segment({ run: run(status) }), status).toEqual(['ready', 'plug', 'Connected.', ...facts])
-    expect(segment({ connection: { ...connection, lost: true }, run: run('failed') })).toEqual(['error', 'debug-disconnect', 'Connection lost.', 'Server: sql01 (connection lost)', 'Database: AppData'])
+    expect(segment({ connection: { ...connection, lost: true }, run: run('failed') })).toEqual(['error', 'debug-disconnect', 'Connection lost.', 'Server: sql01', 'Database: AppData'])
+    expect(segment({ connection: { ...connection, displayName: 'Reporting', disconnected: true } })).toEqual(['disconnected', 'debug-disconnect', 'Disconnected.', 'Server: Reporting', 'Database: AppData'])
     expect(segment({ connection: undefined })).toEqual(['disconnected', 'debug-disconnect', 'Disconnected.'])
     // Its time and row settings are the classic bar's; the segment ignores them.
     expect(segment({ settings: { ...settings, 'textEditor.statusBar.executionTime': 'end', 'textEditor.statusBar.showRowCount': true }, run: run('completed') })).toEqual(['ready', 'plug', 'Connected.', ...facts])
@@ -103,6 +104,11 @@ describe('the query status bar', () => {
     expect(serverText({ server: 'sql01', displayName: 'Production', productVersion: '17.0.1000.7' })).toBe('Production (17.0)')
     expect(serverText({ server: 'sql01' })).toBe('sql01')
     expect(serverText({ server: 'sql01', productVersion: '17.0.1000.7', lost: true })).toBe('sql01 (connection lost)')
+    // Beside a sentence about the run, only the server's segment says that its connection has gone; the tooltip always does.
+    const gone = { ...connection, disconnected: true }, ended = queryStatusModel(input({ connection: gone, run: run('completed') }))
+    expect([ended.text, texts(ended)[0]]).toEqual(['Query executed successfully.', 'Server: sql01 Disconnected'])
+    const idle = queryStatusModel(input({ connection: gone }))
+    expect([idle.text, texts(idle)[0], idle.place]).toEqual(['Disconnected.', 'Server: sql01', 'sql01 Disconnected | AppData'])
     // A lost connection has no session to show.
     expect(queryStatusModel(input({ connection: { ...connection, lost: true }, session: { login: 'sa', spid: 52 } })).segments.map(segment => segment.key)).toEqual(['server', 'database'])
   })

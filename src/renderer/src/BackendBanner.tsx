@@ -35,7 +35,10 @@ function alertKeyFor(state: BackendState, notice: BackendNotice | undefined): st
 }
 
 export interface BackendBannerProps {
+  /** A ready backend is only its dot, with the word and the runtime in the tooltip: the active query's state stands beside it. */
   readonly compact?: boolean
+  /** That query is not connected: a ready backend's dot is neutral, not green. */
+  readonly idle?: boolean
   readonly tooltip?: string
 }
 
@@ -44,7 +47,7 @@ export interface BackendBannerProps {
  * promotes to an interactive `StateChipPopover` with an auto-opened pinned floating popover when the backend is
  * unresponsive, failed, or restarted with a notice.
  */
-export default function BackendBanner({ compact = false, tooltip }: BackendBannerProps = {}) {
+export default function BackendBanner({ compact = false, idle = false, tooltip }: BackendBannerProps) {
   const { backend, commands } = useWorkbench()
   const { state, notice } = useServiceSnapshot(backend)
   const canReconnect = useCommandEnabled('connection.reconnect')
@@ -62,7 +65,7 @@ export default function BackendBanner({ compact = false, tooltip }: BackendBanne
 
   if (!alertKey) {
     if (compact && state.status === 'ready') {
-      return <span className="backend-status compact" title={tooltip}><span className="status-dot online" /><span className="visually-hidden">Ready</span></span>
+      return <span className="backend-status compact" title={tooltip}><span className={idle ? 'status-dot' : 'status-dot online'} /><span className="visually-hidden">Ready</span></span>
     }
     return <span className="backend-status" title={tooltip}><span className={`status-dot ${state.status === 'ready' ? 'online' : ''}`} />{backendStatusText(state)}</span>
   }

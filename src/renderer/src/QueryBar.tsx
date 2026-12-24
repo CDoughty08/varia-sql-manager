@@ -649,7 +649,8 @@ function ReadOnlyLockChip({
       dismissOnOutsideClick
       dismissOnModal
       autoFocusOnKeyboard
-      triggerClassName="ui-button query-bar-action query-lock-button"
+      triggerButton={{}}
+      triggerClassName="query-bar-action query-lock-button"
       triggerTitle={`Blocked in Read-Only mode: ${reason}`}
       triggerAriaLabel="Read-Only Lock blocked execution"
       triggerDisabled={disabled}

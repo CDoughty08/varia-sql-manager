@@ -329,7 +329,8 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
   const statusEnvironmentTag = environmentTag(statusAppearance.environment)
     ? <span className="status-environment"><span className="visually-hidden">Active connection environment: </span><EnvironmentTag environment={statusAppearance.environment} place="status" about={statusAppearance.environmentAbout} /></span>
     : null
-  const compactConnection = backendState.status === 'ready' && !backendNotice && activeConnected && isQuery && !queryStatusBar
+  // With the active query's own state beside it, a ready backend needs no word, and no green light while that state is disconnected.
+  const compactConnection = backendState.status === 'ready' && !backendNotice && !!active.id && isQuery && !queryStatusBar
   const queryStatus = active.id && !isCustom ? <QueryStatusBar tab={active} connection={connection} versions={versions} variant={queryStatusBar ? 'bar' : 'segment'} compact={compactConnection} /> : null
   const backendTooltip = backendState.status === 'ready' ? ['SQL backend: ' + backendState.runtime, versions].filter(Boolean).join('\n') : undefined
   const sqlDataState = backendDown ? 'error' : activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready'
@@ -339,7 +340,7 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
     data-ssis-accent={activeWorkspace === 'ssis' && ssisAccent ? '' : undefined}
     style={effectiveAccent ? { borderTop: `2px solid ${effectiveAccent}` } : undefined}>
     {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
-    <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} tooltip={backendTooltip} />
+    <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} idle={!activeConnected} tooltip={backendTooltip} />
     {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
     {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
     <ThemeNotice />

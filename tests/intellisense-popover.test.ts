@@ -225,6 +225,32 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
     expect(document.body.querySelector('.intellisense-popover')?.textContent).not.toContain('Unavailable on Entra ID')
     act(() => { entra.trigger.click() })
 
+    // The script's own problems color their line, never the badge: IntelliSense itself works.
+    const line = () => { const issue = document.body.querySelector('.intellisense-popover-issue')!; return [issue.textContent, issue.getAttribute('data-tone')] }
+    for (const [label, tone] of [['SQL: 1 error', 'error'], ['SQL: 2 warnings', 'warning']] as const) {
+      const found = mountEditorStatus({
+        isBigQuery: false,
+        issues: { label, detail: 'Alt+F8 goes to the next issue.' },
+        indexEntry: {
+          connectionId: 'sql-1', done: 2, total: 2, objects: 180,
+          status: { state: 'ready', databases: 2, indexed: 2, objects: 180, modules: 0, cut: 0, skipped: [], definitions: true }
+        }
+      })
+      await act(async () => { found.trigger.click() })
+      expect([...document.body.querySelectorAll('.intellisense-popover-pill')].map(pill => [pill.textContent, pill.getAttribute('data-tone')])).toEqual(Array(3).fill(['ScriptDom + Index', 'success']))
+      expect(line()).toEqual([label, tone])
+      act(() => { found.trigger.click() })
+    }
+    const bigQuery = mountEditorStatus({
+      isBigQuery: true,
+      issues: { label: 'SQL: 1 error', detail: 'Unrecognized name.' },
+      indexEntry: { connectionId: 'bq-1', done: 1, total: 1, objects: 12, status: { state: 'ready', databases: 1, indexed: 1, objects: 12, modules: 0, cut: 0, skipped: [], definitions: true } }
+    })
+    await act(async () => { bigQuery.trigger.click() })
+    expect(document.body.querySelector('.intellisense-popover-header .intellisense-popover-pill')!.getAttribute('data-tone')).toBe('success')
+    expect(line()).toEqual(['SQL: 1 error', 'error'])
+    act(() => { bigQuery.trigger.click() })
+
     const disconnectedErrors = mountEditorStatus({
       isBigQuery: false,
       disconnected: true,

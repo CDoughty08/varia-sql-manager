@@ -8,6 +8,7 @@ import { monoFontFamily } from '../fonts'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import type { QuickInputService } from '../quickinput/QuickInputService'
 import { hintColumn, hintOpacity, hintRows, inlineLabel, prepareHints, wrappedCells, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
+import { hideContentHover } from './content-hover'
 import { queryHintTag, queryHintViews } from './query-hint-target'
 
 export interface QueryHintView extends Disposable {
@@ -193,9 +194,7 @@ export function renderQueryHints(
     owner.cancelHover()
     // Capturing the pointer here means the pinned Monaco controller cannot see the pointer leave
     // the preceding token. Cancel both its sticky-hover scheduler and its pending provider request.
-    const controller = editor.getContribution<Disposable & { _cancelScheduler?(): void, hideContentHover?(): void }>('editor.contrib.contentHover')
-    controller?._cancelScheduler?.()
-    controller?.hideContentHover?.()
+    hideContentHover(editor)
     if (actions.contains(node)) return
     if (event.type === 'mousedown') event.preventDefault()
     event.stopPropagation()

@@ -401,7 +401,12 @@ describe('query bar', () => {
       .toEqual(['none', 'block', 'absolute', '2px solid var(--varia-warningForeground)'])
     expect(value('.query-run kbd', 'display', ['@container (max-width: 960px)'])).toBe('none')
     expect(value('.query-bar .query-scope', 'display', ['@container (max-width: 700px)'])).toBe('none')
-    expect(value('.query-bar-sep, .query-elapsed', 'display', ['@container (max-width: 400px)'])).toBe('none')
+    // In a split the time and the divider go first and the buttons keep 24px; only the narrowest bar gives the icon buttons what the lists leave.
+    const split = ['@container (max-width: 500px)'], tight = ['@container (max-width: 380px)']
+    expect([value('.query-bar-sep, .query-elapsed', 'display', split), value('.query-bar-action', 'min-width', split), value('.query-bar-actions', 'gap', split)]).toEqual(['none', '24px', 'var(--varia-space-0)'])
+    expect([value('.query-bar-action:is(.parse-button, .actual-plan-toggle, .query-lock-button)', 'max-width', tight), value('.query-bar-action', 'min-width', tight), value('.query-bar-actions', 'flex-grow', tight)]).toEqual(['24px', 'var(--varia-space-4)', '1'])
+    // The environment tag clears the box's border.
+    expect(value('.query-connection', '--query-connection-start', ['@container (max-width: 420px)'])).toBe('calc(var(--varia-space-0) + 1px)')
     expect(value('.query-elapsed', 'font-variant-numeric')).toBe('tabular-nums')
     expect(value('.query-bar-action.cancel', 'background')).toBe('var(--varia-banner-errorBackground)')
     expect(value('.query-bar .query-scope[data-selection]', 'background')).toBe('var(--varia-banner-warningBackground)')
@@ -412,7 +417,7 @@ describe('query bar', () => {
     expect(value('.environment-tag[data-place="query"]', 'flex')).toBe('0 1 auto')
     expect([value('.query-connection select.ui-field', 'flex'), value('.query-connection select.ui-field', 'min-width')]).toEqual(['0 1000 auto', '64px'])
     // A three-way split can leave less than 128 px for the two lists. Each must still fit beside the other.
-    expect(value('.query-connection select.ui-field', 'min-width', ['@container (max-width: 400px)'])).toBe('min(64px, 50%)')
+    expect(value('.query-connection select.ui-field', 'min-width', tight)).toBe('min(64px, 50%)')
     expect(value('.ui-field', 'height')).toBe('var(--ui-control-height)')
     expect(value('.ui-button, .dialog-footer > :where(button)', 'min-height')).toBe('var(--ui-control-height)')
     // Tabs sit above per-query bars: .query-bar-spacer is retired, and 2-line tabs use 40/44 px with a fixed 20 px Pin slot.

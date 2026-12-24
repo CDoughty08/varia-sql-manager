@@ -1030,6 +1030,10 @@ try {
   await selectOpenDocument(page, tabB)
   await expect(queryServer(page).getByRole('option', { selected: true })).toHaveText('server-b Disconnected')
   await expect(queryServer(page).getByRole('option', { selected: true })).toBeDisabled()
+  // The status bar says so once, beside a neutral dot for the backend.
+  await expect.poll(async () => (await queryStatus(page).innerText()).match(/Disconnected/g)?.length).toBe(1)
+  await expect(queryStatus(page)).toContainText('server-b')
+  await expect(backendReady(page, 'fake').locator(part.statusOnlineDot)).toHaveCount(0)
   // A disconnected query's Execute connects it first.
   await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import BackendBanner from '../src/renderer/src/BackendBanner'
+import BackendBanner, { type BackendBannerProps } from '../src/renderer/src/BackendBanner'
 import QuerySizeWarning, { useQuerySizeWarning } from '../src/renderer/src/QuerySizeWarning'
 import { measureQueryLengths } from '../src/renderer/src/editor/size-warning'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -43,6 +43,14 @@ describe('BackendBanner single-crash Copy details', () => {
     expect(host.querySelector('span.backend-status')).not.toBeNull()
     expect(host.querySelector('button.backend-status')).toBeNull()
     expect(document.body.querySelector('.backend-banner')).toBeNull()
+    // Beside the active query's own state it is only its dot, and no green light next to a query that is not connected.
+    const dot = async (props: BackendBannerProps) => {
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(BackendBanner, props) })) })
+      return [host.querySelector('.status-dot')!.className, host.querySelector('.visually-hidden')?.textContent]
+    }
+    expect(await dot({ compact: true })).toEqual(['status-dot online', 'Ready'])
+    expect(await dot({ compact: true, idle: true })).toEqual(['status-dot', 'Ready'])
+    expect(await dot({})).toEqual(['status-dot online', undefined])
 
     // Manual restart with a lost connection shows Reconnect/Dismiss in the portaled popover, never Copy details.
     await act(async () => {

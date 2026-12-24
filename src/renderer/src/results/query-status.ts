@@ -70,9 +70,10 @@ export function versionLabel(connection: Pick<QueryStatusConnection, 'productVer
   }
   return ''
 }
-/** The server's name with its version, "sql01 (16.0)"; a lost connection says so instead. */
-export function serverText(connection: QueryStatusConnection): string {
+/** The server's name with its version, "sql01 (16.0)"; a lost connection says so instead, unless the bar's sentence does (`said`). */
+export function serverText(connection: QueryStatusConnection, said = false): string {
   const name = connection.displayName || connection.server, version = versionLabel(connection)
+  if (said && (connection.disconnected || connection.lost)) return name
   return connection.disconnected ? name + ' Disconnected' : connection.lost ? name + ' (connection lost)' : version ? `${name} (${version})` : name
 }
 export const sessionText = (session: QueryStatusInput['session']): string => session ? `${session.login ?? ''} (${session.spid})`.trim() : ''
@@ -203,20 +204,20 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   // A closed run keeps the sentence of how it ended; one the backend lost reads as failed.
   const ended = bar && run && !input.running ? endedStatus(run.status, run.closedFrom ?? run.summary?.status) : undefined
   const leads = run?.parseOnly ? parseStatusLeads : statusLeads
-  let tone: QueryStatusTone, icon: QueryStatusIcon, text: string
+  let tone: QueryStatusTone, icon: QueryStatusIcon, text: string, connectionSaid = false
   if (input.running && bar) { tone = 'executing'; icon = 'loading'; text = leads.running }
   else if (bar && input.waiting) { tone = 'ready'; icon = 'warning'; text = `${input.waiting}.` }
-  else if (connection?.lost) { tone = 'error'; icon = 'debug-disconnect'; text = 'Connection lost.' }
+  else if (connection?.lost) { tone = 'error'; icon = 'debug-disconnect'; text = 'Connection lost.'; connectionSaid = true }
   else if (ended && ended !== 'running') { tone = failed.has(ended) ? 'error' : 'ready'; icon = ended === 'lost' ? 'error' : icons[ended]; text = ended === 'lost' ? leads.failed : leads[ended] }
   else if (live) { tone = 'ready'; icon = 'plug'; text = 'Connected.' }
-  else { tone = 'disconnected'; icon = 'debug-disconnect'; text = 'Disconnected.' }
+  else { tone = 'disconnected'; icon = 'debug-disconnect'; text = 'Disconnected.'; connectionSaid = true }
 
   const segments: QueryStatusSegment[] = []
   // BigQuery has no SPID: its login segment is the account, and its database the default dataset.
   const bigQuery = connection?.providerId === 'bigquery'
   const server = connection ? serverText(connection) : '', login = !live ? '' : bigQuery ? live.login ?? '' : sessionText(input.session)
   const database = bigQuery && !input.database ? 'No default dataset' : input.database
-  if (connection && settings['textEditor.statusBar.showServer']) segments.push({ key: 'server', label: bigQuery ? 'Project' : 'Server', text: server })
+  if (connection && settings['textEditor.statusBar.showServer']) segments.push({ key: 'server', label: bigQuery ? 'Project' : 'Server', text: serverText(connection, connectionSaid) })
   if (login && settings['textEditor.statusBar.showLogin']) segments.push({ key: 'login', label: bigQuery ? 'Account' : 'Login', text: login })
   if (connection && settings['textEditor.statusBar.showDatabase']) segments.push({ key: 'database', label: bigQuery ? 'Dataset' : 'Database', text: database })
   // Before a first run, as in SSMS, a connected query shows 00:00:00 and 0 rows.

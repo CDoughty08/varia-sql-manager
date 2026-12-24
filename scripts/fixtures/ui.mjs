@@ -22,6 +22,7 @@ export const part = {
   documentTabs: '[role="tablist"][aria-label="Query documents"]',
   statusBar: 'footer[aria-label="Status bar"]',
   queryStatus: '[role="status"][aria-label="Query status"]',
+  statusOnlineDot: '.status-dot.online',
   explorerToolbar: '[role="toolbar"][aria-label="Object Explorer toolbar"]',
   explorerFilterToolbar: '[role="toolbar"][aria-label="Object Explorer filter and view toolbar"]',
   /** The tree by role and name: it waits for nothing, so page code can look for a tree that is not there yet. */

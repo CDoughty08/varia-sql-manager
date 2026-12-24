@@ -102,7 +102,7 @@ export const glyphUse: Readonly<Record<GlyphSizeName, readonly string[]>> = {
 }
 /** Glyph overrides that apply only inside a narrow size container; outside it the normal toolbar grid applies. */
 export const glyphConditions: Readonly<Record<string, { readonly container: string; readonly maxWidth: number; readonly outside: GlyphSizeName }>> = {
-  '.query-bar-action .codicon': { container: '.query-bar', maxWidth: 400, outside: 'md' }
+  '.query-bar-action .codicon': { container: '.query-bar', maxWidth: 380, outside: 'md' }
 }
 
 /** `--varia-<name>`, in px: the thickness of indicators that are neither text nor icons. */

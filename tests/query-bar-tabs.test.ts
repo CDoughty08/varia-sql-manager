@@ -14,6 +14,7 @@ import { TargetService } from '../src/renderer/src/services/targets'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
+import { stylesheetRules } from './fixtures/css-rules'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -228,6 +229,25 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     await act(async () => { unlock.click() })
     expect(documents.get(q.id)?.readOnlyLock).toBeFalsy()
     expect(focusSpy).toHaveBeenCalledOnce()
+  })
+
+  it('changes only the color of the Read-Only button when it blocks a run', async () => {
+    const { connections, documents, queries, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'UPDATE t SET a = 1', 'master', 'a')
+    documents.update(q.id, { readOnlyLock: true })
+    const { host } = await mount(createElement(QueryBar, { tabId: q.id }))
+    const button = () => host.querySelector<HTMLButtonElement>('button.query-lock-button')!
+    const resting = button().className.split(' '), content = button().innerHTML
+    const statement = { category: 'dmlUnscoped' as const, kind: 'UPDATE', startLine: 1, startColumn: 1, endLine: 1, endColumn: 9, batchNumber: 1, tempOnly: false, readOnlyAllowed: false, summary: 'UPDATE', readOnlyReason: 'UPDATE is blocked.' }
+    await act(async () => { queries.setReadOnlyBlocked(q.id, [statement], statement.readOnlyReason, true) })
+    expect(button().hasAttribute('data-blocked')).toBe(true)
+    // A toolbar button before and after: a status chip has a smaller icon and less padding.
+    expect(button().className.split(' ').filter(name => !resting.includes(name))).toEqual(['state-button-trigger'])
+    expect(resting.filter(name => !button().classList.contains(name))).toEqual([])
+    expect(button().innerHTML).toBe(content)
+    const sizes = /^(?:padding|margin|border-width|border|width|min-width|height|font-size|font-weight|gap)/
+    expect(stylesheetRules().filter(rule => /state-button-trigger|\[data-blocked\]/.test(rule.selector)).flatMap(rule => rule.declarations).filter(item => sizes.test(item.property) && item.property !== 'border-color')).toEqual([])
   })
 
   it('names the blocked statement at the caret, and its place among them, as Next moves on', async () => {
