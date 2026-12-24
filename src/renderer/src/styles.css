@@ -1413,9 +1413,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 @container query-scope (max-width: 10em) { .query-bar .query-scope-text { padding: 0 var(--varia-space-1); } }
 .query-bar:has(.query-txn-chip) .query-run[data-selection]::after { display: block; }
-/* Without that room the chip has only its own width, after every button, so it still moves none of them. */
+/* Without that room the chip has only its own width, after every button, so it still moves none of them. A BigQuery estimate,
+   which gives way to it, comes after the buttons too, and in its group after the button for its hints. */
 @container query-bar (max-width: 700px) {
-  .query-scope-room { grid-template-columns: auto; order: 1; flex: none; min-width: 0; }
+  .query-bar :is(.bigquery-cost-chip, .bigquery-cost-group) { order: 1; }
+  .query-scope-room { grid-template-columns: auto; order: 2; flex: none; min-width: 0; }
   .query-scope-face { container-type: normal; min-width: auto; }
   .query-scope-room:not(:has(.query-txn-chip)), .query-bar .query-scope, .query-bar .query-txn-chip-elapsed { display: none; }
   .query-run[data-selection]::after { display: block; }

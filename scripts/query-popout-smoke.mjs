@@ -11,7 +11,7 @@ import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
-  multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
+  multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus, pageSelected,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
   queryFacts, queryHintLabels, serverTypeChoice, statusBar, statusTransactionChip, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName, querySafetyPrompt
@@ -731,6 +731,10 @@ try {
   await expect(safetyPrompt(safetyPop)).toBeVisible()
   await expect(safetyMark(page, guardedLocal.name)).toBeVisible()
   await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+  // A prompt keeps its keys to itself, but Select All there still does not highlight labels across the window.
+  await expect(safetyPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press(`${mod}+a`)
+  expect(await pageSelected(page)).toBe(false)
   // Neither query runs yet, so neither window's status bar takes the color of one that does.
   for (const target of [safetyPop, page]) await expect(statusBar(target)).not.toHaveAttribute('data-state', 'executing')
 
@@ -822,6 +826,9 @@ try {
   await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
   await expect(multiPop.locator('[aria-modal="true"]')).toHaveCount(0)
   await expect(documentTab(multiPop, multiName).getByRole('img', { name: 'Waiting for Run Mode choice', exact: true })).toBeVisible()
+  await multiExecuteDialog(multiPop).getByRole('radio').first().focus()
+  await multiPop.keyboard.press(`${mod}+a`)
+  expect(await pageSelected(multiPop)).toBe(false)
   await multiExecuteDialog(multiPop).getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(multiExecuteDialog(multiPop)).toHaveCount(0)
   await expect(queryBarButton(multiGroup, 'Execute')).toBeEnabled()

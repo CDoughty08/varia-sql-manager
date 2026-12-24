@@ -273,6 +273,22 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     await act(async () => { done() })
     expect(document.activeElement).toBe(query)
 
+    // The query waits behind its own prompt by then: the prompt has the focus, never the editor under it.
+    await rollBack()
+    const around = document.createElement('div'), split = document.createElement('div')
+    split.className = 'query-split'
+    split.inert = true
+    around.innerHTML = '<div class="document-prompt-layer"><button data-prompt-focus></button></div>'
+    query.replaceWith(around)
+    split.append(query)
+    around.prepend(split)
+    const focusEditor = vi.spyOn(query, 'focus')
+    await act(async () => { done() })
+    expect(document.activeElement).toBe(around.querySelector('[data-prompt-focus]'))
+    expect(focusEditor).not.toHaveBeenCalled()
+    focusEditor.mockRestore()
+    around.replaceWith(query)
+
     // The user is typing in another window by the time it is done: this one stays behind, and has the query as they return.
     query.blur()
     await rollBack()

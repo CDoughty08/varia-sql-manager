@@ -230,7 +230,7 @@ describe('keybinding dispatch', () => {
     let inField = false, menuOpen = false
     const menus = { noteKeyDown: () => {}, ownsKeyboard: () => menuOpen, handleKeyDown: () => 'passthrough', handleAccessKey: () => false, handleKeyUp: () => {} } satisfies MenuKeyRouter
     const keybindings = new KeybindingService({ platform, commands: { execute }, context: { get: () => contextRecord(platform, {}) }, modalOpen: () => false, editorHasTextFocus: () => false, browserSelectsAll: () => inField, menus })
-    const late = (event: FakeEvent) => { keybindings.handleUnclaimedKeyDown(event); return event.consumed }
+    const late = (event: FakeEvent) => { keybindings.claimSelectAll(event); return event.consumed }
     expect(late(letter('a', platform))).toBe(true)
     expect(execute.mock.calls).toEqual([['edit.selectAll', undefined, 'keybinding']])
     // Held down, it stays off the page and runs once. An open menu keeps the keyboard.

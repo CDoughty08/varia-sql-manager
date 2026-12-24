@@ -7,6 +7,9 @@ import { WindowRegistry, windows } from '../src/renderer/src/core/windows'
 import { observeWorkspaceFocusChanges } from '../src/renderer/src/core/workbench'
 import { editContribution } from '../src/renderer/src/contributions/edit'
 import { shellContribution, type SsisShellHost } from '../src/renderer/src/contributions/shell'
+import { contextRecord } from '../src/shared/commands/context-keys'
+import { KeybindingService } from '../src/renderer/src/core/keybindings'
+import { handlesSelectAll, selectsOwnText } from '../src/renderer/src/menus/targets'
 import { MenuService } from '../src/renderer/src/menus/MenuService'
 import { WorkspaceService } from '../src/renderer/src/services/workspace'
 import { popoutLimits } from '../src/shared/popouts'
@@ -374,6 +377,35 @@ describe('Workspace-scoped ContextKeyService, CommandService, MenuService, and M
     // The failure screen is all text the user may want to copy, so the whole page is what Select All means there.
     document.body.innerHTML = '<main class="shell-failure"><button class="primary"></button></main>'
     expect(await from('.shell-failure button')).toEqual([[], 1])
+  })
+
+  it('takes the browser\'s Select All before a dialog or a query\'s prompt stops its key, but not before a surface that handles it', () => {
+    const page = document
+    page.body.innerHTML = `<form><button></button><input type="radio"><input type="text"><div role="listbox" tabindex="0"></div>
+      <div role="listbox" aria-multiselectable="true" class="many" tabindex="0"></div><div class="results-grid" tabindex="0"><button class="retry"></button></div>
+      <div class="monaco-editor"><div class="edit" tabindex="0"></div></div><canvas data-takes-keys tabindex="0"></canvas></form><div class="open results-grid" tabindex="0"></div>`
+    const execute = vi.fn<CommandService['execute']>(async () => true)
+    const keybindings = new KeybindingService({ platform: 'win32', commands: { execute }, context: { get: () => contextRecord('win32', {}) }, modalOpen: () => false, editorHasTextFocus: () => false,
+      browserSelectsAll: () => selectsOwnText(page.activeElement), surfaceSelectsAll: () => handlesSelectAll(page.activeElement) })
+    const attached = keybindings.attach(window)
+    page.querySelector('form')!.addEventListener('keydown', event => { event.stopPropagation() })
+    const press = (selector: string) => {
+      execute.mockClear()
+      const element = page.querySelector<HTMLElement>(selector)!, event = new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true })
+      element.focus()
+      expect(page.activeElement, selector).toBe(element)
+      element.dispatchEvent(event)
+      return [event.defaultPrevented, execute.mock.calls.length]
+    }
+    try {
+      for (const selector of ['form > button', '[type="radio"]', '[role="listbox"]', '.retry']) expect(press(selector), selector).toEqual([true, 1])
+      for (const selector of ['[type="text"]', '.many', 'form .results-grid', '.edit', 'canvas']) expect(press(selector), selector).toEqual([false, 0])
+      // A surface that let the key pass (a grid that could not be drawn) does not hand it to the browser either.
+      expect(press('.open')).toEqual([true, 1])
+    } finally {
+      attached.dispose()
+      page.body.replaceChildren()
+    }
   })
 
   it('notifies CommandService when Main switches sql -> ssis and then a sql popout gains focus', () => {

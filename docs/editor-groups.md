@@ -32,7 +32,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 - **Open transaction.** Its chip appears in the scope label's room, so no button moves when a transaction starts or ends:
   the chip gives up its time first, and a label that does not fit whole beside it is left out. On a BigQuery query the
   estimate is shortened before the chip is. In a bar too narrow for the label the chip comes after the buttons instead,
-  as a warning icon alone where there is little room, and only the server and database lists make way for it.
+  as a warning icon alone where there is little room, and only the server and database lists make way for it. On a BigQuery
+  query the estimate comes after the buttons there too, and shortens instead of the lists.
 - **Focus stays in the query.** Dividers, the query bar and the blank parts of the status bar leave the keyboard where it is.
   In another group's bar, or on its output divider, a press makes that query active and moves the keyboard to it.
 - **Zoom.** Ctrl+wheel over the editor (Cmd+wheel also works on macOS) enlarges or shrinks the text in every editor tab

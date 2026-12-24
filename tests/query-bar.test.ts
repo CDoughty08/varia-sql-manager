@@ -459,8 +459,10 @@ describe('query bar', () => {
     // No rule but the ring's asks whether a transaction is open: its start would change Execute under the pointer, or move
     // what is after it. Without the label's room the chip comes after the buttons, and gives up its own word first.
     expect(rules.filter(rule => /\.query-bar\S*:has\([^)]*query-txn-chip/.test(rule.selector)).map(rule => rule.selector)).toEqual(['.query-bar:has(.query-txn-chip) .query-run[data-selection]::after'])
-    expect(value('.query-scope-room', 'order', ['@container query-bar (max-width: 700px)'])).toBe('1')
-    expect(rules.filter(rule => rule.declarations.some(item => item.property === 'order') && /\.query-(?!scope-room)/.test(rule.selector)).map(rule => rule.selector)).toEqual([])
+    // A BigQuery estimate, which shortens for it, stands between them, so no button is after what changes its width.
+    const estimate = '.query-bar :is(.bigquery-cost-chip, .bigquery-cost-group)'
+    expect(rules.filter(rule => /\.query-bar|\.query-scope|bigquery-cost/.test(rule.selector)).flatMap(rule => rule.declarations.filter(item => item.property === 'order').map(item => [rule.at.join(' '), rule.selector, item.value])))
+      .toEqual([['@container query-bar (max-width: 700px)', estimate, '1'], ['@container query-bar (max-width: 700px)', '.query-scope-room', '2']])
     expect(value('.query-bar .query-txn-chip > span:not(.codicon, .icon)', 'display', ['@container query-bar (max-width: 580px)'])).toBe('none')
     // Until then an icon button is a 16px icon between two 4px paddings: never narrower than in a split's bar.
     expect(value('.query-bar-action', 'padding', ['@container (max-width: 650px)'])).toBe('0 var(--varia-space-1)')

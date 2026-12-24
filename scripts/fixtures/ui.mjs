@@ -472,6 +472,9 @@ export const queryScopeFit = scope => queryScope(scope).evaluate(label => {
   const box = label.getBoundingClientRect(), room = label.parentElement.getBoundingClientRect(), text = label.firstElementChild
   return !box.width || box.bottom <= room.top + 1 ? 'gone' : text.scrollWidth > text.clientWidth || box.right > room.right + 1 ? 'cut' : 'whole'
 })
+/** Where the bar's buttons other than the transaction chip start, in whole pixels, in the order they are written. */
+export const queryBarButtonStarts = scope => queryBar(scope).evaluate(bar => [...bar.querySelectorAll('button:not([aria-label^="Open transaction"])')]
+  .filter(button => !button.closest('[aria-label="Connection"]')).map(button => Math.round(button.getBoundingClientRect().left)))
 /** The free pixels between the transaction chip and what follows it in the bar: under 0, the chip lies under it. */
 export const queryTransactionChipGap = scope => queryBar(scope).evaluate(bar => {
   const chip = bar.querySelector('button[aria-label^="Open transaction"]').getBoundingClientRect()
@@ -1447,6 +1450,11 @@ export const queryPrompt = (target, title) =>
 export const queryCostPrompt = (target, title = 'Run this query?') => queryPrompt(target, title)
 /** A query's safety confirmation (`queryPrompt`). */
 export const querySafetyPrompt = (target, title = 'Confirm Production Execution') => queryPrompt(target, title)
+/** Whether the browser's own page-wide selection, which highlights labels, is there. Its text can be empty: the labels are `user-select: none`. */
+export const pageSelected = target => target.evaluate(() => {
+  const selection = getSelection(), around = selection.rangeCount ? selection.getRangeAt(0).commonAncestorContainer : undefined
+  return selection.type === 'Range' && !(around.nodeType === 1 ? around : around.parentElement)?.closest('.monaco-editor')
+})
 /** The accessible name of a query's BigQuery cost prompt (`queryCostPrompt`). */
 export const queryCostPromptName = prompt => prompt.evaluate(form => (form.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => form.ownerDocument.getElementById(id)?.textContent ?? '').join(' ').trim())
 /** A sheet over the page (Reset All, Import, a conflict): a dialog, or an alert dialog when it refuses. */

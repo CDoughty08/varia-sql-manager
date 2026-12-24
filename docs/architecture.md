@@ -1504,14 +1504,15 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     its buttons (`order`), at the cost of the lists: no rule sizes or hides a control by whether the chip is there, or
     Execute would change under the pointer that pressed it, and the arrow keys follow the order drawn. A label that does
     not fit beside the chip wraps out of sight, so it is whole or gone, and no rule may shrink the room below the chip: a
-    BigQuery estimate gives way first. The room is a container of its own, so a width rule for what is in it names the
-    container it means (`query-bar`, `query-scope`). Wherever the scope label may be hidden, a ring on Execute
+    BigQuery estimate gives way first, and where the chip comes after the buttons so does the estimate. The room is a
+    container of its own, so a width rule for what is in it names the container it means (`query-bar`, `query-scope`). Wherever the scope label may be hidden, a ring on Execute
     (`data-selection`) says that only the selection runs, and every group's bar reads its own editor's selection
     (`EditorSelectionService`), not the active one's. In a status bar the transaction chip appears on the side of the
     facts that has room; its popover's actions hold their place while one runs and after it fails, and an action that ends
     with the session gone gives focus to the query. Select All never reaches Chromium's page-wide command, which
-    highlights the window's labels: from a bar, or with nothing focused, it takes the active query (`focusOnChrome`), from
-    a pane of read-only text (`readOnlyText`: release notes, a message) that text, and from any other pane that has none
+    highlights the window's labels (`KeybindingService.claimSelectAll` takes its key before a dialog or a query's prompt can
+    stop it, except from the surfaces `handlesSelectAll` names, which have a handler for it): from a bar, or with nothing
+    focused, it takes the active query (`focusOnChrome`), from a pane of read-only text (`readOnlyText`: release notes, a message) that text, and from any other pane that has none
     of its own, nothing. A refused run moves the caret to the statement it refused only while the user is still with that
     query (`QueryService.followUser`, asked as the run starts): in it, or idle since, wherever Execute left the focus.
     Until a run is sent, while it is checked or waits at a question, it shows no running color or time

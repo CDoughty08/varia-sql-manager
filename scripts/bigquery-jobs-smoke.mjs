@@ -13,7 +13,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, explorerSash, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryEstimateWhole,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateWhole,
   queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -515,10 +515,15 @@ try {
     await expect.poll(async () => (await explorerSash(page).boundingBox()).x).toBeGreaterThan(divider.x + wider / 2)
     await expect.poll(() => queryTransactionChipGap(page), { message: `chip beside the estimate, Object Explorer ${wider}px wider` }).toBeGreaterThan(0)
   }
+  // This bar is too narrow for the scope label, so the chip and the estimate come after the buttons: none moves as the transaction ends.
+  expect((await queryBar(page).boundingBox()).width).toBeLessThanOrEqual(700)
+  const buttonStarts = await queryBarButtonStarts(page)
   await setQuery('ROLLBACK TRANSACTION')
   await page.keyboard.press('F5')
   await expect(queryTransactionChip(page)).toHaveCount(0, { timeout: 20000 })
   await setQuery('SELECT order_id, region FROM sales.orders')
+  await expect(queryBar(page).getByRole('status', { name: /^Estimate: \d/ })).toBeVisible({ timeout: 20000 })
+  await expect.poll(() => queryBarButtonStarts(page)).toEqual(buttonStarts)
   await resizeContent(app, page, ...initialSize)
   await editorTextbox(page).focus()
   await page.keyboard.press('F5')
