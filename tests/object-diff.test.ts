@@ -313,16 +313,17 @@ describe('unified diff generator', () => {
     }
     const leftText = leftLines.join('\n') + '\n'
     const rightText = rightLines.join('\n') + '\n'
-    const t0 = performance.now()
+    const cpu0 = process.threadCpuUsage()
     const result = buildUnifiedDiff(leftText, rightText, { leftLabel: 'L', rightLabel: 'R' })
-    const elapsedMs = performance.now() - t0
+    const cpu = process.threadCpuUsage(cpu0)
     expect(result.identical).toBe(false)
     expect(result.removed).toBe(anchors * gap)
     expect(result.added).toBe(anchors * gap)
     expect(result.unified).toContain(' -- ANCHOR_0\n')
     expect(result.unified).toContain(` -- ANCHOR_${anchors - 1}\n`)
-    // Unbounded Myers took >10.4 s here; keep a generous CI-safe ceiling under parallel runner load.
-    expect(elapsedMs).toBeLessThan(4000)
+    // Unbounded Myers took >10.4 s here. This thread's CPU time, not the clock's: check.mjs runs the .NET build beside
+    // vitest, and a starved runner has spent 10 s on the bounded work.
+    expect((cpu.user + cpu.system) / 1000).toBeLessThan(4000)
   })
 })
 
