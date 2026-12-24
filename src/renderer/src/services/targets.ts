@@ -2,7 +2,7 @@ import { isQueryDocument, type BigQueryMode, type MultiDocumentTarget, type Quer
 import type { ConnectionService } from './connections'
 import { isBigQueryConnection, isLiveConnection } from './connection-availability'
 import type { DocumentService } from './documents'
-import { unfinished, type FileService } from './files'
+import { stillBusy, unfinished, type FileService } from './files'
 import type { QueryService } from './queries'
 import type { ConnectionTargetService } from './connection-targets'
 import type { BackendConnectionHandle, ConnectionTarget } from '../../../shared/connection-targets'
@@ -21,7 +21,7 @@ export class TargetService {
   }
   constructor(
     private readonly documents: DocumentService,
-    private readonly queries: Pick<QueryService, 'isRunning' | 'mayHaveTransaction' | 'confirmSessions'> & Partial<Pick<QueryService, 'sessionEnded' | 'sessionNote' | 'sessionLocation' | 'confirmLocationSwitch' | 'holdsJob'>>,
+    private readonly queries: Pick<QueryService, 'isRunning' | 'mayHaveTransaction' | 'confirmSessions'> & Partial<Pick<QueryService, 'sessionEnded' | 'sessionNote' | 'sessionLocation' | 'confirmLocationSwitch' | 'holdsJob' | 'isGated'>>,
     private readonly connections: Pick<ConnectionService, 'get'>,
     private readonly files: Pick<FileService, 'clearError' | 'reportError'>,
     private readonly registry?: Pick<ConnectionTargetService, 'get' | 'getSnapshot' | 'subscribe'>,
@@ -287,12 +287,12 @@ export class TargetService {
       const asked = new Set(connected.filter(document => !this.queries.isRunning(document.id) && !holding.has(document.id)).map(document => document.id))
       const plan = await this.queries.confirmSessions('disconnectAll', [...asked])
       if (!plan) return
-      let running = 0, unasked = 0
+      let running = 0, unsent = 0, unasked = 0
       for (const document of this.documents.getSnapshot().documents) {
         if (!isQueryDocument(document)) continue
         if (document.multiMode) {
           if (!document.multiTargets?.some(item => item.connectionId !== undefined)) continue
-          if (this.queries.isRunning(document.id)) { running++; continue }
+          if (this.queries.isRunning(document.id)) { running++; if (this.queries.isGated?.(document.id)) unsent++; continue }
           this.documents.updateMultiTarget(
             document.id,
             item => item.connectionId !== undefined,
@@ -310,13 +310,13 @@ export class TargetService {
         }
         const { id, connectionId } = document
         if (connectionId === undefined) continue
-        if (this.queries.isRunning(id) || holding.has(id) && await this.queries.holdsJob?.(id)) { running++; continue }
+        if (this.queries.isRunning(id) || holding.has(id) && await this.queries.holdsJob?.(id)) { running++; if (this.queries.isGated?.(id)) unsent++; continue }
         if (!asked.has(id) && await this.queries.mayHaveTransaction(id)) { unasked++; continue }
         const note = await this.documents.endSession(id, plan.get(id))
         if (note) this.queries.sessionNote?.(id, note)
         this.update(id, { connectionId: undefined, attachWanted: false })
       }
-      const kept = [running ? (running === 1 ? '1 query is still running and stayed connected.' : `${running} queries are still running and stayed connected.`) : '', unfinished(unasked, 'connected')]
+      const kept = [stillBusy(running, unsent, 'connected'), unfinished(unasked, 'connected')]
       if (running || unasked) throw new Error(kept.filter(Boolean).join(' '))
     })
   }

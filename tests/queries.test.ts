@@ -941,6 +941,57 @@ describe('query orchestration', () => {
     expect(await queries.confirmSessions('exit', [tab.id, other.id])).toBeUndefined()
     await run
   })
+  it.each([false, true])('stops a run that still waits at a prompt without calling it executing, whatever its session holds (open transaction: %s)', async open => {
+    const { queries, queryApi, tab } = fixture()
+    queries.setSafetyGate(() => new Promise(() => {}))
+    const run = queries.execute()
+    expect(queries.isGated(tab.id)).toBe(true)
+    queryApi.querySessionState.mockResolvedValue({ ok: true, value: { transactionCount: open ? 1 : 0, checked: true } })
+    if (open) {
+      // Cancel keeps the run at its prompt: nothing stops before every question is answered.
+      expect(await queries.confirmSessions('close', [tab.id])).toBeUndefined()
+      expect(queries.isGated(tab.id)).toBe(true)
+      queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'commit' })
+    }
+    expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map(open ? [[tab.id, 'commit']] : []))
+    for (const [request] of queryApi.confirmSessions.mock.calls) expect(request).toEqual({ action: 'close', tabs: [{ name: 'query.sql', transactions: 1, running: false }] })
+    expect(queryApi.confirmSessions).toHaveBeenCalledTimes(open ? 2 : 0)
+    await run
+    expect(queries.isRunning(tab.id)).toBe(false)
+    expect(queryApi.execute).not.toHaveBeenCalled()
+    expect(queryApi.cancel).not.toHaveBeenCalled()
+  })
+  it('stays current for a disconnect once it stopped the waiting run', async () => {
+    const { queries, tab } = fixture()
+    queries.setSafetyGate(() => new Promise(() => {}))
+    const run = queries.execute()
+    const prepared = await queries.prepareSessions('disconnect', [tab.id])
+    expect(prepared?.stopping).toHaveLength(1)
+    await queries.cancelPreparedSessions(prepared!)
+    await run
+    expect(prepared?.current()).toBe(true)
+  })
+  it.each(['read', 'answer'] as const)('asks again, as about an executing query, when the waiting run is sent before the %s is in', async when => {
+    const { queries, queryApi, tab } = fixture()
+    const gate = deferred<{ allowed: true }>(), pending = deferred<ApiResult<QueryResult>>()
+    queries.setSafetyGate(() => gate.promise)
+    queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = queries.execute()
+    const send = async () => { gate.resolve({ allowed: true }); await vi.waitFor(() => expect(queryApi.execute).toHaveBeenCalledOnce()) }
+    queryApi.querySessionState.mockImplementationOnce(async () => {
+      if (when === 'read') await send()
+      return { ok: true, value: { transactionCount: 1, checked: true } }
+    })
+    // A Yes given while the run was sent must not commit what the run is doing.
+    if (when === 'answer') queryApi.confirmSessions.mockImplementationOnce(async () => { await send(); return { ok: true, value: 'commit' } })
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'cancel' })
+    expect(await queries.confirmSessions('close', [tab.id])).toBeUndefined()
+    expect(queryApi.confirmSessions).toHaveBeenCalledTimes(when === 'read' ? 1 : 2)
+    expect(queryApi.confirmSessions).toHaveBeenLastCalledWith({ action: 'close', tabs: [{ name: 'query.sql', transactions: 0, running: true }] })
+    expect(queryApi.cancel).not.toHaveBeenCalled()
+    pending.resolve({ ok: true, value: output() })
+    await run
+  })
   it('still lets a tab close when its connection was already lost before prompting', async () => {
     const { connection, queries, tab } = fixture()
     connection.lost = true

@@ -87,8 +87,9 @@
 - **Checks and prompts no longer look like running queries:** While Varia checks a query's safety or estimates its
   cost, or a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a
   timer, the status bar keeps its usual color, the tab says what the query waits for, and Query Targets and a server
-  dragged onto the query say why its servers cannot change. The time starts when the query is sent. A typed confirmation
-  starts with an empty field that no longer shows the name to type in gray.
+  dragged onto the query say why its servers cannot change. Closing or disconnecting such a query no longer says that it
+  is executing. The time starts when the query is sent. A typed confirmation starts with an empty field that no longer
+  shows the name to type in gray.
 - **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement
   unless you have moved on to something else, and **Next blocked statement** describes the one it moves to, with its line
   and its place among them, such as `Line 3, 2 of 2`. Queries for several servers do the same.

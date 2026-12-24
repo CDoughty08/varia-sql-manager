@@ -1192,7 +1192,9 @@ gets Cancel.
 - Running queries are asked first, in a box of their own, **Cancel Query and Close** or **Keep Running** (default and
   Escape); transaction prompts follow only after Cancel Query and Close. Nothing is cancelled
   until all prompts are answered. A running query is cancelled (up to 15 s), never committed. (A request mixing both lists the
-  running queries under "Still executing" and defaults to Cancel.) Then `query.session.close` runs with the chosen
+  running queries under "Still executing" and defaults to Cancel.) A run still in its checks or prompts has sent nothing, so
+  it is stopped without this box and its session is read like an idle one's; if it is sent before the answers are in, the
+  questions start again and count it as running. Then `query.session.close` runs with the chosen
   `transaction`; a failed commit stops the flow. Close All and Disconnect All Queries leave running queries alone; one
   that finished after the prompt opened is read then, and if it may hold a transaction it stays open and is reported. A
   run that settles after its tab closed still has its results released. Wording details: `src/shared/sessions.ts`.

@@ -150,7 +150,7 @@ describe('query output commands', () => {
 
 describe('connection and document commands', () => {
   it('disconnect the active query, or every query that is not running', async () => {
-    const { commands, documents, connections, api, context, startQuery, files } = setup()
+    const { commands, documents, connections, api, context, startQuery, files, queries } = setup()
     connections.add(connectionInfo('server-a'), connectionOptions)
     connections.add(connectionInfo('server-b'), connectionOptions)
     const idle = documents.create('idle.sql', 'SELECT 2', 'master', 'server-b')
@@ -170,6 +170,11 @@ describe('connection and document commands', () => {
     expect(documents.getSnapshot().documents.filter(document => document.connectionId).map(document => document.id)).toEqual([idle.id])
     expect(api.closeQuerySession).toHaveBeenCalledOnce()
     expect(files.getSnapshot().error).toBe('1 query is still running and stayed connected.')
+    // One that only waits at a prompt was not sent, so it is not called running.
+    const gated = vi.spyOn(queries, 'isGated').mockImplementation(id => id === idle.id)
+    await commands.execute('query.disconnectAll', undefined, 'menu')
+    expect(files.getSnapshot().error).toBe('1 query is being checked or waits for your answer and stayed connected.')
+    gated.mockRestore()
     expect(documents.get(offline.id)?.connectionId).toBeUndefined()
     await running.finish()
     expect(context.getState().anyDocumentConnected).toBe(true)
