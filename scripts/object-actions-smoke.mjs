@@ -759,7 +759,7 @@ try {
   await expect(picker().getByRole('alert')).toHaveText('The folder C:\\Missing\\ does not exist, or SQL Server\'s service account cannot see it.')
   await fileName().fill(stubServerFiles.backupFolder + 'Empty\\')
   await fileName().press('Enter')
-  await expect(pickerTree().getByText('This folder is empty, or the server\'s account cannot list it.', { exact: true })).toBeVisible()
+  await expect(pickerTree().getByText('No *.bak or *.trn files here. Choose All Files to see everything.', { exact: true })).toBeVisible()
   await fileName().fill('C:\\Legacy\\')
   await fileName().press('Enter')
   await expect(pickerTree().getByText('SQL Server 2016 lists folders only to members of sysadmin. Type the path instead.', { exact: true })).toBeVisible()
