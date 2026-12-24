@@ -117,7 +117,8 @@ function StepCommandEditor({ owner, epoch, stepKey: key, value, subsystem, conne
     const view = instance.current
     if (!view) return
     let entry = models.current.get(stepKey)
-    pruneStepModels(owner, epoch)
+    // After a read (a save's own too) the step's text is a new model: it opens on the line the one before it showed.
+    const place = [...models.current].some(([name, item]) => !name.startsWith(`${epoch}|`) && item.model === view.instance.getModel()) ? view.instance.saveViewState() : null
     if (!entry || entry.model.isDisposed()) {
       const documentId = crypto.randomUUID()
       const model = workbench.monaco.editor.createModel(value, stepLanguage(subsystem), workbench.monaco.Uri.parse(`varia-sql://step/${documentId}`))
@@ -128,7 +129,12 @@ function StepCommandEditor({ owner, epoch, stepKey: key, value, subsystem, conne
     if (workbench.settings && !model.isDisposed?.()) model.updateOptions(settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions())
     if (model.getLanguageId() !== stepLanguage(subsystem)) workbench.monaco.editor.setModelLanguage(model, stepLanguage(subsystem))
     if (connectionId) registerSqlModel(model, { documentId, connectionId, ...database ? { database } : {}, editable: true })
-    if (view.instance.getModel() !== model) view.instance.setModel(model)
+    if (view.instance.getModel() !== model) {
+      view.instance.setModel(model)
+      if (place) view.instance.restoreViewState(place)
+    }
+    // Only now: going from model to model the editor keeps the focus, while one whose model is disposed under it drops it to the page.
+    pruneStepModels(owner, epoch)
     const listener = model.onDidChangeContent(() => changed.current(model.getValue()))
     return () => listener.dispose()
   // `value` is applied by the effect below, so typing does not reset the model.

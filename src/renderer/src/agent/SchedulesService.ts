@@ -420,12 +420,18 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   sharedEdit(id: string): number {
     const state = this.get(id), save = this.pendingSave(id), record = this.record(id, state?.selected)
     if (!save || save.op !== 'update' || !record || this.readOnly(id, record) || (save.name === undefined && save.enabled === undefined && save.timing === undefined)) return 0
+    const total = this.usedByJobs(id)
+    return total > 1 ? total : 0
+  }
+  /** How many jobs use the selected schedule once the draft is saved. */
+  usedByJobs(id: string): number {
+    const record = this.record(id, this.get(id)?.selected)
+    if (!record) return 0
     // Until the schedule's jobs are listed (below sysadmin, while its read is under way or failed), the Jobs count with the draft's job
     // changes stands in, so a pending detach is not counted as an unseen job.
     const draft = this.draft(id)
-    const total = this.jobsRead(id, record.id) === 'ready' ? this.draftJobs(id).length + this.unseenJobs(id, record)
+    return this.jobsRead(id, record.id) === 'ready' ? this.draftJobs(id).length + this.unseenJobs(id, record)
       : Math.max(0, record.jobCount + (draft?.jobs ?? []).reduce((sum, job) => sum + (job.attach ? 1 : -1), 0))
-    return total > 1 ? total : 0
   }
   /** Whether the selected draft changes when its schedule runs (Enabled or timing), not only its name. */
   sharedEditChangesRuns(id: string): boolean {

@@ -85,6 +85,9 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     const targets = '.agent-job-steps-fill .varia-split-main .agent-step-foot-targets'
     const wide = rules.filter(rule => rule.at.join(' ') === '@container step-edit (min-width: 640px)')
     expect(valueOf('.agent-step-foot-targets', 'flex-direction')).toBe('column')
+    // List's editor and Flow's docked one share the footer: its spacing, and each label's icon beside its words.
+    expect([valueOf('.agent-step-foot', 'display'), valueOf('.agent-step-foot', 'gap'), valueOf('.agent-step-foot-targets > .agent-step-row', 'align-items')]).toEqual(['flex', 'var(--varia-space-2)', 'center'])
+    expect(['display', 'align-items', 'gap'].map(property => valueOf('.agent-step-foot-ok, .agent-step-foot-bad', property))).toEqual(['inline-flex', 'center', 'var(--varia-space-1)'])
     expect(valueOf(targets, 'grid-template-columns')).toBeUndefined()
     expect(wide.find(rule => rule.selector === targets)?.declarations).toContainEqual({ property: 'grid-template-columns', value: 'repeat(2, minmax(0, 1fr))' })
     expect(wide.find(rule => rule.selector === `${targets} .agent-step-row`)?.declarations).toContainEqual({ property: 'grid-template-columns', value: 'max-content minmax(26ch, 1fr)' })
@@ -402,6 +405,79 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     // Closing it brings the graph back.
     await act(async () => { jobDocuments.closeStepEditor(id); await settled() })
     expect(top()).toBe(0)
+    // Enter or a double-click in the graph: its keys (Delete) must not act out of view, so the focus goes along unless the editor opens beside it.
+    for (const [pane, beside] of [[900, false], [1200, true]] as const) {
+      width = pane
+      const tree = host.querySelector<HTMLElement>('.agent-flow-tree')!
+      tree.focus()
+      await act(async () => { jobDocuments.openStepEditor(id, 's2'); await settled() })
+      expect(document.activeElement, `from the graph at ${pane}`).toBe(beside ? tree : host.querySelector('.agent-step-edit input'))
+      await act(async () => { jobDocuments.closeStepEditor(id); await settled() })
+    }
+  })
+
+  it.each(['list', 'flow'] as const)("keeps the focus and the caret in a step's command through a save, in %s", async view => {
+    // As Monaco: a new model draws the text's input anew and hands the focus on, but an editor whose model is disposed under it is left without either.
+    const base = fakeMonaco(), editors: { model: unknown; setModel(model: unknown): void }[] = [], restored: unknown[] = []
+    const createModel = base.editor.createModel
+    const monaco = { ...base, editor: { ...base.editor,
+      createModel: vi.fn((text: string, language: string) => {
+        const model = createModel(text, language), dispose = model.dispose
+        return Object.assign(model, { dispose: vi.fn(() => { for (const item of editors) if (item.model === model) item.setModel(null); dispose() }) })
+      }),
+      create: vi.fn((host: HTMLElement) => {
+        let input: HTMLElement | undefined
+        const own = {
+          model: null as unknown,
+          setModel(next: unknown) {
+            const focused = !!input && document.activeElement === input
+            input?.blur(); input?.remove(); input = undefined
+            own.model = next
+            if (!next) return
+            input = document.createElement('div'); input.tabIndex = 0; input.className = 'step-input'; host.append(input)
+            if (focused) input.focus()
+          }
+        }
+        editors.push(own)
+        return { ...base.editor.create(), setModel: own.setModel, getModel: () => own.model, saveViewState: () => ({ line: 2 }), restoreViewState: (state: unknown) => { restored.push(state) } }
+      })
+    } }
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const jobModel = (version: number, command: string): AgentJobDocumentModel => ({
+      job: {
+        jobId: '11111111-1111-1111-1111-111111111111', name: 'Nightly', enabled: true, description: '', category: '[Uncategorized (Local)]', owner: 'sa',
+        emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0,
+        created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version, startStepId: 1
+      },
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'],
+      steps: [{ id: 1, name: 'Check', subsystem: 'TSQL', command, onSuccessAction: 1, onFailAction: 2 }],
+      alertsEditable: true, mail: { checked: false, sysadmin: true }, subsystems: ['TSQL']
+    })
+    let current = jobModel(1, 'SELECT 1')
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: current, elapsedMs: 1 } as ActionDescribeResult }))
+    const id = fixture.jobDocuments.openJob('c1', 'Nightly'), jobDocuments = fixture.jobDocuments
+    await settled()
+    jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, section: 'steps' })
+    if (view === 'flow') { jobDocuments.setStepsView(id, 'flow'); jobDocuments.openStepEditor(id, 's1') }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, theme: { getSnapshot: () => fixture.theme.state, subscribe: () => () => {} }, monaco, platform: 'win32' } as unknown as Workbench, children: createElement(JobDocument, { documentId: id }) })); await settled() })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const before = host.querySelector<HTMLElement>('.step-input')!
+    before.focus()
+    await act(async () => { jobDocuments.updateStep(id, 's1', { command: 'SELECT 2' }); await settled() })
+    current = jobModel(2, 'SELECT 2')
+    await act(async () => { expect(await jobDocuments.save(id)).toBe(true); await settled() })
+    const after = host.querySelector<HTMLElement>('.step-input')!
+    expect(after).not.toBe(before)
+    expect(document.activeElement).toBe(after)
+    expect(restored).toEqual([{ line: 2 }])
+    // The model of the read before is gone with its undo.
+    expect(monaco.editor.createModel.mock.results.map(result => (result.value as { isDisposed(): boolean }).isDisposed())).toEqual([true, false])
   })
 
   it('preserves saved flowCamera on JobStepsFlow remount without calling revealSelected', async () => {

@@ -138,6 +138,9 @@ describe('a new object\'s document', () => {
     // The room for the error is kept, so leaving the field moves no row.
     const row = rowOf(host, 'Name')
     expect(row.querySelector('.property-field-reserve')?.getAttribute('data-reserve')).toBe(name)
+    // Going to another window leaves no field: it still has the document's focus.
+    await act(async () => { const field = row.querySelector('input')!; field.focus(); field.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null })); await settled() })
+    expect(errors(host)).toEqual([])
     await leave(host, 'Name')
     expect(errors(host)).toEqual([name])
     expect(row.querySelector('input')!.getAttribute('aria-invalid')).toBe('true')
@@ -295,10 +298,11 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     expect(fact('Usual time').textContent).toBe('—')
     expect(fact('State').textContent).toBe('Failed')
     expect(fact('State').querySelector('[title]')!.getAttribute('title')).toBe('Idle · Last run failed')
-    const duration = [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === 'Duration')!
+    const headerFact = (label: string) => [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === label)!
+    const duration = headerFact('Duration')
     expect(duration.title).toBe('Reading the run history…')
     // As wide as it gets, so Next Run and Owner stay in place as a run starts and ends.
-    expect(duration.querySelector('dd')!.dataset.reserve).toBe('In progress usual 00:00:00')
+    expect(['Last Run', 'Duration', 'Next Run'].map(label => headerFact(label).querySelector('dd')!.dataset.reserve)).toEqual(['Succeeded 2026-10-20 20:00', 'In progress usual 00:00:00', 'Wed 2026-10-20 20:00'])
     expect(host.textContent).not.toContain('Multi-server')
   })
   it('marks the tab of a saved alert or operator whose notifications reach no one with a warning', async () => {

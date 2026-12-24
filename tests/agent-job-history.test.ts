@@ -727,12 +727,14 @@ describe("the History section's service on its own", () => {
     connect('c1')
     history.attach('d1', job)
     await deliver({ 0: table(0, [runRow(500)]), 1: table(1, []), 3: table(3, []) })
-    const many = [stepRow(500, 0), ...Array.from({ length: 250 }, (_, at) => stepRow(at + 1, 1, { stepOutcome: 'Retry', stepTone: 'warning' }))]
+    const many = [stepRow(500, 0), stepRow(499, 2, { stepOutcome: 'Failed', stepTone: 'error' }), ...Array.from({ length: 250 }, (_, at) => stepRow(at + 1, 1, { stepOutcome: 'Retry', stepTone: 'warning' }))]
     await deliver({ 1: table(1, many) })
     expect(history.get('d1')).toMatchObject({ stepsFor: `${job}:500`, stepsCut: true })
     expect(history.get('d1')?.steps).toHaveLength(200)
+    // A failure may be among the rows not read, so the run names no step until all of them are.
+    expect(history.get('d1')?.failedSteps).toBeUndefined()
     await deliver({ 1: table(1, many.slice(0, 3)) })
-    expect(history.get('d1')?.stepsCut).toBe(false)
+    expect(history.get('d1')).toMatchObject({ stepsCut: false, failedSteps: { [`${job}:500`]: 2 } })
     const partial = table(1, many.slice(0, 3))
     await deliver({ 1: { ...partial, descriptor: { ...partial.descriptor, truncated: 'rowLimit' } } })
     expect(history.get('d1')?.stepsCut).toBe(true)

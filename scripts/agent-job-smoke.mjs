@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import {
-  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentHeadingProblems, documentProgress, documentState, documentTab, documentVerb, editorSurface, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
+  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentHeadingProblems, documentProgress, documentState, documentTab, documentVerb, editorSurface, editorTextbox, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
   liveGrid, part, placesDuring, quickInputRows, seeToast, statusBar, stepCardFlowGeometry, submitConnect, toasts, toolbarButton, unsavedMark
 } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -407,6 +407,19 @@ try {
   await job('Nightly').getByRole('group', { name: 'Nightly actions', exact: true }).getByRole('button', { name: /^Save · [0-9]+ changes?$/ }).click()
   await seeToast(page, 'The job was saved.')
   expect((await saves()).at(-1).agentJob.steps.writes.find(write => write.name === 'Rebuild indexes')).toMatchObject({ subsystem: 'PowerShell', command: 'Write-Output "Grüße"\r\nGet-ChildItem D:\\Backups\r\n' })
+  // Ctrl+S in the command: the save reads the job into a new text, and the caret stays in it for the next key.
+  const command = editorTextbox(rebuild)
+  await editorSurface(rebuild).click()
+  await page.keyboard.press('ControlOrMeta+Home')
+  await page.keyboard.type('# one ')
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(verb('Nightly', 'Save')).toBeDisabled()
+  await expect(command).toBeFocused()
+  await page.keyboard.type('two ')
+  await expect(editorSurface(rebuild)).toContainText(/#\s+one\s+two\s+Write-Output/)
+  await seeToast(page, 'The job was saved.')
+  await verb('Nightly', 'Save · 1 change').click()
+  await seeToast(page, 'The job was saved.')
   console.log('Load from file passed: the step type\'s filter, the text as one undoable edit, and Save writes it.')
 
   step = 'step card geometry'

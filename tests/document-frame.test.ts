@@ -159,9 +159,12 @@ describe('document frame markup', () => {
   })
   it('keeps room for the longest words of a verb whose label changes, and the worse of two problems', () => {
     expect([saveVerbLabel(true, 0), saveVerbLabel(true, 1), saveVerbLabel(true, 12), saveVerbLabel(false, 3)]).toEqual([
-      { label: 'Save', reserve: 'Save · 10 changes' }, { label: 'Save · 1 change', reserve: 'Save · 10 changes' }, { label: 'Save · 12 changes', reserve: 'Save · 10 changes' }, { label: 'Create' }
+      { label: 'Save', reserve: 'Save · 10' }, { label: 'Save · 1 change', short: 'Save · 1', reserve: 'Save · 10' }, { label: 'Save · 12 changes', short: 'Save · 12', reserve: 'Save · 10' }, { label: 'Create' }
     ])
-    expect(html(createElement(VerbButton, { className: 'document-verb', verb: { ...verb('Save'), icon: 'save', reserve: 'Save · 10 changes' } }))).toContain('data-reserve="Save · 10 changes"')
+    // The button draws the number alone, which leaves the path and the title their room; its name says what it counts.
+    const save = html(createElement(VerbButton, { className: 'document-verb', verb: { ...verb('Save'), icon: 'save', ...saveVerbLabel(true, 2) } }))
+    expect(save).toContain('data-reserve="Save · 10"')
+    expect(save).toContain('<span class="document-verb-label">Save · 2<span class="visually-hidden"> changes</span></span>')
     expect(valueOf('.document-verb[data-reserve]::after', 'content')).toContain('attr(data-reserve)')
     expect([worstProblem(undefined, 'warning'), worstProblem('warning', 'error'), worstProblem(undefined)]).toEqual(['warning', 'error', undefined])
   })

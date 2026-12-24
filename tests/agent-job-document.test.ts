@@ -7,6 +7,7 @@ import { actionMenuState, dialogSpecs } from '../src/shared/actions/catalog'
 import type { ActionDescribeResult, ActionExecuteResult, ActionRequest } from '../src/shared/actions/schema'
 import { agentLimits } from '../src/shared/agent/catalog'
 import { createFromDraft } from '../src/shared/agent/create-from'
+import { stepText } from '../src/shared/agent/steps'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import type { ApiResult } from '../src/shared/contracts'
@@ -252,6 +253,43 @@ describe('the job document', () => {
     expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0, draft: { description: record().description } })
     expect(jobDocuments.get(id)?.reloadAsked).toBeUndefined()
     expect(documents.get(id)?.dirty).toBe(false)
+  })
+  it("offers a deleted step's Undo only while it can still put the step back", async () => {
+    const steps = [{ id: 1, name: 'Check', subsystem: 'TSQL', command: 'SELECT 1', onSuccessAction: 3, onFailAction: 2 }, { id: 2, name: 'Load', subsystem: 'TSQL', command: 'SELECT 2', onSuccessAction: 1, onFailAction: 2 }]
+    const { jobDocuments, documents, notifications, setModel, api } = opened(model({ steps } as Partial<AgentJobDocumentModel>))
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    const offer = () => notifications.getSnapshot().visible.find(item => item.message.includes('Deleted step'))
+    const remove = () => { jobDocuments.deleteStepOf(id, 's1'); expect(offer()?.actions?.map(action => action.label)).toEqual([stepText.undo]) }
+    // Discard and Reload brings the step back itself.
+    remove()
+    jobDocuments.reload(id)
+    jobDocuments.confirmReload(id)
+    await settled()
+    expect(jobDocuments.get(id)?.draft?.steps.steps).toHaveLength(2)
+    expect(offer()).toBeUndefined()
+    // Pressed while the job saves, it says that it cannot undo now and stays; the save then takes it away.
+    remove()
+    setModel(model({ job: record({ version: 8 }), steps: [{ ...steps[1], id: 1 }] } as Partial<AgentJobDocumentModel>))
+    let answer!: () => void
+    api.executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }) }))
+    const saving = jobDocuments.save(id)
+    await settled()
+    const pressed = offer()!
+    notifications.run(pressed.id, pressed.actions![0]!)
+    expect(documentToast(notifications, id)).toContain(stepText.undoLater)
+    expect(offer()?.actions?.map(action => action.label)).toEqual([stepText.undo])
+    expect(jobDocuments.get(id)?.draft?.steps.steps.map(step => step.name)).toEqual(['Load'])
+    answer()
+    expect(await saving).toBe(true)
+    await settled()
+    expect(offer()).toBeUndefined()
+    // Closing the job leaves nothing to put it back into.
+    remove()
+    documents.setDirty(id, false)
+    await documents.close(id)
+    expect(jobDocuments.get(id)).toBeUndefined()
+    expect(offer()).toBeUndefined()
   })
   it('does not compare a job deleted and created again under its name, and Reload opens the new one', async () => {
     const { jobDocuments, answers, setModel, live } = opened()

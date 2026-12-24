@@ -8,7 +8,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, seeToast, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentVerb, editorSurface, editorTextbox, gridPart, inspectorTab, liveGrid, seeToast, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -157,6 +157,8 @@ try {
   await tree.focus()
   await page.keyboard.press('Enter')
   await expect(editor.getByLabel('Step name', { exact: true })).toBeInViewport({ ratio: 1 })
+  // The graph is out of view, so its keys (Delete) are not in reach either.
+  await expect(editor.getByLabel('Step name', { exact: true })).toBeFocused()
   await editor.getByLabel('Step name', { exact: true }).hover()
   await page.mouse.wheel(0, -4000)
   await expect(flowToolbar).toBeInViewport({ ratio: 1 })
@@ -242,6 +244,20 @@ try {
   const writes = (await saves())[0].agentJob.steps.writes
   const written = id => { const write = writes.find(item => item.id === id); return write && [write.onSuccessAction, write.onFailAction, write.onFailStepId] }
   expect([written(2), written(3)]).toEqual([[3, 4, 1], [1, 4, 1]])
+
+  step = 'save from the command'
+  // Ctrl+S in the docked editor's command: the save reads the job into a new text, and the caret stays in it for the next key.
+  await tree.focus()
+  await page.keyboard.press('Enter')
+  await editorSurface(job).click()
+  await page.keyboard.press('ControlOrMeta+Home')
+  await page.keyboard.type('-- one ')
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect.poll(async () => (await saves()).length).toBe(2)
+  await expect(documentVerb(job, 'Nightly', 'Save')).toBeDisabled()
+  await expect(editorTextbox(job)).toBeFocused()
+  await page.keyboard.type('two ')
+  await expect(editorSurface(job)).toContainText(/--\s+one\s+two/)
   console.log('Steps Flow passed: List and Flow show one draft; checks, the step menu, the docked editor and a port drag edit it, and Save sends it.')
 } catch (error) {
   failures.push(`${step}: ${error.message}`)

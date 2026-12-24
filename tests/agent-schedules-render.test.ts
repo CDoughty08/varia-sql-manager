@@ -190,6 +190,11 @@ describe('The Schedules grid', () => {
     const save = () => [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-detail-actions button')].at(-1)!
     expect(banner()).toBeNull()
     expect(save().textContent).toBe('Save')
+    // The button keeps room for the words this schedule can show; the name gets the rest, and what is cut of it is in its tooltip.
+    expect(save().dataset.reserve).toBe(schedulesText.saveShared(10))
+    const heading = host.querySelector<HTMLElement>('.agent-schedules-detail-title > h3')!
+    expect(heading.title).toBe(heading.textContent)
+    expect(stylesheetRules().filter(rule => rule.selector === '.agent-schedules-detail-title > h3').flatMap(rule => rule.declarations)).toEqual(expect.arrayContaining([{ property: 'display', value: 'block' }, { property: 'text-overflow', value: 'ellipsis' }]))
     const draft = fixture.schedules.draft(id)!
     await act(async () => { fixture.schedules.update(id, { ...draft.fields, activeStartTime: 33000 }) })
     expect(banner()?.textContent).toContain('Shared by 2 jobs. Saving changes when all of them run: ETL – Sales load, Copy of ETL – Sales load.')
@@ -201,6 +206,7 @@ describe('The Schedules grid', () => {
     await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, activeStartTime: 33000 }) })
     expect(banner()).toBeNull()
     expect(save().textContent).toBe('Save · 1 change')
+    expect(save().dataset.reserve).toBe('Save · 10')
 
     // Save as new schedule: the edits move to a new schedule's draft, and the shared one goes back to its settings as read.
     await act(async () => { fixture.schedules.select(id, '1') })

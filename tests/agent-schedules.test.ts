@@ -400,7 +400,7 @@ describe('the Schedules document', () => {
     expect(schedules.get(id)?.error).toMatchObject({ code: 'SQL_ERROR', message: 'The job could not open.' })
   })
   it('creates a new schedule from New › Schedule… and selects it once read', async () => {
-    const { schedules, executes, setModel, notifications } = schedulesWorkbench()
+    const { schedules, executes, setModel, notifications, documents } = schedulesWorkbench()
     const id = schedules.open('c1', true)
     await settled()
     expect(schedules.get(id)?.selected).toBe(newScheduleKey)
@@ -413,6 +413,12 @@ describe('the Schedules document', () => {
     await settled()
     expect(schedules.get(id)).toMatchObject({ selected: '7' })
     expect(documentToast(notifications, id)).toContain(schedulesText.created('Month end'))
+    // A copy is unsaved from the start, where New schedule's defaults are not.
+    expect([documents.get(id)?.dirty, documents.keepCustom(id)]).toEqual([false, undefined])
+    schedules.duplicate(id)
+    expect(schedules.draft(id)?.fields.name).toBe(schedulesText.copyName('Month end'))
+    expect(documents.get(id)?.dirty).toBe(true)
+    expect(documents.keepCustom(id)).toBeDefined()
   })
   it('selects no other schedule of the same name when a created one cannot be read back, and keeps saying so', async () => {
     const { schedules, executes, api, notifications } = schedulesWorkbench()

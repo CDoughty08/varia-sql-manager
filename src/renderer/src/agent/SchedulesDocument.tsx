@@ -66,14 +66,15 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
   return <div className="agent-schedules-detail" role="region" aria-label={key === newScheduleKey ? 'New schedule' : `Schedule ${record?.name ?? ''}`}>
     <div className="agent-schedules-detail-head">
       <div className="agent-schedules-detail-title">
-        <h3>{key === newScheduleKey ? 'New schedule' : record?.name}</h3>
+        <h3 title={record?.name}>{key === newScheduleKey ? 'New schedule' : record?.name}</h3>
         {record?.owner && <span className="field-note">Owner <span className="agent-mono">{record.owner}</span></span>}
       </div>
       <div className="agent-schedules-detail-actions">
         <VerbButton className="document-verb outline" verb={{ label: 'Discard', title: 'Discard', disabled: !state.drafts[key] || busy, run: () => service.discard(state.id) }} />
         <VerbButton className="document-verb primary" verb={{
-          ...saveVerbLabel(key !== newScheduleKey, changes), ...state.busy === 'saving' ? { label: 'Saving…' } : sharedCount ? { label: schedulesText.saveShared(sharedCount) } : {},
-          ...key === newScheduleKey ? {} : { reserve: schedulesText.saveShared(10) },
+          ...saveVerbLabel(key !== newScheduleKey, changes), ...state.busy === 'saving' ? { label: 'Saving…', short: undefined } : sharedCount ? { label: schedulesText.saveShared(sharedCount), short: undefined } : {},
+          // Only a schedule that several jobs use has the longer words to keep room for: the name beside the button needs it.
+          ...!readOnly && service.usedByJobs(state.id) > 1 ? { reserve: schedulesText.saveShared(10) } : {},
           title: `${key === newScheduleKey ? 'Create this schedule' : 'Save this schedule'}${blocked ? `\n${blocked}` : ''}`, icon: 'save', disabled: !saveable, run: () => { void service.saveSelected(state.id) }
         }} />
       </div>

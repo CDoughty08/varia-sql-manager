@@ -195,10 +195,13 @@ export function scriptPreviewNote(preview: ScriptPreview): string | undefined {
   return `Showing the first ${plural(preview.shownLines, 'line')} of ${formatCount(preview.lines)}. ${drawerWays} take the whole script.`
 }
 
-/** The Save verb of a document that counts its unsaved changes: "Create" while there is nothing on the server, else "Save" with how many. A Save
- *  that can count keeps room for two digits from the start, so the buttons beside it stay where they are at the first change. */
-export function saveVerbLabel(existing: boolean, changes: number): { readonly label: string; readonly reserve?: string } {
-  return existing ? { label: changes ? `Save · ${changes} ${changes === 1 ? 'change' : 'changes'}` : 'Save', reserve: 'Save · 10 changes' } : { label: 'Create' }
+/** The Save verb of a document that counts its unsaved changes: "Create" while there is nothing on the server, else "Save" with how many. The
+ *  button draws the number alone and its name and tooltip say "changes": it keeps room for two digits from the start, so the buttons beside it stay
+ *  where they are at the first change, and that room is taken from the header's path and title. */
+export function saveVerbLabel(existing: boolean, changes: number): { readonly label: string; readonly short?: string; readonly reserve?: string } {
+  if (!existing) return { label: 'Create' }
+  const short = `Save · ${changes}`
+  return { ...changes ? { label: `${short} ${changes === 1 ? 'change' : 'changes'}`, short } : { label: 'Save' }, reserve: 'Save · 10' }
 }
 
 /** A section's name in the list: its title, and that it needs attention when it does (the glyph alone is decoration). */

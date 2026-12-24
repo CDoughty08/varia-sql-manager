@@ -12,6 +12,7 @@ import {
   hiddenTabs, inspectorTabKey, offEdgeTabIds, resolveTabShortcutTarget, revealSelectedTab,
   revealSelectedTabOffset, stepScrollDelta, stripClipState, tabShortcutDigit, tabShortcutLabel
 } from '../src/renderer/src/kit/object-inspector'
+import { contrastPairs } from '../src/shared/theme/contrast-pairs'
 import PropertyField, { FieldHints, FieldHintStrip } from '../src/renderer/src/kit/PropertyField'
 import RatioBar, { ratioShares } from '../src/renderer/src/kit/RatioBar'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -797,6 +798,11 @@ describe('FactGrid, CapabilityChips, RatioBar and FieldHintStrip clearing', () =
     expect(decls('.inspector-pane-flow .property-field').find(d => d.property === 'grid-template-columns')?.value).toBe('minmax(156px, 28%) minmax(0, 1fr)')
     expect(decls('.inspector-pane-flow .property-field').find(d => d.property === 'column-gap')?.value).toBe('0')
     expect(decls('.varia-sash').find(d => d.property === 'touch-action')?.value).toBe('none')
+    // A problem's mark reads on a hovered tab and on every state of its row in the hidden tabs' menu, in every theme.
+    const paired = (foreground: string) => contrastPairs.filter(pair => pair.foreground === foreground).map(pair => pair.background.join(' > '))
+    for (const mark of ['errorForeground', 'warningForeground']) expect(paired(mark)).toEqual(expect.arrayContaining(
+      ['panelTitle.background', 'panelTitle.background > list.hoverBackground', 'menu.background', 'menu.background > list.hoverBackground', 'menu.background > list.inactiveSelectionBackground']))
+    expect(paired('chip.activeForeground')).toContain('panelTitle.background > chip.activeBackground')
     expect(decls('.inspector-vitals-rail, .inspector-vitals-sash, .inspector-vitals-toggle', '@container inspector-frame (max-width: 680px)').find(d => d.property === 'display')?.value).toBe('none')
     expect(decls('.page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled)', '@media (forced-colors: active)').find(d => d.property === 'background')?.value).toBe('Highlight')
     expect(decls('.ratio-bar-seg, .ratio-bar-swatch', '@media (forced-colors: active)').find(d => d.property === 'forced-color-adjust')?.value).toBe('none')

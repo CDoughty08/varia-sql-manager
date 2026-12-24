@@ -342,7 +342,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.registration = options.documents.registerProvider(this)
     const changed = () => { try { this.connectionsChanged(); this.readRestored() } catch (failure) { onUnexpectedError(failure) } }
     this.unsubscribe = [options.connections.subscribe(changed), options.documents.subscribe(changed)]
-    // History (AG-6d): its view runs while the document shows with History open.
+    // History (AG-6d): its view runs while something shows or waits for its read (`historyShows`).
     this.history = new JobHistoryService({
       api: options.api, ...options.live ? { live: options.live } : {}, newId: this.newId, connectionOf: id => this.live(id) ? this.connectionOf(id) : undefined,
       generationOf: connectionId => options.connections.getSnapshot().find(item => item.id === connectionId)?.generation,

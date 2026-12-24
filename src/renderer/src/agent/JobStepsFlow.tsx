@@ -329,10 +329,12 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
     const pane = rootRef.current, side = sideRef.current, width = laidOutWidth(bodyRef.current)
     if (openEditor.current === editing || !pane || !side || width === undefined) return
     openEditor.current = editing
+    const under = editing && isStacked(width, editing)
     // The button that opened or closed the editor went with its panel: the focus goes to the editor's first field, or back to the step in the graph.
-    const doc = pane.ownerDocument
-    if (doc.activeElement === doc.body) (editing ? side.querySelector<HTMLElement>('input:not(:disabled)') : root.current)?.focus({ preventScroll: true })
-    pane.scrollTop = editing && isStacked(width, editing) ? pane.scrollTop + side.getBoundingClientRect().top - pane.getBoundingClientRect().top : 0
+    // Opened from the graph, an editor under it scrolls the graph away, so the focus goes along; one beside it leaves the focus in the graph.
+    const doc = pane.ownerDocument, active = doc.activeElement
+    if (active === doc.body || (under && root.current?.contains(active))) (editing ? side.querySelector<HTMLElement>('input:not(:disabled)') : root.current)?.focus({ preventScroll: true })
+    pane.scrollTop = under ? pane.scrollTop + side.getBoundingClientRect().top - pane.getBoundingClientRect().top : 0
   }, [editing, bodyMetrics.inlineWidth])
 
   const activeSideBounds = editing ? AGENT_FLOW_EDIT_SIDE_BOUNDS : AGENT_FLOW_SIDE_BOUNDS

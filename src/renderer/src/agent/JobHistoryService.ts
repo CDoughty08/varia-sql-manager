@@ -142,7 +142,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   handle(id: string): LiveHandle | undefined { return this.views.get(id)?.handle }
   available(): boolean { return !!this.options.live }
 
-  /** Opens the section's view of `jobId` the first time the section shows (again for another job id: a re-created job). */
+  /** Opens the view of `jobId` the first time the header or the section needs it (again for another job id: a re-created job). */
   attach(id: string, jobId: string): void {
     const live = this.options.live, job = jobId.toLowerCase()
     if (!live || this.disposed || this.views.get(id)?.jobId === job) return

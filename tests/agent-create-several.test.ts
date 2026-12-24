@@ -430,6 +430,10 @@ describe('Create several: the document', () => {
     jobDocuments.removeSeveralRow(id, 'r1')
     expect(jobDocuments.rowLinked(again)).toBe(false)
     expect(jobDocuments.canSave(again)).toBe(true)
+    // The row was checked in the table, so its editor says everything at once, not as each field is left.
+    jobDocuments.updateDraft(again, { name: '' })
+    expect(jobDocuments.problems(again).filter(problem => problem.required)).not.toEqual([])
+    expect(jobDocuments.shownProblems(again)).toEqual(jobDocuments.problems(again))
   })
   it('says so when a row is added to or duplicated in a full table, which stays as it is', async () => {
     const { jobDocuments, notifications } = opened()
