@@ -8,8 +8,9 @@ import { agentAlertText, notifyEmail, notifyPager } from '../src/shared/actions/
 import { agentJobText, uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { agentOperatorText, withCell, type AgentOperatorsModel } from '../src/shared/actions/agent-operator'
 import { agentProxyText, credentialText } from '../src/shared/actions/agent-proxy'
-import { scheduleFieldsOf, scheduleNameField, type AgentScheduleRecord, type AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
+import { jobScheduleText, scheduleFieldsOf, scheduleNameField, type AgentScheduleRecord, type AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
+import { createSeveralText } from '../src/shared/agent/create-several'
 import { mailCheck } from '../src/shared/agent/overview'
 import { leaveFields, markedProblems, shownProblems, stillMissing } from '../src/shared/agent/required'
 import { defaultSchedule, scheduleText } from '../src/shared/agent/schedule'
@@ -292,11 +293,11 @@ const answers = (fixture: Fixture, patch: Partial<ActionDescribeResult>) => fixt
 const buttonOf = (root: ParentNode, words: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === words)!
 
 describe('the keyboard focus after a save or a read', () => {
+  const nightly = {
+    jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+    netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
+  }
   it('goes from New Job\'s first choice to the new job\'s Name, blank or copied, and stays with someone who has gone elsewhere', async () => {
-    const source = {
-      jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
-      netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
-    }
     for (const way of ['blank', 'copy', 'elsewhere'] as const) {
       const fixture = workbench()
       const id = fixture.jobDocuments.newJob('c1')
@@ -306,13 +307,81 @@ describe('the keyboard focus after a save or a read', () => {
       document.body.append(other)
       cleanups.push(() => other.remove())
       ;(way === 'elsewhere' ? other : choice).focus()
-      if (way === 'copy') answers(fixture, { agentJobDocument: { ...jobModel, job: source, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
+      if (way === 'copy') answers(fixture, { agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
       await act(async () => { if (way === 'copy') void fixture.jobDocuments.startCopy(id, 'Nightly'); else fixture.jobDocuments.startBlank(id); await settled() })
       expect(host.querySelector('.agent-job-start'), way).toBeNull()
       const field = host.querySelector<HTMLInputElement>('input[data-agent-job-focus]')!
       expect(field.value, way).toBe(way === 'copy' ? 'Copy of Nightly' : '')
       expect(document.activeElement, way).toBe(way === 'elsewhere' ? other : field)
     }
+  })
+  it('goes into the part a button opens in its own place, and back when that part closes', async () => {
+    const press = async (button: HTMLElement) => { await act(async () => { button.focus(); button.click(); await settled() }) }
+    const proxies = workbench()
+    const proxy = await mount(proxies, ProxyDocument, proxies.proxyDocuments.newProxy('c1'))
+    await press(buttonOf(proxy, 'New credential'))
+    expect(document.activeElement).toBe(proxy.querySelector('[aria-label="New credential"] input'))
+    await press(buttonOf(proxy, 'Use an existing one'))
+    expect(document.activeElement).toBe(rowOf(proxy, 'Credential').querySelector('select'))
+    // Someone who only comes back to the list has not left it empty.
+    expect(errors(proxy)).toEqual([])
+
+    const alerts = workbench()
+    const alert = await mount(alerts, AlertDocument, alerts.alertDocuments.openNew('c1'))
+    expect(buttonOf(alert, 'New operator')).toBeDefined()
+    for (const close of ['Cancel', 'Add']) {
+      await press(buttonOf(alert, 'New operator'))
+      const field = alert.querySelector<HTMLInputElement>('[aria-label="New operator name"]')!
+      expect(document.activeElement, close).toBe(field)
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Night shift')
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+        await settled()
+      })
+      await press(buttonOf(alert, close))
+      expect(document.activeElement, close).toBe(buttonOf(alert, 'New operator'))
+    }
+  })
+  it('goes to the schedule\'s row when a job\'s schedule is attached, removed, put back or copied', async () => {
+    const [own, other] = [{ id: 4, name: 'Hourly' }, { id: 5, name: 'Quarter end' }].map(item => ({ ...defaultSchedule(20261122), ...item, owner: 'sa', jobCount: 2, version: 1, modified: '2026-11-20T10:00:00.000' }) as AgentScheduleRecord)
+    const fixture = workbench({ agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true, schedules: [own] } as AgentJobDocumentModel, agentSchedules: { ...schedulesModel, schedules: [own!, other!] } })
+    const service = fixture.jobDocuments, id = service.openJob('c1', 'Nightly')
+    await settled()
+    service.setFrame(id, { ...service.get(id)!.frame, section: 'schedules' })
+    const host = await mount(fixture, JobDocument, id)
+    const press = async (words: string) => { await act(async () => { const button = buttonOf(host, words); button.focus(); button.click(); await settled() }) }
+    const row = () => host.querySelector('.agent-job-schedules-rail [aria-current]')
+    const select = async (key: string) => { await act(async () => { service.selectSchedule(id, key); await settled() }) }
+    const steps = [
+      { from: 's:4', words: 'Remove from this job', row: 'Hourly · removed' }, { from: 's:4', words: 'Undo', row: 'Hourly' }, { from: 's:4', words: jobScheduleText.copy, row: jobScheduleText.copyName('Hourly') },
+      { from: 'pick:5', words: 'Attach to this job', row: 'Quarter end · attached on save' }
+    ]
+    await act(async () => { service.setScheduleSearch(id, 'Quarter'); await settled() })
+    for (const step of steps) {
+      await select(step.from)
+      await press(step.words)
+      expect(row()?.textContent, step.words).toContain(step.row)
+      expect(document.activeElement, step.words).toBe(row())
+    }
+    // One not saved yet leaves the list, with nothing chosen in its place.
+    await press('Remove from this job')
+    expect(row()).toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('.agent-schedule-add'))
+  })
+  it('stays in Create several from the table to the review and back', async () => {
+    const fixture = workbench(), service = fixture.jobDocuments, id = service.newJob('c1')
+    await settled()
+    answers(fixture, { agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
+    await service.startCopy(id, 'Nightly')
+    service.createSeveral(id)
+    const host = await mount(fixture, JobDocument, id)
+    const review = () => host.querySelector<HTMLButtonElement>('.agent-several-bar .primary')!
+    expect(review().disabled).toBe(false)
+    await act(async () => { review().focus(); review().click(); await settled() })
+    const back = buttonOf(host, createSeveralText.backToTable)
+    expect(document.activeElement).toBe(back)
+    await act(async () => { back.click(); await settled() })
+    expect(document.activeElement).toBe(review())
   })
   const record = { ...defaultSchedule(20261122), id: 4, name: 'Hourly', owner: 'sa', jobCount: 0, version: 1, modified: '2026-11-20T10:00:00.000' } as AgentScheduleRecord
   it('goes to a created schedule\'s row, and back to the field a save turned off', async () => {

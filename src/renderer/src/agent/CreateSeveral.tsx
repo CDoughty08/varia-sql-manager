@@ -11,6 +11,7 @@ import {
 } from '../../../shared/agent/create-several.ts'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
+import { useHeldFocus } from '../kit/held-focus'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import { NoticeChip } from './DocumentState'
@@ -94,7 +95,7 @@ function Toolbar(props: TableProps) {
     <Panel panel="columns" title={createSeveralText.columnsTitle} trigger={<><Icon name="layout" />{createSeveralText.columns(several.table.columns.length, context.columns.length)}</>} state={state} service={service} several={several}>{() => <ColumnsPanel {...props} />}</Panel>
     <span className="agent-several-end">
       {attention > 0 && <span className="agent-several-attention" role="status"><Icon name="warning" />{createSeveralText.attention(attention)}</span>}
-      <button type="button" className="primary" disabled={!editable || sendable === 0 || !service.live(state.id)} onClick={() => service.reviewSeveral(state.id)}>{createSeveralText.review(sendable)}</button>
+      <button type="button" className="primary" data-several-focus="" disabled={!editable || sendable === 0 || !service.live(state.id)} onClick={() => service.reviewSeveral(state.id)}>{createSeveralText.review(sendable)}</button>
     </span>
   </div>
 }
@@ -256,11 +257,11 @@ function Results({ state, service, several, context, checks }: TableProps) {
     <p className="agent-copy-inline">
       {several.phase === 'review' && <>
         <button type="button" className="primary" disabled={!sending || !service.live(state.id)} onClick={() => void service.createSeveralJobs(state.id)}>{createSeveralText.create(sending)}</button>
-        <button type="button" onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
+        <button type="button" data-several-focus="" onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
       </>}
       {several.phase === 'done' && <>
         <button type="button" className="primary" disabled={several.enabling} onClick={() => service.closeSeveral(state.id)}>{createSeveralText.close}</button>
-        <button type="button" disabled={several.enabling} onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
+        <button type="button" data-several-focus="" disabled={several.enabling} onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
         {disabled > 0 && <button type="button" disabled={several.enabling || !service.live(state.id)} onClick={() => void service.enableSeveralCreated(state.id)}>{createSeveralText.enable(disabled)}</button>}
         <span className="field-note">{createSeveralText.backHint}</span>
       </>}
@@ -293,11 +294,16 @@ export default function CreateSeveral({ state, service }: Props) {
       if (folder && project && packageName) void service.loadSsisPackage(state.id, folder, project, packageName)
     }
   }, [packages, service, state.id])
+  // Review, creation and results each take the place of what was chosen before them, its button included. The one that leads back has the focus, so
+  // a second Enter creates nothing; while jobs are being created there is none, and it waits.
+  const root = useRef<HTMLDivElement>(null)
+  const heldFocus = useHeldFocus(root, () => several.phase === 'creating' ? undefined
+    : root.current?.querySelector<HTMLElement>('[data-several-focus]:not(:disabled)') ?? root.current?.querySelector<HTMLElement>('button:not(:disabled)'))
   if (!context) return null
   const checks = service.severalChecks(state.id)
   const props: TableProps = { state, service, several, context, checks }
-  if (several.phase !== 'table') return <div className="agent-several" data-agent-several={state.id}><Results {...props} /></div>
-  return <div className="agent-several" data-agent-several={state.id}>
+  if (several.phase !== 'table') return <div className="agent-several" data-agent-several={state.id} ref={root} {...heldFocus}><Results {...props} /></div>
+  return <div className="agent-several" data-agent-several={state.id} ref={root} {...heldFocus}>
     <Toolbar {...props} />
     <Rows {...props} />
     <Details {...props} />

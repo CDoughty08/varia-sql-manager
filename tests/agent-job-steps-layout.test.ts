@@ -209,6 +209,35 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
       { classes: ['agent-step-type', 'agent-step-ok', 'agent-step-bad'], badge: 'PS', badgeTitle: 'PowerShell', okIcon: 'check', badIcon: 'close' }
     ])
   })
+
+  it('puts the focus on the package once Show as fields takes the place of an SSIS step\'s text', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const model = {
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'], owners: ['sa'], operators: [], proxies: [], databases: ['master'], jobs: [], steps: [], schedules: [],
+      mail: { checked: false, sysadmin: true }, subsystems: ['TSQL', 'SSIS']
+    } as unknown as AgentJobDocumentModel
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: model, elapsedMs: 1 } as ActionDescribeResult }))
+    const service = fixture.jobDocuments, id = service.newJob('c1')
+    await settled()
+    service.startBlank(id)
+    service.setFrame(id, { ...service.get(id)!.frame, section: 'steps' })
+    service.addStepOf(id, 'SSIS')
+    const key = service.get(id)!.draft!.steps.steps[0]!.key
+    service.updateStep(id, key, { command: '/FILE "C:\\Packages\\Load.dtsx"' })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const wb = { ...fixture, theme: { getSnapshot: () => fixture.theme.state, subscribe: () => () => {} }, monaco: fakeMonaco(), platform: 'win32' } as unknown as Workbench
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(JobDocument, { documentId: id }) })); await settled() })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => { service.updateStep(id, key, { command: '' }); await settled() })
+    const fields = [...host.querySelectorAll('button')].find(button => button.textContent === 'Show as fields')!
+    await act(async () => { fields.focus(); fields.click(); await settled() })
+    expect(document.activeElement).toBe(host.querySelector('.agent-step-ssis [role="combobox"]'))
+  })
 })
 
 /** The width styles.css gives an element outside any at-rule: the matching rule that outranks the others, the later of equals. */

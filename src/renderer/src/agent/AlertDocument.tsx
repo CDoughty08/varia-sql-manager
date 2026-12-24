@@ -1,7 +1,7 @@
 // The SQL Server Agent alert document (AG-7, docs/sql-server-agent.md › Alerts): one screen of When / Then / Options, the alert's history
 // in the header, the counter's current values beside a performance condition, and operator chips with an inline new operator.
 // AlertOperatorDocumentService keeps every state; this only draws it.
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   alertComparators, alertKindLabels, alertKindsOffered, agentAlertText, blankInstanceRefused, changedAgentAlertFields, notifyEmail, notifyNetSend, notifyPager,
   type AgentAlertDocumentModel, type AgentAlertDraft, type AgentAlertField, type AgentAlertKind, type AgentAlertProblem, type AgentComparator
@@ -12,6 +12,7 @@ import Icon from '../Icon'
 import { resizeScript, saveVerbLabel, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
+import { useFocusNext } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
@@ -142,6 +143,11 @@ function CounterValues({ state, draft, service }: Pick<Props, 'state' | 'draft' 
 function ThenSection({ state, model, draft, editable, problems, changed, service }: Props) {
   const update = (patch: Partial<AgentAlertDraft>) => service.updateDraft(state.id, current => ({ ...current, ...patch }))
   const [adding, setAdding] = useState<{ name: string; email: string; pager: string } | undefined>()
+  // New operator goes while its fields show: the focus passes to their Name, and back to it when they close.
+  const newName = useRef<HTMLInputElement>(null), newOperator = useRef<HTMLButtonElement>(null)
+  const focusNext = useFocusNext()
+  const openNew = () => { focusNext(() => newName.current); setAdding({ name: '', email: '', pager: '' }) }
+  const closeNew = () => { focusNext(() => newOperator.current); setAdding(undefined) }
   const ids = { job: fieldId(state.id, 'job'), notify: fieldId(state.id, 'notify') }
   const notify = { description: 'Who hears about it, and how. Save adds, changes and removes the notifications.', ...fieldText('notify', problems) }
   const known = new Set([...(model.operators ?? []).map(operator => operator.name), ...draft.newOperators.map(operator => operator.name)])
@@ -175,19 +181,19 @@ function ThenSection({ state, model, draft, editable, problems, changed, service
               <option value="">Add an operator…</option>
               {offered.map(name => <option key={name} value={name}>{name}</option>)}
             </select>}
-            {!adding && model.sysadmin && <button type="button" disabled={!editable || draft.newOperators.length >= agentLimits.newOperators} onClick={() => setAdding({ name: '', email: '', pager: '' })}><Icon name="add" />New operator</button>}
+            {!adding && model.sysadmin && <button type="button" ref={newOperator} disabled={!editable || draft.newOperators.length >= agentLimits.newOperators} onClick={openNew}><Icon name="add" />New operator</button>}
           </span>}
         </div>
         {adding && <div className="agent-alert-new-operator" role="group" aria-label="New operator">
-          <input className="property-input" type="text" aria-label="New operator name" placeholder="Name" maxLength={agentLimits.nameChars} value={adding.name} onChange={event => setAdding({ ...adding, name: event.target.value })} />
+          <input ref={newName} className="property-input" type="text" aria-label="New operator name" placeholder="Name" maxLength={agentLimits.nameChars} value={adding.name} onChange={event => setAdding({ ...adding, name: event.target.value })} />
           <input className="property-input" type="email" aria-label="New operator e-mail" placeholder="E-mail address" maxLength={agentLimits.addressChars} value={adding.email} onChange={event => setAdding({ ...adding, email: event.target.value })} />
           <input className="property-input" type="text" aria-label="New operator pager" placeholder="Pager address" maxLength={agentLimits.addressChars} value={adding.pager} onChange={event => setAdding({ ...adding, pager: event.target.value })} />
           <button type="button" className="primary" disabled={!adding.name.trim() || known.has(adding.name.trim())} onClick={() => {
             const name = adding.name.trim()
             update({ newOperators: [...draft.newOperators, { name, email: adding.email.trim(), pager: adding.pager.trim() }], notify: [...draft.notify, { operator: name, methods: adding.pager.trim() && !adding.email.trim() ? notifyPager : notifyEmail }] })
-            setAdding(undefined)
+            closeNew()
           }}>Add</button>
-          <button type="button" onClick={() => setAdding(undefined)}>Cancel</button>
+          <button type="button" onClick={closeNew}>Cancel</button>
           <p className="field-note">{agentAlertText.newOperatorHint}</p>
         </div>}
         {model.operatorsTruncated && <p className="field-note">Only the first {agentLimits.operatorRows} operators are offered.</p>}

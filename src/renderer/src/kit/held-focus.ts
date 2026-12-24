@@ -35,3 +35,18 @@ export function useHeldFocus(root: { readonly current: HTMLElement | null }, fal
     }
   }
 }
+
+/**
+ * For a button that opens a part in its own place, or closes the part it is in, and goes with it: call the result with where the focus belongs once
+ * the change is drawn. Without it `useHeldFocus` finds the button gone and falls back to somewhere above the part. The component that calls this
+ * outlives the button.
+ */
+export function useFocusNext(): (find: () => HTMLElement | null | undefined) => void {
+  const next = useRef<(() => HTMLElement | null | undefined) | undefined>(undefined)
+  useEffect(() => {
+    const target = next.current?.()
+    next.current = undefined
+    if (target && !target.matches(':disabled')) target.focus()
+  })
+  return find => { next.current = find }
+}

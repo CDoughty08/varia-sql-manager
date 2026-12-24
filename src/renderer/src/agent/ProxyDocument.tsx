@@ -11,6 +11,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
+import { useFocusNext } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
 import PasswordField from '../kit/PasswordField'
@@ -48,7 +49,7 @@ function partText(part: NewCredentialPart, problems: readonly AgentProxyProblem[
 }
 
 /** The new credential's fields: name, identity, password and its confirmation (the secret slot's, never React's). */
-function NewCredential({ state, model, draft, editable, problems, service }: SectionProps) {
+function NewCredential({ state, model, draft, editable, problems, service, onUseExisting }: SectionProps & { readonly onUseExisting: (from: HTMLElement) => void }) {
   const ids = { name: fieldId(state.id, 'new-credential-name'), identity: fieldId(state.id, 'new-credential-identity'), secret: fieldId(state.id, 'new-credential-secret'), confirm: fieldId(state.id, 'new-credential-confirm') }
   const name = { description: 'The credential\'s name, unique on this server.', ...partText('newName', problems) }
   const identity = { description: agentProxyText.windowsOnlyIdentity, ...partText('newIdentity', problems) }
@@ -57,7 +58,7 @@ function NewCredential({ state, model, draft, editable, problems, service }: Sec
   const leave = (field: string) => () => service.leaveField(state.id, field)
   return <div className="agent-proxy-new-credential" role="group" aria-label="New credential">
     <p className="agent-proxy-sub-head"><strong>New credential</strong> · {agentProxyText.newCredentialHint}
-      {model.credentials.length > 0 && <button type="button" className="link-button" disabled={!editable} onClick={() => service.setCredentialMode(state.id, 'existing')}>Use an existing one</button>}</p>
+      {model.credentials.length > 0 && <button type="button" className="link-button" disabled={!editable} onClick={event => onUseExisting(event.currentTarget)}>Use an existing one</button>}</p>
     <div className="properties-fields">
       <PropertyField id={ids.name} label="Name" {...name} onLeave={leave('newName')} reserve={agentProxyText.newCredentialName}>
         <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.newCredentialName} disabled={!editable} {...fieldAria(ids.name, name)}
@@ -91,6 +92,13 @@ function ProxySection(props: SectionProps) {
   const credentialChanged = !!proxy && (draft.credentialMode === 'new' || draft.credential !== proxy.credential)
   const choices = draft.credential && !model.credentials.some(item => item.name === draft.credential) ? [{ name: draft.credential, identity: '' }, ...model.credentials] : model.credentials
   const picked = model.credentials.find(item => item.name === draft.credential)
+  const focusNext = useFocusNext()
+  // The button goes with what it swaps: the focus passes to the new credential's Name, or back to the list.
+  const swapCredential = (mode: AgentProxyDraft['credentialMode'], from: HTMLElement) => {
+    const doc = from.ownerDocument
+    focusNext(() => doc.getElementById(mode === 'new' ? fieldId(state.id, 'new-credential-name') : ids.credential))
+    service.setCredentialMode(state.id, mode)
+  }
   return <div className="properties-fields agent-proxy-general">
     <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...proxy ? {} : { reserve: agentProxyText.nameRequired }}>
       <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-proxy-focus={!proxy || undefined}
@@ -104,13 +112,13 @@ function ProxySection(props: SectionProps) {
             <option value="">Choose a credential</option>
             {choices.map(item => <option key={item.name} value={item.name}>{item.identity ? `${item.name} (${item.identity})` : item.name}</option>)}
           </select>
-          {model.canCreateCredential && <button type="button" disabled={!editable} onClick={() => service.setCredentialMode(state.id, 'new')}><Icon name="add" />New credential</button>}
+          {model.canCreateCredential && <button type="button" disabled={!editable} onClick={event => swapCredential('new', event.currentTarget)}><Icon name="add" />New credential</button>}
         </span>
         : <input id={ids.credential} className="property-input" type="text" readOnly data-fixed="" value={draft.newCredentialName ? `New credential: ${draft.newCredentialName}` : 'New credential'} {...fieldAria(ids.credential, { ...credential, changed: credentialChanged })} />}
     </PropertyField>
     {draft.credentialMode === 'existing' && model.credentialsTruncated && <p className="field-note">Only the first {model.credentials.length.toLocaleString('en-US')} credentials are listed.</p>}
     {draft.credentialMode === 'existing' && picked && <p className="field-note"><Icon name="info" />{agentProxyText.batchRight(picked.identity)}</p>}
-    {draft.credentialMode === 'new' && <><NewCredential {...props} /><p className="field-note"><Icon name="lock" />{credentialText.scriptSecret}</p></>}
+    {draft.credentialMode === 'new' && <><NewCredential {...props} onUseExisting={from => swapCredential('existing', from)} /><p className="field-note"><Icon name="lock" />{credentialText.scriptSecret}</p></>}
     <PropertyField id={ids.description} label="Description" changed={changed('description')} {...description}>
       <textarea id={ids.description} className="property-input agent-proxy-description" rows={3} maxLength={agentLimits.descriptionChars + 1} spellCheck value={draft.description} disabled={!editable}
         data-changed={changed('description') || undefined} {...fieldAria(ids.description, { ...description, changed: changed('description') })}

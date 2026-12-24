@@ -22,6 +22,7 @@ import { createQueryEditor, type QueryEditorInstance } from '../editor/create-ed
 import { registerSqlModel } from '../explorer/peek-editor'
 import { settingsDocumentOptions } from '../services/documents'
 import Icon from '../Icon'
+import { useFocusNext } from '../kit/held-focus'
 import ResizableSplit from '../kit/ResizableSplit'
 import { segmentKey } from '../kit/Segmented'
 import TabLabel from '../kit/TabLabel'
@@ -365,6 +366,7 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
   // the editor away; Show as fields switches once the text parses.
   const ssisAsText = () => step.subsystem === 'SSIS' && !!step.command.trim() && !parseSsisCommand(step.command)
   const [ssisText, setSsisText] = useState(ssisAsText)
+  const focusNext = useFocusNext()
   const [decided, setDecided] = useState(`${step.key} ${step.subsystem}`)
   if (decided !== `${step.key} ${step.subsystem}`) { setDecided(`${step.key} ${step.subsystem}`); setSsisText(ssisAsText()) }
   const types = model.subsystems?.length ? model.subsystems : [...mainTypes]
@@ -457,7 +459,7 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
       <div className="agent-step-command-head">
         <span id={`${id}-command-label`}>Command</span>
         {step.subsystem === 'SSIS' && <span className="field-note"><Icon name="info" />{stepText.unmodelled}</span>}
-        {step.subsystem === 'SSIS' && (!step.command.trim() || parseSsisCommand(step.command)) && <button type="button" onClick={() => setSsisText(false)}>Show as fields</button>}
+        {step.subsystem === 'SSIS' && (!step.command.trim() || parseSsisCommand(step.command)) && <button type="button" onClick={event => { const doc = event.currentTarget.ownerDocument; focusNext(() => doc.getElementById(`${id}-package`)); setSsisText(false) }}>Show as fields</button>}
         <span className="agent-step-inline">
           {step.subsystem === 'TSQL' && <button type="button" onClick={() => void service.parseStep(state.id, step.key)} disabled={parse?.running}><Icon name="check" />Parse</button>}
           {step.subsystem === 'TSQL' && <button type="button" onClick={() => service.openStepInQuery(state.id, step.key)}><Icon name="link-external" />Open in query window</button>}
