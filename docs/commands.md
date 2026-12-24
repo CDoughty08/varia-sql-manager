@@ -1846,7 +1846,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (261)
+## Context keys (259)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -2027,7 +2027,6 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerSelectionModifiable` | boolean | state | The selected Object Explorer node offers Modify: a T-SQL stored procedure, function, or trigger. |
 | `explorerSelectionPeekable` | boolean | state | The selected Object Explorer node is of a kind Peek describes (`peekKinds` in `src/shared/explorer/peek.ts` or `bigQueryPropertyKinds` in `src/shared/bigquery/objects.ts`). |
 | `explorerSelectionDependencies` | boolean | state | The selected Object Explorer node offers View Dependencies (`dependencyKinds` in `src/shared/explorer/dependencies.ts`). |
-| `explorerSelectionAgentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | state | Always '' for now: Object Explorer does not read the login's SQL Server Agent role, so no `when` clause may depend on this key. The other values are the roles `agentRoleOf` (`src/shared/agent/profile.ts`) gives for the selected node's server. |
 | `explorerActionSelectTop` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Select Top 1000 Rows: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
 | `explorerActionRename` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Rename: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
 | `explorerActionDelete` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Delete: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
@@ -2076,7 +2075,6 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object that is currently pinned to Server Favorites. |
 | `explorerPinnedFolder` | boolean | target | The menu is for the synthetic ★ Pinned (N) folder under a connected server. |
 | `explorerConnectionFolder` | boolean | target | The menu is for a Connection Folder group header in Object Explorer. |
-| `agentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | target | Always '' for now, as `explorerSelectionAgentRole` is: no menu item may depend on it. The other values are the roles `agentRoleOf` (`src/shared/agent/profile.ts`) gives for the server of the node the menu is for. |
 | `outputView` | `'grid'`, `'messages'`, `'live'`, `''` | target | The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list). |
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |
 | `outputGridBare` | boolean | target | The menu is for a results grid drawn bare (Peek's rows): Pivot, Compare and the close commands are not offered for it. |

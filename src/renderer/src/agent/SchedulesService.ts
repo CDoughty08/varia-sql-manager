@@ -1,4 +1,4 @@
-// SQL Server Agent's Schedules document (AG-6c, docs/sql-server-agent.md › Schedules document, docs/agent-ui-rethink.md › rx-schedules-doc):
+// SQL Server Agent's Schedules document (docs/sql-server-agent.md › Schedules document):
 // one tab per connection that replaces SSMS's Manage Schedules dialog. The `agentSchedules` describe reads the shared schedules, the jobs,
 // which job uses which (sysadmin) and their usual durations; below sysadmin a schedule's jobs are read when it is selected. The grid's
 // Enabled box saves at once; the selected schedule is edited beside the grid (its draft kept per schedule until saved or refreshed away)

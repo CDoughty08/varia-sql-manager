@@ -3,7 +3,7 @@ import { flowActionWords, flowChecks, flowLayout, flowNeverRuns, flowReachedFrom
 import { initialAgentJobDraft } from '../src/shared/actions/agent-job'
 import { agentStepProblems, initialStepsDraft, newStepDraft, type AgentStepDraft, type AgentStepsDraft, type StepAction } from '../src/shared/agent/steps'
 
-// The mocks' "Finance nightly load" (docs/mockups/sql-server-agent.html › rxFin): a step that never runs (1), the Start step (2), a loop
+// A "Finance nightly load" job: a step that never runs (1), the Start step (2), a loop
 // (3 ⇄ 4), a forward jump that skips a step (5 → 7 on success), a backward jump that is not a loop (7 → 6 on failure).
 type Go = 'next' | 'qs' | 'qf' | number
 const code = (go: Go): StepAction => go === 'next' ? 3 : go === 'qs' ? 1 : go === 'qf' ? 2 : 4

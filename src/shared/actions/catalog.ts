@@ -961,27 +961,26 @@ const dialogSpecData = {
   startAgent: { title: 'Start SQL Server Agent', surface: 'modal', titleFormat: 'plain', size: 'compact', action: 'startAgent', pages: [page('general', 'General')], steps: true },
   stopAgent: { title: 'Stop SQL Server Agent', surface: 'modal', titleFormat: 'plain', size: 'compact', action: 'stopAgent', pages: [page('general', 'General')], steps: true },
   restartAgent: { title: 'Restart SQL Server Agent', surface: 'modal', titleFormat: 'plain', size: 'compact', action: 'restartAgent', pages: [page('general', 'General')], steps: true },
-  // SSMS's "SQL Server Agent Properties - server" (AG-8a): it stays a dialog (docs/agent-ui-rethink.md); General and History only, the
+  // SSMS's "SQL Server Agent Properties - server": it stays a dialog (docs/sql-server-agent.md › UI principles); General and History only, the
   // other pages are later. OK saves the changed settings; History's Delete old history now runs apart from OK, after its own confirmation.
   agentProperties: { title: 'SQL Server Agent Properties', surface: 'modal', titleFormat: 'plain', size: 'large', action: 'agentProperties', pages: [page('general', 'General'), page('history', 'History', { icon: 'history' })] },
-  // The job document (AG-6a, docs/agent-ui-rethink.md › rx-job-*): Job Properties as a document tab, and New Job on the Agent node. Steps,
-  // Schedules and History are later lanes (AG-6b, AG-6c, AG-6d) and stay hidden until they land; Alerts is hidden where the login or the
-  // platform has none. Save runs its changes in one transaction under the STALE guard.
+  // The job document (docs/sql-server-agent.md › Job document): Job Properties as a document tab, and New Job on the Agent node.
+  // Alerts is hidden where the login or the platform has none. Save runs its changes in one transaction under the STALE guard.
   agentJob: {
     title: 'Job Properties', surface: 'document', titleFormat: 'withName', size: 'large', action: 'agentJob',
     pages: [page('general', 'General'), page('steps', 'Steps'), page('schedules', 'Schedules'), page('notifications', 'Notifications'), page('targets', 'Targets'), page('alerts', 'Alerts'),
       page('history', 'History', { icon: 'history' })]
   },
-  // The alert document (AG-7, docs/agent-ui-rethink.md › rx-alert): When, Then and Options on one screen, New Alert on the Agent node. Save runs
+  // The alert document (docs/sql-server-agent.md › Alerts): When, Then and Options on one screen. Save runs
   // its new operators, the alert and its notification changes in one transaction.
   agentAlert: { title: 'Alert Properties', surface: 'document', titleFormat: 'withName', size: 'large', action: 'agentAlert', pages: [page('general', 'General')] },
-  // The operator document (AG-7, rx-operators' side pane as a tab): its addresses, pager duty and the alerts that notify it.
+  // The operator document (docs/sql-server-agent.md › Operators): its addresses, pager duty and the alerts that notify it.
   agentOperator: { title: 'Operator Properties', surface: 'document', titleFormat: 'withName', size: 'large', action: 'agentOperator', pages: [page('general', 'General')] },
-  // The Schedules document (AG-6c, docs/agent-ui-rethink.md › rx-schedules-doc), which replaces SSMS's Manage Schedules: the grid of the
+  // The Schedules document (docs/sql-server-agent.md › Schedules document), which replaces SSMS's Manage Schedules: the grid of the
   // schedules the login may see, the selected one's editor and its jobs beside it. Each save is one `agentSchedule` action.
   agentSchedules: { title: 'Schedules', surface: 'document', titleFormat: 'plain', size: 'large', action: 'agentSchedule', pages: [page('schedules', 'Schedules')] },
-  // The proxy document (AG-8b, docs/agent-ui-rethink.md › rx-proxy): SSMS's Proxy Account Properties on one screen, its credential created in
-  // place. Save runs CREATE CREDENTIAL (when new), the proxy's msdb calls and its grants in one transaction.
+  // The proxy document (docs/sql-server-agent.md › Proxies and credentials): SSMS's Proxy Account Properties on one screen, its credential created in
+  // place. Save runs CREATE CREDENTIAL (when new), the proxy's msdb calls and its subsystem grants in one transaction, then its principal grants.
   agentProxy: {
     title: 'Proxy Account Properties', surface: 'document', titleFormat: 'withName', size: 'large', action: 'agentProxy',
     pages: [page('general', 'General'), page('subsystems', 'Subsystems'), page('principals', 'Principals'), page('references', 'References')]

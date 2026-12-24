@@ -13,12 +13,17 @@ import { actionMenuState, dialogSpecs } from '../src/shared/actions/catalog'
 import { actionExecuteRequestSchema, type ActionDescribeResult, type ActionExecuteResult, type ActionRequest, type DeleteTarget } from '../src/shared/actions/schema'
 import { agentLimits } from '../src/shared/agent/catalog'
 import { commandDescriptor } from '../src/shared/commands/catalog'
+import { contextRecord } from '../src/shared/commands/context-keys'
+import type { FolderId } from '../src/shared/explorer/catalog'
 import type { ApiResult } from '../src/shared/contracts'
 import { agentObjectText } from '../src/renderer/src/agent/AlertOperatorDocumentService'
 import { alertsNote, deleteBlocked, gridStep, nextMethods } from '../src/renderer/src/agent/OperatorsDocument'
 import { testBlocked } from '../src/renderer/src/agent/OperatorDocument'
 import { deleteObjectDefinition } from '../src/renderer/src/dialogs/definitions'
 import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { selectionContextOf } from '../src/renderer/src/explorer/ExplorerService'
+import { resolveMenu, type ResolvedMenuItem } from '../src/renderer/src/menus/resolve'
+import { targetKeys, type ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
@@ -214,6 +219,26 @@ describe("the operator document's and grid's shared rules", () => {
     expect(actionMenuState({ kind: 'agentOperator', status: 'disabled' })).toMatchObject({ enable: 'enabled' })
     expect(dialogSpecs.agentAlert).toMatchObject({ surface: 'document', action: 'agentAlert' })
     expect(dialogSpecs.agentOperator).toMatchObject({ surface: 'document', action: 'agentOperator' })
+  })
+  it("shows Alert…, Operator… and Add Recommended Alerts… on the nodes Object Explorer serves, whatever the login's role: the documents say what it may do", () => {
+    const menu = (node: Partial<ExplorerMenuNode> & Pick<ExplorerMenuNode, 'kind' | 'ref'>) => {
+      const target: ExplorerMenuNode = { id: 1, lost: false, connectionId: 'c', label: 'n', engine: 'box', ...node }
+      const titles = (items: readonly ResolvedMenuItem[]): string[] => items.flatMap(item => item.kind === 'command' ? [item.title] : item.kind === 'submenu' ? titles(item.items).map(title => `${item.title} › ${title}`) : [])
+      return titles(resolveMenu('explorer.context', {
+        platform: 'win32', state: contextRecord('win32', { backendReady: true, hasConnection: true, ...selectionContextOf(target) }), target: targetKeys({ kind: 'explorer', node: target }),
+        commands: { isEnabled: () => true, isToggled: () => false }, keybindings: { lookup: () => undefined }
+      }))
+    }
+    const agent = (patch: Partial<ExplorerMenuNode> = {}) => menu({ kind: 'agent', ref: { type: 'object', object: { kind: 'agent' } }, ...patch }).filter(title => title.startsWith('New › '))
+    const folder = (id: FolderId, patch: Partial<ExplorerMenuNode> = {}) => menu({ kind: 'folder', folder: id, ref: { type: 'folder', owner: { kind: 'agent' }, folder: id }, ...patch })
+    expect(agent()).toEqual(['New › Job…', 'New › Alert…', 'New › Operator…', 'New › Proxy…', 'New › Schedule…'])
+    // Alerts are SQL Server on Windows only, and a lost server creates nothing.
+    expect(agent({ linux: true })).toEqual(['New › Job…', 'New › Operator…', 'New › Proxy…', 'New › Schedule…'])
+    expect(agent({ engine: 'managedInstance' })).toEqual(['New › Job…', 'New › Operator…', 'New › Schedule…'])
+    for (const title of ['New › Alert…', 'New › Operator…']) expect(agent({ lost: true })).not.toContain(title)
+    expect(folder('agentAlerts').slice(0, 3)).toEqual(['New Alert…', 'Add Recommended Alerts…', 'Operators and Notifications…'])
+    expect(folder('agentAlerts', { lost: true })).not.toContain('Add Recommended Alerts…')
+    expect(folder('agentOperators')).not.toContain('Add Recommended Alerts…')
   })
   it('validates the AG-7 requests as the backend does', () => {
     const ids = { connectionId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222' }

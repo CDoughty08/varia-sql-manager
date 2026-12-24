@@ -8,7 +8,7 @@ namespace Varia.Backend.Agent;
 /// <summary>A schedule call's guard in a job save (AG-6c): the schedule still has the version_number and date_modified its describe read.</summary>
 internal sealed record AgentScheduleGuardValues(int Version, DateTime Modified);
 
-/// <summary>SQL Server Agent schedules (AG-6c, docs/agent-plan.md › Schedules): the reads the job document's Schedules section and the
+/// <summary>SQL Server Agent schedules (docs/sql-server-agent.md › Schedules document): the reads the job document's Schedules section and the
 /// Schedules document make (each in <see cref="All"/>, so under <see cref="LintRead"/>), the schedule calls a job save makes after its own
 /// (<see cref="JobSave"/>: detach, attach, update, add, each update and attach after its own <see cref="ScheduleGuard"/>), and the Schedules
 /// document's own save (<see cref="ScheduleSave"/>): one batch in one transaction that creates a schedule (sp_add_schedule, its id an

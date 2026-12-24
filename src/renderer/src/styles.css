@@ -4012,7 +4012,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-step-ssis .agent-table thead th { overflow: hidden; text-overflow: ellipsis; }
 .agent-step-ssis .agent-table .property-input { width: 100%; max-width: none; min-width: 0; }
 .agent-step-sec h4 { margin: 0 0 var(--varia-space-2); font-size: var(--varia-size-sm); font-weight: 600; display: flex; gap: var(--varia-space-2); align-items: baseline; }
-/* The SSIS step's package combobox (SsisPackagePicker; mock docs/mockups/ssis-package-picker.html). */
+/* The SSIS step's package combobox (SsisPackagePicker). */
 .agent-ssis-combo { position: relative; }
 .agent-ssis-field { display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-1) 0 var(--varia-space-2); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-descriptionForeground); }
 .agent-ssis-field:focus-within { border-color: var(--varia-focusBorder); outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
