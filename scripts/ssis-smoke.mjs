@@ -1,7 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { expandExplorerPath, explorerRow, explorerTree } from './fixtures/explorer-tree.mjs'
+import { chooseExplorerMenuItem, expandExplorerPath, explorerRow, explorerTree } from './fixtures/explorer-tree.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { backendReady, closeDocumentButton, connectDialogWindow, documentCrumbs, documentFactValues, documentFrame, documentHeader, documentBanner, documentStaleBadge, documentState, documentSubtitle, documentTab, documentTabs, frameSection, gridCell, gridPart, localGrid, localGridFrame, menuItemNames, part, quickInputRows, sectionColumn, sectionList, selectOpenDocument, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -182,6 +182,12 @@ try {
   await referencesBar.getByRole('button', { name: 'Remove', exact: true }).click()
   const removeQuestion = loads.getByRole('alertdialog', { name: 'Remove reference', exact: true })
   await expect(removeQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  // The question is whole in view, wherever the list ends, and Escape goes back to Remove.
+  await expect(removeQuestion).toBeInViewport({ ratio: 0.99 })
+  await page.keyboard.press('Escape')
+  await expect(referencesBar.getByRole('button', { name: 'Remove', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(removeQuestion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await removeQuestion.getByRole('button', { name: 'Remove reference', exact: true }).click()
   await expect(referenceList).toHaveAttribute('aria-label', 'References, 1 row, 5 columns')
   // After the write and the read that follows it, focus is back on Add reference.
@@ -244,6 +250,84 @@ try {
   await gridCell(variables, 1, 4).click({ modifiers: ['Shift'] })
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toBe(['Secret', 'String', '********', 'Yes', 'Never read'].join('\t'))
+  // Clone Environment opens with focus in its form and its variables in view, each row whole; Escape goes back to its button.
+  const cloneButton = frame('Test').getByRole('toolbar', { name: 'Environment actions', exact: true }).getByRole('button', { name: 'Clone Environment…', exact: true })
+  await cloneButton.click()
+  const clonePanel = frame('Test').getByRole('group', { name: 'Clone environment', exact: true })
+  await expect(clonePanel.getByRole('textbox').first()).toBeFocused()
+  const secretRow = clonePanel.getByRole('row').filter({ hasText: 'Secret' })
+  await secretRow.scrollIntoViewIfNeeded()
+  await expect(secretRow).toBeInViewport({ ratio: 0.99 })
+  await clonePanel.getByRole('textbox').first().press('Escape')
+  await expect(clonePanel).toHaveCount(0)
+  await expect(cloneButton).toBeFocused()
+  // A write says what it does in the toolbar without moving the form it came from.
+  const addButton = frame('Test').getByRole('button', { name: 'Add variable', exact: true })
+  await addButton.click()
+  const newName = frame('Test').getByRole('group', { name: 'Add environment variable', exact: true }).getByRole('textbox', { name: 'Name', exact: true })
+  await newName.fill('BatchSizeForTheNightlyReload')
+  const resting = (await newName.boundingBox()).y
+  await writeFile(join(control, 'hold', 'ssis.execute'), '')
+  await page.keyboard.down('Enter')
+  await expect(frame('Test').getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  expect((await newName.boundingBox()).y).toBe(resting)
+  await rm(join(control, 'hold', 'ssis.execute'))
+  await expect(newName).toHaveCount(0)
+  await expect(addButton).toBeFocused()
+  // An Enter still held presses nothing twice: not the button that has focus back, nor a form it has just opened, which
+  // could be submitted as it stands.
+  const writes = async () => (await lines('calls.jsonl')).filter(call => call.method === 'ssis.execute').length
+  const written = await writes()
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(newName).toHaveCount(0)
+  await gridCell(localGrid(frame('Test'), 'Variables'), 0, 0).click()
+  await frame('Test').getByRole('button', { name: 'Edit value', exact: true }).focus()
+  await page.keyboard.down('Enter')
+  const newValue = frame('Test').getByRole('group', { name: 'Edit variable value', exact: true }).getByRole('textbox', { name: 'New value', exact: true })
+  await expect(newValue).toBeFocused()
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(newValue).toBeFocused()
+  await expect(frame('Test').getByRole('button', { name: 'Save value', exact: true })).toBeEnabled()
+  expect(await writes()).toBe(written)
+  await page.keyboard.press('Escape')
+  // From Object Explorer's menu with the document already open, the form has focus too, not the document's own first control.
+  const opensFocused = async (path, item, title, form) => {
+    await chooseExplorerMenuItem(page, path, item)
+    const panel = frame(title).getByRole('group', { name: form, exact: true })
+    await expect(panel.getByRole('textbox').first()).toBeFocused()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(panel.getByRole('textbox').first()).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+  }
+  await opensFocused([...finance, 'Environments', 'Test'], 'Clone Environment…', 'Test', 'Clone environment')
+  await opensFocused(finance, 'New Environment…', 'Finance', 'New environment')
+  // A form that opens once a slow read ends leaves the keys with the palette opened meanwhile.
+  await writeFile(join(control, 'hold', 'ssis.describe'), '')
+  await chooseExplorerMenuItem(page, catalog, 'New Folder…')
+  await expect(tab('Catalog Properties - SSISDB')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('F1')
+  await expect(quickInputRows(page).first()).toBeVisible()
+  await rm(join(control, 'hold', 'ssis.describe'))
+  await expect(frame('SSISDB').getByRole('group', { name: 'New folder', exact: true })).toBeVisible()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(quickInputRows(page).first()).toBeVisible()
+  expect(await focusIn('SSISDB')).toBe(false)
+  await page.keyboard.press('Escape')
+  await closeDocumentButton(page, 'Catalog Properties - SSISDB').click()
+  // Its Properties take focus once that read ends, as the other pages do, when the user is still where they opened it.
+  await writeFile(join(control, 'hold', 'ssis.describe'), '')
+  await chooseExplorerMenuItem(page, catalog, 'Properties')
+  await expect(tab('Catalog Properties - SSISDB')).toHaveAttribute('aria-selected', 'true')
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  expect(await focusIn('SSISDB')).toBe(false)
+  await rm(join(control, 'hold', 'ssis.describe'))
+  await expect.poll(() => focusIn('SSISDB')).toBe(true)
+  await expect(frame('SSISDB').getByRole('button', { name: 'New folder…', exact: true })).toBeEnabled()
+  await opensFocused(catalog, 'New Folder…', 'SSISDB', 'New folder')
+  await closeDocumentButton(page, 'Catalog Properties - SSISDB').click()
   console.log('SSIS checks: Enter on a package and a double-click on an environment open their Properties.')
 
   // 4. Each tab keeps its section across switches, and its lists their sort; opening the folder again shows its tab and

@@ -110,6 +110,8 @@ export interface SsisExecutePackageState {
   readonly droppedPresetEnvironment?: string
   /** Parameter override keys (`${objectType}:${name.toLowerCase()}`) omitted/scrubbed on preset save that must be filled before Execute. */
   readonly pendingPresetSecrets: readonly string[]
+  /** Every key the loaded preset leaves out, entered since or not: what its rows are marked by. */
+  readonly presetSecrets: readonly string[]
   /** PropertyOverrideRow ids whose secret values were omitted/scrubbed on preset save and must be filled before Execute. */
   readonly pendingPresetPropertySecretIds: readonly string[]
 }
@@ -313,7 +315,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
           activePresetId: undefined,
           presetNotice: undefined,
           droppedPresetEnvironment: undefined,
-          pendingPresetSecrets: [],
+          pendingPresetSecrets: [], presetSecrets: [],
           pendingPresetPropertySecretIds: []
         })
       }
@@ -345,7 +347,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       scriptOpen: false,
       scriptSize: frameLimits.scriptDefault,
       presets: [],
-      pendingPresetSecrets: [],
+      pendingPresetSecrets: [], presetSecrets: [],
       pendingPresetPropertySecretIds: []
     })
     if (!pending) void this.describe(document.id)
@@ -611,6 +613,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       activePresetId: preset.id,
       droppedPresetEnvironment,
       pendingPresetSecrets,
+      presetSecrets: pendingPresetSecrets,
       pendingPresetPropertySecretIds,
       presetNotice,
       executeError: undefined,
@@ -639,7 +642,8 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const text = existing ? `Deleted preset "${existing.name}".` : 'Deleted preset.'
     this.patch(id, {
       presets: current.presets.filter(item => item.id !== presetId),
-      ...current.activePresetId === presetId ? { activePresetId: undefined } : {},
+      // A secret already answered loses its mark with the preset; one still asked for keeps it, so typing it moves nothing.
+      ...current.activePresetId === presetId ? { activePresetId: undefined, presetSecrets: current.pendingPresetSecrets } : {},
       presetNotice: { tone: 'info', text }
     })
     this.options.notify?.({ severity: 'info', key: 'ssis.execute.preset', message: text })
@@ -900,7 +904,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       this.pendingEnvironments.delete(form.id)
       this.patch(form.id, {
         unconfirmed: undefined, executeError: undefined, draft: defaultExecuteDraft(), model: undefined, edited: false,
-        pendingPresetSecrets: [], pendingPresetPropertySecretIds: [], activePresetId: undefined, presetNotice: undefined,
+        pendingPresetSecrets: [], presetSecrets: [], pendingPresetPropertySecretIds: [], activePresetId: undefined, presetNotice: undefined,
         droppedPresetEnvironment: undefined, scriptOpen: false, scriptNotice: undefined, activeTab: 'parameters'
       })
       if (this.canRefresh(form.id)) this.refresh(form.id)

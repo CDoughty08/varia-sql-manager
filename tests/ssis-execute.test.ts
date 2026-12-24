@@ -83,9 +83,9 @@ describe('Execute Package script & parameter helpers', () => {
   it('resolves overrides > environment > catalog > default > none and detects missing required parameters', () => {
     const model = sampleModel()
     // Without environment or overrides, both TargetEnv (env-bound required) and ApiKey (required) are missing.
-    expect(missingRequiredParameters(model, undefined, {})).toEqual(['TargetEnv', 'ApiKey'])
+    expect(missingRequiredParameters(model, undefined, {})).toEqual([{ objectType: 20, name: 'TargetEnv' }, { objectType: 30, name: 'ApiKey' }])
     // Selecting Prod environment resolves TargetEnv from Finance\Prod.
-    expect(missingRequiredParameters(model, 10, {})).toEqual(['ApiKey'])
+    expect(missingRequiredParameters(model, 10, {})).toEqual([{ objectType: 30, name: 'ApiKey' }])
     const envResolved = resolveExecuteParameter(model.projectParameters[0], undefined, model.references[0], model.folder, model.environmentVariables)
     expect(envResolved).toEqual({ source: 'environment', displayValue: 'Production', sourceLabel: 'Env: EnvName', missingRequired: false })
     // Providing a runtime override for ApiKey satisfies all required parameters and masks displayValue.

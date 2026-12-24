@@ -404,8 +404,8 @@ function TableVitals({ model }: { readonly model: TablePropertiesModel }) {
 /**
  * SQL Server Table Properties on the unified `ObjectInspectorFrame` shell: breadcrumbs, engine badge, semantic status
  * pills, Hero KPI strip, resizable Vitals rail, canonical tabs (with lazy-loaded Definition, Columns, Indexes & Keys,
- * Dependencies and Preview Rows), zero scroll-within-a-scroll, transactional Apply/Discard, zero-height FieldHintStrip
- * overlay and docked ScriptDrawer.
+ * Dependencies and Preview Rows), zero scroll-within-a-scroll, transactional Apply/Discard, FieldHintStrip
+ * and docked ScriptDrawer.
  */
 export default function TableProperties({ documentId }: { documentId: string }) {
   const workbench = useWorkbench()

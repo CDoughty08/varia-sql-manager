@@ -415,14 +415,14 @@ describe('Execute Package UI & service preset workflow', () => {
     expect(afterLoad.pendingPresetPropertySecretIds).toHaveLength(1)
     expect(fixture.ssisExecute.canExecute(docId)).toBe(false)
 
-    // Render view: Presets trigger beside Environment + zero-shift status chip for missing preset secrets + Secret required badge.
+    // Render view: Presets trigger beside Environment + zero-shift status chip for missing preset secrets + Preset secret badge.
     const markup = renderToStaticMarkup(createElement(
       WorkbenchProvider,
       { workbench: fixture as unknown as Workbench, children: createElement(SsisExecutePackageView, { documentId: docId }) }
     ))
     expect(markup).toContain('Presets: Nightly Batch')
     expect(markup).toContain('3 preset secrets needed')
-    expect(markup).toContain('Secret required')
+    expect(markup).toContain('Preset secret')
 
     // Supply all 3 missing secrets -> canExecute turns true!
     fixture.ssisExecute.setOverride(docId, parameterOverrideKey(30, 'ApiKey'), 'entered-key')

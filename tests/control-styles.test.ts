@@ -152,7 +152,7 @@ describe('shared control styles', () => {
   it('starts a dialog\'s title, text and buttons at one left edge', () => {
     const start = (selector: string) => { const sides = (value(selector, 'padding') ?? value(selector, 'margin'))?.split(' ') ?? []; return sides[3] ?? sides[1] }
     const starts = ['.connection-heading', '.connection-scroll', '.connection-footer', '.sub-dialog-body', '.dialog-titlebar',
-      '.object-dialog-caption', '.object-dialog-pages > button', '.object-dialog-box dl', '.object-dialog-progress', '.object-dialog-toolbar', '.object-dialog-page', '.object-dialog-steps', '.create-catalog-dialog .create-catalog-refusal',
+      '.object-dialog-caption', '.object-dialog-pages > button', '.object-dialog-box dl', '.object-dialog-progress', '.object-dialog-toolbar', '.object-dialog-page', '.object-dialog-steps', '.create-catalog-outcome',
       '.options-heading', '.options-filter-bar', '.options-form', '.options-dialog .options-list', '.options-description', '.options-nav-top', '.options-empty', '.options-note', '.options-dialog .options-error', '.tab-studio', '.connect-sources-pane']
     expect(starts.filter(selector => start(selector) !== 'var(--varia-space-4)')).toEqual([])
     // A message is a box of its own, so its margin holds the edge.

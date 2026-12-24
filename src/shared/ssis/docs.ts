@@ -248,6 +248,8 @@ export function renderSsisDocs(): string {
     '#### Create Catalog',
     '',
     'Create Catalog does what SSMS 22\'s `Catalog.Create` does (read from its object model), on a write connection of its own in `master`.',
+    'A password it cannot use is marked and focused, with the reason beside **OK**; the dialog keeps one size from its first read to its',
+    'last answer.',
     'Its dialog first reads `ssis.catalogSetup` on the SSIS read pool, and the write reads the same again before its first step:',
     'sysadmin, whether the catalog\'s database exists, `clr enabled` in use and `scan for startup procs` (SSMS\'s default for the startup',
     'procedure), the Integration Services folder from the registry value',
