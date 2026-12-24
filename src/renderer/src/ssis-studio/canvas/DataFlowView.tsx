@@ -323,6 +323,13 @@ export default function DataFlowView({
     if (durableSession) durableSession.dfShowLineagePanel = true
     ssisDocuments.columnLineage.requestReveal()
   }, [durableSession, ssisDocuments])
+  // A column chosen on the canvas, or found schema changes, bring the pane up by themselves: leaving the Data Flow still
+  // gives its place back.
+  const raiseLineagePane = useCallback(() => {
+    showLineagePrefRef.current = true
+    if (durableSession) durableSession.dfShowLineagePanel = true
+    ssisDocuments.columnLineage.show(packageGraph.packageId)
+  }, [durableSession, packageGraph.packageId, ssisDocuments])
 
   const closeLineagePane = useCallback(() => {
     showLineagePrefRef.current = false
@@ -346,8 +353,8 @@ export default function DataFlowView({
 
   const hasActiveLineageTask = active && Boolean(resolvedTaskId)
   useEffect(() => {
-    if (!hasActiveLineageTask || !showLineagePrefRef.current) return
-    ssisDocuments.columnLineage.show(packageGraph.packageId)
+    if (!hasActiveLineageTask) return
+    if (showLineagePrefRef.current) ssisDocuments.columnLineage.show(packageGraph.packageId)
     return () => ssisDocuments.columnLineage.leave(packageGraph.packageId)
   }, [hasActiveLineageTask, packageGraph.packageId, ssisDocuments])
 
@@ -1779,12 +1786,12 @@ export default function DataFlowView({
     if (lineageId === '__overflow__') {
       setSelectedComponents(new Set([componentId]))
       setSelectedPaths(new Set())
-      revealLineagePane()
+      raiseLineagePane()
       return
     }
     setActiveLineageId(prev => (prev === lineageId ? null : lineageId))
-    revealLineagePane()
-  }, [revealLineagePane])
+    raiseLineagePane()
+  }, [raiseLineagePane])
 
   const scene: DataFlowScene = useMemo(() => {
     if (!model) {
@@ -1916,7 +1923,7 @@ export default function DataFlowView({
         propagationPrevColsRef.current = previousOutputColumns
         setPropagationPlan(detectedPlan)
         if (detectedPlan && detectedPlan.totalCount > 0) {
-          revealLineagePane()
+          raiseLineagePane()
         }
         setRefreshNotice({
           kind: 'ok',

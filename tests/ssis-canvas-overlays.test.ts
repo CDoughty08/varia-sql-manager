@@ -6,7 +6,9 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
 import { CANVAS_TOP_INSET, computeFitCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
-import { lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
+import { buildDataFlowScene, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
 import DesignerSaveState from '../src/renderer/src/ssis-studio/canvas/DesignerSaveState'
 import { toolboxFits, toolboxHasRoom } from '../src/renderer/src/ssis-studio/canvas/package-designer-session-types'
 
@@ -136,6 +138,26 @@ describe('column lineage emphasis', () => {
     expect(lineageDims(sets, false, true)).toBe(false)
     expect(lineageDims(sets, true, false)).toBe(false)
     expect(lineageDims(null, false, false)).toBe(false)
+  })
+
+  it('never fades it in the minimap either', () => {
+    const drawn: { readonly x: number; readonly alpha: number }[] = []
+    const context = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get: (target, key) => key === 'fillRect' ? (x: number) => { drawn.push({ x, alpha: target.globalAlpha as number }) } : target[key as string] ?? (() => {})
+    })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as never)
+    const components = ['traced', 'selected', 'other'].map((id, index) => ({ id, name: id, refId: id, kind: 'Sort', role: 'Transform', displayLabel: 'Sort', componentClassId: '', inputs: [], outputs: [], columns: [], index })) as unknown as SsisDataFlowComponentDto[]
+    const nodes = Object.fromEntries(components.map(({ id }, index) => [id, { x: index * 400, y: 0, width: 228, height: 64 }]))
+    const host = document.createElement('div'), root = createRoot(host)
+    act(() => root.render(createElement(Minimap, {
+      dataFlowScene: buildDataFlowScene(components, [], { nodes, annotations: [] }), selectedNodes: new Set(['selected']), colors: {} as never, onNavigate: () => {},
+      activeLineage: { highlightedComponentIds: ['traced'], highlightedPathIds: [], errorBranchPathIds: [], highlightedLineageIds: [] } as never
+    })))
+    act(() => root.unmount())
+    // The background, the three components from left to right, and the frame of what is in view.
+    const [traced, selected, other] = drawn.slice(-4, -1).sort((a, b) => a.x - b.x).map(rect => rect.alpha)
+    expect(selected).toBe(traced)
+    expect(other).toBeLessThan(selected!)
   })
 })
 

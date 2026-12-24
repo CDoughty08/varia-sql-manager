@@ -7534,15 +7534,26 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 @container (max-height: 239px) { .ssis-minimap { display: none; } }
 
 /* Event Handlers Sub-Tab */
-.ssis-eh-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ssis-eh-view { container: ssis-eh-view / inline-size; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .ssis-eh-bar { flex: none; height: 38px; display: flex; align-items: center; gap: var(--varia-space-3); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
-/* Labels stay on one line and the selects give up width first, so the row's buttons stay whole. */
-.ssis-eh-field { display: inline-flex; flex: 0 1 auto; min-width: min-content; align-items: center; gap: 6px; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-weight: 500; }
-.ssis-eh-bar > .ui-button { flex: none; }
+/* Labels stay on one line and the lists give up width first, so the row's buttons stay whole. */
+.ssis-eh-field { display: inline-flex; flex: 0 1 auto; min-width: 190px; align-items: center; gap: 6px; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-weight: 500; }
+.ssis-eh-bar > :is(.ui-button, .ssis-pill) { flex: none; }
 /* With Delete Handler folded, More actions takes its place at the end of the row. */
 .ssis-eh-bar > .ssis-toolbar-overflow > button { margin-left: auto; }
-.ssis-eh-field > select { flex: 1 1 auto; max-width: 280px; height: 24px; min-width: 100px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
+.ssis-eh-field > select { flex: 1 1 auto; max-width: 280px; height: 24px; min-width: 0; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .ssis-eh-delete { margin-left: auto; }
+/* In half a window the lists say what they are for by their choices. Delete Handler folds before they get too short to read. */
+@container ssis-eh-view (max-width: 599px) {
+  .ssis-eh-field { min-width: 100px; }
+  .ssis-eh-bar:has(> .ssis-eh-delete:not([data-overflowed])) > .ssis-eh-field { min-width: 130px; }
+  .ssis-eh-field > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container ssis-eh-view (max-width: 399px) {
+  .ssis-eh-bar { gap: var(--varia-space-1); padding: 0 var(--varia-space-1); }
+  .ssis-eh-field { min-width: 48px; }
+  .ssis-eh-create > span:not(.codicon), .ssis-eh-count-unit { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .ssis-eh-empty { flex: 1; min-height: 0; display: grid; place-items: center; padding: var(--varia-space-5); background: var(--varia-editor-background); }
 .ssis-eh-empty-card { max-width: 440px; padding: var(--varia-space-5); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); border: 1px solid var(--varia-tile-border); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--varia-space-3); }
 .ssis-eh-empty-icon { width: 40px; height: 40px; border-radius: var(--varia-radius-lg); background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); display: grid; place-items: center; }
@@ -7722,8 +7733,18 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 @container ssis-variables (width < 860px) {
   .ssis-dock-bar > .ssis-toolbar-field > span { display: none; }
   .ssis-dock-bar .ssis-compact-select { max-width: 120px; }
-  /* The editor tab names the open package. Another package's name stands in the title's place, so the bar keeps its places. */
-  .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name:not(.warn), .ssis-dock-title-group:has(> .ssis-dock-pkg-name.warn) > .ssis-dock-title { display: none; }
+  /* While its tab is in front, that names the package. */
+  .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name.is-front { display: none; }
+}
+/* Otherwise the name stands exactly where the title was, so nothing on the bar moves or folds as tabs come to the front. */
+@container ssis-variables (630px <= width < 860px) {
+  .ssis-variables-dock .ssis-dock-title-group { display: inline-grid; grid-template-columns: repeat(3, auto); align-items: center; }
+  .ssis-variables-dock .ssis-dock-title-group > * { grid-row: 1; margin-left: 0; }
+  .ssis-dock-title-group > .ssis-dock-title { grid-column: 2; }
+  .ssis-dock-title-group > .ssis-dock-title + .ssis-pill { grid-column: 3; }
+  .ssis-dock-title-group > [data-icon] { grid-column: 1; }
+  .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name { grid-area: 1 / 1 / auto / span 2; width: 0; min-width: 100%; }
+  .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > :is([data-icon], .ssis-dock-title) { visibility: hidden; }
 }
 /* Project Parameters: Reload and Env Matrix move to More actions first; then the level, the preview list and the filter narrow. */
 .ssis-params-tab > .ssis-studio-toolbar { overflow-x: visible; }

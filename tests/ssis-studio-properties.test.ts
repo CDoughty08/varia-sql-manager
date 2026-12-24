@@ -368,6 +368,7 @@ describe('SSIS Studio Unified Property Engine', () => {
   it('names the connections a task refers to and offers those that fit', () => {
     const connection = (name: string, kind: SsisConnectionManagerView['kind'], scope: SsisConnectionManagerView['scope'] = 'project') =>
       ({ id: `cm-${scope}-${name}`, dtsId: `{${scope}-${name}}`, name, kind, scope } as SsisConnectionManagerView)
+    const labels = (d: { options?: readonly { label: string }[] }) => d.options!.map(o => o.label)
     const connections = [connection('Warehouse', 'oledb'), connection('Archive', 'file'), connection('Mail', 'smtp'), connection('Archive', 'file', 'package')]
     const sqlTask = (reference: string) => makeExec({ objectDataXml: `<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" SQLTask:Connection="${reference}" SQLTask:SqlStatementSource="SELECT 1" /></DTS:ObjectData>` })
     const find = (exec: SsisExecutableDto, label: string, list = connections) => buildExecutablePropertyDescriptors(exec, list).find(d => d.label === label)!
@@ -377,19 +378,28 @@ describe('SSIS Studio Unified Property Engine', () => {
     const connected = find(sqlTask('{PROJECT-WAREHOUSE}'), 'Connection')
     expect(connected).toMatchObject({ type: 'enum', value: '{PROJECT-WAREHOUSE}' })
     expect(shown(connected)).toBe('Warehouse')
-    expect(connected.options!.map(o => o.label)).toEqual(['(None)', 'Warehouse', 'Archive (Project)', 'Mail', 'Archive (Package)'])
+    expect(labels(connected)).toEqual(['(None)', 'Warehouse'])
+    expect(labels(find(sqlTask(''), 'Connection', [connection('Sales', 'oledb'), connection('Sales', 'adonet', 'package')]))).toEqual(['(None)', 'Sales (Project)', 'Sales (Package)'])
     expect(shown(find(sqlTask(''), 'Connection'))).toBe('(None)')
     expect(shown(find(sqlTask('{GONE}'), 'Connection'))).toBe('{GONE} (Unresolved)')
     expect(find(sqlTask('{GONE}'), 'Connection', [])).toMatchObject({ type: 'string', value: '{GONE}' })
     expect(applyExecutablePropertyChange(sqlTask('{GONE}'), connected.id, '{project-Warehouse}').objectDataXml).toContain('SQLTask:Connection="{project-Warehouse}"')
-    expect(filterPropertyDescriptors(buildExecutablePropertyDescriptors(sqlTask('{PROJECT-WAREHOUSE}'), connections), { query: 'warehouse' }).map(d => d.id)).toEqual([connected.id])
+    // The filter finds it by the name shown, which the stored id does not contain.
+    const stored = '{6f1d2c3b-8a4e-4f5d-9b7c-0e1f2a3b4c5d}'
+    expect(filterPropertyDescriptors(buildExecutablePropertyDescriptors(sqlTask(stored), [{ ...connections[0]!, dtsId: stored }]), { query: 'warehouse' }).map(d => d.id)).toEqual([connected.id])
 
     // Other tasks list the kind they need, and a path held by a variable stays text.
     const task = (kind: SsisExecutableDto['kind'], xml: string) => makeExec({ kind, objectDataXml: `<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts">${xml}</DTS:ObjectData>` })
     const files = task('FileSystem', '<FileSystemData TaskIsSourceVariable="True" TaskSourcePath="User::File" TaskDestinationPath="Archive" />')
     expect(find(files, 'Source')).toMatchObject({ type: 'string', value: 'User::File' })
-    expect(find(files, 'Destination').options!.map(o => o.label)).toEqual(['(None)', 'Archive (Project)', 'Archive (Package)'])
-    expect(find(task('SendMail', '<SendMailTask:SendMailTaskData SendMailTask:SMTPServer="Mail" xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" />'), 'SmtpConnection').options!.map(o => o.label)).toEqual(['(None)', 'Mail'])
+    expect(labels(find(files, 'Destination'))).toEqual(['(None)', 'Archive (Project)', 'Archive (Package)'])
+    const mail = (server: string) => task('SendMail', `<SendMailTask:SendMailTaskData SendMailTask:SMTPServer="${server}" xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" />`)
+    expect(labels(find(mail('Mail'), 'SmtpConnection'))).toEqual(['(None)', 'Mail'])
+    // Where none fits, no other is offered instead; one the task already refers to stays listed.
+    const warehouse = [connections[0]!]
+    expect(labels(find(mail(''), 'SmtpConnection', warehouse))).toEqual(['(None)'])
+    expect(labels(find(files, 'Destination', warehouse))).toEqual(['(None)', 'Archive (Unresolved)'])
+    expect(labels(find(mail('Warehouse'), 'SmtpConnection', warehouse))).toEqual(['(None)', 'Warehouse'])
   })
 
   it('guards multi-select mixed values, mixed expressions, and placeholder/blank no-ops', () => {

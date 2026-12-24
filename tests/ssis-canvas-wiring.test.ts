@@ -14,6 +14,7 @@ import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
 import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
 import type { SsisCanvasOptions } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
+import { PackageDesignerSessionStore, type PackageDesignerStoreHost } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 
@@ -74,7 +75,7 @@ const flow = {
 } as SsisDataFlowGraphDto
 const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
 
-async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object } = {}) {
+async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly sessions?: PackageDesignerSessionStore } = {}) {
   let width = 1000
   const height = 700, resized = new Set<() => void>()
   vi.stubGlobal('ResizeObserver', class {
@@ -104,16 +105,18 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
     getSnapshot: () => snapshot, subscribe: (listener: () => void) => { studioListeners.add(listener); return () => { studioListeners.delete(listener) } },
     loadPackageGraph: async () => graph, loadDataFlow: async () => flow, registerActiveDocumentSaveHandler: () => () => {}, registerDirtyDocument: () => ({ dispose() {} }), ...more.studio
   }
-  const properties = new SsisPropertiesStore()
+  const properties = new SsisPropertiesStore(), columnLineage = new ColumnLineageStore()
   const menus = new Map<Element, (element: Element, from: Element) => MenuTarget | null>()
   const workbench = {
     platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
     connections: constant([]), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
-    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisDocuments: { properties, columnLineage: new ColumnLineageStore() },
+    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisDocuments: { properties, columnLineage, packages: more.sessions },
     ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) })
   } as unknown as Workbench
   const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
-  cleanups.push(() => { act(() => root.unmount()); host.remove() })
+  let mounted = true
+  const unmount = () => { if (mounted) { mounted = false; act(() => root.unmount()); host.remove() } }
+  cleanups.push(unmount)
   const view = designer === 'Control Flow' ? createElement(PackageDesignerTab, { packageId, packageName: 'Nightly.dtsx' }) : createElement(DataFlowView, {
     packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn()
   })
@@ -125,13 +128,18 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
     return engines.findLast(item => item.items.length === items) ?? expect.fail('No canvas shows the two items.')
   })
   return {
-    host, engine, properties, menus,
+    host, engine, properties, columnLineage, menus, unmount,
     changeStudio: (change: object) => act(() => { snapshot = { ...snapshot, ...change }; for (const listener of [...studioListeners]) listener() }),
     resize: (next: number) => act(() => { width = next; for (const callback of [...resized]) callback() }),
     button: (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!,
     toolbox: () => host.querySelector<HTMLElement>('.ssis-toolbox'),
     at: (id: string) => { const item = engine.items.find(placed => placed.id === id)!; return { x: item.x, y: item.y } }
   }
+}
+const sessionStore = () => {
+  const store = new PackageDesignerSessionStore({ registerDirtyDocument: () => ({ dispose() {} }), markDocumentClean() {}, savePackageLayout: vi.fn(async () => ({})) } as unknown as PackageDesignerStoreHost)
+  cleanups.push(() => store.dispose())
+  return store
 }
 const designers = [
   { designer: 'Control Flow', toolbox: 'SSIS Toolbox', minimap: 'Toggle Minimap', kind: '[data-ssis-toolbox-kind="ScriptTask"]' },
@@ -241,6 +249,19 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(shown()).toBeNull()
   })
 
+  it('closes its Toolbox with the first click where there is room, and keeps it closed when the tab is opened again', async () => {
+    const sessions = sessionStore()
+    const first = await mountDesigner(designer, nightly, 2, { sessions })
+    act(() => first.button(`Toggle ${toolbox}`).click())
+    expect(first.toolbox()).toBeNull()
+    first.unmount()
+    engines.length = 0
+    const second = await mountDesigner(designer, nightly, 2, { sessions })
+    expect(second.toolbox()).toBeNull()
+    act(() => second.button(`Toggle ${toolbox}`).click())
+    expect(second.toolbox()).not.toBeNull()
+  })
+
   it('gives the background its own menu while something is selected', async () => {
     const { engine, menus } = await mountDesigner(designer)
     select(engine, 'a')
@@ -287,6 +308,31 @@ describe('what the designers pass on', () => {
     changeStudio({ connectionsByProject: { [packageId]: [...connections, { ...connections[0]!, id: 'Other.dtsx', dtsId: '{Other.dtsx}', name: 'Other.dtsx' }] } })
     expect(told).toHaveBeenCalled()
     expect(options()).toEqual(['(None)', 'Child.dtsx', 'Other.dtsx'])
+  })
+
+  it('brings Column Lineage up for a column chosen in a Data Flow only until that is left', async () => {
+    const { engine, columnLineage, button, unmount } = await mountDesigner('Data Flow')
+    const { showSeq, revealSeq, shownFor } = columnLineage.getSnapshot()
+    expect(shownFor).toEqual([packageId])
+    for (const column of ['12', '__overflow__']) act(() => engine.options.dataFlow!.onClickColumnPill('a', column))
+    // Not what a user asks for by name, which would keep the pane in front.
+    expect(columnLineage.getSnapshot()).toMatchObject({ showSeq: showSeq + 2, revealSeq, shownFor: [packageId] })
+    // Closed with its toggle, it comes back with the next column, and that ends with the Data Flow too.
+    act(() => button('Toggle Column Lineage Panel').click())
+    act(() => engine.options.dataFlow!.onClickColumnPill('a', '12'))
+    unmount()
+    expect(columnLineage.getSnapshot()).toMatchObject({ closeSeq: 1, revealSeq, shownFor: [] })
+  })
+
+  it('brings Column Lineage up for a column even where its Data Flow was entered without it, and still lets go', async () => {
+    const sessions = sessionStore()
+    sessions.ensure(packageId, 'Nightly').dfShowLineagePanel = false
+    const { engine, columnLineage, unmount } = await mountDesigner('Data Flow', nightly, 2, { sessions })
+    expect(columnLineage.getSnapshot()).toMatchObject({ showSeq: 0, shownFor: [] })
+    act(() => engine.options.dataFlow!.onClickColumnPill('a', '12'))
+    expect(columnLineage.getSnapshot()).toMatchObject({ showSeq: 1, shownFor: [packageId] })
+    unmount()
+    expect(columnLineage.getSnapshot().shownFor).toEqual([])
   })
 
   it('keeps Column Lineage once the user asks for it, by command or toggle, and follows their tab changes', () => {

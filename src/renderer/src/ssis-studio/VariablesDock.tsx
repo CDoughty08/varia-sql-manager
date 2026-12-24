@@ -25,6 +25,8 @@ export interface VariablesDockProps {
   readonly packageName: string
   /** Set while another package is the active one, because unsaved edits kept the pane on this package. */
   readonly activePackageName?: string
+  /** The tab in front beside the pane is this package's, so a narrow bar need not name it. */
+  readonly packageInFront?: boolean
   readonly loadVariables: (projectId: string | undefined, packageId: string) => Promise<SsisPackageVariablesSnapshot>
   readonly saveVariables: (input: {
     readonly projectId?: string
@@ -53,6 +55,7 @@ export default function VariablesDock({
   packageId,
   packageName,
   activePackageName,
+  packageInFront,
   loadVariables,
   saveVariables,
   evaluateExpression,
@@ -335,7 +338,7 @@ export default function VariablesDock({
         <strong className="ssis-dock-title" title={packageName}>Package Variables</strong>
         <span className="ssis-pill neutral">{rows.length}</span>
         <span
-          className={`ssis-pill ssis-dock-pkg-name${activePackageName ? ' warn' : ''}`}
+          className={`ssis-pill ssis-dock-pkg-name${activePackageName ? ' warn' : packageInFront ? ' is-front' : ''}`}
           title={activePackageName ? `These are the variables of ${packageName}, not of the open package ${activePackageName}. Once you save or discard your changes, the pane shows the open package again.` : packageName}
         >{packageName}</span>
       </div>

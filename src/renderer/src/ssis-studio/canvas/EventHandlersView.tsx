@@ -135,11 +135,14 @@ export default function EventHandlersView({
     if (activeHandler && !canvasEverMounted) setCanvasEverMounted(true)
   }, [activeHandler, canvasEverMounted])
 
+  const taskCount = activeHandler?.executables.length ?? 0, taskUnit = taskCount === 1 ? 'task' : 'tasks'
+
   return <div className="ssis-eh-view">
     <div className="ssis-eh-bar" role="toolbar" aria-label="Event handler scope">
       <label className="ssis-eh-field">
         <span>Executable</span>
         <select
+          title={activeTarget.label}
           aria-label="Event handler executable target"
           value={activeTarget.targetId}
           onChange={event => onSelectTargetId(event.target.value)}
@@ -153,6 +156,7 @@ export default function EventHandlersView({
       <label className="ssis-eh-field">
         <span>Event handler</span>
         <select
+          title={selectedEventName}
           aria-label="Event handler type"
           value={selectedEventName}
           onChange={event => onSelectEventName(event.target.value)}
@@ -164,9 +168,9 @@ export default function EventHandlersView({
       </label>
 
       {activeHandler ? <>
-        <span className="ssis-pill accent">
+        <span className="ssis-pill accent" title={`${taskCount} ${taskUnit}`}>
           <Icon name="zap" />
-          <span>{activeHandler.executables.length} {activeHandler.executables.length === 1 ? 'task' : 'tasks'}</span>
+          <span>{taskCount}<span className="ssis-eh-count-unit"> {taskUnit}</span></span>
         </span>
         <button
           type="button"
@@ -181,11 +185,12 @@ export default function EventHandlersView({
         </button>
       </> : <button
         type="button"
-        className="ui-button primary"
+        className="ui-button primary ssis-eh-create"
+        title={`Create ${selectedEventName} event handler`}
         onClick={() => onCreateHandler(activeTarget.targetId, activeTarget.targetRefId, selectedEventName)}
       >
         <Icon name="add" />
-        <span>Create {selectedEventName} Handler</span>
+        <span>Create Handler</span>
       </button>}
       <ToolbarOverflow />
     </div>

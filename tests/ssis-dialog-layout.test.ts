@@ -375,8 +375,13 @@ it('gives up a project card\'s version and the Variables filters before a name o
   const hidesTitle = rules.filter(rule => /\.ssis-dock-title$/.test(rule.selector) && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
   // Only beside a package name, so a pane without a package never comes down to its icon.
   expect(hidesTitle.map(rule => [rule.at, rule.selector])).toEqual([
-    // The warning that the pane shows another package's variables takes the title's place, not the filters'.
-    [['@container ssis-variables (width < 860px)'], '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name:not(.warn), .ssis-dock-title-group:has(> .ssis-dock-pkg-name.warn) > .ssis-dock-title'],
     [['@container ssis-variables (width < 630px)'], '.ssis-dock-title-group:has(> .ssis-dock-pkg-name) > .ssis-dock-title']
   ])
+  // Above that, the package goes unnamed only while its own tab is in front. Otherwise its name takes the title's room, not
+  // the filters', and no more than that.
+  const name = '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name'
+  expect(rules.filter(rule => rule.selector.includes('.ssis-dock-pkg-name') && rule.declarations.some(item => item.property === 'display' && item.value === 'none')).map(rule => rule.selector)).toEqual([`${name}.is-front`, hidesTitle[0]!.selector])
+  const placed = rules.filter(rule => rule.at[0] === '@container ssis-variables (630px <= width < 860px)')
+  expect(placed.find(rule => rule.selector === name)?.declarations).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'width', value: '0' }), expect.objectContaining({ property: 'min-width', value: '100%' })]))
+  expect(placed.find(rule => rule.selector.endsWith(':is([data-icon], .ssis-dock-title)'))?.selector).toContain('.ssis-dock-pkg-name:not(.is-front)')
 })

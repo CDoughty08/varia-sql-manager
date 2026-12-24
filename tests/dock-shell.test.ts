@@ -429,6 +429,28 @@ describe('DockShell shared outer dock', () => {
       expect(front()).toBe('columnLineage')
     })
 
+    it('gives its place back too after a column was chosen in the Data Flow', async () => {
+      const { store, api, front, settle } = await mountWithLineage('properties')
+      act(() => store.show('a'))
+      await settle()
+      // The pane is in front already, so nothing new is covered.
+      act(() => store.show('a'))
+      await settle()
+      act(() => store.leave('a'))
+      expect(front()).toBe('properties')
+
+      // From behind the tab the user went back to, a column brings it up again, also for that visit only.
+      act(() => store.show('a'))
+      await settle()
+      act(() => { api.getPanel('properties')!.api.setActive() })
+      await settle()
+      act(() => store.show('a'))
+      await settle()
+      expect(front()).toBe('columnLineage')
+      act(() => store.leave('a'))
+      expect(front()).toBe('properties')
+    })
+
     it('stays where the user put it', async () => {
       const { store, api, front, settle, pane } = await mountWithLineage('properties')
       act(() => store.show('a'))

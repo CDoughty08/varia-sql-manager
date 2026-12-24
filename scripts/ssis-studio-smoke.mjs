@@ -1038,8 +1038,25 @@ try {
   await expect(propsPane).toBeVisible()
   await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
   await expect(lineageInspector).toBeVisible()
-  await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
+  await designTabs.getByRole('tab', { name: /Event Handlers/ }).click()
   await expect(propsPane).toBeVisible()
+  // The Event Handlers bar keeps its lists and its main action in view, before and after there is a handler.
+  const handlerBar = page.getByRole('toolbar', { name: 'Event handler scope' }), handlerPane = handlerBar.locator('..')
+  const handlerWidths = [600, 599, 415, 400, 399, 243, 208]
+  await handlerBar.getByRole('combobox', { name: 'Event handler type', exact: true }).selectOption('OnVariableValueChanged')
+  for (const width of handlerWidths) {
+    await barsFitAt(handlerPane, [handlerBar], width)
+    await expect(handlerBar.getByRole('button', { name: 'Create Handler', exact: true })).toBeInViewport({ ratio: 1 })
+  }
+  await handlerBar.getByRole('button', { name: 'Create Handler', exact: true }).click()
+  await expect(handlerBar.getByText('0 tasks', { exact: true })).toBeVisible()
+  for (const width of handlerWidths) await barsFitAt(handlerPane, [handlerBar], width)
+  await clickToolbarAction(handlerBar, 'Delete Handler')
+  await expect(handlerBar.getByRole('button', { name: 'Create Handler', exact: true })).toBeVisible()
+  await freePane(handlerPane)
+  await handlerBar.getByRole('combobox', { name: 'Event handler type', exact: true }).selectOption('OnError')
+  for (let undo = 0; undo < 2; undo++) await clickToolbarAction(designerBar, 'Undo')
+  await expect(designerBar.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
   await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
   await expect(lineageInspector).toBeVisible()
   await lineageRightTab.click()

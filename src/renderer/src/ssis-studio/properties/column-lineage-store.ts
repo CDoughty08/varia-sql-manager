@@ -31,11 +31,11 @@ export interface ColumnLineageBinding {
 
 export interface ColumnLineageSnapshot {
   readonly binding: ColumnLineageBinding | null
-  /** Bumps when a Data Flow asks the shell to reveal the Column Lineage pane (toolbar toggle, Show Lineage). */
+  /** Bumps when a Data Flow asks the shell to reveal the Column Lineage pane for the user (toolbar toggle). */
   readonly revealSeq: number
   /** Bumps when a Data Flow asks the shell to close the Column Lineage pane (toolbar toggle off). */
   readonly closeSeq: number
-  /** Bumps when a Data Flow becomes active and shows the pane by itself, without the user asking. */
+  /** Bumps when a Data Flow shows the pane by itself, without the user asking: when it becomes active, or a column is chosen in it. */
   readonly showSeq: number
   /** The active Data Flow views the pane is shown for; empty once the last one is left. */
   readonly shownFor: readonly string[]
@@ -80,7 +80,7 @@ export class ColumnLineageStore extends SnapshotStore<ColumnLineageSnapshot> imp
     this.publish({ ...snap, closeSeq: snap.closeSeq + 1 })
   }
 
-  /** Shows the pane for a Data Flow that has just become active, until `leave`. */
+  /** Shows the pane for the active Data Flow until `leave`. */
   show(ownerKey: string): void {
     if (this.disposed) return
     const snap = this.getSnapshot()

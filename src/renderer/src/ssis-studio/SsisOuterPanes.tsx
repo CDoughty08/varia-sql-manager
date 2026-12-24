@@ -8,6 +8,7 @@ import { activeWorkspacesFromSnapshot, allProjectsOf, solutionById } from './ser
 import SolutionExplorer from './SolutionExplorer'
 import { SsisShellActionsContext } from './SsisDocumentPanels'
 import SsisSearchDock from './SsisSearchDock'
+import { usePanePackagePlace } from './properties/pane-package'
 import VariablesDock from './VariablesDock'
 
 export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRecentView[] }) {
@@ -78,6 +79,7 @@ export function SsisVariablesPane({
     const doc = ssisDocuments.active
     return doc?.kind === 'package' && doc.packageId && doc.packageId !== target?.packageId ? doc.name : undefined
   })
+  const packageInFront = usePanePackagePlace('variables', target?.packageId) === 'front'
   const loadVariables = useCallback((projId: string | undefined, pkgId: string) => ssisStudio.getPackageVariables(projId, pkgId), [ssisStudio])
   const saveVariables = useCallback((input: Parameters<typeof ssisStudio.savePackageVariables>[0]) => ssisStudio.savePackageVariables(input), [ssisStudio])
   const evaluateExpression = useCallback((input: Parameters<typeof ssisStudio.evaluateExpression>[0]) => ssisStudio.evaluateExpression(input), [ssisStudio])
@@ -106,6 +108,7 @@ export function SsisVariablesPane({
     packageId={target.packageId}
     packageName={target.packageName}
     activePackageName={activePackageName}
+    packageInFront={packageInFront}
     sessionStore={ssisDocuments.variables}
     loadVariables={loadVariables}
     saveVariables={saveVariables}

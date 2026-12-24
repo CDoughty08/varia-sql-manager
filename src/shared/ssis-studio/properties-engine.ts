@@ -877,12 +877,17 @@ const allExecutableStandardSpecs: readonly StandardExecutableAttributeSpec[] = [
   extraExecutableDisableEventHandlersSpec
 ]
 
-/** A list of the connections by name instead of the id the package stores; plain text while the connections are not known. */
-function connectionValue(value: string, connections: readonly SsisConnectionManagerView[], kinds?: readonly SsisConnectionKind[]): Pick<SsisPropertyDescriptor, 'type' | 'options'> {
+// Every kind with a database behind it; 'custom' covers the ODBC and ADO managers.
+const sqlTaskConnectionKinds: readonly SsisConnectionKind[] = ['oledb', 'adonet', 'excel', 'custom']
+
+/**
+ * A list of the connections by name instead of the id the package stores; plain text while the connections are not known.
+ * Of the kinds a setting cannot use, only the one it already refers to is listed.
+ */
+function connectionValue(value: string, connections: readonly SsisConnectionManagerView[], kinds: readonly SsisConnectionKind[]): Pick<SsisPropertyDescriptor, 'type' | 'options'> {
   if (connections.length === 0) return { type: 'string' }
   const current = connectionByReference(value, connections)
-  const fits = (c: SsisConnectionManagerView) => !kinds || kinds.includes(c.kind)
-  const offered = connections.some(fits) ? connections.filter(c => c === current || fits(c)) : connections
+  const offered = connections.filter(c => c === current || kinds.includes(c.kind))
   const label = (c: SsisConnectionManagerView) => offered.some(other => other !== c && other.name === c.name) ? `${c.name} (${c.scope === 'project' ? 'Project' : 'Package'})` : c.name
   return {
     type: 'enum',
@@ -986,7 +991,7 @@ export function buildExecutablePropertyDescriptors(
           xmlKey: 'SQLTask:Connection',
           label: 'Connection',
           category: 'Task Properties',
-          ...connectionValue(cfg.connection, connections),
+          ...connectionValue(cfg.connection, connections, sqlTaskConnectionKinds),
           value: cfg.connection,
           defaultValue: '',
           supportsExpression: true,

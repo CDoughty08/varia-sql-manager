@@ -1,5 +1,5 @@
-// Entering a Data Flow brings the Column Lineage pane to the front of its dock group; leaving it brings back the pane that
-// was there, unless the user has chosen a tab in that group since.
+// Entering a Data Flow, or choosing a column in it, brings the Column Lineage pane to the front of its dock group; leaving it
+// brings back the pane that was there, unless the user has chosen a tab in that group since.
 import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { useServiceSelector } from '../../core/WorkbenchContext'
 import type { WorkspaceShellHandle } from '../../dock/dock-chrome'
