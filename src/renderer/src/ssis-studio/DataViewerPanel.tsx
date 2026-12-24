@@ -15,6 +15,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import ResizableDock from '../kit/ResizableDock'
+import SearchField from '../kit/SearchField'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
@@ -312,12 +313,12 @@ export default function DataViewerPanel({
             type="button"
             role="tab"
             aria-selected={isSelected}
-            className={`ssis-dv-tab${isSelected ? ' is-active' : ''}`}
+            className={`ssis-sub-tab${isSelected ? ' is-active' : ''}`}
             title={`Data Viewer on path ${entry.pathName}`}
             onClick={() => setSelectedViewerId(entry.viewerId)}
           >
-            <span className="ssis-dv-tab-name">{entry.pathName}</span>
-            <span className="ssis-dv-tab-count">{rowsCount.toLocaleString()}</span>
+            <span className="ssis-dv-tab-name tab-label" data-label={entry.pathName}>{entry.pathName}</span>
+            <span className="ssis-sub-tab-count">{rowsCount.toLocaleString()}</span>
           </button>
         })}
       </div>
@@ -473,20 +474,19 @@ export default function DataViewerPanel({
 
     {/* Inline Calm Pro In-Grid Find Bar (opened via Find button or Ctrl+F via KeybindingService) */}
     {findOpen && <div className="ssis-dv-find-bar" role="search" aria-label="Find in Data Viewer">
-      <Icon name="search" />
-      <input
-        ref={findInputRef}
-        type="search"
+      <SearchField
+        inputRef={findInputRef}
         className="ssis-dv-find-input"
-        aria-label="Find in Data Viewer rows"
+        label="Find in Data Viewer rows"
         placeholder="Find in buffered rows…"
         value={findQuery}
-        onChange={event => setFindQuery(event.target.value)}
+        onChange={setFindQuery}
         onKeyDown={event => {
           if (event.key === 'Enter' && findMatchCount > 0) {
             event.preventDefault()
             setFindMatchIndex(i => (event.shiftKey ? i - 1 : i + 1))
-          } else if (event.key === 'Escape') {
+          } else if (event.key === 'Escape' && !findQuery) {
+            // With text in it, the box clears itself first.
             event.preventDefault()
             setFindOpen(false)
           }

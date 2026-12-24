@@ -3,6 +3,7 @@ import { guideIds, guideMetadata, matchingGuides } from '../../../shared/help/ca
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
+import SearchField from '../kit/SearchField'
 import { GuideLinks } from './GuidePage'
 import { helpRouteKey } from './HelpService'
 
@@ -38,7 +39,7 @@ export default function HelpDocument({ documentId }: GuideProps) {
     {route.kind === 'missing' ? <EmptyState icon="info" title="This guide is not available" detail="This copy of Varia does not include the requested guide."
       actions={[{ label: 'All guides', run: () => help.open() }]} /> : <div className="help-home">
       <div className="help-intro"><h2>A clear path from connection to results</h2><p>Start with a server you can access. Learn one workflow at a time, with examples you can explore safely here.</p></div>
-      <label className="help-search">Find a guide<input type="search" data-help-focus aria-label="Find a guide" value={search} maxLength={200} placeholder="Try connection, selection or copy" onChange={event => help.search(event.target.value)} /></label>
+      <div className="help-search"><label htmlFor={`${documentId}-search`}>Find a guide</label><SearchField id={`${documentId}-search`} data-help-focus label="Find a guide" clearLabel="Clear guide search" value={search} maxLength={200} placeholder="Try connection, selection or copy" onChange={text => help.search(text)} /></div>
       <p className="help-muted" role="status">{matches.length} of {guideIds.length} guides</p>
       {matches.length ? <GuideLinks ids={matches} /> : <EmptyState icon="search" title="No guides match" detail="Try a shorter search or clear the filter." actions={[{ label: 'Clear search', run: () => help.search('') }]} />}
       <p className="help-muted">Available offline. Guides describe this build. Examples use fictional data; nothing here connects or runs SQL automatically.</p>

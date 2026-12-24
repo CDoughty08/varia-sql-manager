@@ -165,7 +165,15 @@ try {
   if (unstackedW !== origW) await resizeContent(app, page, origW, origH)
   await showVitals.click()
   await expect(job.getByRole('button', { name: 'Hide Vitals panel', exact: true }).first()).toBeVisible()
-  await job.getByRole('button', { name: 'Fit', exact: true }).click()
+  // The percentage reads the graph's own zoom, and takes it back to 100%.
+  const percentage = job.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
+  await percentage.click()
+  await expect(percentage).toHaveText('100%')
+  await job.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await expect(percentage).not.toHaveText('100%')
+  await percentage.click()
+  await expect(percentage).toHaveText('100%')
+  await job.getByRole('button', { name: 'Fit to view', exact: true }).click()
   await tree.scrollIntoViewIfNeeded()
 
   step = 'drag'

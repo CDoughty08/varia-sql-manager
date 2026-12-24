@@ -21,7 +21,9 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
-import Tile, { tileName } from '../kit/Tile'
+import Tile, { failureTone, tileName } from '../kit/Tile'
+import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { LocalGrid } from '../grid/LocalGrid'
 import { gridLimits } from '../grid/constants'
 import { isHiddenColumn } from '../grid/hidden-columns'
@@ -218,7 +220,7 @@ function CategoryButton({ filter, disabled, onOpen }: { readonly filter: AgentJo
   </button>
 }
 
-/** The filter box: sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
+/** The filter box: sent when typing pauses, on Enter, or on leaving it; Escape clears it. */
 function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
   readonly id: string
   readonly value: string
@@ -243,15 +245,9 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
   }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
-    else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
   }
-  const inputId = `agent-jobs-${id}-filter`
-  return <span className="activity-filter-box">
-    <Icon name="search" />
-    <label htmlFor={inputId} className="visually-hidden">Filter jobs</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Filter jobs" value={draft} maxLength={128} onChange={event => change(event.target.value)} onKeyDown={keyDown}
-      onBlur={() => { if (draft !== value) onCommit(draft) }} />
-  </span>
+  return <SearchField id={`agent-jobs-${id}-filter`} className="activity-filter-box" label="Filter jobs" spellCheck={false} placeholder="Filter jobs" value={draft} maxLength={128}
+    onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }
 
 /** Mount only with a sample. A returning drawer resolves the selected instance in the fresh rows.
@@ -426,8 +422,8 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
   return <section className="agent-last-run" aria-label={`${label} of ${expanded.name}`}>
     <div className="agent-last-run-head">
       <div className="agent-run-switch" role="group" aria-label="Job run">
-        <button type="button" className="activity-tool" aria-pressed={current && shown?.running !== false} onClick={() => service.showRun(documentId, true)}>Current run</button>
-        <button type="button" className="activity-tool" aria-pressed={!current && !moved} onClick={() => service.showRun(documentId, false)}>Last run</button>
+        <button type="button" className="activity-tool" aria-pressed={current && shown?.running !== false} onClick={() => service.showRun(documentId, true)}><TabLabel text="Current run" /></button>
+        <button type="button" className="activity-tool" aria-pressed={!current && !moved} onClick={() => service.showRun(documentId, false)}><TabLabel text="Last run" /></button>
       </div>
       <strong title={`${expanded.name} · ${label}${run ? ' #' + run.instance : ''}`}>{expanded.name}{run && <span className="agent-mono"> · #{run.instance}</span>}</strong>
       <div className="agent-last-run-actions">
@@ -630,9 +626,11 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
             const raw = tileValue(tile, state.counts?.[tile.series], availability)
             const value = raw === undefined ? undefined : raw === '—' ? '—' : formatCount(raw)
             const pressed = service.tilePressed(documentId, tile.applies)
-            return <button key={tile.id} type="button" className="agent-tile" data-tone={tile.tone} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value })}
+            // A colour says something is there to look at, so a zero has none.
+            const counted = typeof raw === 'number' && raw > 0, tone = tile.id === 'failed' && counted ? failureTone(raw) : {}
+            return <button key={tile.id} type="button" className="agent-tile" data-tone={counted ? tile.tone : undefined} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, ...tone })}
               title={pressed ? 'Show every job' : `Show only ${tile.label.toLowerCase()} jobs`} onClick={() => service.applyTile(documentId, tile.applies)}>
-              <Tile caption={tile.label} value={value} />
+              <Tile caption={tile.label} value={value} {...tone} />
             </button>
           })}
         </div>

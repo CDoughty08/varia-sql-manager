@@ -399,6 +399,11 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       act(() => { if (typed()) setInputValue(typed()!, 'Typed') })
     }
     press(document.activeElement!, 'Escape')
+    if (container.querySelector(`${panel} input[type="search"]`)) {
+      // In a search box with text, the first Escape only clears it.
+      expect(typed()!.value).toBe('')
+      press(document.activeElement!, 'Escape')
+    }
     expect(container.querySelector(panel)).toBeNull()
     expect(document.activeElement).toBe(trigger)
     // Nor does it press the button that a closed form gave focus back to.

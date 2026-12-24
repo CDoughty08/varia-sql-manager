@@ -230,6 +230,11 @@ export function formatQueryStoreMetricValue(metric: QueryStoreMetric, value: num
   return Math.round(value).toLocaleString()
 }
 
+/** Where a page reads from. It can change that server's plans, so it always says which server it is. */
+export const queryStoreSource = (serverLabel: string, database: string): string => `Query Store · ${serverLabel} / ${database}`
+/** The tab's name: the database, then the server, then the page, as a tab is too narrow for all three and cuts the end. */
+export const queryStoreTitle = (serverLabel: string, database: string): string => `${database} · ${serverLabel} - Query Store`
+
 export function buildComparisonInput(
   database: string,
   serverLabel: string,
@@ -240,7 +245,7 @@ export function buildComparisonInput(
   const forced = plan.isForcedPlan ? ' (Forced)' : ''
   const label = `Query #${queryId} · Plan #${plan.planId}${forced}`
   const provenance = [
-    `Query Store · ${serverLabel} / ${database}`,
+    queryStoreSource(serverLabel, database),
     `Query #${queryId}`,
     `Plan #${plan.planId}${forced}`,
     `${plan.executions.toLocaleString()} executions`,
@@ -550,10 +555,10 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       }
     }
     const conn = this.deps.connections.getSnapshot().find(c => c.id === connectionId)
-    const serverLabel = conn?.server || 'SQL Server'
+    const serverLabel = conn?.displayName || conn?.server || 'SQL Server'
     const serverMajor = parseServerMajorVersion(conn?.productVersion ?? conn?.serverVersion)
     const engineEdition = conn?.engineEdition
-    const doc = this.deps.documents.openCustom('queryStore', `Query Store · ${database}`, connectionId, database)
+    const doc = this.deps.documents.openCustom('queryStore', queryStoreTitle(serverLabel, database), connectionId, database)
     const state: QueryStoreDocumentState = {
       documentId: doc.id,
       connectionId,

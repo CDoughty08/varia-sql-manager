@@ -8,7 +8,8 @@ import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
-import { ZoomButton, ZoomStore } from '../kit/GraphZoom'
+import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
+import TabLabel from '../kit/TabLabel'
 import { browserChartEnvironment } from '../live/ChartView'
 import { DeadlockCanvas, deadlockCanvasColors, deadlockSystemColors, type DeadlockCanvasColors } from './DeadlockCanvas'
 import { layoutDeadlockGraph } from './layout'
@@ -139,9 +140,8 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     else optionRefs.current.delete(id)
   }, [])
 
-  const handleZoomOut = useCallback(() => { canvasRef.current?.zoom(1 / 1.2) }, [])
+  const handleZoom = useCallback((factor: number) => { canvasRef.current?.zoom(factor) }, [])
   const handleZoomReset = useCallback(() => { canvasRef.current?.actualSize() }, [])
-  const handleZoomIn = useCallback(() => { canvasRef.current?.zoom(1.2) }, [])
   const handleFit = useCallback(() => { canvasRef.current?.fit() }, [])
 
   const selectableIds = useMemo(
@@ -189,25 +189,14 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
 
   if (isEmpty) {
     return <div className="deadlock-viewer">
-      <EmptyState icon="graph" title="Empty deadlock graph" detail="This deadlock XML contains no processes or lock resources."
+      <EmptyState icon="deadlock" title="Empty deadlock graph" detail="This deadlock XML contains no processes or lock resources."
         actions={onOpenXml ? [{ label: 'Open XML', run: onOpenXml }] : []} />
     </div>
   }
 
   return <div className="deadlock-viewer" data-deadlock-viewer="">
     <ScrollStrip className="deadlock-toolbar" label="Deadlock graph controls">
-      <div className="deadlock-toolbar-group">
-        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={webglFailed} onClick={handleZoomOut}>
-          <Icon name="zoom-out" />
-        </button>
-        <ZoomButton store={zoomStore} disabled={webglFailed} onReset={handleZoomReset} />
-        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={webglFailed} onClick={handleZoomIn}>
-          <Icon name="zoom-in" />
-        </button>
-        <button type="button" className="deadlock-tool-btn" title="Fit graph to view" disabled={webglFailed} onClick={handleFit}>
-          <Icon name="screen-full" /><span>Fit</span>
-        </button>
-      </div>
+      <ZoomControls store={zoomStore} disabled={webglFailed} onZoom={handleZoom} onReset={handleZoomReset} onFit={handleFit} />
 
       <div className="deadlock-toolbar-summary" aria-label="Deadlock summary">
         <StatusPill tone="critical" size="small" icon="error" label={`${victimCount} ${victimCount === 1 ? 'Victim' : 'Victims'}`} />
@@ -232,16 +221,16 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
       </div>
 
       <div className="deadlock-toolbar-actions">
-        <button type="button" className="deadlock-tool-btn" onClick={handleCopySummary} title="Copy structured deadlock summary">
+        <button type="button" className="document-verb" onClick={handleCopySummary} title="Copy structured deadlock summary">
           <Icon name="copy" /><span>Copy Summary</span>
         </button>
         {onOpenXml && (
-          <button type="button" className="deadlock-tool-btn" onClick={onOpenXml} title="Open raw deadlock XML">
+          <button type="button" className="document-verb" onClick={onOpenXml} title="Open raw deadlock XML">
             <Icon name="code" /><span>Open XML</span>
           </button>
         )}
         {onSaveXdl && (
-          <button type="button" className="deadlock-tool-btn" onClick={onSaveXdl} title="Save deadlock graph as .xdl">
+          <button type="button" className="document-verb" onClick={onSaveXdl} title="Save deadlock graph as .xdl">
             <Icon name="save" /><span>Save .xdl…</span>
           </button>
         )}
@@ -279,12 +268,8 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
 
       <aside className="deadlock-inspector" aria-label="Deadlock inspector">
         <div className="deadlock-inspector-tabs" role="tablist" aria-label="Inspector sections">
-          <button type="button" role="tab" aria-selected={inspectorTab === 'details'} onClick={() => setInspectorTab('details')}>
-            Inspector
-          </button>
-          <button type="button" role="tab" aria-selected={inspectorTab === 'matrix'} onClick={() => setInspectorTab('matrix')}>
-            Lock Matrix ({graph.edges.length})
-          </button>
+          <button type="button" role="tab" className="page-tab" aria-selected={inspectorTab === 'details'} onClick={() => setInspectorTab('details')}><TabLabel text="Inspector" /></button>
+          <button type="button" role="tab" className="page-tab" aria-selected={inspectorTab === 'matrix'} onClick={() => setInspectorTab('matrix')}><TabLabel text={`Lock Matrix (${graph.edges.length})`} /></button>
         </div>
 
         <div className="deadlock-inspector-body">
@@ -305,7 +290,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
                 onSelectProcess={selectAndReveal}
               />
             ) : (
-              <EmptyState icon="info" title="Select a node" detail="Click a process or resource on the canvas to inspect its SQL, execution stack, and locks." />
+              <EmptyState icon="info" title="No node selected" detail="Click a process or resource on the canvas to inspect its SQL, execution stack, and locks." />
             )
           ) : (
             <LockMatrix graph={graph} procById={procById} resById={resById} selectedId={selectedId} onSelect={selectAndReveal} />

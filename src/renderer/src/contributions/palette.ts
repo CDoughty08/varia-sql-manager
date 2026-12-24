@@ -41,7 +41,7 @@ export type PaletteWorkbench = Pick<Workbench, 'commands' | 'keybindings' | 'qui
 /** What no prefix searches: open queries (Go to Query), or open queries, commands and the servers' objects (Search). */
 type Scope = 'queries' | 'search'
 /** The groups Search lists, in this order. */
-export const searchGroups = { queries: 'open queries', commands: 'commands', objects: 'objects', ssis: 'SSIS solution' } as const
+export const searchGroups = { queries: 'Open queries', commands: 'Commands', objects: 'Objects', ssis: 'SSIS solution' } as const
 /** Search's last row: the same text in a Search Objects tab, with every hit, definitions and the filters. */
 export const seeAllObjects = 'See all in Search Objects'
 const seeAllId = 'objects:all'

@@ -21,6 +21,7 @@ import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
+import SearchField from '../kit/SearchField'
 import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -118,7 +119,7 @@ const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
 /** The details pane's heading: the step whose message shows (the run's first row with none selected). */
 const detailsHeading = (step: HistoryStep | undefined): string => !step ? 'Message' : step.stepId === '0' ? 'Job outcome' : `Step ${step.stepId}: ${step.name}`
 
-/** The text filter (the job's name, a step name or a message, and the error logs' messages): sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
+/** The text filter (the job's name, a step name or a message, and the error logs' messages): sent when typing pauses, on Enter, or on leaving it; Escape clears it. */
 function TextBox({ id, value, clearSeq, onCommit, onDraft }: {
   readonly id: string
   readonly value: string
@@ -142,15 +143,9 @@ function TextBox({ id, value, clearSeq, onCommit, onDraft }: {
   }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
-    else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
   }
-  const inputId = `lfv-${id}-text`
-  return <span className="activity-filter-box">
-    <Icon name="search" />
-    <label htmlFor={inputId} className="visually-hidden">Job, step or message contains</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; error logs match their messages" value={draft} maxLength={agentLimits.searchChars} onChange={event => change(event.target.value)} onKeyDown={keyDown}
-      onBlur={() => { if (draft !== value) onCommit(draft) }} />
-  </span>
+  return <SearchField id={`lfv-${id}-text`} className="activity-filter-box" label="Job, step or message contains" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; error logs match their messages"
+    value={draft} maxLength={agentLimits.searchChars} onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }
 
 /** The step-number filter: debounced like TextBox, clamps out-of-range values on commit instead of wiping while typing, and disabled in error-log-only mode. */
@@ -226,12 +221,8 @@ function Sources({ documentId, state, railRef, onFocusCapture, onBlurCapture }: 
     : undefined
   return <div ref={railRef} className="lfv-sources-inner" onFocusCapture={onFocusCapture} onBlurCapture={onBlurCapture}>
     <div className="lfv-rail-top">
-      <span className="activity-filter-box lfv-rail-search">
-        <Icon name="search" />
-        <label htmlFor={searchId} className="visually-hidden">Filter jobs and logs</label>
-        <input id={searchId} type="search" spellCheck={false} placeholder="Filter jobs & logs…" maxLength={agentLimits.searchChars}
-          value={sourceQuery} onChange={event => setSourceQuery(event.target.value)} />
-      </span>
+      <SearchField id={searchId} className="lfv-rail-search" label="Filter jobs and logs" spellCheck={false} placeholder="Filter jobs & logs…" maxLength={agentLimits.searchChars}
+        value={sourceQuery} onChange={setSourceQuery} />
     </div>
     <div className="lfv-rail-scroll">
       <div className="lfv-source-kinds" role="group" aria-label="Log sources">
@@ -852,7 +843,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
       {failure && <InlineError role="status" message={failure.message} code={failure.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
       <div className="activity-pane-tools lfv-tools" role="toolbar" aria-label="History filters">
         <span id={windowId} className="visually-hidden">Window</span>
-        <Segmented id={`${windowId}-group`} labelledBy={windowId}
+        <Segmented id={`${windowId}-group`} labelledBy={windowId} manual
           segments={historyWindows.map(window => ({ value: window.days === undefined ? 'all' : String(window.days), label: window.label }))}
           value={state.days === undefined ? 'all' : String(state.days)}
           onChange={value => service.setDays(documentId, value === 'all' ? undefined : Number(value))} />

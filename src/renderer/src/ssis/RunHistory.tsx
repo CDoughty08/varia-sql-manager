@@ -10,7 +10,7 @@ import { gesturesFor } from '../core/gestures'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
-import Tile from '../kit/Tile'
+import Tile, { failureTone } from '../kit/Tile'
 import { formatSpanShort } from '../live/chart-format'
 import { ssisTime } from './properties-view'
 import { deltaText, runHistory, shareText, trendMinimum, trendRuns, type RunBar, type RunHistory as RunHistoryModel } from './run-page'
@@ -31,7 +31,7 @@ export function RunHistoryTiles({ history }: { readonly history: RunHistoryModel
   const { rate, finished, succeeded, failed, median, p90, trend, streak, lastFailed } = history
   return <div className="ssis-history-tiles">
     <Tile caption="Success rate" value={rate === undefined ? undefined : shareText(rate)} context={`${succeeded.toLocaleString('en-US')} of ${finished.toLocaleString('en-US')} finished`} />
-    <Tile caption="Failed" value={failed.toLocaleString('en-US')} context={lastFailed ? `last ${day(lastFailed.started)}` : 'none'} />
+    <Tile caption="Failed" value={failed.toLocaleString('en-US')} context={lastFailed ? `last ${day(lastFailed.started)}` : 'none'} {...failureTone(failed)} />
     <Tile caption="Median" value={median === undefined ? undefined : durationText(median)} context="usual duration of the succeeded runs" />
     <Tile caption="P90" value={p90 === undefined ? undefined : durationText(p90)} context="9 in 10 succeeded runs within" />
     <Tile caption="Trend" value={trend === undefined ? undefined : deltaText(trend)} context={trend === undefined ? `needs ${trendRuns + trendMinimum} succeeded runs` : `last ${trendRuns} against the ${trendRuns} before`}

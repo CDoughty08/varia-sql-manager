@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import {
   connectionKindLabel,
   ssisConnectionKinds,
@@ -14,6 +14,8 @@ import {
 import type { SsisPackageNode, SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import SsisComponentIcon from './SsisComponentIcon'
 
 export interface ConnectionManagersTabProps {
@@ -95,6 +97,7 @@ export default function ConnectionManagersTab({
   onOpenExpression,
   onOpenInSqlWorkbench
 }: ConnectionManagersTabProps) {
+  const scopeId = useId()
   const [scopeFilter, setScopeFilter] = useState<'all' | 'project' | 'package'>('all')
   const [kindFilter, setKindFilter] = useState<'all' | SsisConnectionKind>('all')
   const [query, setQuery] = useState('')
@@ -154,17 +157,11 @@ export default function ConnectionManagersTab({
         <Icon name={loading ? 'loading' : 'refresh'} spin={loading} />
       </button>
 
-      <div className="ssis-cm-seg" role="group" aria-label="Filter by scope">
-        <button type="button" className={scopeFilter === 'all' ? 'is-active' : ''} aria-pressed={scopeFilter === 'all'} onClick={() => setScopeFilter('all')}>
-          All ({connections.length})
-        </button>
-        {!isStandalone && <button type="button" className={scopeFilter === 'project' ? 'is-active' : ''} aria-pressed={scopeFilter === 'project'} onClick={() => setScopeFilter('project')}>
-          Project ({projectCount})
-        </button>}
-        <button type="button" className={scopeFilter === 'package' ? 'is-active' : ''} aria-pressed={scopeFilter === 'package'} onClick={() => setScopeFilter('package')}>
-          Package ({packageCount})
-        </button>
-      </div>
+      <Segmented id={scopeId} label="Filter by scope" scroll value={scopeFilter} onChange={next => setScopeFilter(next as typeof scopeFilter)} segments={[
+        { value: 'all', label: `All (${connections.length})` },
+        ...isStandalone ? [] : [{ value: 'project', label: `Project (${projectCount})` }],
+        { value: 'package', label: `Package (${packageCount})` }
+      ]} />
 
       <select
         className="ssis-cm-kind-select"
@@ -176,19 +173,7 @@ export default function ConnectionManagersTab({
         {ssisConnectionKinds.map(k => <option key={k} value={k}>{connectionKindLabel(k)}</option>)}
       </select>
 
-      <div className="ssis-search-box ssis-cm-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={query}
-          aria-label="Filter connection managers"
-          placeholder="Filter by name, server, expression…"
-          onChange={event => setQuery(event.target.value)}
-        />
-        {query && <button type="button" className="ui-button icon-button ssis-search-clear" aria-label="Clear connection filter" onClick={() => setQuery('')}>
-          <Icon name="close" />
-        </button>}
-      </div>
+      <SearchField className="ssis-cm-search" label="Filter connection managers" placeholder="Filter by name, server, expression…" value={query} onChange={setQuery} />
 
       <div className="ssis-cm-toolbar-spacer" />
       <span className="ssis-cm-security-note">

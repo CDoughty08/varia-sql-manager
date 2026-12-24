@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import type { PreviewOptions, TargetCell } from './CellPreviews'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -12,7 +12,9 @@ import { sqlTypeLabel } from '../grid/measure'
 import { beginCopy } from '../grid/copy-generation'
 import type { GridSelection } from '../grid/selection'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import { SplitSash } from '../kit/ResizableSplit'
+import Segmented from '../kit/Segmented'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
@@ -512,6 +514,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const isFormattingCell = formatPending && formatMode === 'pretty'
   const pretty = currentLoaded?.pretty
   const canFormat = !!pretty?.formatted && pretty.lang === resolvedLang
+  const formatId = useId()
   const showingPretty = canFormat && formatMode === 'pretty'
   const displayText = isFormattingCell ? '' : (showingPretty ? pretty.text : rawText)
   const displayed = useMemo(() => showingPretty ? inspectPreviewText(displayText) : stats, [showingPretty, displayText, stats])
@@ -519,6 +522,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const isLoadingCell = !!liveCellKey && !currentLoaded && !paused
   const showEditor = !!currentLoaded && !isFormattingCell && !currentLoaded.error && rawText.length > 0
   const editorVisible = showEditor && paneVisible
+  const noCell = !pinnedMissing && held && (!target || !columnInfo || !rowValid)
 
   // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
   localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible }
@@ -663,12 +667,10 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
         {stats.eol && <span className="cell-preview-eol" title="Line endings stored in this cell">{stats.eol}</span>}
       </>}
       <div className="cell-preview-actions">
-        <div className="cell-preview-seg" role="group" aria-label="Display format">
-          <button type="button" aria-pressed={showingPretty} disabled={!canFormat} title={canFormat ? 'Pretty-print JSON or XML' : 'Value cannot be pretty-printed'}
-            onClick={() => change({ formatMode: 'pretty' })}>Pretty</button>
-          <button type="button" aria-pressed={!showingPretty} title="Show exact stored characters"
-            onClick={() => change({ formatMode: 'raw' })}>Raw</button>
-        </div>
+        <Segmented id={formatId} label="Display format" value={showingPretty || isFormattingCell ? 'pretty' : 'raw'} onChange={mode => change({ formatMode: mode as 'pretty' | 'raw' })} segments={[
+          { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : 'Value cannot be pretty-printed' },
+          { value: 'raw', label: 'Raw', title: 'Show exact stored characters' }
+        ]} />
         <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
           <option value="auto">Auto ({languageLabels[autoLang]})</option>
           <option value="json">JSON</option>
@@ -698,10 +700,9 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
 
     <div className="cell-preview-body">
       <div ref={editorHostRef} className="cell-preview-editor" hidden={!showEditor} />
-      {!showEditor && <div className={'cell-preview-empty' + (paused ? ' paused' : '')}>
+      {!showEditor && (noCell ? <EmptyState icon="eye" title="No cell selected" detail="Select a cell in the grid to preview its contents here." /> : <div className={'cell-preview-empty' + (paused ? ' paused' : '')}>
         {pinnedMissing ? <span>The pinned result set was closed.</span>
           : !held ? <span>{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</span>
-          : !target || !columnInfo || !rowValid ? <span>Select a cell in the grid to preview its contents here.</span>
           : paused ? <><span role="status">Cell Preview paused to free memory. Loading this value may pause another preview.</span>
             <button type="button" className="primary" aria-label="Load Cell Preview" onClick={slot.load}>Load</button></>
           : !currentLoaded ? <span>Loading cell…</span>
@@ -710,7 +711,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
           : currentLoaded.raw.error ? <span className="error">This value could not be read.</span>
           : currentLoaded.raw.isNull ? <><span className="cell-preview-badge">NULL</span><span>This cell holds SQL NULL.</span></>
           : <><span className="cell-preview-badge">&quot;&quot;</span><span>Empty string (0 bytes).</span></>}
-      </div>}
+      </div>)}
     </div>
     {docksLeft && sash}
   </aside>

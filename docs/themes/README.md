@@ -232,12 +232,28 @@ bidirectional-text characters are removed from names, and the window chrome only
   the docking compass included.
 - State is drawn with the states kit in `src/renderer/src/kit` (empty states, inline errors with Copy details, loading
   placeholders, status pills and environment tags, filter chips, live labels and metric tiles), never with ad-hoc
-  colors. A pill has one of six tones (`src/shared/theme/tones.ts`: running, success, warning, critical, info, neutral),
+  colors. A tile that counts failures takes its tone from `failureTone`, so zero stays plain. An empty state's title says
+  what is missing ("No schedule selected") without a full stop, and its detail says what to do. A pill has one of six tones (`src/shared/theme/tones.ts`: running, success, warning, critical, info, neutral),
   each with `statusPill.<tone>Background` and `Foreground` keys, and always carries a word. `contrast-pairs.ts` holds
   every tone's text to 4.5:1 over every surface pills sit on (documents, panels, dialogs, tab strips, Object Explorer
   rows hovered, selected or active, every status bar state), so pill text uses the status surface texts
   (`errorSurfaceText`, `warningSurfaceText`, `successText`). `tests/states-kit.test.ts` checks the components' markup and words, and that a placeholder waits
   `--varia-motion-delay` (300 ms) before it appears.
+- Controls that repeat between pages come from the same kit: `SearchField` for a search or filter box (magnifier, clear
+  button, Escape clears before it closes anything; in a flex row its class says how it grows), `Segmented` for a choice of
+  one among two to four (`scroll` in a toolbar that can get narrow; `manual` where a change writes a project's
+  files, goes back to a server or rebuilds a graph, so the arrow keys only move focus and Enter, Space or a click chooses;
+  `busy` while a choice is applied, which keeps the focus `disabled` would lose; icon-only toggles, cards with a description and choices of more
+  than four are drawn otherwise), the `page-tab` class for a page's or dialog's tabs, the smaller filled
+  `ssis-sub-tab` for views of one thing (a package's canvases, a comparison's surfaces), both with `TabLabel`, which keeps
+  the room of the selected weight, `Tile` with `failureTone` for a count of failures, `ZoomControls` for a graph's zoom, and `document-verb` for the actions in a page's header. Two kinds of box
+  are not search boxes: the typed line of a picker (the command palette, Go to Result), where Escape closes the picker, and
+  the labelled fields of a filter form (Folder or Project in Integration Services Operations), where Escape puts back what
+  applies. One search box does not use the component: the results toolbar's, which holds a match count, steps and what to
+  search in the same `.search-field` frame. `tests/search-field.test.ts`, which lists all three exceptions, and
+  `tests/page-parts.test.ts` hold the pages to this.
+- A picker (`quickInput.show`) has a title row, its `title` or else its `ariaLabel`; only quick access goes without one. A question
+  goes in the title, never the placeholder, which typing hides. Group labels are in sentence case and group several rows.
 - Sizes are not theme keys. The type scale (nothing under 11 px), spacing, radii, shadows, motion, icon sizes and bar
   heights live in `metrics.ts`, and `:root` in `styles.css` repeats them as `--varia-size-*`, `--varia-line-*`,
   `--varia-space-*`, `--varia-radius-*`, `--varia-shadow-*` (offset and blur, followed by a color key),

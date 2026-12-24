@@ -556,6 +556,26 @@ describe('ScriptEditorTab', () => {
     expect(container.textContent).toContain('ScriptSdk')
     expect(container.textContent).toContain(`${defaultTierBTargetFramework} · 10k batch`)
 
+    // An arrow key only moves between the tiers: nothing is saved or switched until Enter, Space or a click.
+    const tiers = () => [...container!.querySelectorAll<HTMLButtonElement>('[aria-label="Script execution tier"] [role="radio"]')]
+    const calls = vi.mocked(api.setScriptTier!).mock.calls.length, saves = vi.mocked(api.saveScriptFile!).mock.calls.length
+    tiers()[1]!.focus()
+    await act(async () => { tiers()[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(tiers()[0])
+    expect([vi.mocked(api.setScriptTier!).mock.calls.length, vi.mocked(api.saveScriptFile!).mock.calls.length]).toEqual([calls, saves])
+    expect(tiers().map(tier => tier.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+
+    // While a switch runs, the chosen tier keeps focus and takes no second pick.
+    let finish!: () => void
+    vi.mocked(api.setScriptTier!).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: false, error: 'The project is read-only.' }) }))
+    await act(async () => { tiers()[0]!.click() })
+    expect(api.setScriptTier).toHaveBeenCalledTimes(calls + 1)
+    expect([tiers()[0]!.disabled, tiers()[0]!.getAttribute('aria-disabled'), document.activeElement === tiers()[0]]).toEqual([false, 'true', true])
+    await act(async () => { tiers()[0]!.click() })
+    expect(api.setScriptTier).toHaveBeenCalledTimes(calls + 1)
+    await act(async () => { finish() })
+    expect([tiers()[0]!.getAttribute('aria-disabled'), document.activeElement === tiers()[0]]).toEqual([null, true])
+
     // Click Delivery Mode pill to toggle to Verified Cache (SHA-256).
     const deliveryBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('$Project::ProxyPath'))!
     await act(async () => { deliveryBtn.click() })

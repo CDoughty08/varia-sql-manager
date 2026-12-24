@@ -576,7 +576,7 @@ describe('ColumnPickerPopover and toolbar command routing', () => {
 
     await renderPopover()
     const popover = () => document.querySelector<HTMLElement>('.column-picker-popover')!
-    const search = () => popover().querySelector<HTMLInputElement>('input[type="text"]')!
+    const search = () => popover().querySelector<HTMLInputElement>('input[type="search"]')!
     expect(popover()).not.toBeNull()
     expect(document.activeElement).toBe(search())
     expect(popover().querySelector('.column-picker-count')?.textContent).toBe('4 / 4 visible')

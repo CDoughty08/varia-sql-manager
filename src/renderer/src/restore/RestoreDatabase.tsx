@@ -51,7 +51,7 @@ function GeneralSection({ state, draft, facts, service, problems }: SectionProps
     <Problems problems={problems} />
     <h3 className="properties-group-title" id={`${sourceId}-label`}>Source</h3>
     <div className="restore-source-choice">
-      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} segments={[{ value: 'database', label: 'Database' }, { value: 'device', label: 'Device' }]} value={draft.source}
+      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} manual segments={[{ value: 'database', label: 'Database' }, { value: 'device', label: 'Device' }]} value={draft.source}
         onChange={value => update({ source: value as RestoreDraft['source'] })} />
     </div>
     <div className="properties-fields">

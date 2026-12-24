@@ -17,6 +17,7 @@ import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core
 import { observeResize } from '../../core/windows'
 import ModalPortal from '../../kit/ModalPortal'
 import { SplitSash } from '../../kit/ResizableSplit'
+import TabLabel from '../../kit/TabLabel'
 import type { SplitSizeBounds } from '../../kit/resizable-split'
 import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
 import { useFlexPanes } from '../layout/useFlexPanes'
@@ -3332,7 +3333,7 @@ export default function PackageDesignerTab({
           onClick={() => { setSubTab('controlFlow'); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
         >
           <Icon name="ssis-controlflow" />
-          <span>Control Flow</span>
+          <TabLabel text="Control Flow" />
         </button>
         <button
           type="button"
@@ -3342,7 +3343,7 @@ export default function PackageDesignerTab({
           onClick={() => setSubTab('dataFlow')}
         >
           <Icon name="ssis-dataflow" />
-          <span>Data Flow</span>
+          <TabLabel text="Data Flow" />
           {dataFlowTasks.length > 0 && <span className="ssis-sub-tab-count">{dataFlowTasks.length}</span>}
         </button>
         <button
@@ -3353,7 +3354,7 @@ export default function PackageDesignerTab({
           onClick={() => { setSubTab('eventHandlers'); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
         >
           <Icon name="zap" />
-          <span>Event Handlers</span>
+          <TabLabel text="Event Handlers" />
           {totalEventHandlerCount > 0 && <span className="ssis-sub-tab-count">{totalEventHandlerCount}</span>}
         </button>
       </div>

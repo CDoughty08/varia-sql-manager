@@ -24,6 +24,7 @@ import { settingsDocumentOptions } from '../services/documents'
 import Icon from '../Icon'
 import ResizableSplit from '../kit/ResizableSplit'
 import { segmentKey } from '../kit/Segmented'
+import TabLabel from '../kit/TabLabel'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 import JobStepsFlow, { useForcedColors } from './JobStepsFlow'
 import SsisPackagePicker from './SsisPackagePicker'
@@ -396,8 +397,10 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
         <span id={`${id}-type-label`}>Type</span>
         <span className="agent-step-inline agent-step-type-pick">
           <span className="segmented" role="radiogroup" aria-labelledby={`${id}-type-label`}>
-            {mainTypes.filter(type => types.includes(type) || step.subsystem === type).map(type =>
-              <button key={type} type="button" role="radio" className="segmented-option" aria-checked={step.subsystem === type} disabled={!editable} onClick={() => update({ subsystem: type })}>{stepTypeLabel(type).replace('Transact-SQL script (T-SQL)', 'Transact-SQL (T-SQL)').replace('SQL Server Integration Services Package', 'SSIS package').replace('Operating system (CmdExec)', 'CmdExec')}</button>)}
+            {mainTypes.filter(type => types.includes(type) || step.subsystem === type).map(type => {
+              const label = stepTypeLabel(type).replace('Transact-SQL script (T-SQL)', 'Transact-SQL (T-SQL)').replace('SQL Server Integration Services Package', 'SSIS package').replace('Operating system (CmdExec)', 'CmdExec')
+              return <button key={type} type="button" role="radio" className="segmented-option" data-label={label} aria-checked={step.subsystem === type} disabled={!editable} onClick={() => update({ subsystem: type })}>{label}</button>
+            })}
           </span>
           {(more.length > 0 || !(mainTypes as readonly string[]).includes(step.subsystem)) && <select className="property-input" aria-label="More step types" disabled={!editable}
             value={(mainTypes as readonly string[]).includes(step.subsystem) ? '' : step.subsystem} onChange={event => { if (event.target.value) update({ subsystem: event.target.value }) }}>
@@ -488,9 +491,9 @@ function ViewSwitch({ state, service, forced }: { readonly state: JobDocumentSta
     service.setStepsView(state.id, next === 1 ? 'flow' : 'list')
   }
   return <span ref={group} className="segmented agent-steps-view" role="radiogroup" aria-label="Steps view" onKeyDown={keyDown}>
-    <button type="button" role="radio" className="segmented-option" aria-checked={!flow} tabIndex={flow ? -1 : 0} onClick={() => service.setStepsView(state.id, 'list')}><Icon name="list-flat" />List</button>
+    <button type="button" role="radio" className="segmented-option" aria-checked={!flow} tabIndex={flow ? -1 : 0} onClick={() => service.setStepsView(state.id, 'list')}><Icon name="list-flat" /><TabLabel text="List" /></button>
     <button type="button" role="radio" className="segmented-option" aria-checked={flow} tabIndex={flow ? 0 : -1} disabled={forced} title={forced ? 'Flow draws in colors that forced colors replace; List shows the same steps.' : undefined}
-      onClick={() => service.setStepsView(state.id, 'flow')}><Icon name="type-hierarchy" />Flow</button>
+      onClick={() => service.setStepsView(state.id, 'flow')}><Icon name="type-hierarchy" /><TabLabel text="Flow" /></button>
   </span>
 }
 

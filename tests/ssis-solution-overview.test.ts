@@ -149,7 +149,7 @@ describe('SSIS solution overview', () => {
     const shape = () => [...main.querySelectorAll('*')].map(item => item.tagName).join()
     const before = shape()
     expect(main.textContent!.match(/Restricted/g)).toHaveLength(1)
-    expect(ui.host.querySelector('[aria-label="Solution summary"]')?.textContent).toContain('Workspace TrustRestricted')
+    expect(ui.host.querySelector('[aria-label="Solution summary"]')?.textContent).toContain('Workspace trustRestricted')
     expect(ui.host.querySelector('[aria-label="Workspace trust notice"]')).toBeNull()
     ui.publish(solution(projects))
     expect(main.textContent!.match(/Trusted/g)).toHaveLength(1)

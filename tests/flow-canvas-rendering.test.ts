@@ -227,6 +227,21 @@ it('opens at the step selected before the canvas existed, and Fit shows the whol
   } finally { canvas.dispose(); frames.mockRestore() }
 })
 
+it('reports the scale it draws at, and returns to 100% from any zoom', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const cameraChanged = vi.fn(), canvas = create(sized(900, 600), undefined, fifty(), 0, { cameraChanged }), placed = canvas as unknown as Placed
+  try {
+    await Promise.resolve()
+    for (const away of [() => canvas.fit(), () => canvas.zoom(1.5)]) {
+      away()
+      expect(placed.camera.scale).not.toBeCloseTo(1)
+      expect(cameraChanged.mock.lastCall![0].scale).toBe(placed.camera.scale)
+      canvas.actualSize()
+      expect(cameraChanged.mock.lastCall![0].scale).toBeCloseTo(1)
+    }
+  } finally { canvas.dispose(); frames.mockRestore() }
+})
+
 it('ends a connect drag when the steps change, and names the step under a pointer menu, none over empty canvas', async () => {
   const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
   const root = sized(900, 600), shown = model(), canvas = create(root, undefined, shown), placed = canvas as unknown as Placed

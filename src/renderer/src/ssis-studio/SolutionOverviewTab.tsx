@@ -3,6 +3,7 @@ import type { IconId } from '../../../shared/icons'
 import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import Tile from '../kit/Tile'
 import ConnectionManagersTray from './ConnectionManagersTray'
 import { activeWorkspacesFromSnapshot, solutionById, solutionDisplayName } from './services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from './services/types'
@@ -27,6 +28,8 @@ export interface SolutionOverviewTabProps {
   readonly onEditAppearance?: (target: SsisSolutionAppearanceTarget) => void
   readonly onToggleFavorite?: (input: { readonly solutionId?: string; readonly recentId?: string; readonly favorite: boolean }) => void
 }
+
+const hostStatusText = (status: string) => status.charAt(0).toUpperCase() + status.slice(1)
 
 function formatTargetVersion(version: string): string {
   if (version === 'SQLServer2019') return 'SQL 2019'
@@ -334,26 +337,10 @@ export default function SolutionOverviewTab({
           </header>
 
           <section className="ssis-overview-metrics" aria-label="Solution summary">
-            <div className="ssis-metric-card">
-              <span className="ssis-metric-label">Projects</span>
-              <strong className="ssis-metric-value">{workspace.projects.length}</strong>
-              <span className="ssis-metric-sub">{workspace.projects.length === 0 ? 'No projects' : `${loadedCount} of ${workspace.projects.length} loaded${lockedCount > 0 ? ` · ${lockedCount} locked` : ''}`}</span>
-            </div>
-            <div className="ssis-metric-card">
-              <span className="ssis-metric-label">Vault Auto-Unlock</span>
-              <strong className="ssis-metric-value">{vaultedCount}</strong>
-              <span className="ssis-metric-sub">{workspace.vaultAvailable ? 'OS credential store active' : 'Session memory only'}</span>
-            </div>
-            <div className="ssis-metric-card">
-              <span className="ssis-metric-label">Workspace Trust</span>
-              <strong className="ssis-metric-value">{workspace.trusted ? 'Trusted' : 'Restricted'}</strong>
-              <span className="ssis-metric-sub">{workspace.trusted ? 'Build, scripts & runs allowed' : 'Metadata-only inspection'}</span>
-            </div>
-            <div className="ssis-metric-card">
-              <span className="ssis-metric-label">Runtime Host</span>
-              <strong className="ssis-metric-value">{platform === 'win32' ? workspace.hostState.status : 'Core'}</strong>
-              <span className="ssis-metric-sub">{platform === 'win32' ? 'Varia.SsisHost (net48 x64)' : 'Varia.Ssis.Core (net11)'}</span>
-            </div>
+            <Tile caption="Projects" value={String(workspace.projects.length)} context={workspace.projects.length === 0 ? 'No projects' : `${loadedCount} of ${workspace.projects.length} loaded${lockedCount > 0 ? ` · ${lockedCount} locked` : ''}`} />
+            <Tile caption="Vault auto-unlock" value={String(vaultedCount)} context={workspace.vaultAvailable ? 'OS credential store active' : 'Session memory only'} />
+            <Tile caption="Workspace trust" value={workspace.trusted ? 'Trusted' : 'Restricted'} context={workspace.trusted ? 'Build, scripts & runs allowed' : 'Metadata-only inspection'} />
+            <Tile caption="Runtime host" value={platform === 'win32' ? hostStatusText(workspace.hostState.status) : 'Core'} context={platform === 'win32' ? 'Varia.SsisHost (net48 x64)' : 'Varia.Ssis.Core (net11)'} />
           </section>
 
           {workspace.kind === 'standalone' && workspace.standalonePackage ? <section className="ssis-start-section" aria-label="Standalone package">

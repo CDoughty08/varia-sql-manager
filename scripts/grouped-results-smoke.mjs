@@ -722,7 +722,8 @@ try {
   // Both previews still use one pool. A focused preview displaces the other until a deliberate Load.
   const loaded = async group => {
     const preview = cellPreview(group)
-    await expect(preview.getByRole('button', { name: 'Pretty', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(preview.getByRole('radio', { name: 'Pretty', exact: true })).toHaveAttribute('aria-checked', 'true')
+    await expect(preview.getByRole('radio', { name: 'Pretty', exact: true })).toBeEnabled()
     await expect(preview.getByRole('textbox')).toBeVisible()
   }
   const paused = async group => {

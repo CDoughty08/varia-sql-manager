@@ -18,6 +18,7 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
 import StatusPill from '../kit/StatusPill'
+import TabLabel from '../kit/TabLabel'
 import { settingsDocumentOptions } from '../services/documents'
 import type { JobDiffSection, JobDiffSideState, JobDiffView } from './JobDiffService'
 
@@ -308,7 +309,7 @@ function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; rea
           version={view.version}
         />
       </div>
-    </div> : <p className="field-note agent-job-diff-same">Select a step to compare its metadata and command text.</p>}
+    </div> : <EmptyState icon="git-compare" title="No step selected" detail="Select a step to compare its metadata and command text." />}
   </ResizableSplit>
 }
 
@@ -423,13 +424,13 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
             key={sec.id}
             type="button"
             role="tab"
-            className="agent-job-diff-tab"
+            className="page-tab"
             aria-selected={view.section === sec.id}
             tabIndex={view.section === sec.id ? 0 : -1}
             disabled={!hasDiff}
             onClick={() => jobDiff.setSection(documentId, sec.id)}
           >
-            <span>{sec.label}</span>
+            <TabLabel text={sec.label} />
             {hasDiff && sec.diffs > 0 && <span className="agent-job-diff-badge">{sec.diffs}</span>}
           </button>
         ))}

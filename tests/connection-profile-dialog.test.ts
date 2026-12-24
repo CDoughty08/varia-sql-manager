@@ -532,6 +532,25 @@ describe('saving connection details', () => {
     expect(view.saveConnectionProfile).not.toHaveBeenCalled()
   })
 
+  it('stops the attempt when Escape is pressed in the filter box, and keeps the filter', async () => {
+    const view = await mount()
+    await view.choose('Off profile')
+    await pick(view, 'input[aria-label="Filter connections"]', 'Off')
+    const filter = view.host.querySelector<HTMLInputElement>('input[aria-label="Filter connections"]')!
+    const escape = () => act(async () => { filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    const answer = deferred<Awaited<ReturnType<VariaApi['connect']>>>()
+    view.api.connect.mockImplementationOnce(() => answer.promise)
+    await act(async () => view.button('Connect').click())
+    const cancels = view.api.cancelConnectionRequests.mock.calls.length
+    await escape()
+    expect(view.api.cancelConnectionRequests.mock.calls.length).toBe(cancels + 1)
+    expect(filter.value).toBe('Off')
+    await act(async () => answer.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }))
+    // With nothing to stop, Escape clears the box.
+    await escape()
+    expect(filter.value).toBe('')
+  })
+
   it('holds Stop and Escape while Connect writes the changed labels to History', async () => {
     const view = await mount()
     await view.choose('Off profile')
@@ -1032,13 +1051,13 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     const view = await mount(undefined, { profiles: [fav, recentOnly], savedPasswords: [recentOnly.id] })
     const choices = () => [...view.host.querySelectorAll('.connection-choice strong')].map(el => el.textContent)
     expect(choices()).toEqual(['Primary Prod', 'Staging Db'])
-    const filter = view.host.querySelector<HTMLInputElement>('.connection-filter')!
+    const filter = view.host.querySelector<HTMLInputElement>('.connection-filter input')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(filter, 'Primary')
       filter.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(choices()).toEqual(['Primary Prod'])
-    await act(async () => view.button('Clear filter').click())
+    await act(async () => view.button('Clear search').click())
     expect(filter.value).toBe('')
     expect(choices()).toEqual(['Primary Prod', 'Staging Db'])
     ;(window as unknown as { varia: VariaApi }).varia.removeConnectionProfile = vi.fn<VariaApi['removeConnectionProfile']>(async () => ({ ok: true, value: { library: { version: 1, profiles: [fav] }, savedPasswords: [] } }))
@@ -1105,7 +1124,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
   it('prompts only for the server type an incoming request overwrites, preserving unsaved edits on the other type', async () => {
     const view = await mount()
     // Make an unsaved BigQuery edit while leaving SQL Server clean.
-    await act(async () => view.host.querySelector<HTMLButtonElement>('[data-server-type="bigquery"]')!.click())
+    await act(async () => view.host.querySelector<HTMLButtonElement>('#connect-server-type [data-value="bigquery"]')!.click())
     await pick(view, '#connect-bq-project', 'unsaved-bq-project')
     // Incoming SQL Server Reconnect only overwrites SQL Server, so it applies without asking about BigQuery.
     const sqlTarget = { ...connectionDefaults('win32'), server: 'sql-reconnect-target', authentication: 'windows' as const }
@@ -1120,7 +1139,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     // Switching back shows BigQuery's unsaved draft is intact.
     expect(view.host.querySelector<HTMLInputElement>('#connect-bq-project')!.value).toBe('unsaved-bq-project')
     // If SQL Server ALSO has unsaved edits, an incoming SQL Server Reconnect asks ONLY about SQL Server and keeps BigQuery intact.
-    await act(async () => view.host.querySelector<HTMLButtonElement>('[data-server-type="sqlserver"]')!.click())
+    await act(async () => view.host.querySelector<HTMLButtonElement>('#connect-server-type [data-value="sqlserver"]')!.click())
     await pick(view, '#connect-server', 'unsaved-sql-draft')
     const sqlTarget2 = { ...connectionDefaults('win32'), server: 'sql-reconnect-target-2', authentication: 'windows' as const }
     await view.reopen(undefined, { raise: 3, incomingRequest: { seq: 2, kind: 'reconnect', reconnecting: id(78), options: sqlTarget2 } })

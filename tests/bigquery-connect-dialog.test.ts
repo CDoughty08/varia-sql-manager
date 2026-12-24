@@ -70,8 +70,8 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
       element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
     })
   }
-  const serverType = () => $<HTMLButtonElement>('[data-server-type][aria-pressed="true"]')?.dataset.serverType
-  const setServerType = async (type: 'sqlserver' | 'bigquery') => { await act(async () => $<HTMLButtonElement>(`[data-server-type="${type}"]`)!.click()) }
+  const serverType = () => $<HTMLButtonElement>('#connect-server-type [aria-checked="true"]')?.dataset.value
+  const setServerType = async (type: 'sqlserver' | 'bigquery') => { await act(async () => $<HTMLButtonElement>(`#connect-server-type [data-value="${type}"]`)!.click()) }
   return { ...workbench, host, $, button, click, set, serverType, setServerType, api, connect: workbench.api.connect, onConnected, onClose, library: () => bigQuery, text: () => document.body.textContent ?? '' }
 }
 
@@ -119,6 +119,15 @@ describe('Connect dialog: BigQuery', () => {
     // Past the account line's 250 ms debounce, with timers under the test's control (no real wait).
     const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1000) })
     await settle()
+    expect(view.api.bigQueryAccount).not.toHaveBeenCalled()
+    // The arrow keys only move to BigQuery: passing over it must not sign in or swap the form.
+    const type = (value: string) => view.$<HTMLButtonElement>(`#connect-server-type [data-value="${value}"]`)!
+    await act(async () => {
+      type('sqlserver').focus()
+      type('sqlserver').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    await settle()
+    expect([document.activeElement === type('bigquery'), view.serverType()]).toEqual([true, 'sqlserver'])
     expect(view.api.bigQueryAccount).not.toHaveBeenCalled()
     await view.setServerType('bigquery')
     await settle()
@@ -408,12 +417,12 @@ describe('Connect dialog: BigQuery', () => {
     await view.click('Refresh')
     expect(view.host.querySelectorAll('.discovered-server').length).toBeGreaterThan(0)
     // Leading/trailing whitespace is trimmed when filtering BigQuery projects.
-    await view.set('.connection-filter', '  varia-alpha  ')
+    await view.set('.connection-filter input', '  varia-alpha  ')
     const matchedProjects = [...view.host.querySelectorAll<HTMLButtonElement>('.discovered-server')].map(el => el.textContent)
     expect(matchedProjects).toHaveLength(1)
     expect(matchedProjects[0]).toContain('varia-alpha')
     // Non-matching filter renders explicit empty state instead of blank space.
-    await view.set('.connection-filter', '   no-such-project   ')
+    await view.set('.connection-filter input', '   no-such-project   ')
     expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(0)
     expect(view.host.querySelector('.connection-empty')?.textContent).toBe('No matching projects.')
 
@@ -424,12 +433,12 @@ describe('Connect dialog: BigQuery', () => {
     }))
     ;(window.varia as unknown as { discoverServers: typeof discover }).discoverServers = discover
     await view.click('SQL Server')
-    await view.set('.connection-filter', '')
+    await view.set('.connection-filter input', '')
     await view.click('Refresh')
     expect(discover).toHaveBeenCalled()
-    await view.set('.connection-filter', '  sql-local  ')
+    await view.set('.connection-filter input', '  sql-local  ')
     expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(1)
-    await view.set('.connection-filter', '  no-such-server  ')
+    await view.set('.connection-filter input', '  no-such-server  ')
     expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(0)
     expect(view.host.querySelector('.connection-empty')?.textContent).toBe('No matching servers.')
   })

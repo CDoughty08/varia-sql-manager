@@ -9,7 +9,7 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (57)
+## Varia's icons (58)
 
 | Id | Use |
 | --- | --- |
@@ -37,8 +37,9 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `plan-aggregate` | Execution plan aggregation. |
 | `plan-parallel` | Execution plan parallel exchanges. |
 | `plan-compute` | Execution plan scalar and constant computations. |
+| `deadlock` | Recent Deadlocks and deadlock graphs (two processes, each waiting for the other). |
 | `agent-job` | SQL Server Agent: jobs, and Object Explorer's running-jobs chip. |
-| `ssis-package` | Integration Services packages and the SSIS Studio workspace. |
+| `ssis-package` | Integration Services packages, Integration Services Operations and the SSIS Studio workspace. |
 | `ssis-dataflow` | SSIS Studio: Data Flow tasks and pipeline surfaces. |
 | `ssis-controlflow` | SSIS Studio: Control Flow tasks and precedence constraints. |
 | `ssis-container` | SSIS Studio: Sequence, For Loop, and Foreach Loop containers. |

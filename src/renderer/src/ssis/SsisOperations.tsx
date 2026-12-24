@@ -25,7 +25,8 @@ import { LivePill, StaleBadge } from '../kit/LivePill'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
-import Tile, { tileName } from '../kit/Tile'
+import TabLabel from '../kit/TabLabel'
+import Tile, { failureTone, tileName } from '../kit/Tile'
 import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -177,7 +178,7 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
   const clearAll = () => { setDrafts({ folder: '', project: '', package: '', caller: '' }); setClearSeq(seq => seq + 1); service.clearFilters(documentId) }
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'ssisOperations', tabId: documentId }))
-  if (!handle) return <EmptyState className="workspace-empty" icon="pulse" title={operationsTitle} detail="This document has closed." />
+  if (!handle) return <EmptyState className="workspace-empty" icon="ssis-package" title={operationsTitle} detail="This document has closed." />
   const probe = live.probes[operationsProbe]
   const table = handle.table(operationsProbe, 0)
   const rows = table?.descriptor.rowsAvailable
@@ -210,11 +211,11 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
             const count = state.counts?.[index]
             const value = count === null || count === undefined ? undefined : formatCount(count)
             const context = tile.lastHours ? `Last ${tile.lastHours} hours` : 'Now'
-            const pressed = tilePressed(state.filters, tile)
-            return <button key={tile.series} type="button" className="ssis-tile" aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context })}
+            const pressed = tilePressed(state.filters, tile), tone = tile.series === 'failed24h' ? failureTone(count) : {}
+            return <button key={tile.series} type="button" className="ssis-tile" aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context, ...tone })}
               title={pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
               onClick={() => updateWithDrafts(filters => toggleTile(filters, tile))}>
-              <Tile caption={tile.label} value={value} context={context} />
+              <Tile caption={tile.label} value={value} context={context} {...tone} />
             </button>
           })}
         </div>
@@ -235,10 +236,10 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
           const onRow = !!root && root.ownerDocument.elementsFromPoint(event.clientX, event.clientY).some(element => root.contains(element) && gridTarget(root, element).target?.row !== undefined)
           if (onRow) void workbench.commands.execute('ssis.openExecution', { tabId: documentId }, 'toolbar')
         }}>
-          {unavailable ? <EmptyState icon="pulse" title="Operations are not available" detail={unavailable} />
+          {unavailable ? <EmptyState icon="ssis-package" title="Operations are not available" detail={unavailable} />
             : <>
               <LiveGridPane live={handle} probe={operationsProbe} label="Operations" contextMenu={false} sortable={false} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)} />
-              {rows === 0 && <EmptyState className="ssis-operations-empty" icon="pulse"
+              {rows === 0 && <EmptyState className="ssis-operations-empty" icon="ssis-package"
                 title={isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
                 detail={emptyDetail(state.filters)}
                 actions={isFiltered ? [{ label: 'Clear filters', run: clearAll, primary: true }]
@@ -371,7 +372,7 @@ function MessagePane({ message, onShowErrors }: { readonly message?: DisplayMess
   const [copied, setCopied] = useState(false)
   useEffect(() => setCopied(false), [message])
   if (!message) return <section className="ssis-message-pane" aria-label="Message">
-    <p className="ssis-message-empty" role="status">Select a message to read it whole.</p>
+    <EmptyState icon="output" title="No message selected" detail="Select a message to read it whole." />
   </section>
   const icon = eventIcon(message.type)
   const sourceType = message.sourceTypeText ?? sourceTypeLabel(message.sourceType)
@@ -805,10 +806,10 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
       </RunSection>
     </div>
     <div className="ssis-filter-row ssis-run-bar">
-      <div className="ssis-view-switch" role="tablist" aria-label="Run view">
-        <button type="button" role="tab" aria-selected={view === 'messages'} onClick={() => operations.setRunView(documentId, undefined)}><span className="ssis-view-label" data-label="Messages">Messages</span> <span className="chip-count">{formatCount(total)}</span></button>
-        <button type="button" role="tab" aria-selected={view === 'dataFlows'} onClick={() => operations.setRunView(documentId, 'dataFlows')}><span className="ssis-view-label" data-label="Data Flows">Data Flows</span>{flowList.length > 0 && <span className="chip-count">{formatCount(flowList.length)}</span>}</button>
-        <button type="button" role="tab" aria-selected={view === 'details'} onClick={() => operations.setRunView(documentId, 'details')}><span className="ssis-view-label" data-label="Details">Details</span></button>
+      <div className="ssis-run-tabs" role="tablist" aria-label="Run view">
+        <button type="button" role="tab" className="page-tab" aria-selected={view === 'messages'} onClick={() => operations.setRunView(documentId, undefined)}><TabLabel text="Messages" /><span className="chip-count">{formatCount(total)}</span></button>
+        <button type="button" role="tab" className="page-tab" aria-selected={view === 'dataFlows'} onClick={() => operations.setRunView(documentId, 'dataFlows')}><TabLabel text="Data Flows" />{flowList.length > 0 && <span className="chip-count">{formatCount(flowList.length)}</span>}</button>
+        <button type="button" role="tab" className="page-tab" aria-selected={view === 'details'} onClick={() => operations.setRunView(documentId, 'details')}><TabLabel text="Details" /></button>
       </div>
       {view === 'messages' && <ChipGroup label="Message events" scroll>
         <Chip label="All" count={total} pressed={place.types === undefined} disabled={!canFilter(undefined, place.source)} onToggle={() => set({ types: null })} />
@@ -1023,7 +1024,7 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
   useServiceSelector(service.context, snapshot => snapshot.byDocument[documentId])
   const key = service.detailPlace(documentId)?.key
   useServiceSelector(workbench.ssisPlaces, snapshot => key ? snapshot.places[key] : undefined)
-  if (!state) return <EmptyState className="workspace-empty" icon="pulse" title={operationsTitle} detail="This document has closed." />
+  if (!state) return <EmptyState className="workspace-empty" icon="ssis-package" title={operationsTitle} detail="This document has closed." />
   const place: SsisPlace = state.trail.places[state.trail.at]!
   const run = place.kind === 'execution' ? workbench.ssisPlaces.run(place.key)?.model : undefined
   const compare = place.kind === 'compare' ? workbench.ssisPlaces.compare(place.key)?.model : undefined

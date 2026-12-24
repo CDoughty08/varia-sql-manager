@@ -972,16 +972,16 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter changed SSIS files"]')!
     act(() => { setFieldValue(filterInput, 'zzz-no-match') })
     expect(host.textContent).toContain('No changed files match "zzz-no-match".')
-    const branchTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Branch vs Branch'))!
+    const branchTab = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Branch vs Branch'))!
     act(() => { branchTab.click() })
     expect(filterInput.value).toBe('')
 
     // Back to workingTree and change baseRef to dev (empty changedFiles) -> clears stale diffResult
-    const wtTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Working Tree'))!
+    const wtTab = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Working Tree'))!
     act(() => { wtTab.click() })
     const baseSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Working tree base revision"]')!
     await act(async () => { setFieldValue(baseSelect, 'dev'); await Promise.resolve() })
-    expect(host.textContent).toContain('Select a changed SSIS file')
+    expect(host.textContent).toContain('No SSIS file selected')
   })
 
   it('M-06 & M-28: SsisRemoteHostSection keeps form mounted & preserves policy drafts during armPairing and confirms client Revoke', async () => {
@@ -1081,15 +1081,15 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const modeSelect = host.querySelector<HTMLSelectElement>('#ssis-ext-prop-Mode')!
     expect(modeSelect.value).toBe('LegacyCustom')
 
-    // Filtering clears is-active on category tabs; clicking a tab clears filter & activates that tab
+    // Filtering deselects the category tabs; clicking a tab clears filter & activates that tab
     const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter extension properties"]')!
     act(() => { setFieldValue(filterInput, 'Batch') })
     expect(host.querySelector('[data-testid="ssis-ext-cross-tab-badge"]')).not.toBeNull()
-    expect(host.querySelectorAll('[role="tab"].is-active').length).toBe(0)
+    expect(host.querySelectorAll('[role="tab"][aria-selected="true"]').length).toBe(0)
     const advTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Advanced'))!
     act(() => { advTab.click() })
     expect(filterInput.value).toBe('')
-    expect(advTab.classList.contains('is-active')).toBe(true)
+    expect(advTab.getAttribute('aria-selected')).toBe('true')
 
     // Dirty close prompts confirmation
     const batchInput = host.querySelector<HTMLInputElement>('#ssis-ext-prop-BatchSize')!
@@ -1268,6 +1268,20 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const tabB = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('PathB'))!
     act(() => { tabB.click() })
     expect(host.textContent).not.toContain('Sensitive Data Notice')
+
+    // Escape in the find box empties it first; only the next one closes the bar.
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Find in Data Viewer"]')!.click() })
+    const box = () => host.querySelector<HTMLInputElement>('input[aria-label="Find in Data Viewer rows"]')
+    const escape = () => act(() => { box()!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    act(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(box()!, 'x')
+      box()!.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    expect(box()!.value).toBe('x')
+    escape()
+    expect(box()!.value).toBe('')
+    escape()
+    expect(box()).toBeNull()
   })
 
   it('M-25, M-28, M-31: RemoteHostsModal & PluginManagerModal spin only active button, confirm Remove, mask URI, and validate integer ports', () => {
@@ -1467,7 +1481,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     }))
     const breakingFilter = [...spMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Breaking'))!
     act(() => { breakingFilter.click() })
-    expect(breakingFilter.getAttribute('aria-pressed')).toBe('true')
+    expect(breakingFilter.getAttribute('aria-checked')).toBe('true')
 
     act(() => {
       spMount.root.render(createElement(SchemaPropagationDrawer, {
@@ -1480,7 +1494,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
       }))
     })
     const allFilter = [...spMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('All'))!
-    expect(allFilter.getAttribute('aria-pressed')).toBe('true')
+    expect(allFilter.getAttribute('aria-checked')).toBe('true')
   })
 
   it('C-05, H-07, M-16: EnvMatrixTab uses modal-backdrop framing, allows removing last column, and scopes Select Syncable to filtered rows', async () => {

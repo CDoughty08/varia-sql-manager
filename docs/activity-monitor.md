@@ -61,8 +61,8 @@ them is shown: no SQL runs for a pane nobody can read.
 | --- | --- |
 | Sessions | A live grid of sessions with view chips, Show chips, header funnels and a filter box (below). |
 | Blocking | A live grid of the blocking chains, lead blockers first (below). |
-| Resource Waits | A live grid of the wait categories, or By type of the wait types, the most wait time first, with Hide benign waits (below). |
-| Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with view chips (below). |
+| Resource Waits | A live grid of the wait categories, or, with **By type** chosen beside **By category**, of the wait types, the most wait time first, with Hide benign waits (below). |
+| Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with a choice of view (below). |
 | Recent Expensive Queries | A live grid of the statements that ran since the previous sample, grouped by query hash, with rank chips (below). |
 | Active Expensive Queries | A live grid of the running requests, the most CPU first (below). |
 | TempDB & Memory | Live TempDB file space allocation, top TempDB sessions, top 30 memory clerks, and a manual one-shot buffer pool snapshot (below). |
@@ -79,8 +79,8 @@ and funnels on the facet columns ask the backend, which sorts and filters each s
 column sizing, Copy (Ctrl+C), Copy with Headers (Ctrl+Shift+C) and Query Output's context menu (Copy, Select All, Save
 Results As, Sort, Filter › Filter Column Values… and Clear Filters, Fit Column, White space). A funnel (or Alt+Down) lists the column's values with their counts from the facets
 and (Blanks), with a search and the results grid action list (Tick all, Untick all, the matches, the selected values); OK filters by the ticked values. The toolbar holds the view chips,
-the Show chips (System, Varia's own), the filter box (sent when typing pauses, on Enter or on leaving it; Escape puts
-back what was sent) and Clear filters, which keeps the Show chips. All of them travel as the source's args and the
+the Show chips (System, Varia's own), the filter box (sent when typing pauses, on Enter or on leaving it; Escape clears
+it) and Clear filters, which keeps the Show chips. All of them travel as the source's args and the
 backend filters the sample, so the SQL never changes. A status line counts the sessions shown and says what is hidden or
 cut; the pane keeps its last rows, dimmed, with the reason when a sample fails.
 A chosen value the facets no longer list stays in its funnel, ticked, with a count of 0. A filter names at most 50 values: the ticked ones, or, when fewer are unticked, the unticked ones it leaves out (so values the funnel never listed still show). With no rows yet the pane says whether it waits for a sample, is paused or has stopped.
@@ -536,7 +536,7 @@ Header funnels (or Alt+Down in a cell) list each value with its count, and (Blan
 Several values in one column match any of them; filters on several columns must all match.
 Resource Waits has Hide benign waits (on by default), which leaves out benign wait types and the Idle category.
 
-| Data File I/O chip | Id | Shows |
+| Data File I/O view | Id | Shows |
 | --- | --- | --- |
 | All | `all` | Every file. |
 | Rows | `rows` | Data files (Rows). Without VIEW ANY DEFINITION the server hides file types, so this shows none. |

@@ -5,6 +5,7 @@ import { Emitter } from '../core/events'
 import type { Disposable } from '../core/types'
 import { observeResize, windows } from '../core/windows'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import { buildColumnViewLayout, MAX_PINNED_COLUMNS, normalizeColumnLayout, pinnedWidthCap, type ColumnLayoutState, type PinCheck } from './column-layout'
 import { gridLimits as g } from './constants'
 import { sqlTypeLabel } from './measure'
@@ -331,11 +332,6 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
-      if (query && event.target === searchRef.current) {
-        updateQuery('')
-        setNotice(undefined)
-        return
-      }
       onClose(true)
     }
   }
@@ -526,26 +522,18 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
         </button>
       </div>
 
-      <div className="column-picker-search">
-        <Icon name="search" />
-        <input
-          ref={searchRef}
-          type="text"
-          spellCheck={false}
-          maxLength={256}
-          aria-label="Filter columns by name or type"
-          placeholder="Filter columns by name or type…"
-          value={query}
-          onChange={event => updateQuery(event.target.value)}
-          onKeyDown={onSearchKeyDown}
-        />
-        {query && (
-          <button type="button" className="icon-button" aria-label="Clear column filter" title="Clear filter"
-            onClick={() => { updateQuery(''); searchRef.current?.focus({ preventScroll: true }) }}>
-            <Icon name="close" />
-          </button>
-        )}
-      </div>
+      <SearchField
+        className="column-picker-search"
+        inputRef={searchRef}
+        spellCheck={false}
+        maxLength={256}
+        label="Filter columns by name or type"
+        placeholder="Filter columns by name or type…"
+        clearLabel="Clear column filter"
+        value={query}
+        onChange={text => { if (!text) setNotice(undefined); updateQuery(text) }}
+        onKeyDown={onSearchKeyDown}
+      />
 
       <div className="column-picker-actions">
         <button type="button" className="column-picker-action" disabled={view.hiddenCount === 0} onClick={() => { setNotice(undefined); onShowAll(); searchRef.current?.focus({ preventScroll: true }) }}>
