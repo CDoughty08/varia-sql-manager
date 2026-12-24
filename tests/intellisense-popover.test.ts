@@ -6,6 +6,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import EditorStatus from '../src/renderer/src/EditorStatus'
+import { keepToastsClear } from '../src/renderer/src/kit/toast-clearance'
 import type { MemoryUsage } from '../src/renderer/src/results/memory'
 import type { IndexEntry, ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
@@ -160,6 +161,19 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
     act(() => { watchers.at(-1)?.dispatchEvent(new Event('close')) })
     expect(document.body.querySelector('.intellisense-popover')).toBeNull()
     expect(document.activeElement).toBe(h.trigger)
+  })
+
+  it('keeps the toasts clear of the panel while it is open', async () => {
+    const h = mountEditorStatus({ isBigQuery: false }), toasts = document.body.appendChild(document.createElement('section'))
+    const box = (name: 'offsetLeft' | 'offsetTop' | 'offsetWidth' | 'offsetHeight', panel: number, stack: number) =>
+      vi.spyOn(HTMLElement.prototype, name, 'get').mockImplementation(function (this: HTMLElement) { return this === toasts ? stack : this.classList.contains('intellisense-popover') ? panel : 0 })
+    const spies = [box('offsetLeft', 958, 1048), box('offsetTop', 627, 820), box('offsetWidth', 416, 380), box('offsetHeight', 251, 44)]
+    cleanups.push(() => spies.forEach(spy => spy.mockRestore()), keepToastsClear(toasts))
+    const up = () => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    await act(async () => { h.trigger.click() })
+    expect(up()).toBe(864 - 619)
+    await act(async () => { h.trigger.click() })
+    expect(up()).toBe(0)
   })
 
   it('shows accurate SQL Server status badges when index is unbuilt, building, ready, paused, or Microsoft Entra ID', async () => {

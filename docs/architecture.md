@@ -1342,6 +1342,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
 
 ## UI structure
 
+- **Workspace of a button.** A component's commands are judged in the workspace it belongs to (`WorkspaceScope`), not in the
+  active window's: `useCommandEnabled` and the other hooks of `useCommand.ts` do so, and a component that calls
+  `commands.isEnabled` or `isToggled` itself while it draws passes `scoped(args, useWorkspaceScope())`
+  (`tests/window-workspace-scope.test.ts`).
 - **Provider gating.** Commands, submenus, Explorer kinds, object actions, live sources, settings pages and Script As
   kinds have `providers`, SQL Server only when absent. Commands (object and server actions' commands take their spec's)
   are gated at run time, and submenus in Object Explorer's menu: `CommandService.isEnabled` checks a command against `activeDocumentProvider`, or

@@ -31,14 +31,19 @@ describe('the query status bar', () => {
     expect(texts(model)).toEqual(['Server: sql01 (16.0)', 'Login: CONTOSO\\ana (57)', 'Database: AppData', 'Elapsed time: 01:02:05', 'Rows: 1,234 rows'])
   })
   it('shows a connected query\'s login before its first run, which adds only the SPID, in room kept for it', () => {
-    const own = { ...connection, login: 'CONTOSO\\ana' }, login = (patch: Partial<QueryStatusInput>) => queryStatusModel(input({ connection: own, ...patch })).segments.find(segment => segment.key === 'login')
-    expect(login({})).toEqual({ key: 'login', label: 'Login', text: 'CONTOSO\\ana', spid: '' })
-    expect(login({ session: { login: 'CONTOSO\\ana', spid: 57 } })).toEqual({ key: 'login', label: 'Login', text: 'CONTOSO\\ana (57)', spid: ' (57)' })
+    const own = { ...connection, login: 'CONTOSO\\ana' }, login = (patch: Partial<QueryStatusInput>) => queryStatusModel(input({ connection: own, variant: 'segment', ...patch })).segments.find(segment => segment.key === 'login')
+    expect(login({})).toEqual({ key: 'login', label: 'Login', text: 'CONTOSO\\ana', room: ' (000)' })
+    expect(login({ session: { login: 'CONTOSO\\ana', spid: 57 } })).toEqual({ key: 'login', label: 'Login', text: 'CONTOSO\\ana (57)', room: '0' })
+    expect([login({ session: { spid: 157 } })?.room, login({ session: { spid: 1157 } })?.room]).toEqual(['', ''])
     expect(login({ session: { spid: 57 } })?.text).toBe('CONTOSO\\ana (57)')
     expect([login({ connection: { ...own, lost: true } }), login({ connection: { ...own, disconnected: true } }), login({ connection })]).toEqual([undefined, undefined, undefined])
-    // BigQuery has no SPID to keep room for.
-    expect(login({ connection: { ...own, providerId: 'bigquery' } })).not.toHaveProperty('spid')
-    expect(stylesheetRules().find(({ selector }) => selector === '.status-spid')?.declarations.map(({ property }) => property)).toEqual(expect.arrayContaining(['display', 'min-width']))
+    // BigQuery has no SPID to keep room for, and the query window status bar ends at its right edge, after the time and rows.
+    expect(login({ connection: { ...own, providerId: 'bigquery' } })).not.toHaveProperty('room')
+    expect(login({ variant: 'bar' })).not.toHaveProperty('room')
+    // The room is no part of the login, and gives way before any fact does.
+    const value = (name: string, property: string) => stylesheetRules().find(({ selector }) => selector === name)?.declarations.find(declaration => declaration.property === property)?.value
+    expect(value('.status-spid-room::before', 'content')).toBe("attr(data-room) '·'")
+    for (const fact of ['.query-status-server', '.query-status-login', '.query-popout-footer .query-status-login']) expect(Number(value('.status-spid-room', 'flex-shrink')), fact).toBeGreaterThan(100 * Number(value(fact, 'flex-shrink')))
   })
   it('says what the query is doing, in SSMS\'s words, with its colours', () => {
     const lead = (patch: Partial<QueryStatusInput>) => { const model = queryStatusModel(input(patch)); return [model.tone, model.icon, model.text] }
@@ -474,7 +479,7 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
   it('replaces vertical pipe separators with calm dividers in the window status bar and clamps popover positioning', () => {
     const rules = stylesheetRules()
     expect(rules.some(rule => rule.selector === '.editor-status > * + *::before')).toBe(false)
-    const querySeg = rules.find(rule => rule.selector === '.query-status .query-status-segment + .query-status-segment::before')
+    const querySeg = rules.find(rule => rule.selector === '.query-status .query-status-segment ~ .query-status-segment::before')
     expect(querySeg?.declarations.find(d => d.property === 'content')?.value).toBe("'·'")
     const groupDivider = rules.find(rule => rule.selector === '.editor-status-group + .editor-status-group::before')
     expect(groupDivider?.declarations.find(d => d.property === 'width')?.value).toBe('1px')

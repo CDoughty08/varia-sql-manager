@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { globSync, readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -414,5 +415,13 @@ describe('WorkspaceScope', () => {
     expect(shown()).toEqual(['true true true', 'true true true'])
     act(() => { main = 'ssis'; f.workspace.switchTo('ssis') })
     expect(shown()).toEqual(['false false false', 'true true true'])
+  })
+
+  it('is passed by every component that asks for a command\'s state itself while it draws', () => {
+    const calls = globSync('src/renderer/src/**/*.tsx').flatMap(file => readFileSync(file, 'utf8').split('\n').flatMap(line =>
+      // A test in a handler runs in the active window, which is the one that was clicked.
+      /^\s*if \(/.test(line) ? [] : [...line.matchAll(/\bcommands\.is(?:Enabled|Toggled)\((?:'[^']*'|[^,()]+)(.{0,9})/g)].map(match => ({ file: file.replaceAll('\\', '/'), args: match[1] }))))
+    expect(calls.length).toBeGreaterThan(3)
+    expect(calls.filter(({ args }) => args !== ', scoped(')).toEqual([])
   })
 })

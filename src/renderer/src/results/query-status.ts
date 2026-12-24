@@ -50,7 +50,7 @@ export interface QueryStatusInput {
 /** Which colours the bar takes. */
 export type QueryStatusTone = 'ready' | 'disconnected' | 'executing' | 'error'
 export type QueryStatusIcon = 'plug' | 'debug-disconnect' | 'loading' | 'pass' | 'warning' | 'error' | 'debug-stop' | 'watch'
-export interface QueryStatusSegment { readonly key: 'server' | 'login' | 'database' | 'time' | 'rows'; readonly label: string; readonly text: string; /** SQL Server's login only: the ` (SPID)` that ends `text`, empty until the first run opens a session. */ readonly spid?: string }
+export interface QueryStatusSegment { readonly key: 'server' | 'login' | 'database' | 'time' | 'rows'; readonly label: string; readonly text: string; /** SQL Server's login in the window's status bar only: what `text` still lacks of a session id of three digits, whose room is kept. */ readonly room?: string }
 export interface QueryStatusModel {
   readonly tone: QueryStatusTone
   readonly icon: QueryStatusIcon
@@ -211,7 +211,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   const name = !live ? '' : !bigQuery && input.session?.login || live.login || '', login = (name + spid).trim()
   const database = bigQuery && !input.database ? 'No default dataset' : input.database
   if (connection && settings['textEditor.statusBar.showServer']) segments.push({ key: 'server', label: bigQuery ? 'Project' : 'Server', text: server })
-  if (login && settings['textEditor.statusBar.showLogin']) segments.push({ key: 'login', label: bigQuery ? 'Account' : 'Login', text: login, ...bigQuery || !name ? {} : { spid } })
+  if (login && settings['textEditor.statusBar.showLogin']) segments.push({ key: 'login', label: bigQuery ? 'Account' : 'Login', text: login, ...bar || bigQuery || !name ? {} : { room: spid ? '0'.repeat(Math.max(0, 6 - spid.length)) : ' (000)' } })
   if (connection && settings['textEditor.statusBar.showDatabase']) segments.push({ key: 'database', label: bigQuery ? 'Dataset' : 'Database', text: database })
   // Before a first run, as in SSMS, a connected query shows 00:00:00 and 0 rows.
   const timed = bar && (!!run || !!live), mode = settings['textEditor.statusBar.executionTime']

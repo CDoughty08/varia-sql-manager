@@ -12,7 +12,7 @@ import { paneDrag } from '../popouts/drag'
 import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
 import type { PaneLocation } from '../services/panes'
 import { computeReturnLocation, dockComponents, dockThemes, EmptyWorkspace, PaneContext, paneHost, PaneShellContext, PaneTab, RestoredContext, type DockShellProps, type PanelPlacementDefaults, type PaneHosts, type PaneShellContextValue, type ReturnLocation, type WorkspaceShellHandle } from './dock-chrome'
-import { dockAxis, dockLanding, fitDock, holdDockSizes, keepDockSizes, sizeNow, type DockSizes, type WantedSize } from './dock-sizes'
+import { dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdSavedWidths, keepDockSizes, sizeNow, type DockSizes, type WantedSize } from './dock-sizes'
 import { DockPopoutManager, type DockPopoutRecord } from './DockPopoutManager'
 import LayoutManagerDialog from './LayoutManagerDialog'
 
@@ -290,7 +290,7 @@ function DockShellInner<
   function cancelTimer() { if (timer.current) clearTimeout(timer.current); timer.current = null }
   function snapshot(): TLayout {
     const popped = popoutManager.snapshot()
-    return propsRef.current.withoutHeaderState(propsRef.current.parseLayout({ ...apiRef.current!.toJSON(), ...popped.length ? { windows: popped } : {} }))
+    return propsRef.current.withoutHeaderState(propsRef.current.parseLayout({ ...dockLayout(apiRef.current!), ...popped.length ? { windows: popped } : {} }))
   }
   function update(next: TState) { stateRef.current = next; setState(next) }
   async function persist(next = stateRef.current) {
@@ -335,9 +335,11 @@ function DockShellInner<
       api.fromJSON(validated, { reuseExistingPanels: true })
       syncHeaders(api)
       if (width > 0 && height > 0) api.layout(width, height)
+      holdSavedWidths(api, validated)
       fitDock(api)
     } catch (err) {
       api.fromJSON(previous, { reuseExistingPanels: true })
+      holdSavedWidths(api, previous)
       throw err
     } finally { restoring.current = false }
     popoutManager.syncWindows(validated.windows ?? [])
@@ -486,12 +488,12 @@ function DockShellInner<
       if (loaded.warning) workbench.notifications?.notify({ key: layoutErrorKey + '-load', severity: 'warning', priority: 'high', autoHide: false, message: loaded.warning })
       ready.current = true
       const layout = api.onDidLayoutChange(() => {
+        fitDock(api)
         if (hiddenRef.current) {
           if (!restoring.current) publishVisibility(api)
           return
         }
         propsRef.current.onLayoutChange?.(api)
-        fitDock(api)
         syncHeaders(api); changed(); publishVisibility(api)
       })
       const maximized = api.onDidMaximizedGroupChange(() => publishVisibility(api))

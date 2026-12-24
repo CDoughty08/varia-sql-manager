@@ -19,7 +19,7 @@ export const statusBarSettings = [
   },
   {
     key: 'textEditor.statusBar.showLogin', page: 'textEditor.editorTabAndStatusBar', group: 'Status Bar Content', label: 'Include login name', type: 'boolean', default: true, keywords: ['spid', 'session'],
-    description: 'Include login information on the status bar: the login and session id, `login (SPID)`, of the query\'s last execution.'
+    description: 'Include the connection\'s login on the status bar, with the session id, `login (SPID)`, once the query has run.'
   },
   {
     key: 'textEditor.statusBar.showRowCount', page: 'textEditor.editorTabAndStatusBar', group: 'Status Bar Content', label: 'Include row count', type: 'boolean', default: true, keywords: ['rows'], enabledBy: 'textEditor.statusBar.queryWindow',

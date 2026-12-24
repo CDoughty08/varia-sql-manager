@@ -110,31 +110,95 @@ function nestingOf(api: DockviewApi, groups: ReadonlyMap<string, unknown>): Dock
   return walk(root, orientation === 'HORIZONTAL' ? 'width' : 'height')[0]!
 }
 
+/** What the user last gave each group (`own`), and what it had when the dock was last fitted, `total` wide. */
+interface HeldWidths { readonly total: number; readonly groups: ReadonlyMap<string, { readonly own: number; readonly now: number }> }
+const heldWidths = new WeakMap<DockviewApi, HeldWidths>()
+
+/** The widths the groups have in a saved layout, by id. */
+function savedWidths({ root, orientation, width }: SerializedDockview['grid']): Map<string, number> {
+  type Node = SerializedDockview['grid']['root']
+  const widths = new Map<string, number>()
+  const walk = (node: Node, across: boolean, own: number): void => {
+    if (node.type === 'leaf') widths.set((node.data as { id: string }).id, own)
+    else for (const child of node.data as Node[]) walk(child, !across, across ? child.size ?? 0 : own)
+  }
+  walk(root, orientation === 'HORIZONTAL', width)
+  return widths
+}
+
+/** The width of `node` when its panes have these. */
+const widthOf = (node: DockTree, pane: (id: string) => number): number =>
+  typeof node === 'string' ? pane(node) : node.children.map(child => widthOf(child, pane)).reduce((sum, value) => node.axis === 'width' ? sum + value : Math.max(sum, value), 0)
+
+/** Call once `layout` is loaded: its widths are the user's now, whatever the dock's own width made of them. */
+export function holdSavedWidths(api: DockviewApi, layout: SerializedDockview): void {
+  // It fits no dock, so the next fit takes these widths over the ones the panes have.
+  heldWidths.set(api, { total: NaN, groups: new Map([...savedWidths(layout.grid)].filter(([, own]) => own > 0).map(([id, own]) => [id, { own, now: NaN }])) })
+}
+
 /**
- * Fits the panes into a dock narrower than their least widths together, as in a small window zoomed in: each then gives way
- * in proportion. Once there is room each has its own least width back, and the editor the rest.
+ * Fits the panes into the dock's width. Each keeps the width the user gave it, and the editor gives and takes the room. In a
+ * narrower dock, as in a small window zoomed in, the others give way too, down to their least widths, and below those all in
+ * proportion; they have their own widths back with the room. A pane the user sizes meanwhile keeps that width instead.
  */
 export function fitDock(api: DockviewApi, width = api.width): void {
   if (width <= 0 || api.hasMaximizedGroup()) return
   const groups = new Map(docked(api).map(group => [group.id, group]))
   if (!groups.size) return
-  const nesting = nestingOf(api, groups), own = (id: string) => groups.get(id)!.activePanel?.minimumWidth ?? 100
-  const least = (node: DockTree): number => typeof node === 'string' ? own(node) : node.children.map(least).reduce((sum, value) => node.axis === 'width' ? sum + value : Math.max(sum, value), 0)
-  const share = Math.min(1, width / least(nesting)), squeezed = [...groups].some(([id, group]) => group.minimumWidth < own(id))
-  let changed = false
+  const nesting = nestingOf(api, groups), least = (id: string) => groups.get(id)!.activePanel?.minimumWidth ?? 100
+  const held = heldWidths.get(api), sameWidth = !held || held.total === api.width
+  const own = new Map([...groups].map(([id, { api: { width: now } }]) => {
+    const was = held?.groups.get(id)
+    return [id, !was || sameWidth && was.now !== now ? now : was.own]
+  }))
+  const share = Math.min(1, width / widthOf(nesting, least))
+  let changed = held?.total !== width || api.width !== width
   for (const [id, group] of groups) {
-    const minimumWidth = Math.floor(own(id) * share)
+    const minimumWidth = Math.floor(least(id) * share)
     if (group.minimumWidth === minimumWidth) continue
     group.api.setConstraints({ minimumWidth })
     changed = true
   }
-  if (!changed || share === 1 && !squeezed) return
-  // Dockview may have laid this width out with the least widths of before.
-  api.layout(width, api.height, true)
   const tree = tidy(nesting)
-  if (share < 1 || tree === undefined) return
-  const panes = new Map([...groups].map(([id, group]) => [id, { minimum: { width: own(id), height: group.minimumHeight }, size: { width: own(id), height: group.api.height } }]))
-  applySizes(nesting, groups, arrangeDock(tree, panes, { width, height: api.height }, api.getPanel(roomPane)?.group.id))
+  if (changed && tree !== undefined) {
+    // Dockview may have laid this width out with the least widths of before.
+    api.layout(width, api.height, true)
+    if (share === 1) {
+      const panes = new Map([...groups].map(([id, group]) => [id, { minimum: { width: least(id), height: group.minimumHeight }, size: { width: own.get(id)!, height: group.api.height } }]))
+      applySizes(nesting, groups, arrangeDock(tree, panes, { width, height: api.height }, api.getPanel(roomPane)?.group.id))
+    }
+  }
+  heldWidths.set(api, { total: width, groups: new Map([...groups].map(([id, group]) => [id, { own: own.get(id)!, now: group.api.width }])) })
+}
+
+/** The layout to save: in a dock too narrow for the widths the user gave its panes, the one with room for them. */
+export function dockLayout(api: DockviewApi): SerializedDockview {
+  const layout = api.toJSON(), held = heldWidths.get(api), groups = new Map(docked(api).map(group => [group.id, group]))
+  if (held?.total !== api.width || !groups.size || api.hasMaximizedGroup() || [...groups.keys()].some(id => !held.groups.has(id))) return layout
+  const nesting = nestingOf(api, groups), tree = tidy(nesting), room = api.getPanel(roomPane)?.group.id
+  if (tree === undefined) return layout
+  const least = (id: string) => groups.get(id)!.activePanel?.minimumWidth ?? 100
+  const own = (id: string) => { const { own, now } = held.groups.get(id)!, { width } = groups.get(id)!.api; return Math.max(least(id), now === width ? own : width) }
+  const has = (node: DockTree): boolean => typeof node === 'string' ? node === room : node.children.some(has)
+  // The editor gives and takes the room, so it needs only its least width, and so do the panes above and below it.
+  const needs = (node: DockTree): number => !has(node) ? widthOf(node, own) : typeof node === 'string' ? least(node)
+    : node.axis === 'width' ? node.children.reduce((sum, child) => sum + needs(child), 0) : Math.max(...node.children.map(child => has(child) ? needs(child) : widthOf(child, least)))
+  const width = needs(tree)
+  if (width <= api.width) return layout
+  const panes = new Map([...groups].map(([id, group]) => [id, { minimum: { width: least(id), height: group.minimumHeight }, size: { width: own(id), height: group.api.height } }]))
+  const boxes = arrangeDock(tree, panes, { width, height: api.height }, room)
+  type Node = SerializedDockview['grid']['root']
+  const idsIn = (node: Node): string[] => node.type === 'leaf' ? [(node.data as { id: string }).id] : (node.data as Node[]).flatMap(idsIn)
+  const widen = (node: Node, across: boolean): Node => {
+    if (node.type === 'leaf') return node
+    return { ...node, data: (node.data as Node[]).map(child => {
+      const places = across ? idsIn(child).flatMap(id => boxes.get(id) ?? []) : []
+      const size = places.length ? Math.max(...places.map(({ x, width }) => x + width)) - Math.min(...places.map(({ x }) => x)) : child.size
+      return { ...widen(child, !across), size }
+    }) } as Node
+  }
+  const { grid } = layout, across = grid.orientation === 'HORIZONTAL', root = widen(grid.root, across)
+  return { ...layout, grid: { ...grid, width, root: across ? root : { ...root, size: width } as Node } }
 }
 
 const tidy = (node: DockTree): DockTree | undefined => typeof node === 'string' ? node : branch(node.axis, node.children.map(tidy))

@@ -8,8 +8,8 @@ import Icon from '../Icon'
 import TabLabel from '../kit/TabLabel'
 
 /**
- * What the main window's queries do behind SSIS Studio: `running` while one runs, `finished` once one has ended there and
- * until SQL Workbench is shown again. A query in a window of its own ends in sight.
+ * What queries do while the main window shows SSIS Studio: `running` while any runs, also one in a window of its own, and
+ * `finished` once one in SQL Workbench has ended unseen, until that is shown again. One in its own window ends in sight.
  */
 function useHiddenRun(hidden: boolean): 'running' | 'finished' | undefined {
   const { queries, editorGroups } = useWorkbench()

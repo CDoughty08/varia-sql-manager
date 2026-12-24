@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import type { QueryMultiStatus } from '../../shared/contracts'
 import { documentKind, isCustomKind, kindInfo, runsFresh, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
@@ -146,9 +147,12 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
       {!isMulti && <ConnectedOpenTransactionChip tabId={tab.id} placement={bar && top ? 'below' : 'above'} variant="status" />}
       {!isMulti && connection?.providerId === 'bigquery' && <BigQuerySpendChip placement={bar && top ? 'below' : 'above'} />}
       {showBarEnvironment && <span className="query-status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={barEnvironment} place="queryStatus" about={barEnvironmentAbout} /></span>}
-      {visibleSegments.map(segment => <span key={segment.key} className={`query-status-segment query-status-${segment.key}`} aria-live={segment.key === 'time' || segment.key === 'rows' ? 'off' : undefined}>
-        <span className="visually-hidden">{segment.label}: </span>{segment.key === 'login' ? <span className="status-session">{segment.spid === undefined ? segment.text : <>{segment.text.slice(0, segment.text.length - segment.spid.length)}<span className="status-spid">{segment.spid}</span></>}</span> : segment.text}
-      </span>)}
+      {visibleSegments.map((segment, index) => <Fragment key={segment.key}>
+        <span className={`query-status-segment query-status-${segment.key}`} aria-live={segment.key === 'time' || segment.key === 'rows' ? 'off' : undefined}>
+          <span className="visually-hidden">{segment.label}: </span>{segment.key === 'login' ? <span className="status-session">{segment.text}</span> : segment.text}
+        </span>
+        {segment.room !== undefined && index < visibleSegments.length - 1 && <span className="status-spid-room" data-room={segment.room} aria-hidden="true" />}
+      </Fragment>)}
     </span>
   </div>
 }

@@ -1383,15 +1383,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-status-segments { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; margin-left: auto; }
 .query-status-segment { flex-shrink: 0; }
 .query-status-bar .query-status-segment + .query-status-segment::before { content: '|'; margin: 0 10px; opacity: 0.55; }
-.query-status .query-status-segment + .query-status-segment::before { content: '·'; margin: 0 6px; opacity: 0.55; }
+.query-status .query-status-segment ~ .query-status-segment::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .query-status[data-compact="true"] .query-status-server { font-weight: 600; }
 /* Short of room, the server gives way first, then the login, then the database (each whole in the bar's tooltip); the
    time and rows keep their size. The weights make the shrinking all but sequential. */
 .query-status-server, .query-status-login, .query-status-database { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .query-status-server { flex-shrink: 1000000; }
 .query-status-login { flex-shrink: 1000; }
-/* Room for a session id of three digits before there is one, so the database stays put when the first run opens a session. */
-.status-spid { display: inline-block; min-width: calc(3ch + 1em); font-variant-numeric: tabular-nums; white-space: pre; }
+/* The separator after the login, in the middle of the room a session id of three digits still needs, so the database stays
+   put when the first run opens a session. Short of room, this blank gives way before any text. */
+.status-spid-room { display: grid; justify-content: center; justify-items: center; flex-shrink: 1000000000; min-width: calc(12px + 0.2em); overflow: hidden; white-space: pre; }
+.status-spid-room::before { content: attr(data-room) '·'; grid-area: 1 / 1; margin: 0 6px; visibility: hidden; }
+.status-spid-room::after { content: '·'; grid-area: 1 / 1; opacity: 0.55; }
+.query-status .status-spid-room + .query-status-segment::before { content: none; }
 .query-status-database { flex-shrink: 1; }
 /* A query's own bar: Execute (morphing to Cancel with live elapsed time while running), anchored Execution Scope pill,
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
