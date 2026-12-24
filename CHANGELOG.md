@@ -78,7 +78,54 @@
 
 #### Connections
 
-<!-- ui-fixes:connect -->
+- **Typed connections show their saved labels:** typing the server and sign-in of a saved connection fills in its name,
+  color and read-only choice along with its environment. Cancel no longer asks to save changes you did not make, but
+  does ask about a name you typed before the server, and Connect no longer offers to clear those labels. Going on to
+  another saved connection shows that one's labels, saved or not, so neither Save nor Connect writes one connection's
+  name, color or production tag over another's. A server that is still connected shows its labels after you remove it from
+  History too. Typing the project of a saved BigQuery connection also shows its saved location and maximum bytes billed, which
+  Connect, Test Connection and Save then use unless you change them, and an environment you clear there stays cleared.
+- **A steady Connect form:** typing a password, checking Remember password, loading databases, projects or datasets and
+  changing the server type no longer move the fields, in a narrow window too. Only an error, or a very long BigQuery
+  account name, may take more lines. What Save does with the password is now said under Remember password.
+- **Why Connect is off:** when an Advanced value is out of range, the reason shows above the buttons on every tab, and on each
+  button it turns off. Saving a BigQuery connection from the closing question then takes you to that value, as for SQL Server.
+- **Warnings that look like warnings:** warnings in the Connect dialog have a warning color and icon, a list that could not be
+  loaded and a password that was not kept included, and a folder name that is taken says so right under its field.
+- **Reconnect All brings your pages back:** Activity Monitor, Query Store, Properties and the other open pages of a server
+  work again after Reconnect All or connecting a folder, as they do after Reconnect. Query Store, Recent Deadlocks and
+  BigQuery's Properties and Query Plan tabs now come back after Reconnect too, a Fleet Job Activity Monitor opened for
+  selected servers picks them up again, and Activity Monitor offers Reconnect… while its server is disconnected,
+  which leaves the keyboard on its page.
+  Comparisons of two objects or two jobs, and SSIS candidate tabs opened from a job step, still need opening again.
+- **Honest connection dots:** a server that is still connecting or disconnecting shows a gray ring in Object Explorer, not
+  the green dot of a connected one.
+- **The restart notice gets out of the way:** once every lost connection is back, the notice closes by itself. A server
+  lost in an earlier restart and still disconnected keeps it open too, unless you dismissed that notice. Its report
+  stays behind the status bar until you dismiss it. When you dismiss it or use one of its Reconnect buttons, the keyboard
+  goes back to your query or page. The next notice counts only what its own restart took. While the backend is not
+  responding, the status bar turns amber like the notice, not red.
+- **The right reason for a new session:** after you disconnect and reconnect, Messages says the old session ended because
+  you disconnected, not because the SQL backend restarted.
+- **One question for a whole folder:** Disconnect Folder and Disconnect Selected ask once, listing every server with its
+  query tabs, and Cancel leaves all of them connected and a running Connect Folder at work. Connect Folder is off when
+  there is nothing left to connect.
+- **A shorter Disconnect prompt:** it lists the affected tabs and says in one line what each choice does. Keeping the tabs
+  is the highlighted choice. Disconnect and Close Query Tabs now also closes the tabs whose running query it canceled.
+- **Moved servers stay in sight:** a server dropped on a collapsed connection folder opens the folder and stays selected.
+- **Colors shown as colors:** Use selected connection details? shows a color as its swatch and name, not as a code.
+- **A status bar that holds still:** nothing moves in the status bar when you dismiss the backend's notice. Dismissing the
+  last notification puts the keyboard back in your query.
+- **Tidier spacing:** folder arrows in Object Explorer line up with those of servers outside a folder, and Connection
+  Environment has a gap between its note and the Environment field.
+- **BigQuery's Advanced tab matches SQL Server's:** Reset is off until something is set, and notes line up with the fields.
+- **Clear notes in Connect:** changing an expired password says what is wrong once, beside the fields, and keeps its buttons
+  in view. Old messages go away once they no longer apply.
+- **Select all shows a partial choice:** in Recover Unsaved Queries, the box in the header shows a dash while only some
+  queries are selected.
+- **A steadier About Varia:** the links stay in place while an update downloads, the button no longer crowds the progress bar
+  or shows an arrow while Varia works, and the window fits its content without a scroll bar. A long update error
+  no longer narrows the text and links either.
 
 #### Query editor
 

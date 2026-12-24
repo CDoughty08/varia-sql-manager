@@ -32,8 +32,8 @@ export interface QueryDocument {
   readonly includeLivePlan?: boolean
   readonly includeClientStatistics?: boolean
   readonly file?: SqlFile
-  /** The query's session ended without the user ending it (a Reconnect after the backend restarted, or a session found
-   *  lost); its next execution says so before its own messages. */
+  /** Why the query's last session ended (the backend restarted, the session was found lost, or the user disconnected);
+   *  its next execution says so before its own messages. */
   readonly sessionNotice?: SessionNotice
   /** Set while the user has renamed the tab (Rename Tab): the name it would show otherwise, its file's name once saved.
    *  `name` is then the user's name, which every prompt and Save As's suggested file name use. */
@@ -72,8 +72,8 @@ export type CustomDocumentKind = Exclude<WorkbenchDocumentKind, DocumentKind>
 // Presentation projection; results are owned by ResultsService.
 export type QueryTab = QueryDocument
 
-/** Why a query's next execution opens a new session: the backend restarted, or its session was lost. */
-export type SessionNotice = 'restarted' | 'lost'
+/** Why a query's next execution opens a new session: the backend restarted, its session was lost, or the user disconnected. */
+export type SessionNotice = 'restarted' | 'lost' | 'disconnected'
 export const documentKind = (document: Pick<QueryDocument, 'kind'> | undefined): WorkbenchDocumentKind => document?.kind ?? 'sql'
 /** A query tab, as opposed to a value opened from the results: only queries connect, execute, and have results. */
 export const isQueryDocument = (document: Pick<QueryDocument, 'kind'> | undefined): boolean => !!document && documentKind(document) === 'sql'

@@ -23,7 +23,7 @@ import QueryPopoutWindow from '../src/renderer/src/editor-groups/QueryPopoutWind
 import type { EditorAreaController, QueryPopoutRecord } from '../src/renderer/src/editor-groups/EditorArea'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { descriptor, summaryOf } from './fixtures/results'
-import { connectionInfo, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 vi.mock('../src/renderer/src/editor-groups/EditorArea', () => ({
   EditorAreaPane: () => null
@@ -699,6 +699,40 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(host.querySelector('.output-status')?.textContent).toContain('00:00:05')
   })
 
+  /** The query popout `pop-1` of the fixture's editor groups. */
+  async function mountPopout(f: ReturnType<typeof workbenchFixture>, title: QueryPopoutRecord['title'] = () => {}): Promise<HTMLElement> {
+    const status = new EditorStatusService()
+    const record: QueryPopoutRecord = {
+      id: 'pop-1',
+      name: 'pop-1',
+      window,
+      root: document.body,
+      status,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      title,
+      dispose: () => {}
+    }
+    const controller = {
+      activateWindow: vi.fn(),
+      moveWindowToMain: vi.fn(),
+      clearExternalDragGuides: vi.fn()
+    } as unknown as EditorAreaController
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    const emptyTheme = { active: { colors: {} } }
+    const wbPop = { ...f, theme: { getSnapshot: () => emptyTheme, subscribe: () => () => {}, accent: () => undefined } }
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wbPop as unknown as Workbench,
+        children: createElement(QueryPopoutWindow, { record, controller })
+      }))
+    })
+    return host
+  }
+
   it('M35 QueryPopoutWindow: ignores unrelated document, query, and connection changes outside this popout\'s active tab', async () => {
     const f = workbenchFixture()
     cleanups.push(f.dispose)
@@ -714,37 +748,9 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
       ]
     })
 
-    const status = new EditorStatusService()
-    const titleSpy = vi.fn()
-    const record: QueryPopoutRecord = {
-      id: 'pop-1',
-      name: 'pop-1',
-      window,
-      root: document.body,
-      status,
-      bounds: { x: 0, y: 0, width: 800, height: 600 },
-      title: titleSpy,
-      dispose: () => {}
-    }
-    const controller = {
-      activateWindow: vi.fn(),
-      moveWindowToMain: vi.fn(),
-      clearExternalDragGuides: vi.fn()
-    } as unknown as EditorAreaController
-
     const appearanceSpy = vi.spyOn(statusBarAppearanceModule, 'statusBarAppearance')
-    const host = document.createElement('div')
-    document.body.append(host)
-    const root = createRoot(host)
-    cleanups.push(() => act(() => root.unmount()))
-    const emptyTheme = { active: { colors: {} } }
-    const wbPop = { ...f, theme: { getSnapshot: () => emptyTheme, subscribe: () => () => {}, accent: () => undefined } }
-    await act(async () => {
-      root.render(createElement(WorkbenchProvider, {
-        workbench: wbPop as unknown as Workbench,
-        children: createElement(QueryPopoutWindow, { record, controller })
-      }))
-    })
+    const titleSpy = vi.fn()
+    await mountPopout(f, titleSpy)
     expect(titleSpy).toHaveBeenLastCalledWith('Popout.sql — Varia SQL Manager')
     appearanceSpy.mockClear()
 
@@ -763,5 +769,28 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     await act(async () => { f.connections.rehome(new Set(['c2']), 'master', 'SalesDb') })
     expect(appearanceSpy).toHaveBeenCalledTimes(1)
     expect((appearanceSpy.mock.calls[0][1] as { database?: string } | undefined)?.database).toBe('SalesDb')
+  })
+
+  it("gives a query popout's status bar the backend's severity, and its bell's focus to the query", async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    f.api.push(readyBackend(1))
+    const tab = f.documents.create('Popout.sql', 'SELECT 1', 'master')
+    f.editorGroups.update({ activeGroup: 'g-pop', groups: [{ id: 'g-pop', windowId: 'pop-1', activeInWindow: true, documents: [tab.id], active: tab.id }] })
+    const host = await mountPopout(f), state = () => host.querySelector('.query-popout-footer')?.getAttribute('data-state')
+    expect(state()).toBe('disconnected')
+    await act(async () => { f.api.push({ status: 'unresponsive', generation: 1, silentMs: 15_000 }) })
+    expect(state()).toBe('warning')
+    await act(async () => { f.api.push({ status: 'failed', reason: 'crashLoop', message: 'Stopped.', details: '' }) })
+    expect(state()).toBe('error')
+    await act(async () => { f.api.push(readyBackend(2)) })
+    expect(state()).toBe('disconnected')
+
+    const focusActive = vi.spyOn(f.documents, 'focusActive').mockImplementation(() => {})
+    let toast = 0
+    act(() => { toast = f.notifications.notify({ severity: 'info', message: 'Info.' })! })
+    act(() => { host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await act(async () => { f.notifications.dismiss(toast) })
+    expect(focusActive).toHaveBeenCalledOnce()
   })
 })

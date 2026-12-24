@@ -393,6 +393,30 @@ describe('NotificationBell, Toasts unmount hold, notifications.focus, and minima
     notifications.dispose()
   })
 
+  it('hands on the focus the bell had when its last notification leaves', async () => {
+    const notifications = new NotificationService({ timers: manualTimers().timers }), onFocusLost = vi.fn()
+    cleanups.push(() => notifications.dispose())
+    const { host } = mountIn(document, createElement(WorkbenchProvider, { workbench: { notifications } as unknown as Workbench, children: createElement(NotificationBell, { onFocusLost }) }))
+    const come = () => { let id = 0; act(() => { id = notifications.notify({ severity: 'info', message: 'Info.' })! }); return id }
+    const leave = (id: number) => act(async () => { notifications.dismiss(id) })
+    // Without the focus the bell just goes.
+    await leave(come())
+    expect(onFocusLost).not.toHaveBeenCalled()
+    const id = come()
+    act(() => { host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await leave(id)
+    expect(host.childElementCount).toBe(0)
+    expect(onFocusLost).toHaveBeenCalledOnce()
+    // With another application in front, placing the focus could raise the window: it waits for the user to come back.
+    const away = come(), front = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    act(() => { host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await leave(away)
+    expect(onFocusLost).toHaveBeenCalledOnce()
+    front.mockReturnValue(true)
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(onFocusLost).toHaveBeenCalledTimes(2)
+  })
+
   it('releases active hold on ToastView unmount and untucks via notifications.focus', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)

@@ -669,6 +669,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       newId: () => 'bq-id'
     })
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: api as never,
       documents: fixture.documents,
       connections: connectionsStore,
@@ -849,7 +850,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       results, billedGate: vi.fn(async () => ({ run: true as const })),
       timers: { setTimeout: () => 1, clearTimeout: () => {} }, newId: () => 'bq-id'
     })
-    const bigQueryProperties = new BigQueryPropertiesService({ api: api as never, documents: fixture.documents, connections: connectionsStore, results })
+    const bigQueryProperties = new BigQueryPropertiesService({ targetIdOf: () => undefined, api: api as never, documents: fixture.documents, connections: connectionsStore, results })
     const peekTabs = new PeekTabService({ peek, documents: fixture.documents, targetIdOf: () => 'target-bq', connections: connectionsStore, bigQueryProperties })
     const wb = Object.assign(fixture, { peek, peekTabs, bigQueryProperties, connections: connectionsStore, menus: { registerTarget: () => ({ dispose: () => {} }) } }) as unknown as Workbench
     const tableNode = (name: string, kind: 'bqTable' | 'bqView' = 'bqTable'): ExplorerMenuNode => ({

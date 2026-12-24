@@ -680,6 +680,7 @@ describe('BigQueryJobCard in MessagesView', () => {
     const scriptObjects = vi.fn()
     const billedGate = vi.fn()
     const service = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: { bigQueryProperties, scriptObjects },
       billedGate,
       documents: f.documents

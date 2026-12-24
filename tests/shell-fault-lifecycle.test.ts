@@ -131,7 +131,7 @@ describe('shell render-fault lifecycle (fe-shell-lifecycle-1)', () => {
 
   it('cancels pending React-only prompts (TableDesigner Choose Name and DisconnectPrompt) so close never hangs after a shell fault', async () => {
     const prompts = new DisconnectPromptService()
-    const pendingDisconnect = prompts.request({ targetId: 't1', name: 'srv', tabs: [{ id: '1', name: 'q.sql', dirty: true, running: false }] })
+    const pendingDisconnect = prompts.request({ servers: [{ targetId: 't1', name: 'srv', tabs: [{ id: '1', name: 'q.sql', dirty: true, running: false }] }] })
     prompts.cancelAll()
     await expect(pendingDisconnect).resolves.toBe('cancel')
     expect(prompts.getSnapshot()).toBeUndefined()

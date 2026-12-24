@@ -163,16 +163,21 @@ export type SessionPlan = ReadonlyMap<string, SessionPlanEntry>
 export interface PreparedSessions {
   readonly plan: SessionPlan
   readonly stopping: readonly { readonly id: string; readonly queryId: string }[]
-  readonly current: () => boolean
+  /** Whether the reviewed tabs are as they were, or only those among `ids`: a disconnect of several servers detaches them in turn. */
+  readonly current: (ids?: ReadonlySet<string>) => boolean
 }
 /** An idle session's open transaction as read just before it ends; `unchecked` means it may hold one. */
 export interface TransactionState { readonly transactions: number; readonly unchecked?: true }
 const errorText = (error: unknown): string => error instanceof Error ? error.message : 'The operation failed.'
 export const newSessionMessage = 'This query opened a new SQL session. The previous session ended when the SQL backend restarted, so its SET options, temporary tables, and open transaction no longer exist.'
 export const lostSessionMessage = 'This query opened a new SQL session. The previous session was lost (SQL Server ended it, or its connection broke), so SQL Server rolled back its open transaction, and its SET options and temporary tables no longer exist.'
-const noticeMessages: Readonly<Record<SessionNotice, string>> = { restarted: newSessionMessage, lost: lostSessionMessage }
+export const disconnectedSessionMessage = 'This query opened a new SQL session. The previous session ended when you disconnected, so its SET options and temporary tables no longer exist.'
+const noticeMessages: Readonly<Record<SessionNotice, string>> = { restarted: newSessionMessage, lost: lostSessionMessage, disconnected: disconnectedSessionMessage }
 /** The `lost` notice for a BigQuery query: BigQuery ends a session itself (BigQueryService.ExpiredNotice says the same). */
 export const bigQueryLostSessionMessage = 'This query started a new BigQuery session. The previous session expired (BigQuery ends a session after 24 hours idle or 7 days), so its temp tables, variables and any open transaction are gone.'
+/** The `disconnected` notice for a BigQuery query. A job left running keeps its session open, so this does not say it ended. */
+export const bigQueryDisconnectedSessionMessage = 'This query started a new BigQuery session because you disconnected. Temp tables and variables from the earlier session are not in it.'
+const bigQueryNoticeMessages: Readonly<Record<SessionNotice, string>> = { restarted: newSessionMessage, lost: bigQueryLostSessionMessage, disconnected: bigQueryDisconnectedSessionMessage }
 /** A live connection: its Advanced properties' command timeout, when the profile set one, wins over Tools › Options. */
 type QueryConnection = ConnectionInfo & ConnectionAvailability & { readonly targetId?: string; readonly options?: { readonly provider?: string; readonly maximumBytesBilled?: number; readonly advanced?: { readonly commandTimeout?: number } } }
 /** Failures after which the tab has no session, so no open transaction. */
@@ -1798,6 +1803,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     let runProof: QueryResult['runProof']
     // M7: Measure execution start strictly AFTER safetyGate and costGate complete (excluding user prompt dwell time).
     const execStartedAt = this.now()
+    let ended: SessionNotice | undefined
     try {
       // The options are read once, so the Results view's discard notice and cell-cap labels describe what this run was asked.
       const options = this.executionOptions(connection)
@@ -1823,6 +1829,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         throw new Error('The statement context changed. Review the query and try again.')
       const runHints = lens ? { ...lens.request, schema: observation?.schema ?? false, guarded: true as const,
         ...approved && { estimateEpoch: approved.epoch } } : observation
+      // This run opens the new session, so why the last one ended is its to say; a notice set while it runs is about its own.
+      // A re-attach adopts the job's session (its transaction included), so there the notice waits for a run in a new one.
+      ended = attach ? undefined : this.documents.get(tabId)?.sessionNotice
+      if (ended) this.documents.update(tabId, { sessionNotice: undefined })
       if (reservation) {
         this.dispatchingStatements.delete(queryId)
         if (reservation.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
@@ -1927,11 +1937,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (bigQuery && summary?.job?.location) this.locations.set(tabId, summary.job.location)
     // A summary means the backend ran the script in a session; the first one after a reconnect is a new session.
     let notice: string | undefined
-    // A re-attach adopts the job's session (its transaction included), so the notice waits for a run in a new one.
-    const reason = attach ? undefined : this.documents.get(tabId)?.sessionNotice
-    if (summary && reason) {
-      notice = bigQuery && reason === 'lost' ? bigQueryLostSessionMessage : noticeMessages[reason]
-      this.documents.update(tabId, { sessionNotice: undefined })
+    if (summary && ended) {
+      // A Fresh each run query never had what the notice says is gone.
+      if (!fresh) notice = (bigQuery ? bigQueryNoticeMessages : noticeMessages)[ended]
+    } else if (ended && code !== 'BACKEND_LOST' && this.documents.get(tabId)?.connectionId === connection.id && !this.documents.get(tabId)?.sessionNotice) {
+      // It ran in no session, so the next run says it. One the backend stopped under ended with the backend instead.
+      this.documents.update(tabId, { sessionNotice: ended })
     }
     if (override?.notes?.length) {
       const notesText = override.notes.join(' ')
@@ -2234,7 +2245,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const tabs = candidates.filter(tab => tab.job || tab.running || tab.state.transactions > 0 || tab.state.unchecked)
     if (tabs.length > sessionPromptLimits.tabs) throw new Error('Too many query sessions to review together. Disconnect fewer queries at a time.')
     const running = tabs.filter(tab => tab.running || tab.job), open = tabs.filter(tab => !tab.running && !tab.job)
-    const current = () => !this.disposed && candidates.every(tab => {
+    const current = (ids?: ReadonlySet<string>) => !this.disposed && candidates.every(tab => {
+      if (ids && !ids.has(tab.id)) return true
       const document = this.documents.get(tab.id)
       if (!document || !!document.readOnlyLock !== tab.locked || this.executionVersions.get(tab.id) !== tab.version || this.sends.get(tab.id) !== tab.sends) return false
       if (tab.multi) {

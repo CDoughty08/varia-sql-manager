@@ -20,7 +20,7 @@ const quickInputHover: ColorKey[] = ['quickInput.background', 'list.hoverBackgro
 const treeActive: ColorKey[] = ['sideBar.background', 'list.activeSelectionBackground'], treeInactive: ColorKey[] = ['sideBar.background', 'list.inactiveSelectionBackground']
 const treeHover: ColorKey[] = ['sideBar.background', 'list.hoverBackground'], treeServer: ColorKey[] = ['sideBar.background', 'objectExplorer.activeConnectionBackground']
 const strip: ColorKey[] = ['documentTabs.background'], statusBar: ColorKey[] = ['statusBar.background']
-const statusBarStates: ColorKey[][] = [['statusBar.executingBackground'], ['statusBar.disconnectedBackground'], ['statusBar.errorBackground']]
+const statusBarStates: ColorKey[][] = [['statusBar.executingBackground'], ['statusBar.disconnectedBackground'], ['statusBar.errorBackground'], ['banner.warningBackground']]
 const statusBars: ColorKey[][] = [statusBar, ...statusBarStates, ['queryStatusBar.background'], ['queryStatusBar.executingBackground'], ['queryStatusBar.errorBackground']]
 const dockTabs = (tab: ColorKey): ColorKey[] => ['editorGroupHeader.tabsBackground', tab]
 /** A secondary button's hover fill over the surface it sits on. */
@@ -92,7 +92,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['searchKind.foreground'], ['editor.background', 'searchKind.tableBackground'], ['editor.background', 'searchKind.viewBackground'], ['editor.background', 'searchKind.procedureBackground'], ['editor.background', 'searchKind.functionBackground'], ['editor.background', 'searchKind.columnBackground'], ['editor.background', 'searchKind.keyBackground'], ['editor.background', 'searchKind.securityBackground'], ['editor.background', 'searchKind.databaseBackground'], ['editor.background', 'searchKind.agentBackground'], ['editor.background', 'searchKind.scheduleBackground'], ['editor.background', 'searchKind.ssisBackground'], ['editor.background', 'searchKind.otherBackground']),
   ...text(['inputValidation.errorForeground'], ['editorWidget.background', 'inputValidation.errorBackground']),
   ...text(['banner.errorForeground'], ['editor.background', 'banner.errorBackground']),
-  ...text(['banner.warningForeground'], ['editor.background', 'banner.warningBackground']),
+  ...text(['banner.warningForeground'], ['editor.background', 'banner.warningBackground'], ['banner.warningBackground']),
   // A question on a warning banner (Stop Operation's) draws its destructive answer in the error colour, at rest and hovered.
   ...text(['errorForeground'], ['editor.background', 'banner.warningBackground'], hovered('editor.background', 'banner.warningBackground')),
   ...text(['statusBar.foreground'], statusBar),
@@ -293,6 +293,9 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['resultsGrid.activeCellBorder'], panel, [...grid, 'resultsGrid.selectionOverlay'], [...striped, 'resultsGrid.hitOverlay', 'resultsGrid.selectionOverlay']),
   ...graphic(['resultsGrid.truncationForeground', 'resultsGrid.splitterBackground'], panel),
   ...graphic(['statusBar.onlineIndicator', 'statusBar.idleIndicator'], statusBar, ...statusBarStates),
+  // The backend's dot in the state it warns about, on the bar and on its open chip.
+  ...graphic(['warningForeground'], ['banner.warningBackground'], ['menu.selectionBackground']),
+  ...graphic(['errorForeground'], ['statusBar.errorBackground'], ['menu.selectionBackground']),
   // A bookmark is the only sign of itself in the indicator margin, and overview ruler marks show matching selections.
   ...graphic(['editorBookmark.foreground', 'editorLightBulb.foreground', 'editorLightBulbAutoFix.foreground', 'editorLightBulbAi.foreground', 'editorOverviewRuler.selectionHighlightForeground'], editor),
   ...graphic(['button.background'], widget),

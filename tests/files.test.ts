@@ -69,11 +69,19 @@ describe('file commands', () => {
     expect(f.documents.get(second.id)).toBeDefined()
     expect(f.api.closeQuerySession).not.toHaveBeenCalled()
   })
-  it('rejects changed target/database associations after close approval', async () => {
+  it('rejects a changed connection, name or file after close approval, but not a database', async () => {
     const f = fixture(), first = f.documents.create('first.sql', 'SELECT 1', 'Sales', 'server-a')
     const prepared = await f.files.prepareQueryClose([first.id])
     f.documents.update(first.id, { database: 'Other', connectionId: 'server-b' })
     expect(() => f.files.validateQueryClose(prepared!)).toThrow('changed while confirming disconnect')
+    // What a cancelled run leaves behind as it settles is no change of the user's; another name or file is.
+    f.documents.update(first.id, { connectionId: 'server-a', sessionNotice: 'lost' })
+    expect(() => f.files.validateQueryClose(prepared!)).not.toThrow()
+    for (const [change, back] of [[{ name: 'second.sql' }, { name: 'first.sql' }], [{ file: openedFile() }, { file: undefined }]]) {
+      f.documents.update(first.id, change)
+      expect(() => f.files.validateQueryClose(prepared!)).toThrow('changed while confirming disconnect')
+      f.documents.update(first.id, back)
+    }
     expect(f.api.closeQuerySession).not.toHaveBeenCalled()
   })
   it('creates a group-header query on that group\'s shown server and database despite focus elsewhere', async () => {

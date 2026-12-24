@@ -578,7 +578,9 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
           if (slot === undefined) return
           // Both pass the shown keys, so members the saved order has not recorded yet keep their place around the drop.
           if (connectionFolders.folderIdOf(memberKey) === folderId) connectionFolders.reorderConnection(folderId, memberKey, slot, siblings)
-          else connectionFolders.assignConnection(memberKey, folderId, slot, siblings.filter(key => key !== memberKey))
+          else if (!connectionFolders.assignConnection(memberKey, folderId, slot, siblings.filter(key => key !== memberKey))) return
+          // The server shows where it went, in a folder that was collapsed too.
+          explorer.select(from, { reveal: true, preserveMultiSelect: true })
         }
         const endOfFolder = mark.folder !== undefined ? explorer.node(mark.folder) : !mark.end && targetNode?.syntheticKind === 'connectionFolder' ? targetNode : undefined
         if (endOfFolder) {

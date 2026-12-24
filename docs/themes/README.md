@@ -224,7 +224,7 @@ bidirectional-text characters are removed from names, and the window chrome only
   sets a text color and a background without that pair. Disabled text stays exempt (WCAG 1.4.3). `tests/theme-fidelity.test.ts` holds the
   built-ins to the design language: graphite neutrals, one accent hue with status colors far from it, chart colors that
   stay apart for protanopia, deuteranopia and tritanopia and reach 3:1 on the editor, widget and panel backgrounds, NULL
-  as muted italics, and a status bar tinted only while a query runs or the backend is down.
+  as muted italics, and a status bar tinted only while a query runs, the backend is down (error) or it does not respond (warning).
 - Text comparisons tint added and removed lines through Monaco's `diffEditor.*` keys, in the results comparison's green and
   red but fainter: Monaco lays the text tint over the line tint, and comments must keep 4.5:1 on both together. The
   stronger `diffEditorOverview.*` colors mark the kind where no text sits: the margin's bar and signs, and the overview ruler.
