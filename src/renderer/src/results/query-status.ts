@@ -34,6 +34,8 @@ export interface QueryStatusInput {
   readonly session?: { readonly login?: string; readonly spid: number }
   readonly run?: QueryStatusRun
   readonly running: boolean
+  /** What a run that has sent nothing yet waits for (`useUnsentRunWaiting`); it is not `running` then. */
+  readonly waiting?: string
   /** Multi-server or cross-engine mode and target states; when set, formats multi-target summary and outcomes. */
   readonly multiMode?: 'same' | 'cross'
   readonly multiTargets?: readonly MultiQueryStatusTarget[]
@@ -160,6 +162,10 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
       const withPhases = enabled.filter(target => target.phase !== undefined)
       const done = withPhases.filter(target => terminalMultiPhases.has(target.phase!)).length
       text = withPhases.length ? `Executing on ${withPhases.length} ${plural(withPhases.length, 'target')} (${done}/${withPhases.length} settled)…` : statusLeads.running
+    } else if (bar && input.waiting) {
+      tone = 'ready'
+      icon = 'warning'
+      text = `${input.waiting}.`
     } else if (bar && input.multiStatus && !input.running) {
       const outcome = multiOutcomeDisplay[input.multiStatus]
       tone = outcome.tone
@@ -199,6 +205,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   const leads = run?.parseOnly ? parseStatusLeads : statusLeads
   let tone: QueryStatusTone, icon: QueryStatusIcon, text: string
   if (input.running && bar) { tone = 'executing'; icon = 'loading'; text = leads.running }
+  else if (bar && input.waiting) { tone = 'ready'; icon = 'warning'; text = `${input.waiting}.` }
   else if (connection?.lost) { tone = 'error'; icon = 'debug-disconnect'; text = 'Connection lost.' }
   else if (ended && ended !== 'running') { tone = failed.has(ended) ? 'error' : 'ready'; icon = ended === 'lost' ? 'error' : icons[ended]; text = ended === 'lost' ? leads.failed : leads[ended] }
   else if (live) { tone = 'ready'; icon = 'plug'; text = 'Connected.' }

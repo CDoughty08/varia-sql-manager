@@ -121,11 +121,13 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
   return labels.sort(byPosition)
 }
 
-export function hintColumn(text: string, item: QueryHintLabel) {
+/** The column a label is drawn at. A separator that ends the line stays with its value, before the label. With more SQL
+ * after it, a label past the separator would read as the name of the next value, so it goes right after its own. */
+export function hintColumn(text: string, item: QueryHintLabel, hashComments = false) {
   let offset = item.column - 1
   while (text[offset] === ' ' || text[offset] === '\t') offset++
-  const terminator = text[offset] === ';' && (item.projection !== undefined || item.kind === 'ordinal')
-  return text[offset] === ',' || terminator ? offset + 2 : item.column
+  const separator = text[offset] === ',' || text[offset] === ';' && (item.projection !== undefined || item.kind === 'ordinal')
+  return separator && trailing(text, offset + 2, hashComments) ? offset + 2 : item.column
 }
 
 // A sibling expression may have no visible hint. Never align a label in the middle of SQL.
@@ -278,7 +280,7 @@ export function hintRows(sorted: readonly QueryHintLabel[], appearance: QueryHin
     if (!eligible || !anchor || owner === undefined) continue
     const text = view.text(line)
     if (view.wrappingColumn >= 0 && text.length > view.wrappingColumn) continue
-    const column = hintColumn(text, anchor)
+    const column = hintColumn(text, anchor, view.hashComments)
     if (!trailing(text, column, view.hashComments)) continue
     const x = Math.round(view.offset(line, column, visible))
     if (x < 0 || !Number.isFinite(x)) continue

@@ -334,6 +334,7 @@ export function renderQueryHints(
     for (const { range } of surface.inline) {
       if (!firstInjection.has(range.startLineNumber)) firstInjection.set(range.startLineNumber, range.startColumn)
     }
+    const hashComments = model!.getLanguageId() === googleSqlLanguageId
     const rows = hintRows(hints, appearance, {
       ranges: editor.getVisibleRanges(), width, spaceWidth, wrappingColumn, hiddenLine: hidden(),
       text: line => model!.getLineContent(line),
@@ -360,7 +361,7 @@ export function renderQueryHints(
         if (/\S/.test(text.charAt(column - 1))) cells -= Math.ceil(contentFor(labels.at(-1)!).leading / spaceWidth)
         return cells * spaceWidth
       },
-      hashComments: model!.getLanguageId() === googleSqlLanguageId
+      hashComments
     })
     const decorations: Monaco.editor.IModelDeltaDecoration[] = []
     const rectangle = columnView(editor)?.getCursorColumnSelectData?.()
@@ -383,12 +384,12 @@ export function renderQueryHints(
       // A projection on a wrapping line may only spend the remaining cells. Avoid creating new visual lines.
       let cells = wrappingColumn < 0 ? Infinity : wrappingColumn - wrappedCells(text, tabSize, wide)
       const lastTab = wrappingColumn < 0 ? -1 : text.lastIndexOf('\t')
-      // In compact SQL like SELECT 1,2 or SELECT 1 AS [n]UNION, leave space after an open
+      // In compact SQL like SELECT 1,--n or SELECT 1 AS [n]UNION, leave space after an open
       // label. Only the last label drawn at that anchor needs it, even when others overflow.
       const separators = new Map<number, { after: { content: string }, cells: number }>()
       let gap = row.gap
       for (const [index, item] of row.labels.entries()) {
-        const column = hintColumn(text, item)
+        const column = hintColumn(text, item, hashComments)
         // Uneven injections before a rectangle would move different rows by different
         // amounts on the next arrow key. Keep that space clear until the gesture ends.
         if (right >= 0 && editor.getVisibleColumnFromPosition({ lineNumber: line, column }) - 1 <= right) {

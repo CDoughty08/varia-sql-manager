@@ -202,6 +202,78 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     expect(menu()).toBeNull()
   })
 
+  it('gives focus to the query after a Plan choice by key and after unlocking the tab', async () => {
+    const { connections, documents, queries, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'SELECT 1', 'master', 'a')
+    documents.update(q.id, { readOnlyLock: true })
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [q.id]: { readOnlyBlocked: { statements: [{ line: 1, message: 'DELETE is blocked', dialect: 'sqlserver' }] } } } as never)
+    const focusSpy = vi.spyOn(documents, 'focusActive')
+    const { host } = await mount(createElement(QueryBar, { tabId: q.id }))
+
+    const trigger = host.querySelector<HTMLButtonElement>('button.plan-menu-trigger')!
+    await act(async () => { trigger.focus(); trigger.click() })
+    focusSpy.mockClear()
+    // A click without a pointer is what Enter and Space send.
+    await act(async () => { document.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][aria-label="Include Actual Plan"]')!.click() })
+    expect(documents.get(q.id)?.includeActualPlan).toBe(true)
+    expect(focusSpy).toHaveBeenCalledOnce()
+
+    await act(async () => { host.querySelector<HTMLButtonElement>('button.query-lock-button')!.click() })
+    const unlock = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent!.trim() === 'Unlock tab for writes')!
+    const press = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+    unlock.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+    focusSpy.mockClear()
+    await act(async () => { unlock.click() })
+    expect(documents.get(q.id)?.readOnlyLock).toBeFalsy()
+    expect(focusSpy).toHaveBeenCalledOnce()
+  })
+
+  it('keeps focus in the query through a press on a blank part of its bar, and moves it there from another group', async () => {
+    const { connections, documents, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q1 = documents.create('q1.sql', 'SELECT 1', 'master', 'a'), q2 = documents.create('q2.sql', 'SELECT 2', 'master', 'a')
+    documents.activate(q1.id)
+    const onActivate = vi.fn(() => documents.activate(q2.id)), focusSpy = vi.spyOn(documents, 'focusActive')
+    const { host } = await mount(createElement('div', null, createElement(QueryBar, { tabId: q1.id }), createElement(QueryBar, { tabId: q2.id, onActivate })))
+    const bars = host.querySelectorAll<HTMLElement>('[data-query-bar]')
+    const press = async (element: Element) => {
+      const event = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+      await act(async () => { element.dispatchEvent(event) })
+      return event.defaultPrevented
+    }
+    expect(await press(bars[0].querySelector('.query-scope-text')!)).toBe(true)
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(await press(bars[1])).toBe(true)
+    expect(onActivate).toHaveBeenCalledOnce()
+    expect(documents.getSnapshot().activeId).toBe(q2.id)
+    // A list opens on its press, which must reach it.
+    expect(await press(bars[1].querySelector('select')!)).toBe(false)
+  })
+
+  it('shows a quiet Cancel, without a time, until the prompt before a run is answered', async () => {
+    const { connections, documents, queries, costPrompts, mount } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const q = documents.create('q.sql', 'SELECT 1', 'master', 'a')
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [q.id]: { running: { queryId: 'run-1', connectionId: 'a', startedAt: 1 } } })
+    vi.spyOn(queries, 'isRunning').mockReturnValue(true)
+    const gated = vi.spyOn(queries, 'isGated').mockReturnValue(true)
+    const answer = new AbortController()
+    void costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'Warehouse', thresholdBytes: 2 ** 30, prices: true, tabId: q.id }, answer.signal)
+    const { host, rerender } = await mount(createElement(QueryBar, { tabId: q.id }))
+    const cancel = () => host.querySelector<HTMLButtonElement>('button[aria-label="Cancel"]')!
+    expect(cancel().dataset.waiting).toBe('')
+    expect(cancel().title).toContain('Waiting for cost confirmation')
+    expect(cancel().querySelector('.query-run-face .query-elapsed')).toBeNull()
+    // The same prompt beside a run that was sent leaves it running.
+    gated.mockReturnValue(false)
+    await rerender(createElement(QueryBar, { tabId: q.id, status: undefined }))
+    expect(cancel().dataset.waiting).toBeUndefined()
+    expect(cancel().querySelector('.query-run-face .query-elapsed')).not.toBeNull()
+    answer.abort()
+  })
+
   it('keeps keyboard focus across Execute ↔ Cancel morph, ticks elapsed time per tab, and rescues focus when disabled', async () => {
     vi.useFakeTimers()
     try {
@@ -239,7 +311,7 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
       expect(document.activeElement).toBe(primary1)
       // Tab 2 stays idle and un-morphed.
       expect(bars[1].querySelector<HTMLButtonElement>('button.query-bar-action')?.getAttribute('aria-label')).toBe('Execute')
-      expect(bars[1].querySelector('.query-elapsed')).toBeNull()
+      expect(bars[1].querySelector('.query-run-face .query-elapsed')).toBeNull()
 
       // Advance timers by 1.4s -> tab 1's elapsed timer ticks cleanly.
       await act(async () => { vi.advanceTimersByTime(1400) })
@@ -248,7 +320,7 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
       // Transition back to idle -> morphs back to Execute, keeping focus seamlessly.
       await act(async () => { publish({}) })
       expect(primary1.getAttribute('aria-label')).toBe('Execute')
-      expect(primary1.querySelector('.query-elapsed')).toBeNull()
+      expect(primary1.querySelector('.query-run-face .query-elapsed')).toBeNull()
       expect(document.activeElement).toBe(primary1)
 
       // Roving focus moves across Execute -> Parse -> Plan -> Client Statistics -> Query server -> Query database.
@@ -394,7 +466,7 @@ describe('QueryElapsed isolation and adaptive cadence', () => {
       queriesSnapSpy.mockReturnValue({})
       isRunningSpy.mockReturnValue(false)
       await rerender(createElement(QueryBar, { tabId: doc.id }))
-      expect(host.querySelector('.query-elapsed')).toBeNull()
+      expect(host.querySelector('.query-run-face .query-elapsed')).toBeNull()
       expect(vi.getTimerCount()).toBe(0)
       await act(async () => { vi.advanceTimersByTime(5_000) })
       expect(nowSpy).not.toHaveBeenCalled()

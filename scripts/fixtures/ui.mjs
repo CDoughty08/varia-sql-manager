@@ -445,6 +445,15 @@ export async function clickQueryPlanOption(scope, name, page = 'mainFrame' in sc
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await queryPlanOption(page, name).click()
 }
+/** Where the bar's controls lie, and how far its two lists reach past the end of their box (0 or less: they fit). */
+export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
+  const box = element => element.getBoundingClientRect(), connection = bar.querySelector('[role="group"][aria-label="Connection"]')
+  const control = name => bar.querySelector(`button[aria-label="${name}"]`)
+  return {
+    lefts: ['Parse', 'Plan', 'Include Client Statistics'].map(name => Math.round(box(control(name)).left * 10) / 10),
+    past: Math.round(Math.max(...[...connection.querySelectorAll('select')].map(list => box(list).right)) - box(connection).right)
+  }
+})
 export const queryScope = scope => queryBar(scope).locator(part.queryScope)
 export const queryConnection = scope => queryBar(scope).getByRole('group', { name: 'Connection', exact: true })
 /** The active query's server and database lists in its query bar. */
@@ -461,6 +470,15 @@ export const backendBanner = page => page.locator(part.backendBanner)
 export const themeNotice = page => page.locator(part.themeNotice)
 export const layoutError = page => banner(page).and(page.locator('[data-toast-key="global:layout"]'))
 export const statusBar = page => page.getByRole('contentinfo', { name: 'Status bar', exact: true })
+/** A point of the status bar with no control under it. */
+export const blankStatusPoint = page => statusBar(page).evaluate(bar => {
+  const box = bar.getBoundingClientRect(), y = box.top + box.height / 2
+  for (let x = box.left + box.width / 2; x < box.right; x += 8) {
+    const hit = bar.ownerDocument.elementFromPoint(x, y)
+    if (hit && bar.contains(hit) && !hit.closest('button, a, input, select, [tabindex]')) return { x, y }
+  }
+  return null
+})
 /**
  * The status bar's backend segment once the backend is ready: Ready, with the runtime in its tooltip ('fake' for the
  * fake backend; by default the real one's .NET).
@@ -564,6 +582,8 @@ export const editorGroupForDocument = (page, document) => typeof document === 's
   ? page.getByRole('region', { name: `Editor group: ${document}`, exact: true })
   : editorGroups(page).filter({ has: documentTabs(page).getByRole('tab', { selected: true }).locator(tabIdSelector(document.id)) })
 export const editorGroupTabs = group => group.getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab')
+/** The divider between Object Explorer and the editor area. */
+export const explorerSash = page => page.locator('.dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash.dv-enabled').first()
 export const editorGroupSash = (page, orientation = 'horizontal') =>
   page.locator(part.editorArea).locator(`.dv-split-view-container.dv-${orientation} > .dv-sash-container > .dv-sash:not(.dv-disabled)`)
 export const documentTabFullyShown = tab => tab.evaluate(tab => {

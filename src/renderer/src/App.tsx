@@ -61,6 +61,7 @@ import { guardModals } from './core/modal-guard'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
 import { statusBarAppearance } from './status-bar-appearance'
+import { useUnsentRunWaiting } from './query-prompts'
 import EnvironmentDialog from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
 import { environmentTag } from '../../shared/environments'
@@ -296,6 +297,7 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
   const activeRunning = useServiceSelector(workbench.queries, snapshot => !!snapshot[active.id]?.running)
+  const activeWaiting = !!useUnsentRunWaiting(active.id)
   const queryStatusBar = useServiceSelector(workbench.shellOptions, snapshot => snapshot.queryStatusBar)
   const activeKind = documentKind(active), isQuery = activeKind === 'sql', isCustom = isCustomKind(activeKind)
   const connection = connections.find(value => value.id === active.connectionId)
@@ -330,7 +332,7 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
   const compactConnection = backendState.status === 'ready' && !backendNotice && activeConnected && isQuery && !queryStatusBar
   const queryStatus = active.id && !isCustom ? <QueryStatusBar tab={active} connection={connection} versions={versions} variant={queryStatusBar ? 'bar' : 'segment'} compact={compactConnection} /> : null
   const backendTooltip = backendState.status === 'ready' ? ['SQL backend: ' + backendState.runtime, versions].filter(Boolean).join('\n') : undefined
-  const sqlDataState = backendDown ? 'error' : activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready'
+  const sqlDataState = backendDown ? 'error' : activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready'
 
   return <footer className="status-bar" aria-label="Status bar"
     data-state={activeWorkspace === 'ssis' ? (backendDown ? 'error' : 'ready') : sqlDataState}

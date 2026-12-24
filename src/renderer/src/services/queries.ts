@@ -1758,6 +1758,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     // Snapshot, result and query.started listeners may cancel before the first IPC send.
     if (reservation) this.dispatchingStatements.set(queryId, reservation)
+    // The time shown is the run's own: the checks above, and the user's answer to their prompts, are not part of it.
+    if (willGate) {
+      const current = this.getSnapshot()[tabId], startedAt = this.now()
+      if (current?.running?.queryId === queryId && current.running.startedAt !== startedAt) this.update(tabId, { ...current, running: { ...current.running, startedAt } })
+    }
     // The estimate the job prompt names: the dry run of the text sent (the gate's), never the whole document's or an
     // earlier text's.
     // The mode as it is now: the user may have switched it while the cost prompt waited (the switch ended the session then).

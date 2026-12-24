@@ -21,6 +21,7 @@ import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
+import { keepFocusOnChrome } from './keep-focus'
 import { documentProvider, isQueryDocument, queryDisplayName } from '../documents'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { bigQueryTabTempTables, QueryService } from '../services/queries'
@@ -1591,7 +1592,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       void recovery.flush()
     },
     attachWindow: (target, scope = 'sql', popoutKind) => {
-      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), watchExternalChanges(target, ssisDocuments, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), keepFocusOnChrome(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), watchExternalChanges(target, ssisDocuments, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
@@ -1840,6 +1841,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     // On Linux a middle-click would paste the PRIMARY selection outside the gated Paste role.
     blockPrimaryPaste(window, platform),
     guardNumberWheel(window),
+    keepFocusOnChrome(window),
     trackWindowFocus(window, document.documentElement),
     reducedMotion,
     watchExternalChanges(window, files, () => settings.getSnapshot().values['environment.documents.detectExternalChanges']),

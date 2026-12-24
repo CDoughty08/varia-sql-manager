@@ -4,6 +4,7 @@ import { isLiveConnection } from '../services/connection-availability'
 import { isQueryDocument, type QueryTab } from '../documents'
 import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { statusBarAppearance } from '../status-bar-appearance'
+import { useUnsentRunWaiting } from '../query-prompts'
 import EnvironmentTag from '../EnvironmentTag'
 import QueryStatusBar from '../QueryStatusBar'
 import EditorStatus from '../EditorStatus'
@@ -32,6 +33,7 @@ export default function QueryPopoutWindow({ record, controller }: {
   })
   const activeTab = useServiceSelector(documents, snapshot => activeTabId ? snapshot.documents.find(tab => tab.id === activeTabId) : undefined)
   const activeRunning = useServiceSelector(queries, snapshot => !!activeTabId && !!snapshot[activeTabId]?.running)
+  const activeWaiting = !!useUnsentRunWaiting(activeTabId)
   const backendDown = useServiceSelector(backend, snapshot => snapshot.state.status !== 'ready' && snapshot.state.status !== 'starting')
   const returnPhrase = useServiceSelector(gestures, () => gestures.phrase('popout.returnToMain'))
   const isQuery = !!activeTab && isQueryDocument(activeTab)
@@ -95,7 +97,7 @@ export default function QueryPopoutWindow({ record, controller }: {
       <EditorAreaPane controller={controller} windowId={record.id} localStatus={record.status} />
     </main>
     <footer className="status-bar query-popout-footer" aria-label="Status bar"
-      data-state={backendDown ? 'error' : activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready'}
+      data-state={backendDown ? 'error' : activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready'}
       style={{ borderTop: accent ? `2px solid ${accent}` : undefined }}
       onPointerDown={activateOnPrimaryPress} onFocus={activateWindow}>
       {appearance.environment && <span className="status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={appearance.environment} place="status" about={appearance.environmentAbout} /></span>}

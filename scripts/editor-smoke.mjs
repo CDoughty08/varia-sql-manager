@@ -1,9 +1,9 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -1170,6 +1170,40 @@ try {
   await expect(resultGrid(page, 'Result 1')).toContainText('STMT_AT_CARET_SECOND')
   await expect(resultGrid(page, 'Result 1')).not.toContainText('STMT_AT_CARET_FIRST')
   console.log('Editor checks: Ctrl+Shift+Enter executes only the statement at the caret (1 result set from a two-statement buffer).')
+  // Selecting text and running it move nothing in the query bar, and at the smallest window a Production query's lists stay
+  // in their box. Dragging the Explorer's divider and pressing the blank status bar leave focus in the query.
+  const windowSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(application, page, 1024, 700)
+  try {
+    await setText('SELECT 1 AS wide_selection')
+    await expect.poll(async () => (await queryBarLayout(page)).past).toBeLessThanOrEqual(0)
+    const resting = await queryBarLayout(page)
+    await page.keyboard.press('Control+A')
+    await expect(queryBarButton(page, 'Run Selection')).toBeVisible()
+    expect(await queryBarLayout(page)).toEqual(resting)
+    await mkdir(join(control, 'hold'), { recursive: true })
+    await writeFile(join(control, 'hold', 'query.execute'), '')
+    await page.keyboard.press('F5')
+    await expect(queryBarButton(page, 'Cancel')).toBeEnabled()
+    expect(await queryBarLayout(page)).toEqual(resting)
+  } finally { await rm(join(control, 'hold', 'query.execute'), { force: true }) }
+  await expect(queryBarButton(page, 'Run Selection')).toBeEnabled()
+  const divider = await explorerSash(page).boundingBox(), dividerY = divider.y + divider.height / 2
+  await page.mouse.move(divider.x + divider.width / 2, dividerY)
+  await page.mouse.down()
+  await page.mouse.move(divider.x + 40, dividerY, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(async () => (await explorerSash(page).boundingBox()).x).toBeGreaterThan(divider.x + 20)
+  await expect(textbox()).toBeFocused()
+  const blank = await blankStatusPoint(page)
+  await page.mouse.click(blank.x, blank.y)
+  await expect(textbox()).toBeFocused()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText("SELECT 'STMT_AT_CARET_FIRST';")
+  await page.keyboard.press('F5')
+  await expect(resultGrid(page, 'Result 1')).toContainText('STMT_AT_CARET_FIRST')
+  await resizeContent(application, page, ...windowSize)
+  console.log('Editor checks: selecting and running leave the query bar in place with its lists in their box at 1024 px, and typing and F5 go on after dragging the Explorer divider and pressing the status bar.')
   const narrowTabFit = () => narrowTab.evaluate((tab, part) => {
     const box = element => element.getBoundingClientRect(), outer = box(tab), select = box(tab.querySelector(part.tabSelect))
     const sidElement = tab.querySelector(part.tabSid), sid = box(sidElement)

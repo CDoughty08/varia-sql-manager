@@ -16,6 +16,7 @@ import { datasetOverride } from './BigQuerySessionChip'
 import BigQuerySpendChip from './bigquery/BigQuerySpendChip'
 import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import { queryConnectionPresentation } from './query-connection'
+import { useUnsentRunWaiting } from './query-prompts'
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
 const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
@@ -72,7 +73,8 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   const values = useServiceSnapshot(settings).values
   const query = useServiceSnapshot(queries)[tab.id]
   const run = useServiceSnapshot(results)[tab.id]
-  const running = !!query?.running
+  const waiting = useUnsentRunWaiting(tab.id)
+  const running = !!query?.running && !waiting
   const now = useTicker(running && variant === 'bar')
 
   const isMulti = !!tab.multiMode
@@ -118,6 +120,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
       database: tab.database,
       run,
       running,
+      waiting,
       now,
       settings: values,
       variant
@@ -128,7 +131,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
     // A BigQuery session's own default project or dataset is what applies, so the Dataset segment says that (Session defaults).
     const billing = connection?.options?.provider === 'bigquery' ? connection.options.project : undefined
     const override = connection?.providerId === 'bigquery' && !presentation.disconnected && !runsFresh(tab, values['queryExecution.bigQuery.queryMode']) ? datasetOverride(liveBigQuerySession(query, connection), billing, tab.database) : undefined
-    model = queryStatusModel({ connection: statusConnection, database: override?.text ?? tab.database, session, run, running, now, settings: values, variant })
+    model = queryStatusModel({ connection: statusConnection, database: override?.text ?? tab.database, session, run, running, waiting, now, settings: values, variant })
   }
 
   const quietReady = !bar && compact && model.tone === 'ready'

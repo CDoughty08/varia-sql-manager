@@ -681,6 +681,24 @@ describe('query orchestration', () => {
     await queries.execute()
     expect(results.finish.mock.calls[1][2]).toMatchObject({ notice: undefined })
   })
+  it('counts a run\'s time from its dispatch, not from the prompt it waited for', async () => {
+    const f = fixture()
+    let now = 1000
+    const queries = new QueryService(f.documents, f.queryApi, () => f.connection, f.bus, f.results, () => now)
+    const prompt = deferred<{ allowed: true }>(), sent = deferred<ApiResult<QueryResult>>()
+    queries.setSafetyGate(() => prompt.promise)
+    f.queryApi.execute.mockReturnValueOnce(sent.promise)
+    const execution = queries.execute(f.tab.id)
+    expect(queries.getSnapshot()[f.tab.id].running?.startedAt).toBe(1000)
+    now = 61_000
+    prompt.resolve({ allowed: true })
+    await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledOnce())
+    expect(queries.isGated(f.tab.id)).toBe(false)
+    expect(queries.getSnapshot()[f.tab.id].running?.startedAt).toBe(61_000)
+    sent.resolve({ ok: true, value: output() })
+    await execution
+    queries.dispose()
+  })
   it('records when a run started', async () => {
     const { queries, queryApi, tab } = fixture()
     const pending = deferred<ApiResult<QueryResult>>()

@@ -542,6 +542,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-hover.workbench-hover.compact .hover-contents { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Monaco's ActionWidget (Quick Fix menu) measures item content width assuming content-box sizing. */
 .action-widget { box-sizing: content-box; }
+/* Next SQL Issue's panel: Monaco heads it with the model's address, an internal id. Its tab names the query. */
+.monaco-editor .peekview-widget:has(> .marker-widget) .peekview-title .filename { display: none; }
+.monaco-editor .peekview-widget:has(> .marker-widget) .peekview-title .dirname:not(:empty) { margin-left: 0; font-size: inherit; }
 /* A bookmark in the indicator (glyph) margin: Edit › Bookmarks. */
 .monaco-editor .varia-bookmark { color: var(--varia-editorBookmark-foreground); }
 /* Keep labels in the text flow and hint controls in the editor overlay, beneath sticky scroll and Find. */
@@ -1324,15 +1327,28 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 :root[data-theme-type="light"] .query-bar[data-connection-accent]::before { opacity: 0.065; }
 .query-bar[data-connection-accent]::after { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; pointer-events: none; background: var(--query-bar-accent); opacity: 0.38; }
 :root[data-theme-type="light"] .query-bar[data-connection-accent]::after { opacity: 0.32; }
-.query-bar-actions { display: flex; align-items: center; flex-shrink: 0; gap: var(--varia-space-1); }
+/* Its narrowest is every control whole beside the scope pill at its least, so the pill gives way before the connection's names. */
+.query-bar-actions { display: flex; align-items: center; flex: 0 1000000 auto; gap: var(--varia-space-1); }
 .query-bar-action { flex-shrink: 0; }
-.query-bar-action.execute kbd { color: inherit; border-color: currentColor; }
+/* Execute and Cancel share one size: their widest faces lie unseen behind the shown one (RunButtonRoom). */
+.query-run { display: inline-grid; justify-items: center; }
+.query-run-face, .query-run-room { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: var(--varia-space-1); white-space: nowrap; }
+.query-run-room { visibility: hidden; }
+.query-run-room[data-room="cancel"] { font-weight: 600; }
+.query-run-room [data-text]::before { content: attr(data-text); }
+.query-run kbd { color: inherit; border-color: currentColor; }
 .query-bar-action.cancel { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-errorForeground); font-weight: 600; transition: none; }
 .query-bar-action.cancel:hover:not(:disabled) { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-banner-errorForeground); }
+/* Waiting at its own prompt, the run has sent nothing: no running color. */
+.query-bar-action.cancel[data-waiting], .query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: transparent; color: var(--varia-button-secondaryForeground); border-color: var(--varia-button-border); }
+.query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .query-elapsed { display: inline-flex; align-items: center; padding: 0 var(--varia-space-1); border: 1px solid currentColor; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; opacity: 0.9; }
 .query-scope { flex-shrink: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 18em; width: 18em; min-width: 18em; max-width: 18em; height: var(--ui-control-height); padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid transparent; line-height: var(--varia-line-xs); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); }
-.query-scope-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One width whatever it says: up to 18em, which a short bar takes back before anything else. The whole query is the resting state, so only
+   a selection, a statement or both panes draw a box. */
+.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-grid; grid-template-columns: minmax(0, calc(18em - 2px)); align-items: center; flex: 0 1 auto; min-width: 7em; height: var(--ui-control-height); border-radius: var(--varia-radius-sm); border: 1px solid transparent; line-height: var(--varia-line-xs); }
+.query-bar .query-scope:is([data-selection], [data-statement-preview], [data-cross-scope]) { text-align: center; }
+.query-scope-text { min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .query-bar .query-scope[data-selection] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border-color: var(--varia-warningForeground); font-weight: 600; }
 .query-bar .query-scope[data-statement-preview] { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .query-bar .query-scope[data-cross-scope] { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-weight: 600; }
@@ -1396,13 +1412,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-connection select.ui-field:not(:focus-visible) { outline: none; }
 .query-connection select.ui-field:focus-visible { position: relative; z-index: 1; }
 @container (max-width: 960px) {
-  .query-bar-action.execute kbd { display: none; }
+  .query-run kbd { display: none; }
   .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label, .query-bar-action.parse-button .query-bar-label, .query-bar-action.query-lock-button .query-bar-label { display: none; }
 }
-@container (max-width: 500px) {
+/* Below this the widest Execute face, a preset environment tag and both lists no longer fit beside the labels. */
+@container (max-width: 580px) {
   .query-bar-label { display: none; }
   .query-bar-action { padding: 0 2px; }
-  .query-bar-action.cancel { padding: 0 var(--varia-space-1); }
+  .query-bar-action.query-run { padding: 0 var(--varia-space-1); }
   .query-connection { --query-connection-start: calc(var(--varia-space-1) + 1px); gap: var(--varia-space-0); }
   /* Reserve compact space for the environment label and both selectors. */
   .query-connection-icon { display: none; }
@@ -1419,7 +1436,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-connection select.ui-field { min-width: min(64px, 50%); }
 }
 @container (max-width: 240px) {
-  .query-bar-action.cancel { padding: 0; }
+  .query-bar-action.query-run { padding: 0; }
   .query-bar-action .plan-menu-chevron { display: none; }
 }
 @container (min-width: 300px) {

@@ -463,6 +463,8 @@ labels with position hints in `ORDER BY` and, in GoogleSQL, `GROUP BY` within ea
 **Projection group** to align only consecutive outputs within each projection, **Editor** to align across
 queries in the editor, or **Off** to keep hints beside their expressions. Additional columns of labels
 line up where space allows. When alignment is on, **Maximum alignment gap** limits the space between SQL and labels.
+A label sits right after the value it describes. It comes before a comma that has more SQL after it on the line,
+as in `SUBSTRING(name, 1 [start], 3 [length])`, and after a comma that ends the line.
 Put one output on each line. Indentation can use tabs or spaces. With **Word Wrap** on, labels align
 when the extra space fits on the line. A long expression can keep its own label close while shorter
 lines still line up. Multiple labels on the same output can also align.

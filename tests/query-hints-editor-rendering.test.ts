@@ -72,6 +72,8 @@ describe('query hint layout', () => {
     expect(hintColumn('a \t, -- note', items[0])).toBe(5)
     expect(hintColumn('a -- ,', items[0])).toBe(2)
     expect(hintColumn('a /* , */', items[0])).toBe(2)
+    expect(hintColumn('a, /* note */ -- more', items[0])).toBe(3)
+    expect(hintColumn('a, # note', items[0], true)).toBe(3)
     const view = { ...viewport, offset: (line: number, column: number) => viewport.offset(line, column) + (line === 2 ? 8 : 0) }
     expect(hintRows(items, appearance, view).map(row => row.gap)).toEqual([72, 8, 64])
     expect(hintRows(items, { ...appearance, maxGap: 8 }, view).map(row => row.gap)).toEqual([64, 0, 56])
@@ -82,6 +84,22 @@ describe('query hint layout', () => {
     expect(hintRows(items, { ...appearance, maxGap: 3 }, view).map(row => row.gap)).toEqual([16, 0, 8])
     expect(hintRows([items[0], { ...items[1], projection: 2 }, items[2]], appearance, view).map(row => row.gap)).toEqual([0, 0, 0])
     expect(hintRows([items[0], label(2), ...items.slice(1)], appearance, view).map(row => row.gap)).toEqual([0, 0, 0])
+  })
+
+  it('keeps a label beside its own value, before the separator, when more SQL follows on the line', () => {
+    const sql = 'SELECT SUBSTRING(o.name, 1, 3) AS short_name'
+    const argument = (value: string): QueryHintLabel => ({ line: 1, column: sql.indexOf(value) + value.length + 1, label: 'x', kind: 'argument', evidence: '' })
+    const drawn = [argument('1'), argument('3')].reverse().reduce((text, item) => {
+      const at = hintColumn(sql, item) - 1
+      return `${text.slice(0, at)} [x]${text.slice(at)}`
+    }, sql)
+    expect(drawn).toBe('SELECT SUBSTRING(o.name, 1 [x], 3 [x]) AS short_name')
+    const [ordinal, output]: QueryHintLabel[] = [{ ...label(1), kind: 'ordinal', projection: undefined }, label(1)]
+    for (const item of [ordinal, output]) {
+      expect(hintColumn('1; SELECT 2', item)).toBe(2)
+      expect(hintColumn('1, 2', item)).toBe(2)
+      expect(hintColumn('1, # 2', item)).toBe(2)
+    }
   })
 
   it.each(['statement', 'editor'] as const)('keeps the largest fitting %s column despite short, long and offscreen outliers', align => {
@@ -403,20 +421,23 @@ describe('pinned Monaco hint rendering', () => {
       expect(show(sql, 'middleDot', 'plain', prefix.length + 1)).toBe(' · int nullable ')
       expect(show(prefix + ' UNION ALL SELECT 2', 'plain', undefined, prefix.length + 1)).toBe(' int')
     }
-    expect(show('SELECT 1,2', 'middleDot')).toBe(' · int ')
-    expect(show('SELECT 1;SELECT 2', 'plain')).toBe(' int ')
+    // A separator before more SQL already parts the two: the label goes ahead of it, beside its own value.
+    expect(show('SELECT 1,2', 'middleDot')).toBe(' · int')
+    expect(show('SELECT 1;SELECT 2', 'plain')).toBe(' int')
+    expect(show('SELECT 1,--n', 'middleDot')).toBe(' · int ')
+    expect(show('SELECT 1;--n', 'plain')).toBe(' int ')
     expect(show('SELECT 1, 2', 'plain')).toBe(' int')
     expect(show('SELECT 1;', 'middleDot')).toBe(' · int')
-    expect(show('SELECT 1,2', 'plain', 'middleDot')).toBe(' int · nullable ')
-    expect(show('SELECT 1,2', 'middleDot', 'brackets')).toBe(' · int [nullable]')
-    expect(show('SELECT 1,2', 'plain', 'softFill')).toBe(' int nullable ')
+    expect(show('SELECT 1,--n', 'plain', 'middleDot')).toBe(' int · nullable ')
+    expect(show('SELECT 1,--n', 'middleDot', 'brackets')).toBe(' · int [nullable]')
+    expect(show('SELECT 1,--n', 'plain', 'softFill')).toBe(' int nullable ')
   })
 
   it('reserves the final separator when a peer overflows and reuses it when both hints fit', () => {
     const { editor, model, input, owner } = fixture()
     editor.updateOptions({ wordWrap: 'wordWrapColumn', wordWrapColumn: 40, fontSize: 16 })
     const show = (room: number, items: QueryHintLabel[]) => {
-      const line = 'SELECT 1,'.padEnd(40 - room, '2')
+      const line = 'SELECT 1,--'.padEnd(40 - room, '2')
       model.setValue(line + '\nFROM t')
       editor.render(true)
       const top = editor.getTopForLineNumber(2)

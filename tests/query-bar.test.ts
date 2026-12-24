@@ -158,7 +158,7 @@ describe('query bar', () => {
     // data-query-bar gives queryBarFocus, so F5, which Execute shows, runs the query from the bar too.
     expect(html).toMatch(/^<div class="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-connection-accent="" style="--query-bar-accent:var\(--varia-connection-red\)">/)
     // Idle Execute is the bar's only filled button, paired with the muted All scope pill; disabled Cancel is hidden.
-    expect(html).toMatch(/<button type="button" class="ui-button query-bar-action execute primary" aria-label="Execute" aria-keyshortcuts="F5" title="Execute \(F5\)">.*<kbd aria-hidden="true">F5<\/kbd><\/button>/)
+    expect(html).toMatch(/<button type="button" class="ui-button query-bar-action query-run execute primary" aria-label="Execute" aria-keyshortcuts="F5" title="Execute \(F5\)"><span class="query-run-face">.*<kbd aria-hidden="true">F5<\/kbd><\/span>/)
     expect(html).toContain('<span class="query-scope" title="Execution scope: Entire query"><span class="query-scope-text">All</span></span>')
     expect(html).not.toContain('aria-label="Cancel"')
     // One unified Plan ▾ trigger replaces the three separate plan buttons on the modern QueryBar.
@@ -173,6 +173,24 @@ describe('query bar', () => {
     // The collapsed selected option shows the friendly alias while other options and the tooltip keep the full host.
     expect(pill).toMatch(/<select id="query-server" class="ui-field" aria-label="Query server" aria-description="Production environment" title="Server: Orders \(prod.example\)">.*<option value="prod" title="Orders \(prod.example\)" selected="">Orders<\/option><option value="stg">Staging ERP \(stg.example\)<\/option><\/select>/)
     expect(pill).toMatch(/<select id="query-database" class="ui-field" aria-label="Query database" title="Database: AppData"><option value="AppData" selected="">AppData<\/option><\/select>/)
+  })
+  it('gives Execute, Run Selection and Cancel with its time the same room, whichever shows', () => {
+    const { connections, documents, editorStatus, queries, render } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const tab = documents.create('a.sql', 'SELECT 1', 'master', 'a')
+    const room = (html: string) => html.slice(html.indexOf('<span class="query-run-room"'), html.indexOf('</button>'))
+    const idle = render(createElement(QueryBar))
+    vi.spyOn(editorStatus, 'getSnapshot').mockReturnValue({ line: 1, column: 9, character: 9, eol: 'lf', selection: { uri: documentUri(tab.id), startLine: 1, endLine: 1 } })
+    const selected = render(createElement(QueryBar))
+    expect(selected).toContain('aria-label="Run Selection"')
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { queryId: 'run-1', connectionId: 'a', startedAt: 1 } } })
+    vi.spyOn(queries, 'isRunning').mockReturnValue(true)
+    const running = render(createElement(QueryBar))
+    expect(running).toContain('aria-label="Cancel"')
+    // The unseen copies hold the widest of each face and are no part of the button's text.
+    expect([...room(idle).matchAll(/data-text="([^"]+)"/g)].map(match => match[1])).toEqual(['Run Selection', 'F5', 'Cancel', '59m 59s'])
+    expect(room(idle).replace(/<[^>]+>/g, '')).toBe('')
+    for (const html of [selected, running]) expect(room(html)).toBe(room(idle))
   })
   it('scopes per-tab QueryBars in split groups with unique IDs, independent connection tinting, morphing Cancel and Plan state', () => {
     const { connections, documents, queries, render } = fixture()
@@ -197,13 +215,13 @@ describe('query bar', () => {
     expect(html2).toContain('--query-bar-accent:var(--varia-connection-blue)')
     // Running tab 1 morphs Execute into error-tinted Cancel with live elapsed time and disables its Plan menu.
     expect(html1).not.toContain('aria-label="Execute"')
-    expect(html1).toMatch(/<button type="button" class="ui-button query-bar-action cancel" aria-label="Cancel" aria-keyshortcuts="Alt\+Pause" title="Cancel Executing Query \(Alt\+Pause\)">/)
+    expect(html1).toMatch(/<button type="button" class="ui-button query-bar-action query-run cancel" aria-label="Cancel" aria-keyshortcuts="Alt\+Pause" title="Cancel Executing Query \(Alt\+Pause\)">/)
     expect(html1).toContain('<span class="query-elapsed" aria-hidden="true">1.4s</span>')
     expect(html1).toMatch(/class="ui-button query-bar-action plan-menu-trigger" aria-label="Actual Plan"[^>]*data-active=""[^>]*disabled=""/)
     expect(html1).toContain('data-icon="execution-plan-actual"')
     // Idle tab 2 keeps Execute, hides Cancel, and shows its own enabled Live Plan state.
     expect(html2).not.toContain('aria-label="Cancel"')
-    expect(html2).toMatch(/class="ui-button query-bar-action execute primary" aria-label="Execute"/)
+    expect(html2).toMatch(/class="ui-button query-bar-action query-run execute primary" aria-label="Execute"/)
     expect(html2).not.toMatch(/aria-label="Execute"[^>]*disabled=""/)
     expect(html2).toMatch(/class="ui-button query-bar-action plan-menu-trigger" aria-label="Live Plan"[^>]*data-active=""/)
     expect(html2).not.toMatch(/plan-menu-trigger"[^>]*disabled=""/)
@@ -368,8 +386,15 @@ describe('query bar', () => {
     const value = (selector: string, property: string, at: string[] = []) => rules.find(rule => rule.selector === selector && rule.at.join(' ') === at.join(' ') && rule.declarations.some(item => item.property === property))
       ?.declarations.find(item => item.property === property)?.value
     expect([value('.query-bar', 'container-type'), value('.query-bar', 'overflow'), value('.query-connection', 'margin-left')]).toEqual(['inline-size', 'hidden', 'auto'])
-    expect(value('.query-bar-label', 'display', ['@container (max-width: 500px)'])).toBe('none')
-    expect(value('.query-bar-action.execute kbd', 'display', ['@container (max-width: 960px)'])).toBe('none')
+    // Both lie in one grid cell, so the button is as wide as the widest.
+    expect([value('.query-run', 'display'), value('.query-run-face, .query-run-room', 'grid-area'), value('.query-run-room', 'visibility'), value('.query-run-room [data-text]::before', 'content')])
+      .toEqual(['inline-grid', '1 / 1', 'hidden', 'attr(data-text)'])
+    // The pill keeps its width as its text changes and shrinks long before the connection's names do.
+    expect([value('.query-bar .query-scope', 'grid-template-columns'), value('.query-bar .query-scope', 'min-width'), value('.query-bar-actions', 'flex')]).toEqual(['minmax(0, calc(18em - 2px))', '7em', '0 1000000 auto'])
+    // Only a narrower run draws a pill; at rest it is plain text, not a disabled button.
+    expect(value('.query-bar .query-scope', 'background')).toBeUndefined()
+    expect(value('.query-bar-label', 'display', ['@container (max-width: 580px)'])).toBe('none')
+    expect(value('.query-run kbd', 'display', ['@container (max-width: 960px)'])).toBe('none')
     expect(value('.query-bar .query-scope', 'display', ['@container (max-width: 700px)'])).toBe('none')
     expect(value('.query-bar-sep, .query-elapsed', 'display', ['@container (max-width: 400px)'])).toBe('none')
     expect(value('.query-elapsed', 'font-variant-numeric')).toBe('tabular-nums')

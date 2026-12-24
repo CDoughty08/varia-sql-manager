@@ -480,7 +480,7 @@ describe('CrossEngineEditor surface', () => {
 
 describe('MultiTargetPopover', () => {
   it('portals to body, lists grouped servers + disconnected Reconnect, filters > 8 targets, applies shared SQL database to all, and locks while executing', async () => {
-    const { connections, documents, databaseList, queries, commands, mount } = uiFixture()
+    const { connections, documents, databaseList, queries, commands, safetyPrompts, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'prod-sql-01', { color: 'red', environment: 'Production', database: 'SalesDB' })
     addSqlConnection(connections, 'sql-2', 'stage-sql-01', { color: 'blue', environment: 'Staging', database: 'master' })
     addBqConnection(connections, 'bq-1', 'analytics-prod', { color: 'orange', environment: 'Production', database: 'sales_dw' })
@@ -557,6 +557,13 @@ describe('MultiTargetPopover', () => {
     for (const cb of openDialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
       expect(cb.disabled).toBe(true)
     }
+    // Nothing runs yet while a prompt waits for its answer: the notice says what unlocks the targets.
+    vi.spyOn(queries, 'isGated').mockReturnValue(true)
+    const answer = new AbortController()
+    void safetyPrompts.ask({ tabId: tab.id, groups: [{ label: 'sql-1', provider: 'sqlserver', statements: [] }] }, answer.signal)
+    await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
+    expect(openDialog.querySelector('.multi-target-notice')!.textContent).toBe('Targets are locked until you answer the prompt.')
+    answer.abort()
     expect(commands).toBeDefined()
   })
 

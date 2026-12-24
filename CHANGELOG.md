@@ -68,7 +68,13 @@
 
 #### Query editor
 
-<!-- ui-fixes:editor -->
+- **The query keeps the keyboard:** Dragging the Object Explorer or output divider, clicking a blank part of the status bar or query bar, choosing from the **Plan** menu, unlocking a read-only tab, and committing or rolling back an open transaction all leave you in the query, so typing and Execute carry on. If a commit or rollback you started from the keyboard fails, focus returns to its button.
+- **A steady query bar:** Selecting text, starting a query and its growing time no longer push Parse, Plan and the other buttons sideways.
+- **Server and database names stay readable in narrow windows:** The space for the execution scope gives way first, so the database list no longer runs out of its box and a production server's name is no longer cut short while other room is left. In narrow splits, the buttons change to icons a little sooner.
+- **Clearer execution scope:** **All** is now plain text beside Execute instead of a gray box that looked like a disabled button. A filled label appears only when less than the whole query, or both engines, will run.
+- **Prompts no longer look like running queries:** While a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a timer, the status bar keeps its usual color, and Query Targets says that your answer unlocks the targets. The time starts when the query is sent.
+- **Argument hints sit beside their own value:** In `SUBSTRING(name, 1, 3)`, the label for `1` now comes before the comma, so it no longer reads as the name of the next value. Labels at the end of a line are unchanged.
+- **A cleaner problem panel:** The panel that Next SQL Issue (Alt+F8) opens no longer shows an internal ID in its heading.
 
 #### Results and output
 

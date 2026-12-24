@@ -1492,6 +1492,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     go into its window's one live region (`promptStatusOf`); popovers
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
+  - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar leave
+    focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query Bar's blank parts
+    (`pressesBlank`) and its buttons; a menu or popover choice there that takes the focus away with it returns it
+    (`DocumentService.focusActive`). The Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one
+    (`RunButtonRoom`), so selecting and running move nothing. A run that waits at such a question shows no running color or
+    time (`useUnsentRunWaiting`), and its time counts from its dispatch.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

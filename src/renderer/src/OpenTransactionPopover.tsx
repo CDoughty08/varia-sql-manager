@@ -10,6 +10,12 @@ import { queryConnectionPresentation } from './query-connection'
 
 const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button === 0) event.preventDefault() }
 
+/** Whether the popover holding `button` has the focus, or had it and it went nowhere; false once the user moved on. */
+const focusLost = (button: HTMLButtonElement): boolean => {
+  const doc = button.ownerDocument, active = doc.activeElement
+  return !active || active === doc.body || !!button.closest('.query-txn-popover')?.contains(active)
+}
+
 export function formatElapsedMmSs(openedAt: number, now: number): string {
   const totalSeconds = Math.max(0, Math.floor((now - openedAt) / 1000))
   const hours = Math.floor(totalSeconds / 3600)
@@ -33,11 +39,13 @@ export interface OpenTransactionChipProps {
   readonly onInspect: () => void | Promise<void>
   readonly onAction: (action: TransactionActionKind) => Promise<string | undefined>
   readonly onCopyRollback: () => void
+  /** The transaction ended and its popover went with the focus: the query takes it back. */
+  readonly onReturnFocus?: () => void
 }
 
 export function OpenTransactionChip({
   transaction, provider, serverLabel, database, spid, running, busy = false, readOnlyLocked = false,
-  placement, variant = 'toolbar', onInspect, onAction, onCopyRollback
+  placement, variant = 'toolbar', onInspect, onAction, onCopyRollback, onReturnFocus
 }: OpenTransactionChipProps) {
   const [open, setOpen] = useState(false)
   const [inspecting, setInspecting] = useState(false)
@@ -56,6 +64,16 @@ export function OpenTransactionChip({
     prevState.current = { active, running, toolbarBusy }
     if (open && ((!active && prev.active) || (running && !prev.running) || (toolbarBusy && !prev.toolbarBusy))) setOpen(false)
   }, [active, running, toolbarBusy, open])
+
+  // The action disabled its own button, which gave its focus up. Once it failed and the button is back, so is the focus.
+  const retry = useRef<HTMLButtonElement>(undefined)
+  const actionInFlight = transaction?.actionInFlight
+  useEffect(() => {
+    const button = retry.current
+    if (!button || actionInFlight || button.disabled) return
+    retry.current = undefined
+    if (focusLost(button)) button.focus({ preventScroll: true })
+  })
 
   if (!active) return null
 
@@ -79,9 +97,14 @@ export function OpenTransactionChip({
     }
   }
 
-  const runAction = async (action: TransactionActionKind) => {
+  const runAction = async (action: TransactionActionKind, button: HTMLButtonElement) => {
+    // A pointer press leaves focus in the query (keepFocus); a key press had it on the button.
+    if (button.ownerDocument.activeElement === button) retry.current = button
     const err = await onAction(action)
-    if (!err) setOpen(false)
+    if (err) return
+    retry.current = undefined
+    setOpen(false)
+    if (focusLost(button)) onReturnFocus?.()
   }
 
   const handleCopy = () => {
@@ -148,16 +171,16 @@ export function OpenTransactionChip({
     {transaction.actionError && <div className="query-txn-error" role="alert">{transaction.actionError}</div>}
     {readOnlyLocked && <div className="query-txn-note" role="note">Tab is Read-Only — Roll Back or unlock tab to commit</div>}
     <div className="query-txn-actions">
-      <button type="button" className={uncommittable ? 'ui-button' : 'ui-button primary'} disabled={commitDisabled} onClick={() => void runAction('commit')}>
+      <button type="button" className={uncommittable ? 'ui-button' : 'ui-button primary'} disabled={commitDisabled} onPointerDown={keepFocus} onClick={event => void runAction('commit', event.currentTarget)}>
         Commit
       </button>
-      {provider !== 'bigquery' && transaction.tranCount > 1 && <button type="button" className="ui-button" disabled={commitDisabled} onClick={() => void runAction('commitAll')}>
+      {provider !== 'bigquery' && transaction.tranCount > 1 && <button type="button" className="ui-button" disabled={commitDisabled} onPointerDown={keepFocus} onClick={event => void runAction('commitAll', event.currentTarget)}>
         Commit All ({transaction.tranCount})
       </button>}
-      <button type="button" className={uncommittable ? 'ui-button primary' : 'ui-button'} disabled={actionsDisabled} onClick={() => void runAction('rollback')}>
+      <button type="button" className={uncommittable ? 'ui-button primary' : 'ui-button'} disabled={actionsDisabled} onPointerDown={keepFocus} onClick={event => void runAction('rollback', event.currentTarget)}>
         Roll Back
       </button>
-      <button type="button" className="ui-button" onClick={handleCopy}>
+      <button type="button" className="ui-button" onPointerDown={keepFocus} onClick={handleCopy}>
         {copied ? 'Copied' : 'Copy ROLLBACK'}
       </button>
     </div>
@@ -194,5 +217,6 @@ export default function ConnectedOpenTransactionChip({ tabId, placement, variant
     onInspect={() => queries.inspectTransaction(tabId)}
     onAction={action => queries.executeTransactionAction(tabId, action)}
     onCopyRollback={() => { void window.varia?.writeClipboardText('ROLLBACK TRANSACTION;') }}
+    onReturnFocus={() => documents.focusActive()}
   />
 }

@@ -1,5 +1,6 @@
 import type { RefObject } from 'react'
 import { QueryCostPrompt, useTabCostPrompt } from './BigQueryCostPrompt'
+import { useWorkbench } from './core/WorkbenchContext'
 import { QueryRunModePrompt, useTabRunModePrompt } from './dialogs/MultiExecuteDialog'
 import { QuerySafetyPrompt, useTabSafetyPrompt } from './safety/SafetyGuardDialog'
 
@@ -18,6 +19,14 @@ function useTabPrompts(tabId: string) {
 export function useQueryPromptWaiting(tabId: string): string | undefined {
   const { safety, runMode, cost } = useTabPrompts(tabId)
   return safety ? 'Waiting for safety confirmation' : runMode ? 'Waiting for Run Mode choice' : cost ? 'Waiting for cost confirmation' : undefined
+}
+
+/** What a reserved run waits for while nothing of it has been sent: the bars then show no running color or time. A cost
+ *  prompt can also open beside a run that was sent, which goes on running. */
+export function useUnsentRunWaiting(tabId: string): string | undefined {
+  const { queries } = useWorkbench()
+  const waiting = useQueryPromptWaiting(tabId)
+  return waiting && queries.isGated(tabId) ? waiting : undefined
 }
 
 /** A query's own prompts, drawn over its editor and output in its `.query-split-host` (`host`). */

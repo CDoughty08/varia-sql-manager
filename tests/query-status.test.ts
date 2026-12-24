@@ -61,6 +61,15 @@ describe('the query status bar', () => {
     // Its time and row settings are the classic bar's; the segment ignores them.
     expect(segment({ settings: { ...settings, 'textEditor.statusBar.executionTime': 'end', 'textEditor.statusBar.showRowCount': true }, run: run('completed') })).toEqual(['ready', 'plug', 'Connected.', ...facts])
   })
+  it('names the prompt a run waits at in place of running, on one server or many', () => {
+    const waiting = 'Waiting for safety confirmation'
+    const bar = queryStatusModel(input({ waiting, run: run('completed') }))
+    expect([bar.tone, bar.icon, bar.text]).toEqual(['ready', 'warning', 'Waiting for safety confirmation.'])
+    const multi = queryStatusModel(input({ waiting, multiMode: 'same', multiTargets: [{ provider: 'sqlserver', connected: true, enabled: true }], multiStatus: 'completed' }))
+    expect([multi.tone, multi.icon, multi.text]).toEqual(['ready', 'warning', 'Waiting for safety confirmation.'])
+    // The window's own status bar keeps to the connection's facts.
+    expect(queryStatusModel(input({ waiting, variant: 'segment' })).text).toBe('Connected.')
+  })
   it('counts elapsed time while a query runs, and shows the run\'s own time after', () => {
     // A run without a summary took until it ended, not until now.
     expect(texts(queryStatusModel(input({ run: run('closed', { closedFrom: 'lost', endedAt: 4500 }), now: 999_000 })))).toContain('Elapsed time: 00:00:03')

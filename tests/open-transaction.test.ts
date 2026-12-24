@@ -364,6 +364,51 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('keeps focus in the query through a press, gives it back after a key press ends the transaction, and to the button when that fails', async () => {
+    let settle: (error: string | undefined) => void = () => {}
+    const onAction = vi.fn(() => new Promise<string | undefined>(resolve => { settle = resolve })), onReturnFocus = vi.fn()
+    const txn: TransactionIndicatorState = { connectionId: 'conn-1', tranCount: 2, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() }
+    const chip = (patch: Partial<TransactionIndicatorState> = {}) => createElement(OpenTransactionChip, {
+      transaction: { ...txn, ...patch }, provider: 'sqlserver', running: false, placement: 'below',
+      onInspect: vi.fn(async () => {}), onAction, onCopyRollback: vi.fn(), onReturnFocus
+    })
+    const { host, root } = mountChip(chip())
+    const open = () => act(async () => { host.querySelector<HTMLButtonElement>('button.query-txn-chip')!.click() })
+    const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('.query-txn-actions button')].find(b => b.textContent!.trim() === text)!
+    const loseFocus = () => { (document.activeElement as HTMLElement).blur() }
+
+    await open()
+    for (const text of ['Commit', 'Commit All (2)', 'Roll Back', 'Copy ROLLBACK']) {
+      const press = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+      button(text).dispatchEvent(press)
+      expect(press.defaultPrevented, text).toBe(true)
+    }
+
+    // Failed from the keyboard: Chromium drops the focus of the button the action disabled; it comes back with the button.
+    const commit = button('Commit')
+    await act(async () => { commit.focus(); commit.click(); root.render(chip({ actionInFlight: 'commit' })) })
+    loseFocus()
+    await act(async () => { settle('Timed out'); root.render(chip({ actionError: 'Timed out' })) })
+    expect(document.activeElement).toBe(button('Commit'))
+    expect(onReturnFocus).not.toHaveBeenCalled()
+
+    // Done: the popover goes, and the query has focus again.
+    await act(async () => { button('Commit').click() })
+    await act(async () => { settle(undefined) })
+    expect(document.querySelector('.query-txn-popover')).toBeNull()
+    expect(onReturnFocus).toHaveBeenCalledOnce()
+
+    // The user went elsewhere meanwhile: focus stays there.
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    await open()
+    await act(async () => { button('Roll Back').click() })
+    elsewhere.focus()
+    await act(async () => { settle(undefined) })
+    expect(document.activeElement).toBe(elsewhere)
+    expect(onReturnFocus).toHaveBeenCalledOnce()
+    elsewhere.remove()
+  })
+
   it('hides Commit All on BigQuery and exposes CommandService enablement via activeTabHasOpenTransaction', async () => {
     const txn: TransactionIndicatorState = {
       connectionId: 'bq-1', tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() - 5_000

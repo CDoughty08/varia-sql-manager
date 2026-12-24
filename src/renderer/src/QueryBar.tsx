@@ -8,6 +8,7 @@ import { useCommandEnabled, useCommandsToggled, useKeybindingLabel } from './cor
 import { browserTimers } from './core/timers'
 import { modalOpen } from './core/modal'
 import { isElement } from './core/focus'
+import { pressesBlank } from './core/keep-focus'
 import { watchModals, windows } from './core/windows'
 import type { EditorStatusService } from './services/editor-status'
 import { environmentPreset, environmentTag } from '../../shared/environments'
@@ -22,6 +23,7 @@ import ParameterPopover from './bigquery/ParameterPopover'
 import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import StateChipPopover from './kit/StateChipPopover'
 import type { ReadOnlyBlockedState } from './services/queries'
+import { useUnsentRunWaiting } from './query-prompts'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
 import { documentUri } from './services/documents'
 
@@ -303,8 +305,8 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
     items[next]?.focus({ preventScroll: true })
   }
 
-  const runItem = (id: CommandId, fromKeyboard: boolean) => {
-    close(fromKeyboard)
+  const runItem = (id: CommandId) => {
+    close()
     onBeforeExecute?.()
     void commands.execute(id, args, 'toolbar')
   }
@@ -331,7 +333,7 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
         <button type="button" role="menuitemcheckbox" className="plan-menu-item"
           aria-label="Include Actual Plan" aria-checked={actual} aria-keyshortcuts={keys.actual?.aria} disabled={!canActual}
           title={withKey('Include Actual Execution Plan', keys.actual)}
-          onPointerDown={keepFocus} onClick={event => runItem('query.includeActualPlan', event.detail === 0)}>
+          onPointerDown={keepFocus} onClick={() => runItem('query.includeActualPlan')}>
           <Icon name="execution-plan-actual" />
           <span className="plan-menu-body">
             <span className="plan-menu-title">Include Actual Plan</span>
@@ -342,7 +344,7 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
         <button type="button" role="menuitemcheckbox" className="plan-menu-item"
           aria-label="Include Live Plan" aria-checked={live} disabled={!canLive}
           title="Include Live Execution Plan"
-          onPointerDown={keepFocus} onClick={event => runItem('query.includeLivePlan', event.detail === 0)}>
+          onPointerDown={keepFocus} onClick={() => runItem('query.includeLivePlan')}>
           <Icon name="execution-plan-live" />
           <span className="plan-menu-body">
             <span className="plan-menu-title">Include Live Plan</span>
@@ -354,7 +356,7 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
         <button type="button" role="menuitem" className="plan-menu-item"
           aria-label="Display Estimated Plan" aria-keyshortcuts={keys.estimate?.aria} disabled={!canEstimate}
           title={withKey('Display Estimated Execution Plan', keys.estimate)}
-          onPointerDown={keepFocus} onClick={event => runItem('query.estimatePlan', event.detail === 0)}>
+          onPointerDown={keepFocus} onClick={() => runItem('query.estimatePlan')}>
           <Icon name="execution-plan-estimated" />
           <span className="plan-menu-body">
             <span className="plan-menu-title">Display Estimated Plan</span>
@@ -387,6 +389,18 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
     return () => browserTimers.clearTimeout(handle)
   }, [startedAt])
   return <span className="query-elapsed" aria-hidden="true">{formatElapsed(now - startedAt)}</span>
+}
+
+/**
+ * The widest faces of Execute and Cancel, drawn unseen behind the shown one, so that selecting text, running and the
+ * growing time never move the rest of the bar. The bar's width rules apply to these copies too, whatever the key, font or
+ * density. Their text is CSS content (`data-text`), so the button's own text stays what it shows.
+ */
+function RunButtonRoom({ executeKey }: { executeKey?: string }) {
+  return <>
+    <span className="query-run-room" aria-hidden="true"><Icon name="play" /><span className="query-bar-label" data-text="Run Selection" />{executeKey && <kbd data-text={executeKey} />}</span>
+    <span className="query-run-room" data-room="cancel" aria-hidden="true"><Icon name="debug-stop" /><span className="query-bar-label" data-text="Cancel" /><span className="query-elapsed" data-text={formatElapsed(3_599_000)} /></span>
+  </>
 }
 
 const EMPTY_PARAM_STORE = {
@@ -436,6 +450,8 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   const isCross = tab?.multiMode === 'cross'
   const isBigQuery = !!tab && documentProvider(tab) === 'bigquery' && !isMulti
   const canCancel = useCommandEnabled('query.cancel', commandArgs)
+  // Reserved, but nothing is sent until its prompt is answered: Cancel stays, without the running color and time.
+  const waiting = useUnsentRunWaiting(queryKey)
   const keys = { execute: useKeybindingLabel('query.execute'), cancel: useKeybindingLabel('query.cancel') }
   const accent = useConnectionAccent(model.color)
   const accentStyle = accent ? { '--query-bar-accent': accent } as CSSProperties : undefined
@@ -476,6 +492,9 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
     const focusInBar = !!bar.current?.contains(owner.activeElement)
     activate(!focusInBar)
   }
+  // A menu choice is made in the menu, never left in the bar: the query has focus before the command runs, which may move
+  // it on (an estimated plan's output). Escape and Tab return to the menu's button instead.
+  const beforePlanChoice = () => { activate(); documents.focusActive() }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const from = event.target
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !isControl(from) || !controls().includes(from)) return
@@ -491,6 +510,12 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
     last.current = focused.current = control
     settle()
   }
+  // A blank part of the bar keeps focus where it is, as its buttons do; in another group's bar it goes to that query.
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (!pressesBlank(event.nativeEvent, event.currentTarget)) return
+    event.preventDefault()
+    activate(true)
+  }
   // Chromium can blur a control that turns disabled after the render that disabled it; that blur has no related target.
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
     if (isControl(event.target) && event.target.disabled && !event.relatedTarget) queueMicrotask(settle)
@@ -500,24 +525,26 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   const multiUnreadyHint = isCross
     ? 'Select at least 1 connected SQL Server and 1 connected BigQuery target to execute.'
     : 'Select at least 1 connected target to execute.'
-  return <div className="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-tab-id={tabId} data-bigquery={isBigQuery ? '' : undefined} data-multi-server={isMulti ? '' : undefined} data-cross-engine={isCross ? '' : undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle} ref={bar} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur}>
+  return <div className="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-tab-id={tabId} data-bigquery={isBigQuery ? '' : undefined} data-multi-server={isMulti ? '' : undefined} data-cross-engine={isCross ? '' : undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle} ref={bar} onPointerDown={onPointerDown} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur}>
     <div className="query-bar-actions">
       {/* Same button element across Execute ↔ Cancel so keyboard focus rides the morph without dropping to body. */}
       <button type="button"
-        className={running ? 'ui-button query-bar-action cancel' : 'ui-button query-bar-action execute primary'}
+        className={`ui-button query-bar-action query-run ${running ? 'cancel' : 'execute primary'}`}
+        data-waiting={waiting && running ? '' : undefined}
         aria-label={running ? 'Cancel' : scope.label}
         aria-keyshortcuts={running ? keys.cancel?.aria : keys.execute?.aria}
         disabled={running ? !canCancel : !canExecute}
         title={running
-          ? withKey('Cancel Executing Query', keys.cancel)
+          ? waiting ? withKey(`${waiting} · Cancel`, keys.cancel) : withKey('Cancel Executing Query', keys.cancel)
           : isMulti && !model.live
             ? multiUnreadyHint
             : model.connection?.lost ? lostHint : withKey(scope.selected ? `${scope.label} · ${scope.detail}` : scope.label, keys.execute)}
         onPointerDown={keepFocus}
         onClick={() => { beforeButtonExecute(); void commands.execute(running ? 'query.cancel' : 'query.execute', commandArgs, 'toolbar') }}>
-        {running
-          ? <><Icon name="debug-stop" /><span className="query-bar-label">Cancel</span>{startedAt !== undefined && <QueryElapsed startedAt={startedAt} />}</>
-          : <><Icon name="play" /><span className="query-bar-label">{scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}
+        <span className="query-run-face">{running
+          ? <><Icon name="debug-stop" /><span className="query-bar-label">Cancel</span>{startedAt !== undefined && !waiting && <QueryElapsed startedAt={startedAt} />}</>
+          : <><Icon name="play" /><span className="query-bar-label">{scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}</span>
+        <RunButtonRoom executeKey={keys.execute?.text} />
       </button>
       <span className="query-scope" data-selection={scope.selected ? '' : undefined} data-statement-preview={scope.statementPreview ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}><span className="query-scope-text">{scope.pill}</span></span>
       {isCross && <span className="query-readonly-pill" title="Cross-Engine queries are read-only (SELECT / WITH only).">
@@ -529,7 +556,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       {!isMulti && !isBigQuery && <>
         <span className="query-bar-sep" aria-hidden="true" />
         <ParseButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />
-        <PlanMenuButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />
+        <PlanMenuButton args={commandArgs} onBeforeExecute={beforePlanChoice} />
         <ClientStatisticsToggle args={commandArgs} onBeforeExecute={beforeButtonExecute} />
       </>}
       {tab && documentKind(tab) === 'sql' && !isCross && <ReadOnlyLockChip
@@ -550,6 +577,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
           setLockPopoverOpen(false)
           documents.update(tab.id, { readOnlyLock: false })
           queries.clearReadOnlyBlocked(tab.id)
+          documents.focusActive()
         }}
       />}
       {!isMulti && tab && <ConnectedOpenTransactionChip tabId={tab.id} placement="below" variant="toolbar" />}
@@ -639,11 +667,11 @@ function ReadOnlyLockChip({
       </div>
       <div className="safety-readonly-popover-actions">
         {blockedCount > 0 && (
-          <button type="button" className="ui-button" onClick={onNextBlocked}>
+          <button type="button" className="ui-button" onPointerDown={keepFocus} onClick={onNextBlocked}>
             Next blocked statement
           </button>
         )}
-        <button type="button" className="ui-button primary" disabled={disabled} onClick={onUnlock}>
+        <button type="button" className="ui-button primary" disabled={disabled} onPointerDown={keepFocus} onClick={onUnlock}>
           Unlock tab for writes
         </button>
       </div>
