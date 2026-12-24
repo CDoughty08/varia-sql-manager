@@ -1,5 +1,6 @@
 import type { Disposable } from './types'
 import { isElement } from './focus'
+import { transientSurfaces } from './modal'
 
 /** What takes a press for itself. A disabled control is as blank as the bar around it. */
 const controls = 'button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex], [contenteditable="true"], [draggable="true"]'
@@ -13,24 +14,55 @@ export function pressesBlank(event: Pick<PointerEvent, 'button' | 'target'>, bar
 }
 
 const dividers = '.dv-sash, .output-sash'
-const bars = '.status-bar, .query-status-bar'
-const chrome = `${bars}, .query-bar, .title-bar, [data-document-tab]`
+const bars = '.status-bar, .query-status-bar, .query-bar'
+const chrome = `${bars}, .title-bar, [data-document-tab]`
 
 /** Whether the keyboard is in no pane of the window: nothing has the focus, or only a bar around the query or its editor group itself (a press on the tab strip's blank part) does. */
 export const focusOnChrome = (element: Element | null | undefined): boolean =>
   !element || element === element.ownerDocument.body || element.matches('.editor-groups .dv-groupview') || !!element.closest(chrome)
 
 /**
- * A press on a window's own dividers and blank status bar keeps focus where it was (the query, usually), so typing and F5
- * carry on. Chromium would otherwise give focus to the nearest focusable ancestor, or to nothing. Their own handlers still
- * run, and Tab still reaches the dividers that have keys.
+ * What may close, commit or give up its list as the keyboard leaves it: the quick input, a menu, and any text box or list of
+ * the app's own (a tab's new name, a filter). Monaco's typing surface and its Find box stay as they are.
  */
-export function keepFocusOnChrome(target: Pick<Window, 'addEventListener' | 'removeEventListener'>): Disposable {
+const leftBehind = (element: HTMLElement): boolean =>
+  !!element.closest(`${transientSurfaces}, [role="menu"], .rename-box`)
+  || element.matches('input, textarea, select, [role="combobox"], [contenteditable="true"]') && !element.closest('.monaco-editor')
+
+/**
+ * A press on a window's own dividers and the blank parts of the bars around a query keeps focus where it was (the query,
+ * usually), so typing and F5 carry on. Chromium would otherwise give focus to the nearest focusable ancestor, or to nothing.
+ * Their own handlers still run, and Tab still reaches the dividers that have keys. What acts on losing focus (`leftBehind`)
+ * loses it, as from a press anywhere else, and has it back if it is still there. `closed` runs when the press closed what
+ * had the focus, which is then nowhere.
+ */
+export function keepFocusOnChrome(target: Pick<Window, 'addEventListener' | 'removeEventListener'>, closed?: () => void): Disposable {
+  let from: HTMLElement | undefined
+  const nowhere = (owner: Document) => !owner.activeElement || owner.activeElement === owner.body
   const press = (event: PointerEvent) => {
+    from = undefined
     if (event.button !== 0 || !isElement(event.target)) return
     const bar = event.target.closest(bars)
-    if (event.target.closest(dividers) || bar && pressesBlank(event, bar)) event.preventDefault()
+    if (!event.target.closest(dividers) && !(bar && pressesBlank(event, bar))) return
+    event.preventDefault()
+    const active = event.target.ownerDocument.activeElement
+    if (!isElement(active) || nowhere(active.ownerDocument)) return
+    from = active
+    if (leftBehind(active)) active.blur()
+  }
+  // By now every other handler of the press has run: a popover it closed is gone, and another group's query has its focus.
+  const pressed = () => {
+    const element = from
+    from = undefined
+    if (element) queueMicrotask(() => {
+      if (nowhere(element.ownerDocument) && element.isConnected) element.focus({ preventScroll: true })
+      if (nowhere(element.ownerDocument)) closed?.()
+    })
   }
   target.addEventListener('pointerdown', press, true)
-  return { dispose: () => target.removeEventListener('pointerdown', press, true) }
+  target.addEventListener('pointerdown', pressed)
+  return { dispose: () => {
+    target.removeEventListener('pointerdown', press, true)
+    target.removeEventListener('pointerdown', pressed)
+  } }
 }

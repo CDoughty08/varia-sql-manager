@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryServer, queryTransactionChip, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -1198,6 +1198,35 @@ try {
   const blank = await blankStatusPoint(page)
   await page.mouse.click(blank.x, blank.y)
   await expect(textbox()).toBeFocused()
+  // Such a press still closes the command palette, and commits a tab's new name.
+  await page.keyboard.press('F1')
+  await expect(quickInputActive(page)).toBeFocused()
+  await page.mouse.click(blank.x, blank.y)
+  await expect(quickInput(page)).toBeHidden()
+  await expect(textbox()).toBeFocused()
+  await narrowTab.focus()
+  await page.keyboard.press('F2')
+  await expect(tabNameBox(page)).toBeFocused()
+  await page.mouse.click(blank.x, blank.y)
+  await expect(tabNameBox(page)).toHaveCount(0)
+  await expect(textbox()).toBeFocused()
+  // The most a Production query's bar holds: an open transaction, then the actual plan with it.
+  await writeFile(join(control, 'report-transactions'), '')
+  try {
+    await setText('BEGIN TRAN')
+    await page.keyboard.press('F5')
+    await expect(queryTransactionChip(page)).toBeVisible()
+    await expect.poll(async () => (await queryBarLayout(page)).past, { message: 'lists beside an open transaction' }).toBeLessThanOrEqual(0)
+    await clickQueryPlanOption(page, 'Include Actual Plan')
+    await expect(queryPlanButton(page)).toHaveAccessibleName('Actual Plan')
+    await expect.poll(async () => (await queryBarLayout(page)).past, { message: 'lists beside an open transaction and the actual plan' }).toBeLessThanOrEqual(0)
+    await clickQueryPlanOption(page, 'Include Actual Plan')
+    await expect(queryPlanButton(page)).toHaveAccessibleName('Plan')
+    await setText('ROLLBACK')
+    await page.keyboard.press('F5')
+    await expect(queryTransactionChip(page)).toHaveCount(0)
+  } finally { await rm(join(control, 'report-transactions'), { force: true }) }
+  await textbox().focus()
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText("SELECT 'STMT_AT_CARET_FIRST';")
   await page.keyboard.press('F5')
@@ -1220,7 +1249,7 @@ try {
   expect(await page.evaluate(() => getSelection().toString())).toBe('')
   await textbox().focus()
   await resizeContent(application, page, ...windowSize)
-  console.log('Editor checks: selecting and running leave the query bar in place with its lists in their box at 1024 px, typing and F5 go on after dragging the Explorer divider and pressing the status bar, and Select All takes the query or nothing.')
+  console.log('Editor checks: selecting and running leave the query bar in place with its lists in their box at 1024 px, with a transaction open and the actual plan on too, typing and F5 go on after dragging the Explorer divider and pressing the status bar, which closes the command palette and a rename box, and Select All takes the query or nothing.')
   const narrowTabFit = () => narrowTab.evaluate((tab, part) => {
     const box = element => element.getBoundingClientRect(), outer = box(tab), select = box(tab.querySelector(part.tabSelect))
     const sidElement = tab.querySelector(part.tabSid), sid = box(sidElement)
@@ -1380,8 +1409,25 @@ try {
     await page.mouse.click(cx, cy)
     await expect(group.locator('.find-widget.visible')).toHaveCount(0)
   }
+  // Pressing the other group's output divider makes its query the active one, with the keyboard: F5 runs that one.
+  const leftText = editorTextbox(splitLeftGroup), rightText = editorTextbox(splitRightGroup)
+  await rightText.focus()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText("SELECT 'STMT_AT_CARET_FIRST';")
+  await page.keyboard.press('F5')
+  await expect(resultGrid(splitRightGroup, 'Result 1')).toContainText('STMT_AT_CARET_FIRST')
+  await leftText.focus()
+  await expect(leftText).toBeFocused()
+  const otherSash = await outputSash(splitRightGroup).boundingBox()
+  await page.mouse.click(otherSash.x + otherSash.width / 2, otherSash.y + otherSash.height / 2)
+  await expect(rightText).toBeFocused()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText("SELECT 'STMT_AT_CARET_SECOND';")
+  await page.keyboard.press('F5')
+  await expect(resultGrid(splitRightGroup, 'Result 1')).toContainText('STMT_AT_CARET_SECOND')
   await page.keyboard.press('Control+Alt+ArrowLeft')
   await expect(editorGroups(page)).toHaveCount(1)
+  console.log('Editor checks: pressing another group\'s output divider moves the keyboard to its query, which F5 then runs.')
   console.log('Editor checks: split-pane Find & Replace Close button stays clickable through compact hover tooltip in both active and inactive panes.')
 
   expect(failures).toEqual([])

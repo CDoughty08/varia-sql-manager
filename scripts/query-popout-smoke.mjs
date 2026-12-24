@@ -13,7 +13,7 @@ import {
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  queryHintLabels, serverTypeChoice, submitConnect, tabNameBox, toolbarButton,
+  queryHintLabels, serverTypeChoice, statusBar, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName, querySafetyPrompt
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -730,6 +730,8 @@ try {
   await expect(safetyPrompt(safetyPop)).toBeVisible()
   await expect(safetyMark(page, guardedLocal.name)).toBeVisible()
   await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+  // Neither query runs yet, so neither window's status bar takes the color of one that does.
+  for (const target of [safetyPop, page]) await expect(statusBar(target)).not.toHaveAttribute('data-state', 'executing')
 
   await safetyPrompt(safetyPop).getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(safetyPrompt(safetyPop)).toHaveCount(0)

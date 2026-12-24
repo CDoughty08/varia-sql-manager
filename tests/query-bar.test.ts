@@ -192,6 +192,9 @@ describe('query bar', () => {
     expect([...room(idle).matchAll(/data-text="([^"]+)"/g)].map(match => match[1])).toEqual(['Run Selection', 'F5', 'Cancel', '59m 59s'])
     expect(room(idle).replace(/<[^>]+>/g, '')).toBe('')
     for (const html of [selected, running]) expect(room(html)).toBe(room(idle))
+    // A narrow bar drops what is marked long and shows Run, or the time alone.
+    expect(selected).toContain('Run<span data-long=""> Selection</span>')
+    expect(running).toContain('<span class="query-bar-label" data-long="">Cancel</span><span class="query-elapsed"')
   })
   it('scopes per-tab QueryBars in split groups with unique IDs, independent connection tinting, morphing Cancel and Plan state', () => {
     const { connections, documents, queries, render } = fixture()
@@ -396,10 +399,26 @@ describe('query bar', () => {
     expect([value('.query-bar .query-scope', 'grid-template-columns'), value('.query-bar .query-scope', 'min-width'), value('.query-bar-actions', 'flex')]).toEqual(['minmax(0, calc(18em - 2px))', '7em', '0 1000000 auto'])
     // Only a narrower run draws a pill; at rest it is plain text, not a disabled button.
     expect(value('.query-bar .query-scope', 'background')).toBeUndefined()
-    expect(value('.query-bar-label', 'display', ['@container (max-width: 650px)'])).toBe('none')
-    // From there on a ring on Execute says that only the selection runs. It lies over the button and takes no room.
-    expect([value('.query-run[data-selection]::after', 'display'), value('.query-run[data-selection]::after', 'display', ['@container (max-width: 650px)']), value('.query-run[data-selection]::after', 'position'), value('.query-run[data-selection]::after', 'border')])
-      .toEqual(['none', 'block', 'absolute', '2px solid var(--varia-warningForeground)'])
+    // Execute keeps a word down to a split's bar: its long ones go first, and not where a bar has fewer buttons beside it.
+    const words = rules.filter(rule => rule.at.length && /\[data-long\]|\.query-bar-label$/.test(rule.selector) && !/toggle|has\(/.test(rule.selector) && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
+    expect(words.map(rule => [rule.at.join(' '), rule.selector])).toEqual([
+      ['@container (max-width: 560px)', '.query-bar:not([data-bigquery], [data-multi-server]) [data-long]'],
+      ['@container (max-width: 500px)', '.query-bar-label'],
+      ['@container (width < 1050px)', '.output-indicator .query-bar-label']
+    ])
+    // Until then an icon button is a 16px icon between two 4px paddings: never narrower than in a split's bar.
+    expect(value('.query-bar-action', 'padding', ['@container (max-width: 650px)'])).toBe('0 var(--varia-space-1)')
+    expect(value('.query-bar:has(.query-txn-chip) .query-bar-action', 'padding', ['@container (500px < width <= 760px)'])).toBe('0 var(--varia-space-1)')
+    // Wherever a bar hides its scope label, a ring on Execute says that only the selection runs. It lies over the button and takes no room.
+    const shows = (part: string, display: string) => rules.filter(rule => rule.declarations.some(item => item.property === 'display' && item.value === display)).flatMap(rule => rule.selector.split(/,\s*(?=\.query)/).filter(item => item.endsWith(part)).map(item => [rule.at.join(' '), item.slice(0, -part.length)]))
+    const hidden = shows('.query-scope', 'none').map(([at, bar]) => [at, bar.trim()])
+    expect(hidden).toEqual([
+      ['@container (max-width: 700px)', '.query-bar'], ['@container (max-width: 860px)', '.query-bar:has(.query-txn-chip)'],
+      ['@container (max-width: 780px)', '.query-bar:has(.plan-menu-trigger[data-active])']
+    ])
+    expect(shows('.query-run[data-selection]::after', 'block').map(([at, bar]) => [at, bar.trim() || '.query-bar'])).toEqual(hidden)
+    expect([value('.query-run[data-selection]::after', 'display'), value('.query-run[data-selection]::after', 'position'), value('.query-run[data-selection]::after', 'border')])
+      .toEqual(['none', 'absolute', '2px solid var(--varia-warningForeground)'])
     expect(value('.query-run kbd', 'display', ['@container (max-width: 960px)'])).toBe('none')
     expect(value('.query-bar .query-scope', 'display', ['@container (max-width: 700px)'])).toBe('none')
     // In a split the time and the divider go first and the buttons keep 24px; only the narrowest bar gives the icon buttons what the lists leave.

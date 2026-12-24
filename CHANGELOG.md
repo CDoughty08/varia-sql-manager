@@ -68,25 +68,38 @@
 
 #### Query editor
 
-- **The query keeps the keyboard:** Dragging the Object Explorer or output divider, clicking a blank part of the status bar or query bar, choosing from the **Plan** menu, unlocking a read-only tab, and committing or rolling back an open transaction all leave you in the query, so typing and Execute carry on. If a commit or rollback you started from the keyboard fails, focus returns to its button.
-- **A steady query bar:** Selecting text, starting a query and its growing time no longer push Parse, Plan and the other buttons sideways.
-- **Server and database names stay readable in narrow windows:** The space for the execution scope gives way first, so the database list no longer runs out of its box and a production server's name is no longer cut short while other room is left. In narrow splits, the buttons change to icons a little sooner, keep a comfortable size to click for longer, and leave space around the environment label.
-- **Clearer execution scope:** **All** is now plain text beside Execute instead of a gray box that looked like a disabled button. A filled label appears only when less than the whole query, or both engines, will run.
-- **Prompts no longer look like running queries:** While a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a timer, the status bar keeps its usual color, and Query Targets says that your answer unlocks the targets. The time starts when the query is sent.
-- **Argument hints sit beside their own value:** In `SUBSTRING(name, 1, 3)`, the label for `1` now comes before the comma, so it no longer reads as the name of the next value. Labels at the end of a line are unchanged.
-- **Select All selects the query:** With the focus on a bar around the query, or on nothing, Ctrl+A (⌘A on macOS) and **Edit › Select All** now select the active query. They no longer highlight line numbers, placeholders and other labels across the window.
-- **See when only the selection will run:** In a query bar too narrow for its scope label, Execute shows an amber ring while text is selected.
-- **Each blocked statement explained:** In a read-only tab, **Next blocked statement** now describes the statement it moves to, with its line and its place among them, such as `Line 3, 2 of 2`. Its first click goes to the second statement, because the refused run already put the caret on the first. The **Read-Only** button keeps its size when it turns red.
-- **Steady transaction buttons:** Commit, Roll Back and Copy ROLLBACK stay in one row and in place while a commit or rollback runs and after it fails. In the status bar, the open transaction indicator now follows the server and database instead of pushing them aside.
-- **Function help no longer covers the query bar:** While you type a function's arguments near the top of the editor, its help opens below the line, with the suggestion list under it.
-- **One card per name:** Holding Ctrl (⌘ on macOS) over a name now shows only the definition card. The plain hover no longer stays beside it.
-- **A lost connection reads the same everywhere:** The status bar says **Disconnected** once, without the server name's own copy of the word, and its dot is no longer green while the active query has no connection.
-- **IntelliSense status is about IntelliSense:** An error in your query no longer turns the whole IntelliSense panel red as if the service had failed. The error count has the color instead.
-- **Easier to read Format With Profile:** Descriptions wrap to two lines instead of being cut off, a profile's base is shown by name, and the list no longer has a second outline.
-- **Tidier problem details and Find box:** The panel that Next SQL Issue (Alt+F8) opens no longer shows an internal ID in its heading. An error tooltip's footer has one even background and links in Varia's accent color. The buttons in the Find box and the problem panel are full size and in line.
-- **Execute and Cancel swap at once:** With the pointer on the button, it no longer fades through a muddy color with unreadable text when a query starts or stops.
-- **The Plan menu highlights one row:** A plan option that is on shows its check mark, and only the row under the pointer or the keyboard is filled.
-- **Typed confirmations start empty:** When you must type a database, project or table name to confirm a Production change, the empty field no longer shows that name in gray as if it were already filled in.
+- **The query keeps the keyboard:** Dragging a divider, clicking a blank part of the status bar or query bar, choosing
+  from the **Plan** menu, unlocking a read-only tab, and committing or rolling back an open transaction all leave you in
+  the query, so typing and Execute carry on. With queries side by side, using the other one's buttons or output divider
+  takes you to it. If a commit or rollback you started from the keyboard fails, focus returns to its button.
+- **Select All selects the query:** With the focus on a bar around the query, or on nothing, Ctrl+A (⌘A on macOS) and
+  **Edit › Select All** now select the active query, not line numbers, placeholders and other labels across the window.
+- **A steady query bar that fits narrow windows:** Selecting text, starting a query and its growing time no longer push
+  the other buttons sideways, and Execute and Cancel swap without fading through an unreadable color. As the window or a
+  split gets narrower, the least important labels go first, so server and database names stay in their box, buttons stay
+  easy to click and Execute keeps its word for longer.
+- **See what will run:** The execution scope is plain text for the whole query and a filled label when only a part of
+  it, or both engines, will run. Where the bar has no room for it, an amber ring around Execute says that only the
+  selection runs.
+- **Prompts no longer look like running queries:** While a safety, Run Mode or cost question waits for your answer, the
+  query bar shows a neutral Cancel without a timer, the status bar keeps its usual color, and Query Targets says that
+  your answer unlocks the targets. The time starts when the query is sent. A typed confirmation starts with an empty
+  field that no longer shows the name to type in gray.
+- **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement,
+  and **Next blocked statement** describes the one it moves to, with its line and its place among them, such as
+  `Line 3, 2 of 2`. Queries for several servers do the same.
+- **Buttons that hold still:** Commit, Roll Back and Copy ROLLBACK stay in place while a commit or rollback runs and
+  after it fails, and the **Read-Only** button keeps its size when it turns red. In the **Plan** menu, an option that is
+  on shows its check mark, and only the row you are on is filled.
+- **Help that stays out of the way:** Function help opens below the line near the top of the editor instead of covering
+  the query bar, and holding Ctrl (⌘ on macOS) over a name shows only the definition card. In `SUBSTRING(name, 1, 3)`,
+  the label for `1` now comes before the comma, beside its own value.
+- **A clearer status bar:** It says **Disconnected** once, and its dot is no longer green while the active query has no
+  connection. The open transaction indicator follows the server and database instead of pushing them aside. An error in
+  your query no longer turns the whole IntelliSense panel red; only the error count has the color.
+- **Tidier popups in the editor:** **Format With Profile** wraps its descriptions, shows a profile's base by name and
+  has one outline. The panel of **Next SQL Issue** (Alt+F8) shows no internal ID, error tooltips have an even footer
+  with links in Varia's accent color, and the buttons in the Find box and the problem panel are full size and in line.
 
 #### Results and output
 

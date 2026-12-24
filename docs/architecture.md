@@ -1492,16 +1492,20 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     go into its window's one live region (`promptStatusOf`); popovers
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
-  - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar leave
-    focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query Bar's blank parts
-    (`pressesBlank`) and its buttons; a menu or popover choice there that takes the focus away with it returns it
-    (`DocumentService.focusActive`). The Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one
-    (`RunButtonRoom`), so selecting and running move nothing. Where the bar is too narrow for its scope label, a ring on
-    Execute (`data-selection`) says that only the selection runs. The open transaction chip appears on the side of the
-    status facts that has room, and its popover's actions hold their place while one runs and after it fails. Select All
-    never reaches Chromium's page-wide command, which highlights the window's labels: from a bar, or with nothing focused,
-    it takes the active query (`focusOnChrome`), and from any other pane that has none of its own, nothing. A run that waits at such a question shows no running color or
-    time (`useUnsentRunWaiting`), and its time counts from its dispatch.
+  - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar
+    and the Query Bar leave focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query
+    Bar's buttons. Such a press sends no `mousedown` and moves no focus by itself, so what closes at an outside press listens
+    for `pointerdown`; what closes or commits on blur (the quick input, a menu, a text box) is blurred for it, and focus goes
+    back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
+    (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
+    Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
+    running move nothing. Each container query that hides the scope label shows a ring on Execute (`data-selection`), which
+    says that only the selection runs; a bar with an open transaction or an active plan gives way sooner. The open
+    transaction chip appears on the side of the status facts that has room, and its popover's actions hold their place while
+    one runs and after it fails. Select All never reaches Chromium's page-wide command, which highlights the window's labels:
+    from a bar, or with nothing focused, it takes the active query (`focusOnChrome`), and from any other pane that has none
+    of its own, nothing. A run that waits at a question shows no running color or time (`useUnsentRunWaiting`), and its time
+    counts from its dispatch.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

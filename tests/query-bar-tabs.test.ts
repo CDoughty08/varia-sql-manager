@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import QueryBar from '../src/renderer/src/QueryBar'
+import { keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
+import QuerySplit from '../src/renderer/src/results/QuerySplit'
 import { DocumentTab } from '../src/renderer/src/editor-groups/EditorArea'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
@@ -285,6 +287,8 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     const onActivate = vi.fn(() => documents.activate(q2.id)), focusSpy = vi.spyOn(documents, 'focusActive')
     const { host } = await mount(createElement('div', null, createElement(QueryBar, { tabId: q1.id }), createElement(QueryBar, { tabId: q2.id, onActivate })))
     const bars = host.querySelectorAll<HTMLElement>('[data-query-bar]')
+    const guard = keepFocusOnChrome(window)
+    cleanups.push(() => guard.dispose())
     const press = async (element: Element) => {
       const event = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
       await act(async () => { element.dispatchEvent(event) })
@@ -297,6 +301,31 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     expect(documents.getSnapshot().activeId).toBe(q2.id)
     // A list opens on its press, which must reach it.
     expect(await press(bars[1].querySelector('select')!)).toBe(false)
+    // A button of another group's bar makes that query active as it is pressed, so the keyboard goes there with it.
+    for (const name of ['Execute', 'Read-Only Lock (Off)']) {
+      documents.activate(q1.id)
+      focusSpy.mockClear()
+      expect(await press(bars[1].querySelector(`button[aria-label="${name}"]`)!), name).toBe(true)
+      expect([documents.getSnapshot().activeId, focusSpy.mock.calls.length], name).toEqual([q2.id, 1])
+    }
+    focusSpy.mockClear()
+    await press(bars[1].querySelector('button[aria-label="Execute"]')!)
+    expect(focusSpy).not.toHaveBeenCalled()
+  })
+
+  it('moves the keyboard to another group\'s query as its output divider is pressed, and leaves it alone in the active one', async () => {
+    const { documents, workbench, mount } = fixture()
+    const q1 = documents.create('q1.sql', 'SELECT 1', 'master'), q2 = documents.create('q2.sql', 'SELECT 2', 'master')
+    documents.activate(q1.id)
+    const shown = { shown: true, visible: false, position: 'below', available: [] }
+    Object.assign(workbench, { output: { subscribe: () => () => {}, getSnapshot: () => 0, get: () => shown, split: () => undefined, mount: () => () => {} } })
+    const focusSpy = vi.spyOn(documents, 'focusActive')
+    const { host } = await mount(createElement(QuerySplit, { tabId: q2.id, visible: false, cross: false, activate: () => documents.activate(q2.id), children: null }))
+    const press = () => act(async () => { host.querySelector('.output-sash')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, isPrimary: true })) })
+    await press()
+    expect([documents.getSnapshot().activeId, focusSpy.mock.calls.length]).toEqual([q2.id, 1])
+    await press()
+    expect(focusSpy).toHaveBeenCalledOnce()
   })
 
   it('shows a quiet Cancel, without a time, until the prompt before a run is answered', async () => {

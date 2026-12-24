@@ -389,6 +389,34 @@ describe('executeMultiTab: Cross-Engine orchestration, read-only guard, and mult
     expect(h.executeMultiCalls).toHaveLength(0)
   })
 
+  it('puts the caret on the first statement a locked multi-server tab refuses, so Next goes on to the second', async () => {
+    const s1 = sqlConnection(1)
+    const h = createHarness({ connections: [s1] })
+    const doc = h.docs.documents.openMultiQuery({
+      mode: 'same',
+      sql: 'SELECT 1;\nUPDATE dbo.Orders SET Status = 1;\nDELETE dbo.Orders;',
+      targets: [{ targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' }]
+    })
+    h.docs.documents.update(doc.id, { readOnlyLock: true })
+    const statement = (kind: string, startLine: number, readOnlyAllowed: boolean) => ({
+      category: 'dmlUnscoped' as const, kind, startLine, startColumn: 1, endLine: startLine, endColumn: 9, batchNumber: 1, tempOnly: false, readOnlyAllowed,
+      summary: kind, readOnlyReason: `${kind} is not allowed in Read-Only mode.`
+    })
+    const statements = [statement('SELECT', 1, true), statement('UPDATE', 2, false), statement('DELETE', 3, false)]
+    const setReadOnlyBlocked = vi.fn(), reveal = vi.spyOn(h.docs.documents, 'revealLine').mockReturnValue(true)
+    const deps: MultiExecuteDeps = {
+      ...h.deps, queries: { ...h.deps.queries, setReadOnlyBlocked },
+      api: { ...h.deps.api, classifySafety: async () => ({ ok: true, value: { statements, hasSyntaxErrors: false } as never }) }
+    }
+    expect(await executeMultiTab(doc.id, deps)).toEqual({ status: 'refused', reason: 'readOnlyViolation' })
+    expect(reveal).toHaveBeenCalledExactlyOnceWith(doc.id, 2, h.docs.documents.revision(doc.id), 'sqlserver')
+    expect(setReadOnlyBlocked).toHaveBeenLastCalledWith(doc.id, statements.slice(1), 'UPDATE is not allowed in Read-Only mode.', true)
+    // Text that changed meanwhile, or a query no window draws: the caret stayed, so Next starts at the first.
+    reveal.mockReturnValue(false)
+    await executeMultiTab(doc.id, deps)
+    expect(setReadOnlyBlocked.mock.lastCall![3]).toBe(false)
+  })
+
   it('maps File-mode read-only violation line numbers using parsed dialect startLines and refuses malformed File mode', async () => {
     const s1 = sqlConnection(1)
     const b1 = bqConnection(1)

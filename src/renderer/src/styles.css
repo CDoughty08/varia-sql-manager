@@ -1340,7 +1340,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-bar-action.query-run:hover:not(:disabled) { transition: none; }
 .query-run-face, .query-run-room { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: var(--varia-space-1); white-space: nowrap; }
 .query-run-room { visibility: hidden; }
-/* Where the bar has no room for the scope label or the button's words, a ring in the label's colors says only the selection runs. */
+/* Where the bar has no room for the scope label, a ring in the label's colors says only the selection runs. */
 .query-run[data-selection]::after { content: ''; position: absolute; inset: -1px; display: none; pointer-events: none; border: 2px solid var(--varia-warningForeground); border-radius: var(--varia-radius-sm); box-shadow: inset 0 0 0 1px var(--varia-banner-warningBackground); }
 .query-run-room[data-room="cancel"] { font-weight: 600; }
 .query-run-room [data-text]::before { content: attr(data-text); }
@@ -1394,7 +1394,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .object-search-database-scope { display: flex; align-items: center; gap: var(--varia-space-1); margin: var(--varia-space-1) 0; min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .object-search-database-scope > .chip { min-width: 0; max-width: 100%; gap: var(--varia-space-1); }
 .object-search-database-scope > .chip > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@container (max-width: 700px) { .query-bar .query-scope { display: none; } }
+@container (max-width: 700px) {
+  .query-bar .query-scope { display: none; }
+  .query-run[data-selection]::after { display: block; }
+}
 @container (max-width: 650px) { .query-bar .query-readonly-label { display: none; } }
 @container (max-width: 450px) { .query-bar .multi-swatch-stack { display: none; } }
 /* Reserve the target before sizing the optional estimate and execution scope, including in split groups. */
@@ -1424,22 +1427,42 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-run kbd { display: none; }
   .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label, .query-bar-action.parse-button .query-bar-label, .query-bar-action.query-lock-button .query-bar-label { display: none; }
 }
+/* An open transaction's chip, or a plan that is on, takes the room of a label or two, so that bar gives each up sooner: the
+   chip's time and the scope label, the Plan button's words, Run Selection, every word, then the chip's own. Its tooltip and
+   popover keep them. */
+@container (max-width: 860px) {
+  .query-bar .query-txn-chip-elapsed, .query-bar:has(.query-txn-chip) .query-scope { display: none; }
+  .query-bar:has(.query-txn-chip) .query-run[data-selection]::after { display: block; }
+}
+@container (max-width: 780px) {
+  .query-bar:has(.plan-menu-trigger[data-active]) .query-scope { display: none; }
+  .query-bar:has(.plan-menu-trigger[data-active]) .query-run[data-selection]::after { display: block; }
+}
+@container (500px < width <= 760px) {
+  .query-bar:has(.query-txn-chip) .plan-menu-trigger .query-bar-label { display: none; }
+  .query-bar:has(.query-txn-chip) .query-bar-action { padding: 0 var(--varia-space-1); }
+}
 /* Below this the widest Execute face, a preset environment tag and both lists no longer fit beside the labels in every system's font. */
 @container (max-width: 650px) {
-  .query-bar-label { display: none; }
-  .query-run[data-selection]::after { display: block; }
-  .query-bar-action { padding: 0 2px; }
-  .query-bar-action.query-run { padding: 0 var(--varia-space-1); }
+  .plan-menu-trigger .query-bar-label, .query-bar:has(.query-txn-chip) [data-long] { display: none; }
+  .query-bar-action { padding: 0 var(--varia-space-1); }
   .query-connection { --query-connection-start: calc(var(--varia-space-1) + 1px); gap: var(--varia-space-0); }
   /* Reserve compact space for the environment label and both selectors. */
   .query-connection-icon { display: none; }
 }
+@container (max-width: 580px) { .query-bar:has(.query-txn-chip) :is(.query-bar-label, .query-elapsed) { display: none; } }
+/* Two halves of a 1440px window still have the long labels. Below, Execute keeps its word in the room of the running time.
+   A BigQuery or multi-server bar has fewer buttons, so it has the room down to the next step. */
+@container (max-width: 560px) { .query-bar:not([data-bigquery], [data-multi-server]) [data-long] { display: none; } }
 /* A split's bar: the time and the divider go, and the buttons keep their size while the lists give up a little of theirs. */
 @container (max-width: 500px) {
+  .query-bar-label { display: none; }
   .query-bar-actions { gap: var(--varia-space-0); }
-  .query-bar-action { min-width: 24px; }
+  .query-bar-action { padding: 0 2px; min-width: 24px; }
+  .query-bar-action.query-run { padding: 0 var(--varia-space-1); }
   .query-bar-sep, .query-elapsed { display: none; }
 }
+@container (max-width: 470px) { .query-bar .query-txn-chip > span:not(.codicon, .icon) { display: none; } }
 /* The connection's own spacing goes before its names. Its tag still clears the border. */
 @container (max-width: 420px) {
   .query-connection { --query-connection-start: calc(var(--varia-space-0) + 1px); gap: 0; }
@@ -1501,7 +1524,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .bigquery-params-chip-label, .bigquery-session-chip-label { display: none; }
 }
 @container (max-width: 560px) {
-  .query-bar .query-txn-chip-elapsed { display: none; }
   .query-bar[data-bigquery] .query-connection :is(select.ui-field, .query-session-override) { min-width: var(--varia-control); }
 }
 @container (max-width: 400px) {

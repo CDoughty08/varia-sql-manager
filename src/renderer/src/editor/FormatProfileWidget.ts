@@ -221,7 +221,11 @@ export class FormatProfileWidget implements editor.IContentWidget {
 
     this.outsidePointerHandler = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (target && !this.domNode.contains(target)) this.dispose()
+      if (!target || this.domNode.contains(target)) return
+      const restore = this.domNode.contains(doc.activeElement)
+      this.dispose()
+      // A press that takes focus itself moves it on from here. One that takes none (the blank status bar) leaves it in the query.
+      if (restore) this.codeEditor.focus()
     }
     doc.addEventListener('pointerdown', this.outsidePointerHandler, true)
   }

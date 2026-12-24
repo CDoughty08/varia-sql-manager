@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
+import { createQueryEditor } from '../src/renderer/src/editor/create-editor'
 import { placeFunctionHelp } from '../src/renderer/src/editor/function-help'
 import { stylesheetRules } from './fixtures/css-rules'
+import { loadMonaco } from './fixtures/monaco-runtime'
 
 const above = 1, below = 2
 type Place = { position: { lineNumber: number; column: number }; preference: number[] } | null
@@ -71,4 +73,32 @@ describe('function help', () => {
     expect(f.layoutContentWidget).toHaveBeenCalledOnce()
     expect(f.room()).toBe('62px')
   })
+
+  it('is placed in every query editor, by the id Monaco gives its card', async () => {
+    const { monaco } = await loadMonaco(), host = document.body.appendChild(document.createElement('div'))
+    // Monaco asks for the help only once the editor's own text has the focus.
+    const provider = monaco.languages.registerSignatureHelpProvider('sql', {
+      signatureHelpTriggerCharacters: ['('],
+      provideSignatureHelp: () => ({ value: { signatures: [{ label: 'ROUND(value, length)', parameters: [{ label: 'value' }] }], activeSignature: 0, activeParameter: 0 }, dispose() {} })
+    })
+    const settings = { monacoOptions: () => ({ overviewRulerLanes: 0 }), bindEditor: () => ({ dispose() {} }) }, panes = { getSnapshot: () => ({ editor: true }), subscribe: () => () => {} }
+    const created = createQueryEditor({ monaco, editorOptions: settings, panes } as never, host), model = monaco.editor.createModel('SELECT ROUND(', 'sql')
+    try {
+      created.instance.setModel(model)
+      created.instance.setPosition({ lineNumber: 1, column: 14 })
+      created.instance.focus()
+      created.instance.getScrolledVisiblePosition = () => ({ top: 16, left: 60, height: 18 })
+      const overflow = document.querySelector<HTMLElement>('.editor-overflow-widgets')!
+      const measured = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) { return { top: 116, height: this.classList.contains('parameter-hints-widget') ? 62 : 400 } as DOMRect })
+      created.instance.trigger('test', 'editor.action.triggerParameterHints', {})
+      await vi.waitFor(() => expect(overflow.style.getPropertyValue('--function-help-room')).toBe('62px'))
+      expect(overflow.querySelector('.parameter-hints-widget')?.textContent).toContain('ROUND')
+      measured.mockRestore()
+    } finally {
+      provider.dispose()
+      created.dispose()
+      model.dispose()
+      host.remove()
+    }
+  }, 120_000)
 })

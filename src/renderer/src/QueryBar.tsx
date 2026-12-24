@@ -394,12 +394,12 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
 /**
  * The widest faces of Execute and Cancel, drawn unseen behind the shown one, so that selecting text, running and the
  * growing time never move the rest of the bar. The bar's width rules apply to these copies too, whatever the key, font or
- * density. Their text is CSS content (`data-text`), so the button's own text stays what it shows.
+ * density: a narrow bar drops the long words (`data-long`) first, and the short ones fit the room of the time. Their text is CSS content (`data-text`), so the button's own text stays what it shows.
  */
 function RunButtonRoom({ executeKey }: { executeKey?: string }) {
   return <>
-    <span className="query-run-room" aria-hidden="true"><Icon name="play" /><span className="query-bar-label" data-text="Run Selection" />{executeKey && <kbd data-text={executeKey} />}</span>
-    <span className="query-run-room" data-room="cancel" aria-hidden="true"><Icon name="debug-stop" /><span className="query-bar-label" data-text="Cancel" /><span className="query-elapsed" data-text={formatElapsed(3_599_000)} /></span>
+    <span className="query-run-room" aria-hidden="true"><Icon name="play" /><span className="query-bar-label" data-long="" data-text="Run Selection" />{executeKey && <kbd data-text={executeKey} />}</span>
+    <span className="query-run-room" data-room="cancel" aria-hidden="true"><Icon name="debug-stop" /><span className="query-bar-label" data-long="" data-text="Cancel" /><span className="query-elapsed" data-text={formatElapsed(3_599_000)} /></span>
   </>
 }
 
@@ -452,6 +452,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   const canCancel = useCommandEnabled('query.cancel', commandArgs)
   // Reserved, but nothing is sent until its prompt is answered: Cancel stays, without the running color and time.
   const waiting = useUnsentRunWaiting(queryKey)
+  const timed = startedAt !== undefined && !waiting
   const keys = { execute: useKeybindingLabel('query.execute'), cancel: useKeybindingLabel('query.cancel') }
   const accent = useConnectionAccent(model.color)
   const accentStyle = accent ? { '--query-bar-accent': accent } as CSSProperties : undefined
@@ -510,11 +511,11 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
     last.current = focused.current = control
     settle()
   }
-  // A blank part of the bar keeps focus where it is, as its buttons do; in another group's bar it goes to that query.
+  // The bar's blank parts (keepFocusOnChrome) and its buttons keep focus where it is. In another group's bar the press makes
+  // that query the active one, so the keyboard goes there too: typing, F5 and Save then mean the same query.
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (!pressesBlank(event.nativeEvent, event.currentTarget)) return
-    event.preventDefault()
-    activate(true)
+    if (event.button !== 0 || !isElement(event.target) || !event.currentTarget.contains(event.target)) return
+    if (event.defaultPrevented || pressesBlank(event.nativeEvent, event.currentTarget)) activate(true)
   }
   // Chromium can blur a control that turns disabled after the render that disabled it; that blur has no related target.
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
@@ -543,8 +544,8 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
         onPointerDown={keepFocus}
         onClick={() => { beforeButtonExecute(); void commands.execute(running ? 'query.cancel' : 'query.execute', commandArgs, 'toolbar') }}>
         <span className="query-run-face">{running
-          ? <><Icon name="debug-stop" /><span className="query-bar-label">Cancel</span>{startedAt !== undefined && !waiting && <QueryElapsed startedAt={startedAt} />}</>
-          : <><Icon name="play" /><span className="query-bar-label">{scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}</span>
+          ? <><Icon name="debug-stop" /><span className="query-bar-label" data-long={timed ? '' : undefined}>Cancel</span>{timed && <QueryElapsed startedAt={startedAt} />}</>
+          : <><Icon name="play" /><span className="query-bar-label">{scope.selected ? <>Run<span data-long=""> Selection</span></> : scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}</span>
         <RunButtonRoom executeKey={keys.execute?.text} />
       </button>
       <span className="query-scope" data-selection={scope.selected ? '' : undefined} data-statement-preview={scope.statementPreview ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}><span className="query-scope-text">{scope.pill}</span></span>

@@ -455,6 +455,8 @@ export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
     past: Math.round(Math.max(...[...connection.querySelectorAll('select')].map(list => box(list).right)) - box(connection).right)
   }
 })
+/** The chip that says the query's session has a transaction open. */
+export const queryTransactionChip = scope => queryBar(scope).getByRole('button', { name: /^Open transaction/ })
 export const queryScope = scope => queryBar(scope).locator(part.queryScope)
 export const queryConnection = scope => queryBar(scope).getByRole('group', { name: 'Connection', exact: true })
 /** The active query's server and database lists in its query bar. */

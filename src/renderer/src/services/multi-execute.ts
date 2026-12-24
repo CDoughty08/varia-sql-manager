@@ -250,7 +250,7 @@ function effectiveMultiTimeoutSeconds(targets: readonly ResolvedTarget[], defaul
 }
 
 export interface MultiExecuteDeps {
-  readonly documents: Pick<DocumentService, 'get' | 'getExecuteText' | 'getCrossEngineScripts' | 'getSnapshot'> & Partial<Pick<DocumentService, 'revision'>>
+  readonly documents: Pick<DocumentService, 'get' | 'getExecuteText' | 'getCrossEngineScripts' | 'getSnapshot'> & Partial<Pick<DocumentService, 'revision' | 'revealLine'>>
   readonly connections: Pick<ConnectionService, 'get' | 'isLive'>
   /** Optional remembered connection targets so disconnected enabled targets resolve their display name or host. */
   readonly targets?: { getSnapshot(): readonly ConnectionTarget[] }
@@ -259,7 +259,7 @@ export interface MultiExecuteDeps {
     isGated?(id: string): boolean
     executeMulti(tabId: string, request: MultiExecuteRequest & { readonly stopOnError?: boolean }): Promise<void>
     refuseReadOnly(tabId: string, violations: readonly ReadOnlyRefusalItem[]): void
-    setReadOnlyBlocked?(tabId: string, statements: readonly ClassifiedStatement[], summary: string): void
+    setReadOnlyBlocked?(tabId: string, statements: readonly ClassifiedStatement[], summary: string, revealed?: boolean): void
   }
   readonly settings: { get<K extends SettingKey>(key: K): SettingValue<K> }
   readonly api: Pick<VariaApi, 'bigQueryDryRun'> & Partial<Pick<VariaApi, 'classifySafety'>>
@@ -611,7 +611,9 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     if (blocked.length > 0 || classified.value.hasSyntaxErrors) {
       const items = blocked.length > 0 ? blocked : classified.value.statements
       const summary = items[0]?.readOnlyReason ?? 'Tab is locked in Read-Only mode.'
-      deps.queries.setReadOnlyBlocked?.(tabId, items, summary)
+      // As a single-server refusal does: the caret goes to the first statement, which the chip's popover describes.
+      const revealed = !!items[0] && capturedRevision !== undefined && !!deps.documents.revealLine?.(tabId, items[0].startLine, capturedRevision, provider)
+      deps.queries.setReadOnlyBlocked?.(tabId, items, summary, revealed)
       deps.notify(`Blocked in Read-Only mode: ${summary}`, 'warning')
       return { status: 'refused', reason: 'readOnlyViolation' }
     }

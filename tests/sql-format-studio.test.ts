@@ -462,6 +462,24 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
     w4.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true }))
     expect(onOpenStudio).toHaveBeenCalledTimes(1)
     expect(m4.removeContentWidget).toHaveBeenCalledWith(w4)
+
+    // 5. A press outside closes it, and gives the keyboard it held back to the editor, as Escape does
+    const elsewhere = document.body.appendChild(document.createElement('button'))
+    for (const held of [true, false]) {
+      const m5 = createEditorMock()
+      const w5 = new FormatProfileWidget(m5.fakeEditor, {
+        resolution, profiles: BUILT_IN_FORMAT_PROFILES, hasSelection: false,
+        onFormat: vi.fn(), onSetDefault: vi.fn(), onOpenStudio: vi.fn()
+      })
+      container.append(w5.getDomNode())
+      w5.afterRender(2)
+      if (!held) elsewhere.focus()
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      expect(m5.removeContentWidget).toHaveBeenCalledWith(w5)
+      expect(m5.fakeEditor.focus).toHaveBeenCalledTimes(held ? 1 : 0)
+      w5.getDomNode().remove()
+    }
+    elsewhere.remove()
     container.remove()
   })
 

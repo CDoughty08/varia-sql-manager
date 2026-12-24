@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { focusOnChrome, keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
+import RunBar from '../src/renderer/src/ssis-studio/RunBar'
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -19,14 +24,14 @@ const press = (selector: string, button = 0) => {
 describe('presses on a window\'s chrome', () => {
   it('keep focus in the query on dividers and the blank status bar, and leave every control its own press', () => {
     document.body.innerHTML = `
-      <div class="dv-sash"></div><div class="output-sash" role="separator" tabindex="0"></div>
+      <div class="dv-sash"></div><div class="output-sash" role="separator" tabindex="0"></div><div class="query-bar"><span class="scope">All</span><button class="parse"></button></div>
       <footer class="status-bar"><span class="blank">Connected.</span><button class="chip"><i class="icon"></i></button><button class="off" disabled>Zoom</button>
         <div class="query-status-bar"><span class="segment">master</span><span class="keyed" tabindex="0">MSSQL</span></div></footer>
       <main><p class="elsewhere">text</p></main>`
     const guard = keepFocusOnChrome(window)
     cleanups.push(() => guard.dispose())
-    for (const blank of ['.dv-sash', '.output-sash', '.status-bar', '.blank', '.off', '.segment']) expect(press(blank), blank).toBe(true)
-    for (const control of ['.chip', '.icon', '.keyed', '.elsewhere']) expect(press(control), control).toBe(false)
+    for (const blank of ['.dv-sash', '.output-sash', '.status-bar', '.blank', '.off', '.segment', '.scope']) expect(press(blank), blank).toBe(true)
+    for (const control of ['.chip', '.icon', '.keyed', '.parse', '.elsewhere']) expect(press(control), control).toBe(false)
     // Another button opens a menu, which takes focus and gives it back itself.
     expect(press('.blank', 2)).toBe(false)
     guard.dispose()
@@ -45,9 +50,64 @@ describe('presses on a window\'s chrome', () => {
     for (const pane of ['.hover', '.explorer-tree']) expect(focusOnChrome(document.querySelector(pane)), pane).toBe(false)
   })
 
+  it('still close and commit what does so as the keyboard leaves it, and never leave the keyboard nowhere', async () => {
+    document.body.innerHTML = `
+      <div class="monaco-editor"><textarea class="typing"></textarea></div><input class="filter"><div class="quick-input"><input class="palette"></div><input class="tab-rename">
+      <div class="popover"><button class="commit"></button></div><div class="output-sash"></div><footer class="status-bar"></footer><div class="query-bar"></div>`
+    const find = (selector: string) => document.querySelector<HTMLElement>(selector)!
+    const typing = find('.typing'), left = vi.fn()
+    // As the palette and the rename box do: gone once they lose focus. A filter commits and stays.
+    for (const box of ['.palette', '.tab-rename']) find(box).addEventListener('blur', event => (event.target as HTMLElement).remove())
+    for (const box of ['.filter', '.typing']) find(box).addEventListener('blur', () => { left(box) })
+    // A popover closes at a press outside it, after this handler has seen the press.
+    document.addEventListener('pointerdown', event => { if (!(event.target as HTMLElement).closest('.popover')) document.querySelector('.popover')?.remove() }, true)
+    const closed = vi.fn(() => { typing.focus() }), guard = keepFocusOnChrome(window, closed)
+    cleanups.push(() => guard.dispose())
+    const pressWith = async (focused: string, at: string) => {
+      find(focused).focus()
+      left.mockClear(); closed.mockClear()
+      expect(press(at), at).toBe(true)
+      await Promise.resolve()
+      return [document.activeElement!.className, closed.mock.calls.length, left.mock.calls.length]
+    }
+    expect(await pressWith('.commit', '.status-bar')).toEqual(['typing', 1, 0])
+    expect(await pressWith('.palette', '.status-bar')).toEqual(['typing', 1, 0])
+    expect(document.querySelector('.palette')).toBeNull()
+    expect(await pressWith('.tab-rename', '.output-sash')).toEqual(['typing', 1, 0])
+    expect(document.querySelector('.tab-rename')).toBeNull()
+    for (const at of ['.status-bar', '.output-sash', '.query-bar']) {
+      expect(await pressWith('.filter', at)).toEqual(['filter', 0, 1])
+      expect(await pressWith('.typing', at)).toEqual(['typing', 0, 0])
+    }
+    // Nothing had the keyboard, so nothing is owed it.
+    typing.blur()
+    closed.mockClear()
+    press('.status-bar')
+    await Promise.resolve()
+    expect(closed).not.toHaveBeenCalled()
+  })
+
+  it('close SSIS Studio\'s execution target menu', async () => {
+    document.body.innerHTML = '<div class="bar"></div><footer class="status-bar"></footer>'
+    const root = createRoot(document.querySelector('.bar')!), guard = keepFocusOnChrome(window), nothing = () => {}
+    cleanups.push(() => { act(() => root.unmount()) }, () => guard.dispose())
+    act(() => root.render(createElement(RunBar, {
+      status: 'idle', selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 0, warningCount: 0,
+      onRunPackage: nothing, onRunSelected: nothing, onTogglePauseAtStart: nothing, onStop: nothing, onToggleOutput: nothing, onSelectTarget: nothing,
+      executionTargets: { selectedTargetId: 'auto', resolvedTargetId: 'auto', targets: [] }
+    })))
+    const button = document.querySelector<HTMLElement>('[data-testid="ssis-target-selector-btn"]')!
+    button.getBoundingClientRect = () => ({ width: 120, height: 24, left: 0, bottom: 24 }) as DOMRect
+    act(() => button.click())
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    // A kept press sends no mousedown.
+    act(() => { expect(press('.status-bar')).toBe(true) })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('are watched in the main window and in every window that attaches', () => {
     const workbench = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
-    expect(workbench).toContain('keepFocusOnChrome(window)')
-    expect(workbench).toContain('keepFocusOnChrome(target)')
+    expect(workbench).toContain('keepFocusOnChrome(window, () => focusDrawnIn(window))')
+    expect(workbench).toContain('keepFocusOnChrome(target, () => focusDrawnIn(target))')
   })
 })
