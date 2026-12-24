@@ -7772,7 +7772,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-toolbar-search { flex: 0 1 170px; min-width: 120px; max-width: 190px; }
 .ssis-dock-search { flex: 0 1 150px; min-width: 110px; max-width: 165px; }
 /* The two filters give way before the title does, and the title before Save has to. With no package open it always fits. */
-@container ssis-variables (width < 760px) {
+@container ssis-variables (width < 800px) {
   .ssis-dock-bar > .ssis-toolbar-field { flex: 0 1 auto; min-width: 72px; }
   .ssis-dock-bar .ssis-compact-select { min-width: 0; }
   .ssis-dock-bar > .ssis-dock-search { min-width: 72px; }

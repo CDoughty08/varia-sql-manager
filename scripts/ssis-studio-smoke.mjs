@@ -905,7 +905,7 @@ try {
   }
   // The narrowest pane with the title, the name and the label of the scope list, where the bar is fullest.
   await varsBarAt(960, { title: true, name: true })
-  const overviewVarsBar = [], varsBarWidths = [930, 830, 760, 660, 640]
+  const overviewVarsBar = [], varsBarWidths = [930, 830, 800, 700, 660, 640]
   for (const width of varsBarWidths) overviewVarsBar.push(await varsBarAt(width, { title: false, name: true }))
   await varsBarAt(540, { title: false, name: true })
   await varsPane.evaluate(node => { node.style.width = '830px' })
