@@ -108,6 +108,9 @@
 
 #### Monitoring
 
+- **See the latest queries in Query Store:** The dashboard's time windows now follow the server's clock. Queries that had just run no longer go missing when the server's clock differs from your computer's.
+- **Session actions work while Activity Monitor refreshes:** **Details**, **Kill Process** and the plan commands no longer sometimes answer "Select a session first" when a new sample arrives just as you choose them.
+
 <!-- ui-fixes:monitor -->
 
 #### SQL Server Agent

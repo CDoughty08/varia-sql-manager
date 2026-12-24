@@ -1770,6 +1770,11 @@ internal static class IndexRebuildsChecks
 
             // 15d. Hot-Names + cold-Children with a winning pending overlay answers exact 2-part and 3-part WITHOUT loading cold Children
             //      and returns State == "ready" (not "partial" or "loading").
+            // 15c's load may still be ending after its lookup found the parts attached. A lookup that joins it once Children is
+            // evicted below is told they attached, finds them cold again and answers "loading".
+            var loadDeadline = Environment.TickCount64 + (long)Settle.TotalMilliseconds;
+            while (search.HasActiveColdLoadForChecks(id) && Environment.TickCount64 < loadDeadline) await Task.Delay(10);
+            check(!search.HasActiveColdLoadForChecks(id), "T-3b merge (15d): 15c's load ended");
             var winTable = MakeTable("orders", 2_000_000_000_000, "overlay_col_a", "overlay_col_b");
             winTable.Description = "Overlay fresh desc";
             search.TableRead(id, Billing, "stub_ov", "orders", winTable, detailFetch: search.Store.NextFetchNumber() + 10);

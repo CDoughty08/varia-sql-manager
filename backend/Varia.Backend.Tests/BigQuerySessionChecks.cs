@@ -1404,18 +1404,19 @@ internal static partial class BigQuerySessionChecks
             $"the next execution in a tab waits for its stopped job to finish: {next.Code} {Texts(next.Result?.Messages ?? [])}");
 
         // A plain close while a query runs never aborts the session holding its job (the safety net): the request ends detached.
+        // Only this tab's session counts: the end that failed above is retried in the background, and may land here.
         bq.HoldQueries = true;
         bq.KeepRunningAfterCancel = false;
         bq.Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var closeArgs = harness.Query(waitTab, "SELECT slow");
         var closing = harness.Call("query.execute", closeArgs);
         await Task.WhenAny(bq.Polling.Task, closing).WaitAsync(TimeSpan.FromSeconds(30));
-        var abortsBefore = bq.Aborts.Count;
         var plain = await harness.Close(waitTab);
         var result = (await closing.WaitAsync(TimeSpan.FromSeconds(30))).Result as QueryResult;
         var closeJob = bq.UserInserts.Last()["jobReference"]!["jobId"]!.GetValue<string>();
-        check(plain is { Code: "ok", Result.Closed: true } && result is { Status: "detached" } && !bq.Cancels.Contains(closeJob) && bq.Aborts.Count == abortsBefore,
-            $"a plain close while the tab's job runs leaves the job and its session: {plain.Code} {plain.Result} {result?.Status} cancels {bq.Cancels.Contains(closeJob)} aborts {bq.Aborts.Count - abortsBefore}");
+        var closeSession = bq.Jobs[closeJob].Session;
+        check(plain is { Code: "ok", Result.Closed: true } && result is { Status: "detached" } && !bq.Cancels.Contains(closeJob) && closeSession is not null && !bq.Aborts.Contains(closeSession),
+            $"a plain close while the tab's job runs leaves the job and its session: {plain.Code} {plain.Result} {result?.Status} cancels {bq.Cancels.Contains(closeJob)} session {closeSession} ended {string.Join(",", bq.Aborts)}");
         bq.Release(bq.Jobs[closeJob]);
         bq.HoldQueries = false;
 
