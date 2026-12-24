@@ -97,13 +97,27 @@ describe('dock pane sizes', () => {
 
   it('gives the room of a closed pane to the editor, also where its column is split, and takes it back', () => {
     const api = dock([['explorer', 278], [[['editor', 396], ['search', 240]], 414], ['properties', 332]], 1024)
-    keepDockSizes(api, 'explorer', () => api.getPanel('explorer')!.api.close())
+    keepDockSizes(api, ['explorer'], () => api.getPanel('explorer')!.api.close())
     expect([boxes(api).editor!.width, boxes(api).search!.width, boxes(api).properties!.width]).toEqual([692, 692, 332])
-    keepDockSizes(api, 'explorer', () => {
+    keepDockSizes(api, ['explorer'], () => {
       const panel = api.addPanel({ id: 'explorer', component: 'pane', minimumWidth: 200, minimumHeight: 100, position: { referencePanel: 'editor', direction: 'left' } })
       panel.group.api.moveTo({ position: 'left' })
     }, axis => axis === 'width' ? 278 : undefined)
     expect(Object.entries(boxes(api)).map(([id, box]) => [id, box.width]).sort()).toEqual([['editor', 414], ['explorer', 278], ['properties', 332], ['search', 414]])
+  })
+
+  it('keeps every size when a drop or a refused move leaves the panes where they are', () => {
+    for (const [name, layout] of Object.entries(layouts)) {
+      const api = dock(layout), before = boxes(api)
+      for (const { id } of api.panels) {
+        const panel = api.getPanel(id)!
+        // Its tab dropped back on its own header, on a free part of it, and a pop out that ends before anything closes.
+        keepDockSizes(api, [id], () => panel.api.moveTo({ group: panel.group, position: 'center', index: 0 }))
+        expect(boxes(api), `${id} on its own header: ${name}`).toEqual(before)
+        keepDockSizes(api, [id], () => {})
+        expect(boxes(api), `${id} left alone: ${name}`).toEqual(before)
+      }
+    }
   })
 
   it('keeps the editor wide when it is the one that is moved', () => {

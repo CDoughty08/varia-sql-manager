@@ -313,13 +313,21 @@ describe('file commands', () => {
     expect(documents.getSnapshot().documents.map(document => document.id)).toEqual([second.id])
     expect(files.getSnapshot().error).toContain('changed while confirming close')
   })
-  it('asks about a single unsaved query by its own prompt, not the list', async () => {
+  it('asks about a single unsaved query by its own prompt, not the list, before any query closes', async () => {
     const reviewUnsaved = vi.fn(async () => new Set<string>())
     const { documents, model, api, commands } = fixture({ reviewUnsaved })
+    documents.create('clean.sql', '', 'master')
     model(documents.create('dirty.sql', '', 'master').id).edit('SELECT dirty')
+    documents.create('last.sql', '', 'master')
+    const names = () => documents.getSnapshot().documents.map(document => document.name), all = names()
+    api.confirmClose.mockResolvedValueOnce({ ok: true, value: 'cancel' })
     await commands.run('file.closeAll')
-    expect(reviewUnsaved).not.toHaveBeenCalled()
+    expect(names()).toEqual(all)
     expect(api.confirmClose).toHaveBeenCalledExactlyOnceWith('dirty.sql')
+    await commands.run('file.closeAll')
+    expect(names()).toEqual([])
+    expect(api.confirmClose).toHaveBeenCalledTimes(2)
+    expect(reviewUnsaved).not.toHaveBeenCalled()
   })
   it('asks once about open transactions when closing many, ends each as its query closes, and closes nothing on Cancel', async () => {
     const { documents, queries, api, commands } = fixture()

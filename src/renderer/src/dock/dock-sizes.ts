@@ -115,14 +115,18 @@ const tidy = (node: DockTree): DockTree | undefined => typeof node === 'string' 
 /**
  * Call before a change that adds, moves or removes the panes `ids` (together, when a group moves), and the result after it.
  * Dockview shares the dock out evenly on each; here `arrangeDock` gives the sizes, from what the other panes had before.
+ * A change that asks for no size and leaves the dock nested as it was, such as a tab dropped back on its own header, moved
+ * nothing, so every pane then keeps its size.
  */
 export function holdDockSizes(api: DockviewApi, ids: readonly string[]): (wanted?: WantedSize) => void {
   if (api.hasMaximizedGroup()) return () => {}
-  const before = new Map(docked(api).filter(group => group.panels.some(panel => !ids.includes(panel.id))).map(group => [group.id, sizeOf(group)]))
+  const now = () => { const groups = new Map(docked(api).map(group => [group.id, group])); return { groups, nesting: nestingOf(api, groups) } }
+  const held = now(), nested = JSON.stringify(held.nesting), before = new Map([...held.groups].map(([id, group]) => [id, sizeOf(group)]))
+  const stay = new Set([...held.groups.values()].filter(group => group.panels.some(panel => !ids.includes(panel.id))).map(group => group.id))
   return wanted => {
-    const groups = new Map(docked(api).map(group => [group.id, group])), nesting = nestingOf(api, groups), tree = tidy(nesting)
-    if (tree === undefined || !before.size) return
-    const panes = new Map([...groups].map(([id, group]) => [id, { minimum: { width: group.minimumWidth, height: group.minimumHeight }, size: before.get(id), wanted }]))
+    const { groups, nesting } = now(), tree = tidy(nesting), unmoved = !wanted && JSON.stringify(nesting) === nested
+    if (tree === undefined || !stay.size) return
+    const panes = new Map([...groups].map(([id, group]) => [id, { minimum: { width: group.minimumWidth, height: group.minimumHeight }, size: unmoved || stay.has(id) ? before.get(id) : undefined, wanted }]))
     applySizes(nesting, groups, arrangeDock(tree, panes, { width: api.width, height: api.height }, api.getPanel(roomPane)?.group.id))
   }
 }
@@ -147,7 +151,7 @@ function applySizes(node: DockTree, groups: ReadonlyMap<string, DockviewGroupPan
  * Where the panes `ids`, dragged together, land when they dock on that side of `target`, or of the whole dock: what
  * `holdDockSizes` then gives them. `minimum` is for a pane from another window. Undefined when nothing here keeps its size.
  */
-export function dockLanding(api: DockviewApi, ids: readonly string[], side: string, wanted: WantedSize, minimum: Sizes, target?: DockviewGroupPanel): Rect | undefined {
+export function dockLanding(api: DockviewApi, ids: readonly string[], side: string, wanted: WantedSize | undefined, minimum: Sizes, target?: DockviewGroupPanel): Rect | undefined {
   if (!dockAxis(side) || api.hasMaximizedGroup()) return undefined
   const minimumOf = (panels: readonly IDockviewPanel[]): Sizes => ({ width: Math.max(...panels.map(panel => panel.minimumWidth ?? 100)), height: Math.max(...panels.map(panel => panel.minimumHeight ?? 100)) })
   const panes = new Map<string, DockPane>()
@@ -162,9 +166,9 @@ export function dockLanding(api: DockviewApi, ids: readonly string[], side: stri
   return arrangeDock(dockBeside(tree, moved, side, target?.id), panes, { width: api.width, height: api.height }, room).get(moved)
 }
 
-/** Runs a change of the pane `id` between the two halves of `holdDockSizes`. */
-export function keepDockSizes(api: DockviewApi, id: string, change: () => void, wanted?: WantedSize): void {
-  const settled = holdDockSizes(api, [id])
+/** Runs a change of the panes `ids` between the two halves of `holdDockSizes`. */
+export function keepDockSizes(api: DockviewApi, ids: readonly string[], change: () => void, wanted?: WantedSize): void {
+  const settled = holdDockSizes(api, ids)
   change()
   settled(wanted)
 }

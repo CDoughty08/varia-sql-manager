@@ -98,17 +98,19 @@ function DockShellInner<
     return saved ? sizeNow(saved, api[axis]) : axis === 'width' ? defaults.initialWidth : defaults.initialHeight
   }
 
-  /** What a pane docked on this side asks for: its size along that axis, and the rest as Dockview gives it. */
-  function sizeOn(api: DockviewApi, id: TPaneId, side: string | undefined, defaults = propsRef.current.panelDefaults(id, api)): WantedSize {
-    return axis => axis === dockAxis(side) ? dockSize(api, id, axis, defaults) : undefined
+  /** What a pane docked on this side asks for: its size along that axis, and the rest as Dockview gives it. On no side, nothing. */
+  function sizeOn(api: DockviewApi, id: TPaneId, side: string | undefined, defaults = propsRef.current.panelDefaults(id, api)): WantedSize | undefined {
+    const along = dockAxis(side)
+    return along && (axis => axis === along ? dockSize(api, id, axis, defaults) : undefined)
   }
 
-  function popOut(id: TPaneId, ids: readonly string[], at?: { x: number; y: number }): boolean {
+  /** Closes panes that go into a window of their own. The others have their sizes before it opens: should it be refused, the panes dock again among them. */
+  function undock(ids: readonly TPaneId[]) {
     const api = apiRef.current
-    let opened = false
-    if (api) keepDockSizes(api, id, () => { opened = popoutManager.popOut(api, ready.current, ids, at) })
-    return opened
+    if (api) keepDockSizes(api, ids, () => { for (const id of ids) { rememberDock(id); api.getPanel(id)?.api.close() } })
   }
+
+  const popOut = (ids: readonly string[], at?: { x: number; y: number }) => popoutManager.popOut(apiRef.current, ready.current, ids, at)
 
   const [popoutManager] = useState(() => new DockPopoutManager<TPaneId, TPopoutPaneId>({
     workspace,
@@ -118,7 +120,7 @@ function DockShellInner<
     hosts: paneHosts.hosts as Record<TPaneId, HTMLElement>,
     parking: () => parking.current,
     attachWindow: (target, scope, kind) => workbench.attachWindow(target, scope, kind),
-    rememberDock: id => rememberDock(id),
+    undock: ids => undock(ids),
     reveal: id => reveal(id),
     onRecordsChanged: records => setPopouts(records),
     onChanged: source => changed(source),
@@ -168,7 +170,7 @@ function DockShellInner<
     if (popoutManager.recordOf(id)) { popoutManager.removeFromWindow(id); return }
     rememberDock(id)
     const api = apiRef.current
-    if (api) keepDockSizes(api, id, () => api.getPanel(id)?.api.close())
+    if (api) keepDockSizes(api, [id], () => api.getPanel(id)?.api.close())
   }
 
   function close(id: TPaneId) {
@@ -183,7 +185,7 @@ function DockShellInner<
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!drop || (!drop.group && drop.position === 'center') || !api || !panel) return
     try {
-      keepDockSizes(api, id, () => {
+      keepDockSizes(api, [id], () => {
         if (drop.group) { if (drop.group !== panel.group || drop.position !== 'center') panel.api.moveTo({ group: drop.group, position: drop.position }); return }
         const group = api.addGroup({ direction: drop.position === 'top' ? 'above' : drop.position === 'bottom' ? 'below' : drop.position === 'center' ? 'right' : drop.position })
         panel.api.moveTo({ group, position: 'center' })
@@ -197,7 +199,7 @@ function DockShellInner<
     if (!api || !panel) return
     const reference = propsRef.current.dockReference(id, api.panels.map(item => ({ id: item.id, location: item.api.location.type, panel: item })))?.panel
     rememberDock(id)
-    keepDockSizes(api, id, () => {
+    keepDockSizes(api, [id], () => {
       if (reference) { panel.api.moveTo({ group: reference.group, position: side }); return }
       const group = api.addGroup({ direction: side === 'top' ? 'above' : side === 'bottom' ? 'below' : side })
       panel.api.moveTo({ group, position: 'center' })
@@ -210,7 +212,7 @@ function DockShellInner<
     const panel = apiRef.current?.getPanel(id), target = apiRef.current?.getPanel(other)
     if (!panel || !target || id === other) return
     rememberDock(id)
-    keepDockSizes(apiRef.current!, id, () => panel.api.moveTo({ group: target.group, position: 'center' }))
+    keepDockSizes(apiRef.current!, [id], () => panel.api.moveTo({ group: target.group, position: 'center' }))
   }
 
   function syncHeaders(api: DockviewApi) {
@@ -260,7 +262,7 @@ function DockShellInner<
       const previous = returnLocations.current[id]
       const defaults = propsRef.current.panelDefaults(id, api, previous)
       const side = previous?.position ?? defaults.position?.direction as string | undefined
-      keepDockSizes(api, id, () => {
+      keepDockSizes(api, [id], () => {
         panel = api.addPanel({
           id,
           title: propsRef.current.paneTitles[id],
@@ -404,7 +406,7 @@ function DockShellInner<
     close,
     forceClose: performClose,
     location,
-    moveToWindow: id => { popOut(id, [id]) },
+    moveToWindow: id => { popOut([id]) },
     moveToMainWindow: id => moveToMainWindow(id),
     dockAt,
     tabWith,
@@ -498,7 +500,7 @@ function DockShellInner<
         api,
         shellRoot,
         err => reportLayoutError(errorText(err)),
-        (ids, at) => popOut(ids[0] as TPaneId, ids, at),
+        popOut,
         () => shellRoot.classList.remove('dock-dragging'),
         undefined,
         undefined,

@@ -220,6 +220,10 @@ describe('editor group tab shelves', () => {
     view.resize(570, 72)
     view.activate('q6')
     expect([inset('top'), line()]).toEqual([['q3 2px', 'q4 2px'], [false, '-37px']])
+    // One whose foot is the pinned shelf's has the line of the foot only.
+    view.resize(570, 36)
+    view.activate('p1')
+    expect(line()).toEqual([false, '35px'])
     expect(fixture(0, 2).header.hasAttribute('data-shelf-line')).toBe(false)
   })
 
@@ -1042,8 +1046,12 @@ describe('editor group tab shelves', () => {
     const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(styles).toMatch(/\.tab-strip-more \{[^}]*width: var\(--tab-count-width, 40px\)/)
     // Under the count and the group's buttons, which are not part of a shelf, at the bottom of a strip of any height, and as
-    // borders: forced colors drop a shadow or gradient.
-    expect(styles).toMatch(/\.query-shelves-header::after, \.editor-groups \.query-shelves-header\[data-shelf-line\]::before \{[^}]*left: 0; right: 0; border-bottom: 1px solid var\(--varia-documentTabs-border\)/)
+    // borders: forced colors drop a shadow or gradient. Before the tabs, or a line would cover the foot of a tab's bar and ring.
+    expect(styles).toMatch(/\.query-shelves-header::before \{[^}]*inset: 0; border-bottom: 1px solid var\(--varia-documentTabs-border\)/)
+    expect(styles).toMatch(/\.query-shelves-header\[data-shelf-line\]::before \{ top: var\(--tab-shelf-line\); border-top: 1px solid var\(--varia-documentTabs-border\)/)
+    expect(styles).not.toMatch(/\.query-shelves-header[^{]*::after/)
+    // A shelf stands among the tabs, over those before it, so it draws no line of its own.
+    expect(styles).not.toMatch(/\.query-shelf \{[^}]*border/)
     expect(styles).not.toMatch(/\.query-shelves-header[^{]*\{[^}]*(box-shadow|gradient)/)
   })
 

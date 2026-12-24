@@ -234,8 +234,22 @@ try {
   await menu('window.togglePanelTabs')
   await expect(paneTab(page, 'explorer')).toBeVisible()
   await expect.poll(() => application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('window.togglePanelTabs').checked)).toBe(true)
-  // A panel closed and opened again, or docked elsewhere and back, keeps its width and leaves the rest to the editor.
   const explorerWidth = async () => (await pane('explorer').boundingBox())?.width
+  // A tab let go on its own header, or the editor's outside the window, which it cannot leave, moves nothing and resizes nothing.
+  const paneWidths = async () => [await explorerWidth(), (await pane('editor').boundingBox()).width]
+  const widths = await paneWidths()
+  for (const [id, to] of [['explorer', tab => [tab.x + 40, tab.y + tab.height / 2]], ['editor', tab => [tab.x + 40, tab.y + tab.height / 2]], ['editor', tab => [tab.x + 40, -40]]]) {
+    const tab = await paneTab(page, id).boundingBox()
+    await page.mouse.move(tab.x + 20, tab.y + tab.height / 2); await page.mouse.down()
+    await page.mouse.move(...to(tab), { steps: 6 })
+    await expect(page.locator(part.tabGhost)).toHaveCount(1)
+    await page.mouse.up()
+    await expect(page.locator(part.tabGhost)).toHaveCount(0)
+    // Dockview and the guides finish a drop over the next frames.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    expect(await paneWidths(), `the ${id} tab let go at ${to(tab)}`).toEqual(widths)
+  }
+  // A panel closed and opened again, or docked elsewhere and back, keeps its width and leaves the rest to the editor.
   await closePaneButton(page, 'explorer').click()
   await expect(pane('explorer')).toBeHidden()
   await windowPane('explorer')

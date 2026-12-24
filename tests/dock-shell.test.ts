@@ -312,6 +312,7 @@ describe('DockShell shared outer dock', () => {
     act(() => { handleRef.current?.reveal('variables') })
     act(() => { handleRef.current?.moveToWindow('variables') })
     expect(handleRef.current?.location('variables')).toBe('window')
+    expect(childDoc.querySelector('button[aria-label="Move back into main window"] [data-icon]')?.getAttribute('data-icon')).toBe('window-return')
 
     const popoutCloseBtn = childDoc.querySelector<HTMLButtonElement>('.popout-tab-close')
     expect(popoutCloseBtn).not.toBeNull()
@@ -324,6 +325,31 @@ describe('DockShell shared outer dock', () => {
     act(() => { popoutCloseBtn!.click() })
     await flushMicrotasks()
     expect(handleRef.current?.location('variables')).toBe('closed')
+  })
+
+  it('leaves every panel its size when a panel cannot move into a window of its own', async () => {
+    const { handleRef } = mountSsisDockShell({ allowPopout: true })
+    await flushMicrotasks()
+    const dock = handleRef.current!, api = dock.getApi()!
+    act(() => { api.layout(1440, 800); dock.reset(); dock.reveal('variables') })
+    const sizes = () => Object.fromEntries(api.panels.map(({ id, group }) => [id, [group.api.width, group.api.height]]).sort())
+    const before = sizes()
+    expect(before).toMatchObject({ solutionExplorer: [278, 800], variables: [830, 240], properties: [332, 800] })
+    // Nothing is laid out here: each panel is where those sizes put it, and all else is the whole dock.
+    const places: Record<string, DOMRect> = { solutionExplorer: new DOMRect(0, 0, 278, 800), editor: new DOMRect(278, 0, 830, 560), variables: new DOMRect(278, 560, 830, 240), properties: new DOMRect(1108, 0, 332, 800) }
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return places[api.panels.find(({ group }) => group.element === this)?.id ?? ''] ?? new DOMRect(0, 0, 1440, 800)
+    })
+    // The editor never leaves the main window, so nothing closes.
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    act(() => { dock.moveToWindow('editor') })
+    expect([open.mock.calls.length, sizes()]).toEqual([0, before])
+    // The system refuses the window: the panel docks again where it was.
+    for (const id of ['solutionExplorer', 'variables', 'properties'] as const) {
+      act(() => { dock.moveToWindow(id) })
+      expect([id, dock.location(id), sizes()]).toEqual([id, 'grid', before])
+    }
+    expect(open).toHaveBeenCalledTimes(3)
   })
 
   it('scopes paneDrag by workspace and disables pointer events on nested docks while .dock-dragging', () => {

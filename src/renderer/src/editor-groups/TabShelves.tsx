@@ -319,8 +319,9 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     this.list.style.height = `${this.viewportHeight}px`
     this.header.style.height = `${this.viewportHeight}px`
     this.list.style.setProperty('--tab-stack-scroll-top', `${this.scrollTop}px`)
+    // At the foot of the strip the header has its own.
     const line = shelves.length > 1 ? shelves[1].top - this.scrollTop - 1 : -1
-    this.header.toggleAttribute('data-shelf-line', line >= 0 && line < this.viewportHeight)
+    this.header.toggleAttribute('data-shelf-line', line >= 0 && line < this.viewportHeight - 1)
     this.header.style.setProperty('--tab-shelf-line', `${line}px`)
     this.resetScroll()
     this.shelves = shelves.map(shelf => ({ ...shelf, scrollTop: this.scrollTop }))

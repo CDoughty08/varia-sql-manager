@@ -63,6 +63,16 @@ describe('shared control styles', () => {
     expect([value(`${tab}:focus-visible::after`, 'outline'), value(`${tab}:focus-visible::after`, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder) !important', '-2px'])
     expect([value(ring, 'position'), value(ring, 'z-index'), value(ring, 'inset')]).toEqual(['absolute', '5', 'var(--tab-ring-top, 0px) 0 0 var(--tab-ring-left, 0px)'])
     expect(value(`${tab}:focus-visible, ${tab}[data-menu-target]`, 'outline')).toBe('none')
+    // A floating pill's ring follows the pill, and an inactive tab that is faded at rest has its ring and name in full.
+    const pill = '.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container', pillRing = `${pill} .dv-tab:is(:focus-visible, [data-menu-target])::after`
+    expect([value(pillRing, 'inset'), value(pillRing, 'border-radius')]).toEqual([value(`${pill} .dv-tab`, 'padding'), value(`${pill} .query-tab`, 'border-radius')])
+    expect([value(pillRing, 'inset'), value(pillRing, 'border-radius')]).toEqual(['2px', 'var(--varia-radius-sm)'])
+    expect(value('.editor-groups[data-tab-style] .dv-tabs-container .dv-tab:focus-visible .query-tab', 'opacity')).toBe('1')
+  })
+
+  it('gives the "… N more" cell the dividers of the tabs beside it: square, with a line on the right and below only', () => {
+    expect(['border', 'border-width', 'border-radius'].map(property => value('.query-shelf-more', property))).toEqual(['0 solid var(--varia-documentTabs-border)', '0 1px 1px 0', '0'])
+    expect([value('.query-tab', 'border-right'), value('.editor-groups .query-shelves-header::before', 'border-bottom')]).toEqual(Array(2).fill('1px solid var(--varia-documentTabs-border)'))
   })
 
   it('shows one highlight where a docked panel lands, and the whole ring of a check box at the edge of its cell', () => {

@@ -1784,6 +1784,10 @@ try {
     // The narrow pane shows no name at all.
     expect(await footerFit('sql-reporting-production-01.warehouse.example.com')).toEqual({ servers: 'whole', says, clipped: width ? [] : ['name'] })
   }
+  // What the narrow pane leaves out is in the tooltips.
+  await expect(explorerFreshnessScope(page)).toBeHidden()
+  await expect(explorerFreshness(page)).toHaveAttribute('title', 'Server Objects')
+  await expect(explorerServerCount(page)).toHaveAttribute('title', '2 connected servers')
   await pane.evaluate(element => { element.style.width = '' })
   // RowEnd's slot holds E2's environment tag and E3's live chips (none here: the stub's connections have no live status):
   // with the tag's own markup and rules, a custom label shows whole within its cap, and in a 200 px pane gives way

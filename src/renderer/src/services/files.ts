@@ -339,13 +339,17 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     return revision
   }
   /**
-   * One question about every unsaved document among `ids`, when there are several: what was chosen for each, or undefined
-   * for Cancel. A single one is asked about by its own prompt, as Close asks.
+   * One question about every unsaved document among `ids`: what was chosen for each, or undefined for Cancel. A single one
+   * is asked about by its own prompt, as Close asks, but before any other document closes.
    */
   private async reviewUnsaved(ids: readonly string[]): Promise<ReadonlyMap<string, ReviewedClose> | undefined> {
     const unsaved = this.documents.getSnapshot().documents.filter(document => ids.includes(document.id) && this.documents.hasUnsavedEdits(document.id))
-    if (unsaved.length < 2 || !this.options.reviewUnsaved) return new Map()
-    const revisions = new Map(unsaved.map(({ id }) => [id, this.documents.editRevision(id)]))
+    const revisions = new Map(unsaved.map(({ id }) => [id, this.documents.editRevision(id)])), [only] = unsaved
+    if (only && unsaved.length === 1) {
+      const decision = unwrap(await this.api.confirmClose(only.name))
+      return decision === 'cancel' ? undefined : new Map([[only.id, { decision, revision: revisions.get(only.id)! }]])
+    }
+    if (!only || !this.options.reviewUnsaved) return new Map()
     const save = await this.options.reviewUnsaved(unsaved.map(document => ({
       id: document.id, name: document.name, place: document.file?.path ?? (document.kind ? documentInfo(document).label : 'Not saved to a file')
     })))

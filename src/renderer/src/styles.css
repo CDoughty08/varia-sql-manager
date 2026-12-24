@@ -1146,17 +1146,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups-dock { --dv-tabs-and-actions-container-height: var(--varia-documentTab); --dv-tab-font-size: var(--varia-size-sm); }
 .editor-groups .dv-tabs-and-actions-container { background: var(--varia-documentTabs-background); }
 .editor-groups .dv-tab { padding: 0; background: none; }
-/* Each shelf's line goes on under the count and the group's buttons, to the group's edge: the pinned shelf's at the height TabShelves gives.
-   They are borders, since forced colors drop shadows and gradients. */
+/* The line under each shelf runs under its tabs, the count and the group's buttons to the group's edge: the pinned shelf's at the height
+   TabShelves gives. They are borders, since forced colors drop shadows and gradients, of a box before the tabs, whose bars and rings paint over it. */
 .editor-groups .query-shelves-header { position: relative; align-items: flex-start; }
-.editor-groups .query-shelves-header::after, .editor-groups .query-shelves-header[data-shelf-line]::before { content: ''; position: absolute; left: 0; right: 0; border-bottom: 1px solid var(--varia-documentTabs-border); pointer-events: none; }
-.editor-groups .query-shelves-header::after { bottom: 0; }
-.editor-groups .query-shelves-header::before { top: var(--tab-shelf-line); }
+.editor-groups .query-shelves-header::before { content: ''; position: absolute; inset: 0; border-bottom: 1px solid var(--varia-documentTabs-border); pointer-events: none; }
+.editor-groups .query-shelves-header[data-shelf-line]::before { top: var(--tab-shelf-line); border-top: 1px solid var(--varia-documentTabs-border); }
 .editor-groups .dv-tabs-container.query-shelves.dv-tabs-container--wrap { position: relative; flex: 1 1 0; min-width: 0; overflow: hidden; scrollbar-width: none; container-type: inline-size; }
 .editor-groups .query-shelves-header > .dv-void-container { flex: none; width: 0; }
 .editor-groups .query-shelves > .dv-tab { position: absolute; min-width: 0; box-sizing: border-box; }
 .editor-groups .query-shelves > .dv-tab[data-tab-overflow] { opacity: 0; pointer-events: none; }
-.query-shelf { position: absolute; left: 0; right: 0; pointer-events: none; border-bottom: 1px solid var(--varia-documentTabs-border); }
+.query-shelf { position: absolute; left: 0; right: 0; pointer-events: none; }
 .query-shelf-more { position: absolute; height: var(--varia-documentTab); box-sizing: border-box; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; color: var(--varia-documentTabs-inactiveForeground); background: var(--varia-documentTabs-background); border: 0 solid var(--varia-documentTabs-border); border-width: 0 1px 1px 0; border-radius: 0; pointer-events: auto; }
 .query-shelf-more:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
 .query-shelf-overflow { position: fixed; inset: auto; position-area: bottom span-left; position-try-fallbacks: flip-block, flip-inline; margin: 0; min-width: 220px; max-width: min(480px, 90vw); max-height: 50vh; overflow: auto; padding: 3px; pointer-events: auto; color: var(--varia-menu-foreground); background: var(--varia-menu-background); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }

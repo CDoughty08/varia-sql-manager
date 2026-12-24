@@ -136,7 +136,8 @@ Last Query, or results while focus is in the results pane):
 - **Closing several unsaved documents** in SQL Workbench (Close All, Close All But This, Close to the Right) asks once: **Save Changes**
   lists them with their files, all checked. Save Selected saves the checked ones and closes the rest without saving,
   Don't Save Any closes them all, and Cancel closes nothing. Canceling a file dialog on the way stops there. A single
-  unsaved document has its own prompt, as when it is closed alone (`UnsavedReviewService`, `FileService.closeMany`).
+  unsaved document has its own prompt, as when it is closed alone, also before anything closes (`UnsavedReviewService`,
+  `FileService.closeMany`).
   SSIS Studio asks about each unsaved document in turn: Cancel stops there, and the documents before it stay closed.
 - **Closing** a group's shown document shows the next one in that group (the one before at the strip's end):
   `DocumentService` asks `EditorGroupService.successor`, so the active document changes once. An emptied group goes and

@@ -459,6 +459,7 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     const back = handles()[0]
     expect(back.closest('.dv-tabs-and-actions-container')).not.toBeNull()
     expect([back.tagName, back.getAttribute('aria-label'), back.getAttribute('draggable')]).toEqual(['BUTTON', 'Move window back into main window', 'true'])
+    expect(back.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('window-return')
     const { api } = controller.paneFor(record.id)!
     const box = (left: number) => ({ left, right: left + 400, top: 0, bottom: 600, width: 400, height: 600, x: left, y: 0, toJSON: () => ({}) })
     page.querySelector<HTMLElement>('.editor-groups-root')!.getBoundingClientRect = () => ({ ...box(0), right: 800, width: 800 })
