@@ -517,7 +517,7 @@ try {
   }
   // A wider bar has the label's room between Execute and the Parameters button, as wide with the chip as without it.
   const parameterQuery = 'SELECT order_id, region FROM sales.orders WHERE region = @region'
-  const estimated = () => expect(queryBar(page).getByRole('status', { name: /^Estimate: \d/ })).toBeVisible({ timeout: 20000 })
+  const estimated = () => expect(queryBar(page).getByRole('status', { name: 'Estimate: No estimate', exact: true })).toBeVisible({ timeout: 20000 }) // the emulator's
   const wideStarts = async () => {
     await setQuery(parameterQuery)
     await expect(queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ })).toBeVisible({ timeout: 20000 })
