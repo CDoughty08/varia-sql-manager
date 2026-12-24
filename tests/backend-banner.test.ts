@@ -12,7 +12,7 @@ import { ConnectionService } from '../src/renderer/src/services/connections'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { contextRecord } from '../src/shared/commands/context-keys'
-import { backendApi, readyBackend } from './fixtures/workbench'
+import { backendApi, connectionInfo, readyBackend } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -69,6 +69,49 @@ describe('BackendBanner single-crash Copy details', () => {
     await act(async () => { copyButton!.click() })
     expect(writeClipboardText).toHaveBeenCalledWith(crashDetails)
     expect([...popover!.querySelectorAll('button')].some(btn => btn.textContent === 'Copied')).toBe(true)
+  })
+
+  it('gets out of the way once every connection is back, keeps its chip, and gives up the focus with its buttons', async () => {
+    const host = document.createElement('div'), editor = document.createElement('textarea')
+    document.body.append(host, editor)
+    const api = backendApi(readyBackend(1)), connections = new ConnectionService(), backend = new BackendStateService(api, connections)
+    const commands = new CommandService({ state: () => contextRecord('win32', { hasReconnectableConnection: true, backendReady: true }), modalOpen: () => false })
+    const reconnectAll = vi.fn()
+    commands.register('connection.reconnectAll', { run: reconnectAll })
+    const workbench = { backend, commands, context: { subscribe: () => () => {} } } as unknown as Workbench
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); backend.dispose(); commands.dispose(); connections.dispose(); host.remove(); editor.remove() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(BackendBanner, { onFocusLost: () => { editor.focus() } }) })) })
+    const popover = () => document.body.querySelector<HTMLElement>('.backend-banner'), chip = () => host.querySelector<HTMLButtonElement>('button.backend-status')
+    const button = (name: string) => [...popover()!.querySelectorAll('button')].find(item => item.textContent === name)!
+    const press = (name: string) => act(async () => { button(name).focus(); button(name).click() })
+    const options = { server: 'a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
+    await act(async () => {
+      connections.add(connectionInfo('server-a', 1), options)
+      api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 }, details: 'boom' })
+      api.push(readyBackend(2))
+    })
+    await press('Reconnect All')
+    expect(reconnectAll).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(editor)
+    expect(popover()).not.toBeNull()
+    // A button still focused as the last connection comes back does not leave the focus on the page.
+    act(() => { button('Copy details').focus() })
+    await act(async () => { connections.replace('server-a', connectionInfo('server-a2', 2), options) })
+    expect(popover()).toBeNull()
+    expect(document.activeElement).toBe(editor)
+    expect(chip()?.getAttribute('data-has-notice')).toBe('true')
+    // The report stays behind the chip until it is dismissed.
+    await act(async () => { chip()!.click() })
+    expect(popover()?.textContent).toContain('No connection is lost any more.')
+    await press('Dismiss')
+    expect([popover(), chip()]).toEqual([null, null])
+    expect(document.activeElement).toBe(editor)
+    // The dot shows the notice's severity.
+    await act(async () => { api.push({ status: 'unresponsive', generation: 2, silentMs: 15_000 }) })
+    expect([popover()?.dataset.tone, chip()?.querySelector('.status-dot')?.className]).toEqual(['warning', 'status-dot warning'])
+    await act(async () => { api.push({ status: 'failed', reason: 'crashLoop', message: 'm', details: 'd' }) })
+    expect([popover()?.dataset.tone, chip()?.querySelector('.status-dot')?.className]).toEqual(['error', 'status-dot error'])
   })
 })
 

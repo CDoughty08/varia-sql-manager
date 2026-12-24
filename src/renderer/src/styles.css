@@ -142,6 +142,8 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 /* Forced colours would paint the dot Canvas on Canvas, and the X it stands in for is hidden. */
 @media (forced-colors: active) { .dirty-dot { background: CanvasText; forced-color-adjust: none; } }
 .status-dot.online { background: var(--varia-statusBar-onlineIndicator); }
+.status-dot.warning { background: var(--varia-warningForeground); }
+.status-dot.error { background: var(--varia-errorForeground); }
 @media (forced-colors: active) { .status-dot, .connect-live-dot { forced-color-adjust: none; } }
 .toolbar-divider { height: 20px; width: 1px; background: var(--varia-toolbar-separatorBackground); margin: 0 5px; }
 .execute:not(.primary) { color: var(--varia-successForeground); }
@@ -2806,6 +2808,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-bar { position: relative; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; height: var(--varia-status); overflow: hidden; background: var(--varia-statusBar-background); color: var(--varia-statusBar-foreground); border-top: 1px solid var(--varia-statusBar-border); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; line-height: 16px; padding: 0 13px; }
 .status-bar[data-state="executing"] { background: var(--varia-statusBar-executingBackground); color: var(--varia-statusBar-executingForeground); }
 .status-bar[data-state="disconnected"] { background: var(--varia-statusBar-disconnectedBackground); color: var(--varia-statusBar-disconnectedForeground); }
+.status-bar[data-state="warning"] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 .status-bar[data-state="error"] { background: var(--varia-statusBar-errorBackground); color: var(--varia-statusBar-errorForeground); }
 .status-bar > .backend-status { position: relative; display: flex; align-items: center; gap: 8px; }
 .status-bar > .backend-status.compact { align-self: stretch; gap: 0; padding: 0 2px; }
@@ -2926,6 +2929,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .state-chip-popover[data-tone="error"] .state-chip-popover-icon { color: var(--varia-notificationsErrorIcon-foreground); flex: none; }
 .state-chip-popover.query-size-warning { flex-direction: row; align-items: flex-start; gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .state-chip-popover.backend-banner { max-width: min(268px, calc(100vw - 16px)); gap: var(--varia-space-2); }
+.backend-banner-content { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .backend-banner-text { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .backend-banner-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .backend-banner-actions button { color: inherit; border-color: var(--varia-button-border); padding: 2px 8px; }

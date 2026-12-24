@@ -85,15 +85,38 @@ describe('Connect dialog: BigQuery', () => {
     // Encrypt, TLS, SqlClient's Advanced Properties and the connection string are SQL Server's.
     for (const selector of ['#connect-encrypt', '#connect-hostname']) expect(view.$(selector), selector).toBeNull()
     expect([...view.host.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).not.toContain('Connection String')
-    await view.set('#connect-bq-project', 'varia-alpha')
     await view.click('Undo')
     expect(view.serverType()).toBe('sqlserver')
     expect(view.$<HTMLInputElement>('#connect-server')!.value).toBe('sql01.example')
+    // Undo is offered only for the switch just made: not after itself, nor once a field is edited.
+    expect(() => view.button('Undo')).toThrow('Missing button')
+    await view.setServerType('bigquery')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect(() => view.button('Undo')).toThrow('Missing button')
+    await view.setServerType('sqlserver')
     await view.setServerType('bigquery')
     expect(view.$<HTMLInputElement>('#connect-bq-project')!.value).toBe('varia-alpha')
-    // Undo is offered only for the switch just made.
-    await view.click('Undo')
-    expect(() => view.button('Undo')).toThrow('Missing button')
+  })
+
+  it('says the type changed above the footer, out of the fields\' way, only while it is still news', async () => {
+    const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }, favorite: false, lastConnected: '2026-11-10T10:00:00.000Z' }
+    const view = await mount({ bigQuery: [saved], sqlLastConnected: '2026-11-11T10:00:00.000Z' })
+    const note = () => [...view.host.querySelectorAll('[role="status"]')].find(item => item.textContent?.startsWith('Server type changed to '))
+    const row = () => [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.textContent?.includes('varia-alpha'))!
+    await view.setServerType('bigquery')
+    expect(note()?.textContent).toContain('Server type changed to BigQuery; the SQL Server fields are kept.')
+    expect(note()?.closest('.connect-outcome')).not.toBeNull()
+    await view.click('Reset')
+    expect(note()).toBeUndefined()
+    await view.setServerType('sqlserver')
+    expect(note()?.textContent).toContain('Server type changed to SQL Server; the BigQuery fields are kept.')
+    // A row of the other type switches too, but there it is the connection chosen that says so.
+    await act(async () => row().click())
+    expect([view.serverType(), note()]).toEqual(['bigquery', undefined])
+    // An edit in either type's fields ends it.
+    await view.setServerType('sqlserver')
+    await view.set('#connect-server', 'sql02.example')
+    expect(note()).toBeUndefined()
   })
 
   it('shows all the labels of the saved connection a typed project names, and takes them back for another project', async () => {
@@ -264,7 +287,7 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.onClose).toHaveBeenCalled()
   })
 
-  it('keeps Reconnect on startup per type across a switch and Undo', async () => {
+  it('keeps Reconnect on startup per type across a switch, Reset and Undo', async () => {
     const profile: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }, favorite: false, lastConnected: '2026-11-10T10:00:00.000Z', autoReconnect: 'off' }
     const view = await mount({ bigQuery: [profile], sqlLastConnected: '2026-11-11T10:00:00.000Z' })
     expect(view.serverType()).toBe('sqlserver')
@@ -275,9 +298,11 @@ describe('Connect dialog: BigQuery', () => {
     // Reset clears the shown type's value only.
     await view.click('Reset')
     expect(view.$<HTMLSelectElement>('#connect-auto-reconnect')!.value).toBe('inherit')
-    await view.click('Undo')
-    expect(view.serverType()).toBe('sqlserver')
+    await view.setServerType('sqlserver')
     expect(view.$<HTMLSelectElement>('#connect-auto-reconnect')!.value).toBe('on')
+    await view.setServerType('bigquery')
+    await view.click('Undo')
+    expect([view.serverType(), view.$<HTMLSelectElement>('#connect-auto-reconnect')!.value]).toEqual(['sqlserver', 'on'])
   })
 
   it('asks about unsaved edits in the type not shown before closing, showing that type', async () => {

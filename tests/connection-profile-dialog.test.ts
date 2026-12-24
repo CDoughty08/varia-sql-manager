@@ -741,6 +741,49 @@ describe('Save and Test Connection', () => {
     expect(text(view)).not.toContain('Could not load databases')
   })
 
+  it('drops what the last action said once Reset, a folder change or a load moves on, and keeps a save\'s answer while databases load', async () => {
+    const view = await mount()
+    let name = 'On profile'
+    const save = async () => {
+      await view.choose(name)
+      await pick(view, '#connect-name', name += '*')
+      await act(async () => view.button('Save').click())
+      expect(text(view)).toContain('Saved to History.')
+    }
+    const press = (name: string) => act(async () => view.button(name).click())
+    await save()
+    // Focusing Database Name loads its list: the save's answer stays.
+    discover({ ok: true, value: [] })
+    await act(async () => view.host.querySelector<HTMLInputElement>('#connect-database')!.focus())
+    expect(text(view)).toContain('No databases are visible to this login.')
+    expect(text(view)).toContain('Saved to History.')
+    await press('Reset')
+    expect(text(view)).not.toContain('Saved to History.')
+    await save()
+    await press('New connection folder')
+    await pick(view, 'input[aria-label="New folder name"]', 'Production')
+    await press('Create')
+    expect(text(view)).not.toContain('Saved to History.')
+    await save()
+    await press('Rename folder Production')
+    await pick(view, '.connect-folder-input', 'Live')
+    await act(async () => view.host.querySelector<HTMLButtonElement>('.connect-folder-input ~ .primary')!.click())
+    expect(text(view)).not.toContain('Saved to History.')
+    await save()
+    await press('Delete folder Live')
+    expect(text(view)).not.toContain('Saved to History.')
+    // A stopped test is over once the list loads.
+    const held = deferred<Awaited<ReturnType<VariaApi['discoverDatabases']>>>()
+    vi.mocked(window.varia.discoverDatabases).mockReturnValueOnce(held.promise)
+    await press('Test Connection')
+    await press('Stop')
+    await act(async () => held.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }))
+    expect(text(view)).toContain('Test canceled.')
+    discover({ ok: true, value: [] })
+    await press('Load databases')
+    expect(text(view)).not.toContain('Test canceled.')
+  })
+
   it('says a remembered password was forgotten only when the saved settings changed', async () => {
     const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
     await view.choose('Sql profile')
@@ -822,10 +865,25 @@ describe('Save and Test Connection', () => {
     expect(panel.textContent).toContain(errorNumber === 18487 ? 'Password expired' : 'Password must be changed')
     expect(panel.textContent).toContain(`reader on ${saved.options.server}`)
     expect(panel.textContent).toContain('Using the saved password as the current password.')
-    // Mismatch shows inline alert and keeps submit disabled.
+    // What a field needs is said once, in a line kept for it, on that field; Enter only goes to the field.
+    const field = (name: string) => view.host.querySelector<HTMLInputElement>(`#connect-${name}-password`)!
+    const enter = (name: string) => act(async () => { field(name).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    const notes = () => [...panel.querySelectorAll('[role="alert"]')].map(item => item.textContent)
+    const invalid = () => [...panel.querySelectorAll('[aria-invalid="true"]')].map(item => [item.id, item.getAttribute('aria-describedby')])
+    const noteRow = () => panel.querySelector('.connect-note-row')
+    expect([notes(), !!noteRow()]).toEqual([[], true])
+    await enter('new')
+    expect([notes(), invalid(), document.activeElement?.id]).toEqual([['Enter a new password.'], [['connect-new-password', 'connect-change-password-note']], 'connect-new-password'])
     await setValue('#connect-new-password', 'New#Strong1')
+    expect(notes()).toEqual([])
+    await enter('new')
+    expect([notes(), invalid(), document.activeElement?.id]).toEqual([['Confirm the new password.'], [['connect-confirm-password', 'connect-change-password-note']], 'connect-confirm-password'])
     await setValue('#connect-confirm-password', 'Different#2')
-    expect(view.host.querySelector('#connect-confirm-password-error')?.textContent).toContain('do not match')
+    field('new').focus()
+    await enter('new')
+    expect([notes(), invalid(), document.activeElement?.id]).toEqual([['The new passwords do not match.'], [['connect-confirm-password', 'connect-change-password-note']], 'connect-confirm-password'])
+    expect(noteRow()?.contains(panel.querySelector('[role="alert"]'))).toBe(true)
+    expect(panel.querySelector('.inline-error')).toBeNull()
     expect(view.button('Change Password & Connect').disabled).toBe(true)
     // Escape dismisses only the inline Change Password panel without closing ConnectDialog.
     await act(async () => { panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
@@ -853,6 +911,26 @@ describe('Save and Test Connection', () => {
       expect.objectContaining({ remember: true })
     )
     expect(view.onConnected).toHaveBeenCalledOnce()
+  })
+
+  it('says a stopped password change in its line, and a refused one as an error with its details', async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
+    await view.choose('Sql profile')
+    view.api.connect.mockResolvedValueOnce({ ok: false, error: 'Password must be changed.', code: 'SQL_ERROR', details: { number: 18488, state: 1, class: 14, server: saved.options.server } })
+    await act(async () => view.button('Connect').click())
+    const panel = view.host.querySelector<HTMLElement>('.connect-change-password')!
+    await pick(view, '#connect-new-password', 'New#Strong1')
+    await pick(view, '#connect-confirm-password', 'New#Strong1')
+    view.api.changePassword.mockResolvedValueOnce({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
+    await act(async () => view.button('Change Password & Connect').click())
+    expect([panel.querySelector('.connect-note-row')?.textContent, panel.querySelector('.inline-error')]).toEqual(['Password change canceled.', null])
+    view.api.changePassword.mockResolvedValueOnce({ ok: false, error: 'Password validation failed.', code: 'SQL_ERROR', details: { number: 18466, state: 1, class: 14, server: saved.options.server } })
+    await act(async () => view.button('Change Password & Connect').click())
+    expect(panel.querySelector('.connect-note-row')?.textContent).toBe('')
+    expect(panel.querySelector('.inline-error')?.textContent).toContain('Password validation failed.')
+    expect(panel.querySelector('.inline-error')?.textContent).toContain('Copy details')
+    // Back in the field to correct, not on the button that was Stop.
+    expect(document.activeElement?.id).toBe('connect-new-password')
   })
 
   it('clearly informs the user when Change Password succeeds but the follow-up connect still fails', async () => {

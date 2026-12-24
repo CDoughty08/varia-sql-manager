@@ -2807,7 +2807,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   (`ENOENT`, `EACCES`) and incompatible builds fail at once. In development a missing `Varia.Backend.dll` is a spawn
   failure (checked before every launch, else `dotnet` would read as a crash loop).
 - **Silence.** Main sends PING every 5 s; any frame counts as liveness. After 15 s without one the state is
-  `unresponsive` and a banner offers **Restart now**; only a frame returns it to `ready`. A silent backend is never
+  `unresponsive`, the status bar and its dot take the warning color, and a banner offers **Restart now**; only a frame returns it to `ready`. A silent backend is never
   killed automatically (a restart rolls back open transactions). The watchdog ticks every second; a tick more than 2 s
   late (main stalled) restarts the silence window, and every silence decision first yields one turn for frames already
   in the pipe. `powerMonitor` suspend pauses silence decisions entirely; resume restarts the window.
@@ -2829,7 +2829,13 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 - **Reconnect.** A lost connection stays in Object Explorer as "{server} — connection lost" with **Reconnect…** and
   **Remove**. [Reconnecting the server](connections-explorer.md#disconnect-reconnect-and-remove) reattaches its query
   tabs. Their first execution starts with "This query opened a new SQL session. The previous session ended
-  when the SQL backend restarted, so its SET options, temporary tables, and open transaction no longer exist."
+  when the SQL backend restarted, so its SET options, temporary tables, and open transaction no longer exist." After the
+  user's own Disconnect it says "…ended when you disconnected, so its SET options and temporary tables no longer exist."
+  instead, and in BigQuery "This query started a new BigQuery session because you disconnected. Temp tables and variables
+  from the earlier session are not in it." A run that belonged to the old session keeps the notice for the next one, and a
+  **Fresh each run** query says nothing. Once every connection a restart took is live again or removed, its banner closes;
+  the status bar chip keeps the report, with "No connection is lost any more.", until **Dismiss**. When a banner's button
+  goes away, focus returns to the document.
 
 ## Limits
 

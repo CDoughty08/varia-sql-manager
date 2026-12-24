@@ -358,21 +358,28 @@ try {
   await expect(await explorerRow(page, 'crash-server')).toHaveAttribute('aria-expanded', 'true')
   await expect(await explorerRow(page, 'crash-server')).toHaveAttribute('id', retainedRootId)
   await expect(explorerSearchBox(page)).toHaveCount(1)
+  // The only connection lost is back, so the notice is out of the query's way, behind its status bar chip.
+  await expect(banner()).toHaveCount(0)
   await expect(queryStatus(page)).not.toContainText('Connection lost.')
   await expect(queryStatus(page)).not.toContainText('Disconnected')
   await expect(execute()).toBeEnabled()
   await execute().click()
   await expect(anyResultGrid(page)).toHaveAttribute('aria-rowcount', '2')
   await expect(gridCell(0, 1)).toHaveText('2')
-  // At 1024x700 with the restart banner, the grid's header and row still fit inside the query's output.
+  // At 1024x700 the grid's header and row still fit inside the query's output.
   const shown = locator => locator.evaluate(element => { const box = element.getBoundingClientRect(), pane = element.closest('[role="tabpanel"]').getBoundingClientRect(); return box.height > 0 && box.top >= pane.top - 0.5 && box.bottom <= pane.bottom + 0.5 })
   await expect.poll(() => shown(anyResultGrid(page).getByRole('columnheader').first())).toBe(true)
   await expect.poll(() => shown(gridCell(0, 1))).toBe(true)
   await expect(await messages()).toContainText(newSession)
   recorded = await calls()
   expect(recorded.filter(call => call.method === 'query.execute').map(call => call.generation)).toEqual([1, 2])
+  await backendReady(page, 'fake').click()
+  await expect(banner()).toContainText('nothing was re-run. No connection is lost any more.')
+  await expect(banner().getByRole('button', { name: 'Reconnect…', exact: true })).toHaveCount(0)
   await banner().getByRole('button', { name: 'Dismiss', exact: true }).click()
   await expect(banner()).toHaveCount(0)
+  // Dismiss gives the focus back to the query, whose next key works at once.
+  await expect(editorTextbox(page)).toBeFocused()
   console.log('Crash during execute passed: BACKEND_LOST, lost Explorer row and its menu, Execute hint, restart with a new pid, nothing re-run, and Reconnect with the new-session line.')
 
   // A manual restart asks first while servers are connected, and resets the breaker.
@@ -424,6 +431,7 @@ try {
   await writeFile(join(control, 'silent-6'), '')
   await expect(banner()).toContainText('The SQL backend is not responding.', { timeout: 20000 })
   await expect(statusBar()).toContainText('SQL backend not responding…')
+  await expect(statusBar()).toHaveAttribute('data-state', 'warning')
   await page.waitForTimeout(3000)
   expect(await hooks()).toMatchObject({ pid: silent.pid, state: { status: 'unresponsive', generation: 6 } })
   await rm(join(control, 'silent-6'))

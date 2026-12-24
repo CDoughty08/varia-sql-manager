@@ -38,8 +38,8 @@ See [query hints](language-services.md#query-hints) for result navigation and wh
 
 **Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to
 last (across both libraries; SQL Server when there is none). The arrow keys only move between the two types; Enter, Space or a
-click picks one, because picking BigQuery checks the sign-in. Switching keeps each type's fields, and the note under it
-offers **Undo** back to the previous type. Choosing a history row switches to its type. BigQuery has no Connection String
+click picks one, because picking BigQuery checks the sign-in. Switching keeps each type's fields, and a note above the
+footer offers **Undo** back to the previous type until the first edit, Reset or attempt. Choosing a history row switches to its type. BigQuery has no Connection String
 tab, no Encrypt, TLS or SqlClient options and no Register server.
 
 | Field | What it does |

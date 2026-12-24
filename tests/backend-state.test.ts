@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BackendState } from '../src/shared/contracts'
-import { BackendStateService, liveGeneration } from '../src/renderer/src/services/backend'
+import { BackendStateService, backendSeverity, liveGeneration } from '../src/renderer/src/services/backend'
 import { ConnectionService } from '../src/renderer/src/services/connections'
 import { noticeText } from '../src/renderer/src/BackendBanner'
+import { stylesheetRules } from './fixtures/css-rules'
 import { backendApi, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const cleanups: (() => void)[] = []
@@ -65,6 +66,48 @@ describe('BackendStateService', () => {
     // A page that missed the restart push still learns from the next generation's state.
     service.receive({ status: 'starting', generation: 2 })
     expect(connections.get('server-a')?.lost).toBe(true)
+  })
+  it('says once every connection a restart took is live again or removed, and not before', () => {
+    const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)
+    cleanups.push(() => { service.dispose(); connections.dispose() })
+    const options = { server: 'a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
+    const recovered = () => service.getSnapshot().notice?.recovered
+    for (const server of ['server-a', 'server-b']) connections.add(connectionInfo(server, 1), options)
+    service.receive(restarting(1, 'crash', 2))
+    service.receive(readyBackend(2))
+    connections.replace('server-a', connectionInfo('server-a2', 2), options)
+    expect(recovered()).toBeUndefined()
+    connections.remove('server-b')
+    expect(recovered()).toBe(true)
+    expect(noticeText(service.getSnapshot().notice!)).toMatch(/nothing was re-run\. No connection is lost any more\.$/)
+    // The next loss is news again.
+    service.receive(restarting(2, 'crash', 1))
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 3, queries: 0 })
+  })
+  it('keeps waiting for a target whose reconnect is running or failed', () => {
+    const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)
+    cleanups.push(() => { service.dispose(); connections.dispose() })
+    const targetId = '00000000-0000-4000-8000-000000000001', options = { server: 'a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
+    const connect = (generation: number, handle: string) => connections.accept({ ...connectionInfo(handle), generation }, options, targetId,
+      { principal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' } }, connections.beginConnect(options, generation, targetId)!)
+    expect(connect(1, '00000000-0000-4000-8000-000000000010').status).toBe('accepted')
+    service.receive(restarting(1, 'crash', 1))
+    service.receive(readyBackend(2))
+    const attempt = connections.beginConnect(options, 2, targetId)!
+    expect(service.getSnapshot().notice?.recovered).toBeUndefined()
+    connections.failAttempt(attempt, 'network')
+    expect(service.getSnapshot().notice?.recovered).toBeUndefined()
+    expect(connect(2, '00000000-0000-4000-8000-000000000011').status).toBe('accepted')
+    expect(service.getSnapshot().notice?.recovered).toBe(true)
+  })
+  it('gives each state one severity: a silent backend warns, a stopped one is an error', () => {
+    expect((['starting', 'ready', 'unresponsive', 'restarting', 'failed', 'stopped'] as const).map(status => backendSeverity({ status } as BackendState)))
+      .toEqual([undefined, undefined, 'warning', 'error', 'error', 'error'])
+    // The status bar of either window and the backend's dot take it from there.
+    for (const file of ['App.tsx', 'editor-groups/QueryPopoutWindow.tsx']) expect(readFileSync(join(__dirname, '..', 'src/renderer/src', file), 'utf8')).toContain('severity ?? (activeRunning')
+    const fills = (selector: string) => stylesheetRules().find(rule => rule.selector === selector)?.declarations.find(item => item.property === 'background')?.value
+    expect(['.status-bar[data-state="warning"]', '.status-bar[data-state="error"]', '.status-dot.warning', '.status-dot.error'].map(fills))
+      .toEqual(['var(--varia-banner-warningBackground)', 'var(--varia-statusBar-errorBackground)', 'var(--varia-warningForeground)', 'var(--varia-errorForeground)'])
   })
   it('words the banner for unexpected and manual restarts', () => {
     expect(noticeText({ unexpected: true, connections: 2, queries: 1 })).toBe('The SQL backend stopped unexpectedly and was restarted. 2 connections were lost and 1 running query was stopped; nothing was re-run.')

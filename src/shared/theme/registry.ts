@@ -329,8 +329,8 @@ const groups = {
   'Banners, dialogs, notifications, and quick input': {
     'banner.errorBackground': ['X', '$errorSurface', 'Error banner.', 'css'],
     'banner.errorForeground': ['X', '$errorSurfaceText', 'Error banner text.', 'css'],
-    'banner.warningBackground': ['X', '$warningSurface', 'Warning banner, such as theme problems.', 'css'],
-    'banner.warningForeground': ['X', '$warningSurfaceText', 'Warning banner text.', 'css'],
+    'banner.warningBackground': ['X', '$warningSurface', 'Warning banner, such as theme problems, and the status bar while the backend is not responding.', 'css'],
+    'banner.warningForeground': ['X', '$warningSurfaceText', 'Text of warning banners and of the status bar while the backend is not responding.', 'css'],
     'dialog.backdropBackground': ['X', '$backdrop', 'Scrim behind modal dialogs.', 'css'],
     'dialog.separatorBackground': ['X', '$separator', 'Separators inside dialogs.', 'css'],
     'dialog.labelForeground': ['X', '$textSecondary', 'Field labels in dialogs.', 'css'],

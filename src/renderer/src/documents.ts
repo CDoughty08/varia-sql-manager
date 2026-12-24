@@ -72,8 +72,8 @@ export type CustomDocumentKind = Exclude<WorkbenchDocumentKind, DocumentKind>
 // Presentation projection; results are owned by ResultsService.
 export type QueryTab = QueryDocument
 
-/** Why a query's next execution opens a new session: the backend restarted, or its session was lost. */
-export type SessionNotice = 'restarted' | 'lost'
+/** Why a query's next execution opens a new session: the backend restarted, its session was lost, or the user disconnected. */
+export type SessionNotice = 'restarted' | 'lost' | 'disconnected'
 export const documentKind = (document: Pick<QueryDocument, 'kind'> | undefined): WorkbenchDocumentKind => document?.kind ?? 'sql'
 /** A query tab, as opposed to a value opened from the results: only queries connect, execute, and have results. */
 export const isQueryDocument = (document: Pick<QueryDocument, 'kind'> | undefined): boolean => !!document && documentKind(document) === 'sql'

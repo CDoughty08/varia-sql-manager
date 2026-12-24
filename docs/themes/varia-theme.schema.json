@@ -2038,13 +2038,13 @@
         },
         "banner.warningBackground": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Warning banner, such as theme problems. Default $warningSurface (Dark #33291a, Light #fff5dc).",
-          "markdownDescription": "(Varia) Warning banner, such as theme problems. Default `$warningSurface` (Dark `#33291a`, Light `#fff5dc`)."
+          "description": "(Varia) Warning banner, such as theme problems, and the status bar while the backend is not responding. Default $warningSurface (Dark #33291a, Light #fff5dc).",
+          "markdownDescription": "(Varia) Warning banner, such as theme problems, and the status bar while the backend is not responding. Default `$warningSurface` (Dark `#33291a`, Light `#fff5dc`)."
         },
         "banner.warningForeground": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Warning banner text. Default $warningSurfaceText (Dark #f0d49e, Light #6b4400).",
-          "markdownDescription": "(Varia) Warning banner text. Default `$warningSurfaceText` (Dark `#f0d49e`, Light `#6b4400`)."
+          "description": "(Varia) Text of warning banners and of the status bar while the backend is not responding. Default $warningSurfaceText (Dark #f0d49e, Light #6b4400).",
+          "markdownDescription": "(Varia) Text of warning banners and of the status bar while the backend is not responding. Default `$warningSurfaceText` (Dark `#f0d49e`, Light `#6b4400`)."
         },
         "dialog.backdropBackground": {
           "$ref": "#/definitions/value",

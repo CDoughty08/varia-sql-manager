@@ -462,8 +462,8 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | --- | --- | --- | --- | --- | --- |
 | `banner.errorBackground` | Varia | `$errorSurface` | `#3a1d22` | `#fdecec` | Error banner. |
 | `banner.errorForeground` | Varia | `$errorSurfaceText` | `#f6bcc1` | `#8f1d24` | Error banner text. |
-| `banner.warningBackground` | Varia | `$warningSurface` | `#33291a` | `#fff5dc` | Warning banner, such as theme problems. |
-| `banner.warningForeground` | Varia | `$warningSurfaceText` | `#f0d49e` | `#6b4400` | Warning banner text. |
+| `banner.warningBackground` | Varia | `$warningSurface` | `#33291a` | `#fff5dc` | Warning banner, such as theme problems, and the status bar while the backend is not responding. |
+| `banner.warningForeground` | Varia | `$warningSurfaceText` | `#f0d49e` | `#6b4400` | Text of warning banners and of the status bar while the backend is not responding. |
 | `dialog.backdropBackground` | Varia | `$backdrop` | `#0a0c10b3` | `#1c1f2652` | Scrim behind modal dialogs. |
 | `dialog.separatorBackground` | Varia | `$separator` | `#30343c` | `#dcdfe5` | Separators inside dialogs. |
 | `dialog.labelForeground` | Varia | `$textSecondary` | `#bcc1cb` | `#3a404b` | Field labels in dialogs. |

@@ -67,8 +67,8 @@
 - **Typed connections show their saved labels:** typing the server and sign-in of a saved connection fills in its name,
   color and read-only choice along with its environment. Cancel no longer asks to save changes you did not make, and
   Connect no longer offers to clear those labels.
-- **A steady Connect form:** typing a password, checking Remember password and loading databases no longer move the fields
-  below. What Save does with the password is now said under Remember password.
+- **A steady Connect form:** typing a password, checking Remember password, loading databases and changing the server type
+  no longer move the fields. What Save does with the password is now said under Remember password.
 - **Why Connect is off:** when an Advanced value is out of range, the reason shows above the buttons on every tab.
 - **Warnings that look like warnings:** warnings in the Connect dialog have a warning color and icon, and a folder name that
   is taken says so right under its field.
@@ -76,6 +76,13 @@
   Reconnect All or connecting a folder, as they do after Reconnect. Query Store now comes back after Reconnect too.
 - **Honest connection dots:** a server that is still connecting or disconnecting shows a gray ring in Object Explorer, not
   the green dot of a connected one.
+- **The restart notice gets out of the way:** once every lost connection is back, the notice closes by itself. Its report
+  stays behind the status bar until you dismiss it, and the keyboard goes back to your query. While the backend is not
+  responding, the status bar turns amber like the notice, not red.
+- **The right reason for a new session:** after you disconnect and reconnect, Messages says the old session ended because
+  you disconnected, not because the SQL backend restarted.
+- **Clear notes in Connect:** changing an expired password says what is wrong once, beside the fields, and keeps its buttons
+  in view. Old messages go away once they no longer apply.
 
 #### Query editor
 

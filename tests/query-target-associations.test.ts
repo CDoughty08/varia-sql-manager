@@ -54,6 +54,28 @@ describe('exact query target associations', () => {
     await targets.changeConnection(query.id, next)
     expect(documents.get(query.id)).toMatchObject({ targetId: id(1), attachWanted: true, database: 'Orders', connectionId: next })
   })
+  it('names what ended the session a query had: the user\'s Disconnect, or a lost backend, whichever came first', async () => {
+    const { documents, targets, handle, registry, connections } = fixture()
+    const [server, query, lost] = ['server', 'query', 'lost'].map(name => documents.create(`${name}.sql`, '', 'Orders', handle))
+    targets.rememberConnection(handle, id(1))
+    const notice = (tab: { id: string }) => documents.get(tab.id)?.sessionNotice
+    documents.update(lost.id, { sessionNotice: 'lost' })
+    await targets.changeConnection(query.id, undefined)
+    expect(notice(query)).toBe('disconnected')
+    registry.completeDisconnect(registry.beginDisconnect(id(1), id(21))!)
+    targets.detached(id(1), { id: handle, generation: 1 })
+    const next = id(11), attempt = connections.beginConnect(connectionOptions, 1, id(1))!
+    connections.accept(connectionInfo(next), connectionOptions, id(1), proof, attempt)
+    targets.attachTarget(id(1), next)
+    await targets.changeConnection(query.id, next)
+    expect([server, query, lost].map(tab => documents.get(tab.id)?.connectionId)).toEqual([next, next, next])
+    expect([server, query, lost].map(notice)).toEqual(['disconnected', 'disconnected', 'lost'])
+    // The backend ended this one, so disconnecting the query from the lost server does not claim it.
+    for (const tab of [server, query, lost]) documents.update(tab.id, { sessionNotice: undefined })
+    connections.markLostBefore(2)
+    await targets.changeConnection(server.id, undefined)
+    expect(notice(server)).toBe('restarted')
+  })
   it('never infers an association or remembered database from a matching legacy server name', async () => {
     const { documents, targets, connections, handle } = fixture()
     const query = documents.create('legacy.sql', '', 'OldDatabase')

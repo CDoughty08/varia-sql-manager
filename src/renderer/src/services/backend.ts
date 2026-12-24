@@ -2,9 +2,11 @@ import type { BackendState, VariaApi } from '../../../shared/contracts'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { ConnectionService } from './connections'
+import { isLiveConnection } from './connection-availability'
 
-/** Losses the user has not dismissed yet, added up. `unexpected` when any of them was not a manual restart. */
-export interface BackendNotice { readonly unexpected: boolean; readonly connections: number; readonly queries: number; readonly details?: string }
+/** Losses the user has not dismissed yet, added up. `unexpected` when any of them was not a manual restart; `recovered`
+ *  once every connection they took is live again or gone from Object Explorer. */
+export interface BackendNotice { readonly unexpected: boolean; readonly connections: number; readonly queries: number; readonly details?: string; readonly recovered?: true }
 export interface BackendSnapshot { readonly state: BackendState; readonly notice?: BackendNotice }
 type BackendApi = Pick<VariaApi, 'getBackendState' | 'onBackendState' | 'restartBackend'>
 
@@ -18,14 +20,24 @@ export function liveGeneration(state: BackendState): number {
   }
 }
 
+/** How serious a state is, the same in the status bar, its dot and its notice: a backend that does not answer may still
+ *  recover by itself, one that is not running cannot serve anything. */
+export function backendSeverity(state: BackendState): 'warning' | 'error' | undefined {
+  return state.status === 'ready' || state.status === 'starting' ? undefined : state.status === 'unresponsive' ? 'warning' : 'error'
+}
+
 /** The backend's state as main reports it, which also decides which connections are lost. */
 export class BackendStateService extends SnapshotStore<BackendSnapshot> implements Disposable {
   private disposed = false
   /** The newest generation whose loss has been counted, so a state seen twice is counted once. */
   private counted = 0
+  /** Targets of the noticed losses that are not live again yet. */
+  private lost = new Set<string>()
   private readonly unsubscribe: () => void
-  constructor(private readonly api: BackendApi, private readonly connections: Pick<ConnectionService, 'markLostBefore'>) {
+  private readonly stopFollowing: () => void
+  constructor(private readonly api: BackendApi, private readonly connections: Pick<ConnectionService, 'markLostBefore' | 'getSnapshot' | 'subscribe'>) {
     super({ state: { status: 'starting', generation: 0 } })
+    this.stopFollowing = connections.subscribe(() => this.followLost())
     // Main pushes every state after answering the request below, so applying both in arrival order keeps the latest.
     this.unsubscribe = api.onBackendState(state => this.receive(state))
     void api.getBackendState().then(result => { if (result.ok) this.receive(result.value) }, () => {})
@@ -33,11 +45,12 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
   receive(state: BackendState): void {
     if (this.disposed) return
     const lost = state.status === 'restarting' || state.status === 'failed' ? state.lost : undefined
-    let notice = this.getSnapshot().notice
+    let notice = this.getSnapshot().notice, noticed = false
     if (lost && lost.generation > this.counted) {
       this.counted = lost.generation
       // A reload replaced the page that owned those connections, and a manual restart that closed nothing needs no note.
       if (lost.reason !== 'reload' && (lost.reason !== 'manual' || lost.connections > 0 || lost.queries > 0)) {
+        noticed = true
         const details = (state.status === 'restarting' || state.status === 'failed' ? state.details : undefined) ?? notice?.details
         notice = {
           unexpected: !!notice?.unexpected || lost.reason !== 'manual',
@@ -56,7 +69,19 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
       if (updated && updated !== notice.details) notice = { ...notice, details: updated }
     }
     this.connections.markLostBefore(liveGeneration(state))
+    if (noticed) this.lost = new Set(this.connections.getSnapshot().filter(connection => connection.inExplorer !== false && (connection.lifecycle ? connection.lifecycle.state === 'lost' : connection.lost)).map(connection => connection.targetId ?? connection.id))
     this.publish({ state, notice })
+  }
+  /** A failed or running reconnect leaves its target waiting: only a live connection, or its removal, settles it. */
+  private followLost(): void {
+    const { state, notice } = this.getSnapshot()
+    if (!notice || !this.lost.size) return
+    const connections = this.connections.getSnapshot()
+    for (const id of this.lost) {
+      const connection = connections.find(value => (value.targetId ?? value.id) === id)
+      if (!connection || connection.inExplorer === false || isLiveConnection(connection)) this.lost.delete(id)
+    }
+    if (!this.lost.size) this.publish({ state, notice: { ...notice, recovered: true } })
   }
   dismiss(): void { if (this.getSnapshot().notice) this.publish({ state: this.getSnapshot().state }) }
   /** Resolves to whether the backend restarted (the user can cancel main's confirmation). */
@@ -65,5 +90,5 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
     if (!result.ok) throw new Error(result.error)
     return result.value
   }
-  dispose(): void { this.disposed = true; this.unsubscribe(); this.clearListeners() }
+  dispose(): void { this.disposed = true; this.unsubscribe(); this.stopFollowing(); this.clearListeners() }
 }

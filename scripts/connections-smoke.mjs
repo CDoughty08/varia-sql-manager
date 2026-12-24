@@ -1742,12 +1742,15 @@ async function bigQueryEmulator() {
   try {
     const dialog = await open()
     await expect(serverTypeChoice(dialog, 'SQL Server')).toBeChecked()
+    const tabsTop = async () => (await dialog.getByRole('tab', { name: 'Connection Properties', exact: true }).boundingBox()).y
+    const before = await tabsTop()
     await serverTypeChoice(dialog, 'BigQuery').click()
     await expect(serverTypeChoice(dialog, 'BigQuery')).toBeChecked()
     expect(await footerFit(dialog)).toEqual(fittingFooter)
     // SQL Server's fields give way to BigQuery's, and Undo is offered.
     await expect(dialog.getByLabel('Server Name', { exact: true })).toHaveCount(0)
     await expect(dialog.getByRole('button', { name: 'Undo', exact: true })).toBeVisible()
+    expect(await tabsTop()).toBe(before)
     await expect(dialog.getByRole('tab', { name: 'Connection String', exact: true })).toHaveCount(0)
     await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
     await expectControlHeight(dialog.getByLabel('Project', { exact: true }))

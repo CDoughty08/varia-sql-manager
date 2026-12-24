@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { BackendState } from '../../shared/contracts'
-import type { BackendNotice } from './services/backend'
+import { backendSeverity, type BackendNotice } from './services/backend'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { useCommandEnabled } from './core/useCommand'
 import Icon from './Icon'
@@ -23,8 +23,9 @@ export function backendStatusText(state: BackendState): string {
 /** The sentence for losses the user has not dismissed yet. Nothing is ever re-run, and the banner says so. A running query is
  *  a script or a BigQuery result loading into memory. */
 export function noticeText(notice: BackendNotice): string {
-  if (!notice.unexpected) return `The SQL backend was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} closed.`
-  return `The SQL backend stopped unexpectedly and was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} lost and ${count(notice.queries, 'running query', 'running queries')} ${were(notice.queries)} stopped; nothing was re-run.`
+  const recovered = notice.recovered ? ' No connection is lost any more.' : ''
+  if (!notice.unexpected) return `The SQL backend was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} closed.${recovered}`
+  return `The SQL backend stopped unexpectedly and was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} lost and ${count(notice.queries, 'running query', 'running queries')} ${were(notice.queries)} stopped; nothing was re-run.${recovered}`
 }
 
 function alertKeyFor(state: BackendState, notice: BackendNotice | undefined): string {
@@ -34,9 +35,27 @@ function alertKeyFor(state: BackendState, notice: BackendNotice | undefined): st
   return ''
 }
 
+/** The notice's content. The notice goes away with whatever settles it (Dismiss, a restart, the last reconnect), so the
+ *  focus one of its buttons had goes to the document rather than to the page, where keys reach nothing. */
+function NoticeContent({ onFocusLost, children }: { readonly onFocusLost?: () => void; readonly children: ReactNode }) {
+  const content = useRef<HTMLDivElement>(null)
+  const lost = useRef(onFocusLost)
+  lost.current = onFocusLost
+  useLayoutEffect(() => {
+    const element = content.current!
+    return () => {
+      const page = element.ownerDocument
+      if (element.contains(page.activeElement)) queueMicrotask(() => { if (!page.activeElement || page.activeElement === page.body) lost.current?.() })
+    }
+  }, [])
+  return <div ref={content} className="backend-banner-content">{children}</div>
+}
+
 export interface BackendBannerProps {
   readonly compact?: boolean
   readonly tooltip?: string
+  /** Takes the focus a button of the notice had when the notice went away. */
+  readonly onFocusLost?: () => void
 }
 
 /**
@@ -44,7 +63,7 @@ export interface BackendBannerProps {
  * promotes to an interactive `StateChipPopover` with an auto-opened pinned floating popover when the backend is
  * unresponsive, failed, or restarted with a notice.
  */
-export default function BackendBanner({ compact = false, tooltip }: BackendBannerProps = {}) {
+export default function BackendBanner({ compact = false, tooltip, onFocusLost }: BackendBannerProps) {
   const { backend, commands } = useWorkbench()
   const { state, notice } = useServiceSnapshot(backend)
   const canReconnect = useCommandEnabled('connection.reconnect')
@@ -54,26 +73,31 @@ export default function BackendBanner({ compact = false, tooltip }: BackendBanne
   const alertKey = alertKeyFor(state, notice)
   const [open, setOpen] = useState(() => !!alertKey)
 
+  // Once nothing is lost the notice gets out of the way. Its chip keeps the report until it is dismissed.
+  const recovered = !!notice?.recovered && state.status === 'ready'
+
   useEffect(() => {
-    setOpen(!!alertKey)
-  }, [alertKey])
+    setOpen(!!alertKey && !recovered)
+  }, [alertKey, recovered])
 
   const restart = () => { void commands.execute('backend.restart', undefined, 'toolbar') }
 
+  const severity = backendSeverity(state)
+  const dot = `status-dot ${state.status === 'ready' ? 'online' : severity ?? ''}`
   if (!alertKey) {
     if (compact && state.status === 'ready') {
       return <span className="backend-status compact" title={tooltip}><span className="status-dot online" /><span className="visually-hidden">Ready</span></span>
     }
-    return <span className="backend-status" title={tooltip}><span className={`status-dot ${state.status === 'ready' ? 'online' : ''}`} />{backendStatusText(state)}</span>
+    return <span className="backend-status" title={tooltip}><span className={dot} />{backendStatusText(state)}</span>
   }
 
-  const tone = state.status === 'unresponsive' ? 'warning' : 'error'
+  const tone = severity ?? 'error'
   const isReadyWithNotice = state.status === 'ready' && !!notice
   const triggerContent = isReadyWithNotice
     ? <><span className="status-dot online" aria-hidden="true" /><Icon name="warning" className="backend-status-notice-icon" />Ready</>
-    : <><span className="status-dot" aria-hidden="true" />{backendStatusText(state)}</>
+    : <><span className={dot} aria-hidden="true" />{backendStatusText(state)}</>
 
-  let popoverBody: React.ReactNode
+  let popoverBody: ReactNode
   let popoverRole: 'alert' | 'status' = 'alert'
 
   if (state.status === 'unresponsive') {
@@ -100,7 +124,11 @@ export default function BackendBanner({ compact = false, tooltip }: BackendBanne
     popoverBody = <>
       <span className="backend-banner-text">{noticeText(activeNotice)}</span>
       <div className="backend-banner-actions">
-        {canReconnectAll && <button type="button" onClick={() => { void commands.execute('connection.reconnectAll', undefined, 'toolbar') }}>Reconnect All</button>}
+        {canReconnectAll && <button type="button" onClick={() => {
+          void commands.execute('connection.reconnectAll', undefined, 'toolbar')
+          // The button leaves as soon as the pass starts, while the notice stays until it is through.
+          onFocusLost?.()
+        }}>Reconnect All</button>}
         {canReconnect && <button type="button" onClick={() => { void commands.execute('connection.reconnect', undefined, 'toolbar') }}>Reconnect…</button>}
         {copy && <button type="button" onClick={copy}>{copied === details ? 'Copied' : 'Copy details'}</button>}
         <button type="button" onClick={() => backend.dismiss()}>Dismiss</button>
@@ -123,6 +151,6 @@ export default function BackendBanner({ compact = false, tooltip }: BackendBanne
     popoverClassName={tone === 'warning' ? 'backend-banner warning' : 'backend-banner'}
     popoverRole={popoverRole}
   >
-    {popoverBody}
+    <NoticeContent key={state.status === 'unresponsive' || state.status === 'failed' ? state.status : 'notice'} onFocusLost={onFocusLost}>{popoverBody}</NoticeContent>
   </StateChipPopover>
 }

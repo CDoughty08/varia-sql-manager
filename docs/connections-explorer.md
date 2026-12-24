@@ -20,7 +20,8 @@ password in both versions, remove it in each one. Treat both copies as private w
 
 - Disconnect keeps the server at its position, collapsed and marked Disconnected; its metadata (pending loads included)
   is discarded, and Reconnect reads it afresh. Completed query results stay. Each query keeps its own SQL session, so
-  reconnecting starts a fresh session without the old temporary tables, transactions or SET state.
+  reconnecting starts a fresh session without the old temporary tables, transactions or SET state. The query's next run
+  says so in Messages, with what ended the old session: your Disconnect or a backend restart.
 - Connected roots offer Disconnect and Disconnect and Remove from Explorer; offline roots offer Reconnect and Remove from
   Explorer (toolbar, server menu and palette alike). Removing Explorer membership does not delete profiles, saved
   credentials or query text; a target a query references can stay hidden until explicitly reconnected.
@@ -147,10 +148,14 @@ String** adds Copy and Parse & Fill Form. Removing a History entry offers inline
 any remembered password was already removed and must be re-entered). The footer keeps Test Connection beside Save,
 Connect and Cancel. When SQL Server returns error `18487` (password expired) or `18488` (password must be changed at
 first login), Connect opens an inline **Change Password** panel showing the current login and server, prompts for the
-new password and confirmation (plus the current password when none is entered or saved), checks empty or mismatched
-entries before submitting, and supports Enter to submit or Escape to dismiss (or Stop while running). Once SQL Server
+new password and confirmation (plus the current password when none is entered or saved), says in one line under the
+fields what is still empty or does not match, and supports Enter to submit or Escape to dismiss (or Stop while running). Once SQL Server
 accepts the new password, Varia updates the remembered password if **Remember password** is checked and connects
 automatically, or keeps Connect open with a clear notice if the follow-up sign-in fails.
+
+What the last action did shows above the footer, and goes when it no longer applies: an edit, Reset, choosing another
+connection or changing a folder clears it. Loading databases clears only a canceled attempt's note, so "Saved to History."
+stays.
 
 Opened from the toolbar, File menu or palette, Connect starts a new connection with the default settings (and the server
 type used last); History holds earlier connections. Reconnect, and Execute on a tab that remembers its connection, open
