@@ -948,7 +948,7 @@ try {
   await expect(activeTrace).toContainText('Dst FactSales')
   // Verify Schema Propagation / Refresh Metadata surface & Diagnostics inspector tab on Data Flow.
   const dfToolbar = page.getByRole('toolbar', { name: 'Data Flow designer toolbar' })
-  await expect(dfToolbar.getByRole('button', { name: 'Refresh Metadata', exact: true })).toBeVisible()
+  await expect(toolbarAction(dfToolbar, 'Refresh Metadata')).toBeEnabled()
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
   await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()
@@ -987,7 +987,7 @@ try {
   await lineageRightTab.click()
   await expect(lineageInspector).toBeVisible()
   // Toggle Column Lineage off via the Data Flow toolbar button so only Properties remains in the right dock.
-  await dfToolbar.getByRole('button', { name: 'Toggle Column Lineage Panel', exact: true }).click()
+  await clickToolbarAction(dfToolbar, 'Toggle Column Lineage Panel')
   await expect(lineageRightTab).toBeHidden()
   await expect(propsPane).toBeVisible()
   console.log('SSIS Studio smoke [5/12]: PixiJS Control Flow, Data Flow, shared Properties | Column Lineage right dock & Schema Propagation verified.')
