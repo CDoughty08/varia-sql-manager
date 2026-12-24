@@ -582,6 +582,19 @@ describe('query documents', () => {
     documents.activate(query.id)
     expect(editor.options).toEqual([{ matchBrackets: 'never' }, { matchBrackets: 'always' }])
   })
+  it('leaves bracket matching alone when a large value closes, until its editor shows the next document', () => {
+    const { documents } = documentFixture(), editor = new TestEditor()
+    const query = documents.create('query.sql', 'SELECT (1)', 'master')
+    const large = documents.openText({ name: 'large.xml', text: '<a>' + 'x'.repeat(gridLimits.documentBracketChars) + '</a>', kind: 'xml' })
+    // An editor group's editor: closing its document leaves it empty until the group shows another.
+    documents.showIn(editor.asEditor(), large.id)
+    expect(editor.options).toEqual([{ matchBrackets: 'never' }])
+    void documents.close(large.id)
+    expect(editor.model).toBeNull()
+    expect(editor.options).toEqual([{ matchBrackets: 'never' }])
+    documents.showIn(editor.asEditor(), query.id)
+    expect(editor.options).toEqual([{ matchBrackets: 'never' }, { matchBrackets: 'always' }])
+  })
   it('gives every model the indentation settings when it is created and whenever they change', () => {
     let indentation = { tabSize: 4, indentSize: 4, insertSpaces: false }
     const { documents, model } = documentFixture({ modelOptions: () => indentation })
