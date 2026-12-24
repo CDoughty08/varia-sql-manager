@@ -903,8 +903,10 @@ try {
     await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
     return toolbarEdges(varsBar)
   }
-  const overviewVarsBar = []
-  for (const width of [830, 660, 640]) overviewVarsBar.push(await varsBarAt(width, { title: false, name: true }))
+  // The narrowest pane with the title, the name and the label of the scope list, where the bar is fullest.
+  await varsBarAt(900, { title: true, name: true })
+  const overviewVarsBar = [], varsBarWidths = [870, 830, 750, 660, 640]
+  for (const width of varsBarWidths) overviewVarsBar.push(await varsBarAt(width, { title: false, name: true }))
   await varsBarAt(540, { title: false, name: true })
   await varsPane.evaluate(node => { node.style.width = '830px' })
   // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
@@ -958,7 +960,7 @@ try {
     return !!box && box.width > 100 && box.height > 100
   }, { timeout: 20_000 }).toBe(true)
 
-  for (const [index, width] of [830, 660, 640].entries()) expect(await varsBarAt(width, { title: true, name: false }), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
+  for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: true, name: false }), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
   await varsBarAt(540, { title: false, name: false })
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
 

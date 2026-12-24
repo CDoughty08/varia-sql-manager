@@ -16,11 +16,12 @@ import {
   type SsisDataFlowOutputDetailDto,
   type SsisDataFlowPathDto,
   type SsisDataFlowPathEditDto,
+  type SsisDataFlowPropertyDto,
   type SsisDataFlowRole
 } from '../../../../shared/ssis-studio/dataflow'
 import { withDefaultsSetLater } from '../../../../shared/ssis-studio/properties'
 import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
-import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
+import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
 import type { Rect } from '../../plans/geometry'
 import { isValidSsisObjectName, placeCanvasAnnotations, rekeySidecarLayoutsOnRename, type PlacedCanvasAnnotation, type Point } from './ControlFlowGraph'
 import { cardsTooClose, nearestFreeOffset, type CardSpacing } from './free-spot'
@@ -1710,6 +1711,13 @@ export function replaceDataFlowComponent(
   return mergedState
 }
 
+/** This RefId, or what it becomes when it is of the Data Flow Task or in it and the task gets another. */
+export function remapTaskRefId(value: string, oldTaskRefId: string, newTaskRefId: string): string {
+  if (!value || !oldTaskRefId || !newTaskRefId || !value.toLowerCase().startsWith(oldTaskRefId.toLowerCase())) return value
+  const next = value[oldTaskRefId.length]
+  return next === undefined || next === '\\' || next === '.' ? newTaskRefId + value.slice(oldTaskRefId.length) : value
+}
+
 /**
  * H-10 / H-11: Rekeys every component, endpoint, column detail, path, layout node, trace, and diagnostic
  * in a Data Flow model when its owning Data Flow Task (or an enclosing container) is renamed or reparented.
@@ -1720,26 +1728,19 @@ export function rekeyDataFlowModelForTaskRename(
   newTaskRefId: string
 ): DataFlowModelState {
   if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return state
-  const oldLower = oldTaskRefId.toLowerCase()
-  const cascade = (value: string): string => {
-    if (!value) return value
-    const lower = value.toLowerCase()
-    if (lower === oldLower) return newTaskRefId
-    if (lower.startsWith(oldLower)) {
-      const nextCh = value[oldTaskRefId.length]
-      if (nextCh === '\\' || nextCh === '.') {
-        return newTaskRefId + value.slice(oldTaskRefId.length)
-      }
-    }
-    return value
-  }
+  const cascade = (value: string): string => remapTaskRefId(value, oldTaskRefId, newTaskRefId)
+  // An expression names its columns as #{RefId}, other properties are a RefId.
+  const cascadeProperties = <T extends { readonly properties?: readonly SsisDataFlowPropertyDto[] }>(item: T): T => item.properties
+    ? { ...item, properties: item.properties.map(property => property.value ? { ...property, value: cascade(property.value.replace(/#\{([^}]*)\}/g, (_, id: string) => `#{${cascade(id)}}`)) } : property) }
+    : item
   const cascadeColDetail = <T extends {
     readonly id?: string
     readonly refId?: string
     readonly lineageId?: string
     readonly externalMetadataColumnId?: string
+    readonly properties?: readonly SsisDataFlowPropertyDto[]
   }>(col: T): T => ({
-    ...col,
+    ...cascadeProperties(col),
     ...(col.id ? { id: cascade(col.id) } : {}),
     ...(col.refId ? { refId: cascade(col.refId) } : {}),
     ...(col.lineageId ? { lineageId: cascade(col.lineageId) } : {}),
@@ -1785,7 +1786,7 @@ export function rekeyDataFlowModelForTaskRename(
     } : {}),
     ...(c.outputDetails ? {
       outputDetails: c.outputDetails.map(d => ({
-        ...d,
+        ...cascadeProperties(d),
         id: cascade(d.id),
         ...(d.refId ? { refId: cascade(d.refId) } : {}),
         ...(d.synchronousInputId ? { synchronousInputId: cascade(d.synchronousInputId) } : {}),
@@ -1857,6 +1858,25 @@ export function rekeyDataFlowModelForTaskRename(
     layout: { ...state.layout, nodes: nextNodes },
     ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {}),
     ...(nextDiagnostics !== undefined ? { diagnostics: nextDiagnostics } : {})
+  }
+}
+
+/** A Data Flow read from the saved package, under the name and RefId its task has in the open one: a rename or a move that is not saved gives it others. */
+export function dataFlowOfOpenTask(graph: SsisDataFlowGraphDto, task: Pick<SsisExecutableDto, 'objectName' | 'refId'> | undefined): SsisDataFlowGraphDto {
+  if (!task?.refId || !graph.taskRefId || task.refId === graph.taskRefId) return graph
+  const model = rekeyDataFlowModelForTaskRename({
+    components: graph.components, paths: graph.paths, layout: graph.taskLayout, tracesByLineageId: graph.tracesByLineageId, diagnostics: graph.diagnostics
+  }, graph.taskRefId, task.refId)
+  return {
+    ...graph,
+    taskName: task.objectName,
+    taskRefId: task.refId,
+    components: model.components,
+    paths: model.paths,
+    taskLayout: model.layout,
+    tracesByLineageId: model.tracesByLineageId ?? {},
+    diagnostics: model.diagnostics ?? [],
+    cycleComponentIds: graph.cycleComponentIds.map(id => remapTaskRefId(id, graph.taskRefId, task.refId))
   }
 }
 

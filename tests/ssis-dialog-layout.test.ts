@@ -383,7 +383,7 @@ it('gives up a project card\'s version and the Variables filters before a name o
   expect(rules.filter(rule => rule.selector.includes('.ssis-dock-pkg-name') && rule.declarations.some(item => item.property === 'display' && item.value === 'none')).map(rule => rule.selector)).toEqual([
     `${name}.is-front`, hidesTitle[0]!.selector, '.ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > :is([data-icon], .ssis-pill.neutral)'
   ])
-  const placed = rules.filter(rule => rule.at[0] === '@container ssis-variables (630px <= width < 860px)')
+  const placed = rules.filter(rule => rule.at[0] === '@container ssis-variables (630px <= width < 900px)')
   expect(placed.find(rule => rule.selector === name)?.declarations).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'width', value: '0' }), expect.objectContaining({ property: 'min-width', value: '100%' })]))
   expect(placed.find(rule => rule.selector.endsWith(':is([data-icon], .ssis-dock-title)'))?.selector).toContain('.ssis-dock-pkg-name:not(.is-front)')
 })

@@ -76,8 +76,10 @@ import {
   autoLayoutDataFlowOnly,
   buildDataFlowScene,
   collectUpstreamColumns,
+  dataFlowOfOpenTask,
   deleteDataFlowSelection,
   moveComponentsLayoutOnly,
+  remapTaskRefId,
   settleDroppedComponents,
   renameDataFlowComponent,
   replaceDataFlowComponent,
@@ -482,6 +484,10 @@ export default function DataFlowView({
   const currentSessionTaskIdRef = useRef<string | null>(null)
   const activeTaskRef = useRef(activeTask)
   activeTaskRef.current = activeTask
+  const dataFlowTasksRef = useRef(dataFlowTasks)
+  dataFlowTasksRef.current = dataFlowTasks
+  // Main reads the saved package, so all it returns goes through this before it meets the open one.
+  const ofOpenTask = useCallback((graph: SsisDataFlowGraphDto) => dataFlowOfOpenTask(graph, dataFlowTasksRef.current.find(task => task.id === graph.taskId)), [])
   const packageDirtyRef = useRef(packageDirty)
   packageDirtyRef.current = packageDirty
   const onEnsurePackageSavedRef = useRef(onEnsurePackageSaved)
@@ -741,16 +747,19 @@ export default function DataFlowView({
     syncDirtyRegistrations()
   }, [syncDirtyRegistrations, notifyCameraListeners])
 
-  const applyLoadedGraph = useCallback((loaded: SsisDataFlowGraphDto) => {
+  const applyLoadedGraph = useCallback((saved: SsisDataFlowGraphDto) => {
+    const loaded = ofOpenTask(saved)
+    // The rename has already moved the layout to the new RefId, where the saved package's own does not find it.
+    const taskLayout = (loaded === saved ? undefined : readAuthoritativeSidecar().dataFlows[loaded.taskRefId]) ?? loaded.taskLayout
     const initial: DataFlowModelState = {
       components: loaded.components,
       paths: loaded.paths,
-      layout: loaded.taskLayout,
+      layout: taskLayout,
       tracesByLineageId: loaded.tracesByLineageId,
       diagnostics: loaded.diagnostics
     }
     const layoutKey = loaded.taskRefId || loaded.taskId
-    mergeTaskLayoutIntoSidecar(layoutKey, loaded.taskLayout, loaded.layout.seededFromDesignTime)
+    mergeTaskLayoutIntoSidecar(layoutKey, taskLayout, loaded.layout.seededFromDesignTime)
     const sess: DataFlowTaskSession = {
       history: new DataFlowHistory(initial),
       taskMeta: {
@@ -765,11 +774,11 @@ export default function DataFlowView({
       activeLineageId: null,
       propagationPlan: null,
       propagationPrevCols: [],
-      ...(loaded.taskLayout.viewport ? {
+      ...(taskLayout.viewport ? {
         camera: {
-          x: loaded.taskLayout.viewport.x,
-          y: loaded.taskLayout.viewport.y,
-          scale: loaded.taskLayout.viewport.zoom
+          x: taskLayout.viewport.x,
+          y: taskLayout.viewport.y,
+          scale: taskLayout.viewport.zoom
         }
       } : {}),
       unsavedNewTask: false,
@@ -777,23 +786,12 @@ export default function DataFlowView({
     }
     taskSessionsRef.current.set(loaded.taskId, sess)
     activateSession(loaded.taskId, sess)
-  }, [activateSession, mergeTaskLayoutIntoSidecar])
+  }, [activateSession, mergeTaskLayoutIntoSidecar, ofOpenTask, readAuthoritativeSidecar])
 
   // Keep cached taskSessionsRef in sync when Control Flow renames, reparents, or deletes Data Flow tasks (H-10 / H-11).
   useEffect(() => {
     const byId = new Map(dataFlowTasks.map(t => [t.id, t]))
     let dirtyChanged = false
-    const remapTaskRef = (value: string, oldRef: string, newRef: string): string => {
-      if (!value || !oldRef || !newRef || oldRef === newRef) return value
-      const lower = value.toLowerCase()
-      const oldLower = oldRef.toLowerCase()
-      if (lower === oldLower) return newRef
-      if (lower.startsWith(oldLower)) {
-        const nextCh = value[oldRef.length]
-        if (nextCh === '\\' || nextCh === '.') return newRef + value.slice(oldRef.length)
-      }
-      return value
-    }
     for (const [tid, sess] of [...taskSessionsRef.current.entries()]) {
       const liveTask = byId.get(tid)
       if (!liveTask) {
@@ -816,10 +814,10 @@ export default function DataFlowView({
             if (sess.history.current.diagnostics) {
               sess.diagnostics = sess.history.current.diagnostics
             }
-            sess.selectedComponents = new Set([...sess.selectedComponents].map(id => remapTaskRef(id, oldTaskRefId, nextTaskRefId)))
-            sess.selectedPaths = new Set([...sess.selectedPaths].map(id => remapTaskRef(id, oldTaskRefId, nextTaskRefId)))
+            sess.selectedComponents = new Set([...sess.selectedComponents].map(id => remapTaskRefId(id, oldTaskRefId, nextTaskRefId)))
+            sess.selectedPaths = new Set([...sess.selectedPaths].map(id => remapTaskRefId(id, oldTaskRefId, nextTaskRefId)))
             if (sess.activeLineageId) {
-              sess.activeLineageId = remapTaskRef(sess.activeLineageId, oldTaskRefId, nextTaskRefId)
+              sess.activeLineageId = remapTaskRefId(sess.activeLineageId, oldTaskRefId, nextTaskRefId)
             }
           }
           if (tid === currentSessionTaskIdRef.current) {
@@ -831,6 +829,7 @@ export default function DataFlowView({
               setSelectedComponents(new Set(sess.selectedComponents))
               setSelectedPaths(new Set(sess.selectedPaths))
               setActiveLineageId(sess.activeLineageId)
+              setRefreshTargetCompId(id => remapTaskRefId(id, oldTaskRefId, nextTaskRefId))
             }
           }
           dirtyChanged = true
@@ -1859,7 +1858,8 @@ export default function DataFlowView({
       const result = await ssisStudio.refreshMetadata({
         packageId: packageGraph.packageId,
         taskId: resolvedTaskId,
-        componentId: refreshTargetCompId,
+        // The saved package may have the task under another RefId, but its components have their own names there.
+        componentId: packageDirtyRef.current && prevComp && prevComp.id === prevComp.refId ? prevComp.name : refreshTargetCompId,
         ...(refreshConnectionId ? { connectionId: refreshConnectionId } : {}),
         ...(refreshSqlCommand.trim() ? { sqlCommand: refreshSqlCommand.trim() } : {}),
         ...(refreshTableName.trim() ? { tableName: refreshTableName.trim() } : {}),
@@ -1868,15 +1868,16 @@ export default function DataFlowView({
       })
       if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
       if (result.ok && result.dataFlow) {
-        const refreshedCompId = result.componentId || refreshTargetCompId
-        const refreshedComp = result.dataFlow.components.find(
-          c => c.id === refreshedCompId || c.id === refreshTargetCompId
+        const refreshed = ofOpenTask(result.dataFlow)
+        const refreshedComp = refreshed.components.find(
+          c => c.id === result.componentId || c.id === refreshTargetCompId
         )
+        const refreshedCompId = refreshedComp?.id ?? (result.componentId || refreshTargetCompId)
 
         // P1-18: Re-read live `targetHistory.current` post-await so edits made while IPC was in flight are never overwritten!
         const liveNow = targetHistory?.current
-        let nextComponents = result.dataFlow.components
-        let nextPaths = result.dataFlow.paths
+        let nextComponents = refreshed.components
+        let nextPaths = refreshed.paths
         if (liveNow && refreshedComp) {
           nextComponents = liveNow.components.map(c => (c.id === refreshedComp.id ? refreshedComp : c))
           nextPaths = liveNow.paths
@@ -1887,7 +1888,7 @@ export default function DataFlowView({
         const planInputRev = targetHistory?.logicalRevision ?? logicalRevBefore
         let detectedPlan: SsisSchemaPropagationPlanDto | null = null
         let plannedGraph: SsisDataFlowGraphDto = {
-          ...result.dataFlow,
+          ...refreshed,
           components: nextComponents,
           paths: nextPaths
         }
@@ -1903,12 +1904,12 @@ export default function DataFlowView({
           if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
           // Only adopt planRes.dataFlow if no concurrent logical edit occurred while planning; otherwise re-merge onto live current!
           if ((targetHistory?.logicalRevision ?? 0) === planInputRev) {
-            plannedGraph = planRes.dataFlow
+            plannedGraph = ofOpenTask(planRes.dataFlow)
             detectedPlan = planRes.plan.totalCount > 0 ? planRes.plan : null
           } else if (targetHistory && refreshedComp) {
             const latestLive = targetHistory.current
             plannedGraph = {
-              ...planRes.dataFlow,
+              ...ofOpenTask(planRes.dataFlow),
               components: latestLive.components.map(c => (c.id === refreshedComp.id ? refreshedComp : c)),
               paths: latestLive.paths
             }
@@ -1957,6 +1958,7 @@ export default function DataFlowView({
     packageGraph.packageId,
     ssisStudio,
     commitMutation,
+    ofOpenTask,
     revealLineagePane
   ])
 
@@ -1986,9 +1988,10 @@ export default function DataFlowView({
       }
 
       // Push ONE atomic DataFlowHistory snapshot (zero disk writes; Ctrl+Z undoes everything in 1 click!)
-      commitMutation('logical', state => applyPropagationSnapshotToModel(state, applied.dataFlow), { preservePropagationPlan: true })
-      setTracesByLineageId(applied.dataFlow.tracesByLineageId)
-      setDiagnostics(applied.dataFlow.diagnostics)
+      const next = ofOpenTask(applied.dataFlow)
+      commitMutation('logical', state => applyPropagationSnapshotToModel(state, next), { preservePropagationPlan: true })
+      setTracesByLineageId(next.tracesByLineageId)
+      setDiagnostics(next.diagnostics)
       const nextPlan = applied.remainingPlan.totalCount > 0 ? applied.remainingPlan : null
       setPropagationPlan(nextPlan)
       setPropagationDrawerOpen(false)
@@ -2203,10 +2206,11 @@ export default function DataFlowView({
       }
       // P2-12 + H-13: Refresh detached component XML from disk without switching tasks or wiping unsaved undo history!
       void ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId: targetTaskId })
-        .then(loaded => {
+        .then(saved => {
           if (!mountedRef.current || loadGenerationRef.current !== targetGen || historyRef.current !== targetHistory || currentSessionTaskIdRef.current !== targetTaskId) {
             return
           }
+          const loaded = ofOpenTask(saved)
           const detachedComp = loaded.components.find(c => c.id === comp.id || (comp.refId && c.refId === comp.refId))
           if (targetHistory && targetHistory.logicalRevision === logicalRevBefore) {
             if (targetHistory.isLogicalDirty && detachedComp) {
@@ -3904,15 +3908,17 @@ export default function DataFlowView({
         ) {
           return
         }
-        const nextGraph = result.dataFlow
+        const nextGraph = ofOpenTask(result.dataFlow), savedRefId = result.dataFlow.taskRefId
+        const inOpenTask = (id: string) => remapTaskRefId(id, savedRefId, nextGraph.taskRefId)
+        const addedLayoutNodes = result.addedLayoutNodes && Object.fromEntries(Object.entries(result.addedLayoutNodes).map(([id, box]) => [inOpenTask(id), box]))
         // P1-48: Merge result.addedLayoutNodes so blueprint drop (dropX, dropY) placement is honored!
-        commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, nextGraph, result.addedLayoutNodes))
+        commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, nextGraph, addedLayoutNodes))
         setTracesByLineageId(nextGraph.tracesByLineageId)
         setDiagnostics(nextGraph.diagnostics)
         const layoutKey = nextGraph.taskRefId || targetTaskId
         const mergedTaskLayout = historyRef.current?.current.layout ?? nextGraph.taskLayout
         mergeTaskLayoutIntoSidecar(layoutKey, mergedTaskLayout, nextGraph.layout.seededFromDesignTime)
-        if (result.instanceRef.memberIds.length > 0) selectAdded(result.instanceRef.memberIds)
+        if (result.instanceRef.memberIds.length > 0) selectAdded(result.instanceRef.memberIds.map(inOpenTask))
         setRefreshNotice({
           kind: 'ok',
           text: `Inserted Data Flow blueprint "${bindings.blueprintName}" as a single undoable operation.`

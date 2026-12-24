@@ -5,6 +5,8 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SsisDataFlowComponentDto, SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
+import { scopeItemsAround, scopePosition } from '../src/shared/ssis-studio/expression-scope'
+import type { SsisPackageScopeView } from '../src/shared/ssis-studio/expressions'
 import type { SsisExecutableDto, SsisNodeGeometryDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -76,7 +78,7 @@ const flow = {
 } as SsisDataFlowGraphDto
 const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
 
-async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly sessions?: PackageDesignerSessionStore } = {}) {
+async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly sessions?: PackageDesignerSessionStore; readonly view?: object } = {}) {
   let width = 1000
   const height = 700, resized = new Set<() => void>()
   vi.stubGlobal('ResizeObserver', class {
@@ -119,7 +121,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   const unmount = () => { if (mounted) { mounted = false; act(() => root.unmount()); host.remove() } }
   cleanups.push(unmount)
   const view = designer === 'Control Flow' ? createElement(PackageDesignerTab, { packageId, packageName: 'Nightly.dtsx' }) : createElement(DataFlowView, {
-    packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn()
+    packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn(), ...more.view
   })
   act(() => root.render(createElement(WorkbenchProvider, { workbench, children: view })))
   await act(async () => {})
@@ -289,6 +291,63 @@ describe('what the designers pass on', () => {
     const [a, c] = ['a', 'c'].map(id => engine.items.find(item => item.id === id)!)
     expect(meets(a!, c!)).toBe(false)
     expect(at('c')).toEqual(stood)
+  })
+
+  it.each([['renamed', 'Package\\Seq\\Renamed'], ['moved', 'Package\\Other\\Load']])('puts a Data Flow first read after its task was %s, and not saved, under the task it has now', async (_, liveRef) => {
+    const savedRef = 'Package\\Seq\\Load', at = (ref: string, name: string) => ({ ...component(name, name === 'Source' ? 'OleDbSource' : 'DerivedColumn'), id: `${ref}\\${name}`, refId: `${ref}\\${name}` })
+    const idColumn = (ref: string) => `${ref}\\Source.Outputs[Out].Columns[Id]`
+    const derived = {
+      ...at(savedRef, 'Derive'), outputDetails: [{ id: `${savedRef}\\Derive.Outputs[Out]`, name: 'Out', isErrorOut: false, properties: [{ name: 'Expression', value: `#{${idColumn(savedRef)}} > 1` }], externalMetadataColumns: [],
+        outputColumns: [{ name: 'Next', properties: [{ name: 'Expression', value: `1 + #{${idColumn(savedRef)}}` }, { name: 'SortColumnId', value: idColumn(savedRef) }, { name: 'FriendlyExpression', value: '1 + [Id]' }] }] }]
+    }
+    const onDisk = { ...flow, taskRefId: savedRef, components: [at(savedRef, 'Source'), derived], taskLayout: { nodes: {}, annotations: [] } } as SsisDataFlowGraphDto
+    // The unsaved change has already taken the layout along.
+    const layout = { ...nightly.layout, dataFlows: { [liveRef]: { nodes: { [`${liveRef}\\Source`]: saved(700, 80), [`${liveRef}\\Derive`]: saved(700, 500) }, annotations: [] } } }
+    const open = { ...loadTask, refId: liveRef, objectName: liveRef.split('\\').at(-1)! }
+    const container = (name: string): SsisExecutableDto => ({ ...task(`{${name}}`, name, 'Sequence'), isContainer: true, executables: liveRef.startsWith(`Package\\${name}\\`) ? [open] : [] })
+    const refreshMetadata = vi.fn(async () => ({ ok: true, status: 'succeeded', engine: 'none', componentId: `${savedRef}\\Source`, message: 'Refreshed', warnings: [], dataFlow: onDisk }))
+    const planSchemaPropagation = vi.fn(async (_input: { refreshedComponentId: string; components: readonly { refId: string }[] }) => ({ plan: { totalCount: 0 }, dataFlow: onDisk }))
+    const instantiateBlueprint = async () => ({ dataFlow: { ...onDisk, components: [...onDisk.components, at(savedRef, 'Print')] }, addedLayoutNodes: { [`${savedRef}\\Print`]: saved(1_400, 80) }, instanceRef: { memberIds: [`${savedRef}\\Print`] } })
+    const blueprint = { name: 'Standard', kind: 'dataFlow', version: '1.0', nodeCount: 1, edgeCount: 0, slots: { connections: [], parameters: [], variables: [], inputColumns: [] }, scripts: [] }
+    const onSidecarLayoutUpdated = vi.fn(), sessions = sessionStore()
+    const { engine, host, changeStudio } = await mountDesigner('Data Flow', { ...nightly, layout }, 2, {
+      sessions, snapshot: { blueprints: [blueprint] }, studio: { loadDataFlow: async () => onDisk, refreshMetadata, planSchemaPropagation, instantiateBlueprint }, view: { dataFlowTasks: [open], packageDirty: true, onSidecarLayoutUpdated }
+    })
+    const ids = ['Source', 'Derive'].map(name => `${liveRef}\\${name}`)
+    const scopeOf = (refId: string) => scopePosition([
+      { id: 'Package', dtsId: '{P}' }, { id: 'Package\\Seq', dtsId: '{Seq}', parentScopeId: 'Package' }, { id: 'Package\\Other', dtsId: '{Other}', parentScopeId: 'Package' }, { id: savedRef, dtsId: flowId, parentScopeId: 'Package\\Seq' }
+    ] as unknown as readonly SsisPackageScopeView[], refId, scopeItemsAround({ executables: [container('Seq'), container('Other')] }, refId)).scopeId
+    const expectUnderTask = () => {
+      expect(engine.items.map(item => [item.id, item.x, item.y])).toEqual([[ids[0], 700, 80], [ids[1], 700, 500]])
+      expect(engine.items.map(item => scopeOf(item.id))).toEqual([savedRef, savedRef])
+      const session = sessions.get(packageId)!.dataFlows.get(flowId)!
+      expect(session.taskMeta).toEqual({ taskId: flowId, taskName: open.objectName, taskRefId: liveRef })
+      const details = session.history.current.components[1]!.outputDetails![0]!
+      expect(details.properties![0]!.value).toBe(`#{${idColumn(liveRef)}} > 1`)
+      expect(details.outputColumns[0]!.properties!.map(property => property.value)).toEqual([`1 + #{${idColumn(liveRef)}}`, idColumn(liveRef), '1 + [Id]'])
+      expect(JSON.stringify(session.history.current)).not.toContain(JSON.stringify(savedRef).slice(1, -1))
+    }
+    expectUnderTask()
+    expect(onSidecarLayoutUpdated).toHaveBeenLastCalledWith(liveRef, layout.dataFlows[liveRef], false)
+
+    // A metadata refresh reads the saved package too: it is asked by a name that one has, and its answer goes under the task as well.
+    act(() => engine.options.dataFlow!.onSelectComponents(new Set([ids[0]!])))
+    const press = (name: string) => act(async () => { [...host.ownerDocument.querySelectorAll('button')].filter(button => button.textContent?.includes(name)).at(-1)!.click() })
+    await press('Refresh Metadata')
+    await press('Run Metadata Refresh')
+    expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Source' }))
+    expect(planSchemaPropagation.mock.lastCall![0]).toMatchObject({ refreshedComponentId: ids[0], components: ids.map(refId => ({ refId })) })
+    expectUnderTask()
+
+    // So does what a blueprint adds.
+    await act(async () => { host.querySelector('[data-ssis-df-toolbox-blueprint]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    await act(async () => { document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(engine.items.map(item => [item.id, item.x, item.y])).toEqual([[ids[0], 700, 80], [ids[1], 700, 500], [`${liveRef}\\Print`, 1_400, 80]])
+    expect([...engine.selected]).toEqual([`${liveRef}\\Print`])
+
+    // And so does a reload.
+    await act(async () => { changeStudio({ packageReloadSeqByPackage: { [packageId]: 1 } }) })
+    expectUnderTask()
   })
 
   it('says in the Event Handlers tab too that a small canvas has no minimap', async () => {
