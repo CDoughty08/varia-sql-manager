@@ -978,7 +978,7 @@ try {
   const dfToolbox = page.getByRole('complementary', { name: 'SSIS Data Flow Toolbox', exact: true }), saveDataFlow = dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true })
   const edgesAt = async () => {
     const edges = []
-    for (const width of [720, 640, 560]) {
+    for (const width of [560, 640, 720]) {
       await barsFitAt(dfPane, [dfToolbar], width)
       edges.push(await toolbarEdges(dfToolbar))
     }
