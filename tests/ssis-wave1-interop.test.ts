@@ -517,6 +517,7 @@ describe('H-26: Edit Delete / Select All routing for non-SQL Monaco editors and 
       nodeType: 1,
       tagName: opts.textInput ? 'INPUT' : 'DIV',
       isContentEditable: false,
+      ownerDocument: { body: null, querySelector: () => null },
       parentElement: null,
       querySelector: () => null,
       querySelectorAll: () => [],
