@@ -978,7 +978,7 @@ try {
   const dfToolbox = page.getByRole('complementary', { name: 'SSIS Data Flow Toolbox', exact: true }), saveDataFlow = dfToolbar.getByRole('button', { name: 'Save Data Flow', exact: true })
   const edgesAt = async () => {
     const edges = []
-    for (const width of [900, 720, 640]) {
+    for (const width of [720, 640, 560]) {
       await barsFitAt(dfPane, [dfToolbar], width)
       edges.push(await toolbarEdges(dfToolbar))
     }
@@ -1113,7 +1113,7 @@ try {
 
   // However narrow the canvas, the bar has no hole where the task's kind did not fit.
   const cfPane = cfToolbar.locator('..')
-  for (const width of [900, 760, 740, 720, 700, 640]) {
+  for (const width of [720, 700, 680, 660, 640, 620]) {
     await barsFitAt(cfPane, [cfToolbar], width)
     await expect.poll(async () => await widestGap(selectionBar) <= 12 && (await toolbarReach(selectionBar)).overflow <= 0, { message: `Selection bar at ${width} px` }).toBe(true)
   }
