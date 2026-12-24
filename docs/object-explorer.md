@@ -448,12 +448,12 @@ below; they never reload the tree. While chips show, a database row's state come
 (the state when the list loaded), and its tooltip says when the two differ. A probe that fails, is unavailable (no
 permission, or an edition without the feature) or has no sample yet shows nothing, and the row shows its sublabel again;
 so does a database past the 1,000 the probe lists, by name. A running-tone chip turns its glyph only while a restore or
-recovery reports progress. Refresh (F5) samples the view at once and opens again one that ended (a sign-in that failed).
-A window runs at most 16 such views and gives their slots to views the user opens, when the window's 64 are taken or the
-backend refuses one at its 32 a server ([docs/ipc.md](ipc.md#live-subscriptions)); a hidden, paused view lends its slot
-first. A server's live views read in turn, 8 at once, so with many open they update less often than asked. Neither is
-silent: the pane's footer says **Live status slowed to 6 s** (Slowed to 6 s when the pane is narrow) while Object
-Explorer's views read slower than asked, and **Live status waiting** while one waits for a free slot, each with a
+recovery reports progress. Refresh (F5) samples the view at once and opens again one that ended (a sign-in that
+failed). A window runs at most 16 such views and gives their slots to views the user opens, when the window's 64 are
+taken or the backend refuses one at its 32 a server ([docs/ipc.md](ipc.md#live-subscriptions)); a hidden, paused view lends
+its slot first. A server's live views read in turn, 8 at once, so with many open they update less often than asked.
+Neither is silent: the pane's footer says **Live status slowed to 6 s** (Slowed to 6 s when the pane is narrow) while
+Object Explorer's views read slower than asked, and **Live status waiting** while one waits for a free slot, each with a
 tooltip saying why and what helps. While waiting, job chips stay as last read, faded, and their tooltips and the row's
 accessible name say as of when; they come back by themselves once a slot frees. Only the chips and a folder's item count
 give way at a row's end: a preset environment's tag (PROD, STAGING) and the connection dot keep their size, a custom

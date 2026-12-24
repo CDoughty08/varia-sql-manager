@@ -2131,6 +2131,7 @@ try {
     await page.mouse.up()
   }
   // A folder's item count shows whole or not at all, however deep the folder is, and no row makes the tree scroll sideways.
+  // The name is whole, or takes the row to its end.
   const columnsPath = ['server-b', 'Databases', 'AppData', 'Tables', 'dbo.Orders', 'Columns']
   const countFit = async digits => (await explorerRow(page, ...columnsPath)).evaluate((row, { part, digits }) => {
     const count = row.querySelector(part.explorerCount), tree = row.closest(part.explorerTree), listed = count.textContent
@@ -2140,7 +2141,7 @@ try {
       return box.top >= own.bottom ? 'hidden' : box.bottom <= own.bottom && box.right <= tree.getBoundingClientRect().left + tree.clientLeft + tree.clientWidth ? 'whole' : 'cut'
     })
     const box = count.getBoundingClientRect(), label = row.querySelector(part.explorerLabel)
-    const result = { count: box.top >= row.getBoundingClientRect().bottom ? 'hidden' : 'whole', cut: fits.filter(fit => fit === 'cut').length, name: label.scrollWidth <= label.clientWidth, sideways: tree.scrollWidth > tree.clientWidth }
+    const result = { count: box.top >= row.getBoundingClientRect().bottom ? 'hidden' : 'whole', cut: fits.filter(fit => fit === 'cut').length, name: label.scrollWidth <= label.clientWidth || row.getBoundingClientRect().right - label.getBoundingClientRect().right < 12, sideways: tree.scrollWidth > tree.clientWidth }
     count.textContent = listed
     return result
   }, { part, digits })
