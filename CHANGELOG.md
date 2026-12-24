@@ -84,12 +84,12 @@
 
 #### Object Explorer
 
-- **Steadier Object Explorer:** Picking a second server for a multi-server query no longer moves the tree. The selection bar takes the place of the footer, and each check box the place of the server's icon. **Reconnect All** appears before the other buttons at the top, which stay in place. Searching moves the tree once, when the results arrive, and the button beside the result count no longer jumps across, also in the Search Objects tab.
+- **Steadier Object Explorer:** Picking a second server for a multi-server query no longer moves the tree. The selection bar takes the place of the footer, and each check box the place of the server's icon. **Reconnect All** appears before the other buttons at the top, which stay in place. Searching moves the tree once, when the results arrive, selecting another server keeps the results open while it is searched, and the button beside the result count no longer jumps across, also in the Search Objects tab.
 - **Clearer server rows:** A long server name keeps its end, so the nodes of a cluster can be told apart, and its domain moves to the second line; Connect's list of connections does the same. A connection with a custom name shows its address first. The running jobs badge is shorter ("3 Agent jobs"), so the address and SQL Server Agent's name stay readable in a narrow pane.
 - **Selection you can trust:** Of the servers held at the edges of Object Explorer, only the selected one is filled. The server you have scrolled into no longer looks selected too.
 - **Search says where it looked:** With more than one server connected, Object Explorer's search names the server its results come from. A regular expression that is not valid is reported once, with a red outline on the search box, instead of once per server.
 - **Search details in the right size:** The details beside Search Objects use the app's normal text size, and a column's name stays visible when its table's name is long.
-- **Script warnings you can read:** When a script may be missing parts, for example because of permissions, the whole warning shows in a notification that stays until you dismiss it.
+- **Script warnings you can read:** When a script may be missing parts, for example because of permissions, the whole warning shows in a notification that stays until you dismiss it. Several warnings are listed one below the other.
 - **Object Explorer rows that respond everywhere:** Right-clicking a row's arrow opens that row's own menu, not the menu of the row selected before, and clicking the empty space before a row without an arrow selects the row.
 - **Search results you can tell apart:** In Object Explorer's search, a column shows its own name, with its table in the line below. A match inside a definition always stays in view, even in a narrow pane.
 - **Search Objects from the keyboard:** The first Down arrow from the search box selects the first result and shows its details.

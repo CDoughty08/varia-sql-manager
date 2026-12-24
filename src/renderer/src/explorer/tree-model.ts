@@ -270,12 +270,12 @@ export interface PinnedBand {
   readonly height: number
 }
 /**
- * The hairlines (serverLines) of a pinned band's header `at`. Above the tree, the first lies under the pane's line or the
- * overflow row's; below the tree, the last lies over the overflow row's or the footer's.
+ * The hairlines (serverLines) of a pinned band's header `at`. Above the tree, the first lies under the pane's line, or draws its
+ * own under the overflow row (which then has none); below the tree, the last lies over the overflow row's or the footer's.
  */
 export function pinnedServerLines(edge: 'top' | 'bottom', { headers, overflow }: Pick<PinnedBand, 'headers' | 'overflow'>, at: number): string {
   if (edge === 'bottom') return 'above'
-  return [at > 0 ? 'above' : overflow.length ? '' : 'pane', at === headers.length - 1 ? 'below' : ''].filter(Boolean).join(' ')
+  return [at > 0 || overflow.length ? 'above' : 'pane', at === headers.length - 1 ? 'below' : ''].filter(Boolean).join(' ')
 }
 const emptyBand: PinnedBand = { headers: [], offsets: [], overflow: [], overflowHeight: 0, height: 0 }
 

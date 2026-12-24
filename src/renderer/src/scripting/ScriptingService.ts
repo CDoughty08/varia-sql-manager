@@ -105,7 +105,7 @@ export class ScriptingService extends SnapshotStore<ScriptingSnapshot> implement
     const { connectionId } = target
     if (!this.isLive(connectionId)) throw new Error(scriptingMessages.notConnected)
     // A second click while the same script is on its way adds nothing.
-    const key = JSON.stringify([refKey(connectionId, target.ref), verb, destination])
+    const source = refKey(connectionId, target.ref), key = JSON.stringify([source, verb, destination])
     if (this.jobs.some(job => job.key === key)) return
     if (this.jobs.length >= scriptLimits.rendererJobs) throw new Error(scriptingMessages.cap)
     const job: Job = { id: this.newId(), key, label: scriptObjectLabel(object), connectionId, visible: false, cancelled: false, disconnected: false }
@@ -145,7 +145,7 @@ export class ScriptingService extends SnapshotStore<ScriptingSnapshot> implement
     if (value.text === undefined) throw new Error(`${object.project === undefined ? 'SQL Server Management Objects' : 'BigQuery'} produced no script for ${job.label}.`)
     const notice = await deliverScript({ destination, text: value.text, database: value.database, connectionId, fileName: scriptFileName(object) }, this.options)
     if (notice) this.notify(notice)
-    if (value.warnings.length) this.options.warn(`scripting:${key}`, `Scripted ${job.label} with ${value.warnings.length === 1 ? 'a warning' : `${value.warnings.length} warnings`}: ${value.warnings.join(' ')}`)
+    if (value.warnings.length) this.options.warn(`scripting:${source}`, `Scripted ${job.label} with ${value.warnings.length === 1 ? `a warning: ${value.warnings[0]}` : `${value.warnings.length} warnings:\n${value.warnings.join('\n')}`}`)
   }
 
   /** Shows a quiet status-bar notice that is not a script's: Go to Definition's "no definition found". */

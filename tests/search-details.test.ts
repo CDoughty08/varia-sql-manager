@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { peekSpecs } from '../src/shared/explorer/peek'
 import { googleSqlLanguage } from '../src/renderer/src/languages/googlesql'
 import { Columns, sqlScopeOf, colouredEnd, shownChars, shownText, hitKindSpec, hitNameEnds, hitProperties, matchedLine, Properties, scrollKey } from '../src/renderer/src/search/SearchDetails'
-import { agentJobStepFacts, agentJobStepsTable, agentOperatorDetails, sensitiveMask, ssisModelFacts, ssisParametersTable, ssisReferencesTable, ssisRunsTable, ssisVariablesTable } from '../src/renderer/src/search/agent-ssis-details'
+import { agentAlertDetails, agentJobFacts, agentScheduleDetails, agentJobStepFacts, agentJobStepsTable, agentOperatorDetails, sensitiveMask, ssisModelFacts, ssisParametersTable, ssisReferencesTable, ssisRunsTable, ssisVariablesTable } from '../src/renderer/src/search/agent-ssis-details'
 
 const ok = <T>(value: T): ApiResult<T> => ({ ok: true, value })
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -273,6 +273,21 @@ describe('Search Objects details pane', () => {
 
   it('sets the pane in the UI\'s text size: the document area around it has none of its own', () => {
     expect(stylesheetRules().find(rule => rule.selector === '.search-details' && !rule.at.length)?.declarations).toContainEqual({ property: 'font', value: 'var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui)' })
+  })
+  it('writes the dates of Agent and SSIS hits as those of tables: Last modified, year first, to the minute', () => {
+    const modified = '2025-10-21T12:52:20', shown = '2025-10-21 12:52'
+    const job = { id: 'j', name: 'Load', enabled: true, category: '', owner: 'sa', modified, lastRun: modified }
+    const fact = (facts: readonly { label: string; value?: unknown }[], label: string) => facts.find(item => item.label === label)?.value
+    const jobFacts = agentJobFacts({ job, steps: [] } as unknown as Parameters<typeof agentJobFacts>[0])
+    expect([fact(jobFacts, 'Last modified'), fact(jobFacts, 'Last run')]).toEqual([shown, shown])
+    const schedule = { id: 1, name: 'Nightly', enabled: true, owner: 'sa', jobCount: 0, modified, freqType: 1, freqInterval: 0, freqSubdayType: 0, freqSubdayInterval: 0, freqRelativeInterval: 0, freqRecurrenceFactor: 0, activeStartDate: 20260101, activeEndDate: 99991231, activeStartTime: 0, activeEndTime: 235959 }
+    expect(fact(agentScheduleDetails({ schedules: [schedule] } as unknown as Parameters<typeof agentScheduleDetails>[0], 'Nightly').facts, 'Last modified')).toBe(shown)
+    const alert = { enabled: true, kind: 'event', messageId: 1, severity: 0, occurrences: 1, lastOccurred: modified }
+    expect(fact(agentAlertDetails({ alert, notifications: [] } as unknown as Parameters<typeof agentAlertDetails>[0]).facts, 'Last occurred')).toBe(shown)
+    // A time with an offset (SSISDB's) shows in this computer's time, in the same format.
+    const local = new Date(2025, 9, 21, 12, 52, 20)
+    const folder = { view: 'folder', createdBy: 'sa', created: local.toISOString(), projects: 0, environments: 0 } as unknown as Parameters<typeof ssisModelFacts>[0]
+    expect(fact(ssisModelFacts(folder, { object: { kind: 'ssisFolder', name: 'Finance' }, folder: 'ssisCatalog', label: 'Finance' } as unknown as ObjectSearchHit), 'Created')).toBe(shown)
   })
   it('lists a hit\'s type and place before anything is read', () => {
     // In the header a long parent gives way, so the column that was searched for stays; a table has nothing to give way for.

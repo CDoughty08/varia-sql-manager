@@ -369,10 +369,11 @@ describe('Object Explorer row styles', () => {
   /** The top-level declarations of `property` on rules that list `selector` (one part of a selector list, exactly). */
   const declared = (selector: string, property: string) => rules.filter(rule => selectorParts(rule.selector).includes(selector))
     .flatMap(rule => rule.declarations.filter(declaration => declaration.property === property).map(declaration => declaration.value))
-  it('let a server\'s chips give way before its address, and keep room for a word of them', () => {
+  it('let a server\'s chips give way before its address, by whole words, down to a glyph and a count', () => {
     const shrink = (selector: string) => Number(declared(selector, 'flex')[0].split(' ')[1])
-    expect(shrink('.oe-chips')).toBeGreaterThanOrEqual(1000 * shrink('.oe-server-sub .oe-sublabel'))
-    expect(declared('.oe-server-sub .oe-chips', 'min-width')).toEqual(['4em'])
+    expect([shrink('.oe-server-sub .oe-sublabel'), declared('.oe-server-sub .oe-chips', 'flex')]).toEqual([1, ['1 0 var(--oe-chip-least)']])
+    expect(declared('.oe-server-sub .oe-chips', 'flex-wrap')).toEqual(['wrap'])
+    expect(declared('.oe-server-sub .oe-chips > .status-pill > .status-pill-label', 'width')).toEqual(['calc-size(max-content, clamp(0px, (100cqi - var(--oe-chip-least) + 1px - size) * 9999, size))'])
     // The end's parts share the line with the address; as one box they would hold their whole width.
     expect(declared('.oe-server-sub-end', 'display')).toEqual(['contents'])
   })
@@ -380,7 +381,7 @@ describe('Object Explorer row styles', () => {
     const narrow = stylesheetRules().filter(rule => rule.at.length === 1 && rule.at[0].startsWith('@container') && rule.selector.startsWith('.oe-pinned-item .oe-chips'))
     expect(narrow.flatMap(rule => rule.declarations)).toEqual([{ property: 'display', value: 'none' }])
     // Where the narrowest pane leaves out the words instead, the glyph is all the chip has.
-    expect(narrow.map(rule => rule.at)).toEqual([['@container (18em < width <= 24em)']])
+    expect(narrow.map(rule => rule.at)).toEqual([['@container explorer-row (18em < width <= 24em)']])
   })
   it('keep a preset environment whole at any width: the server\'s name gives way beside it', () => {
     expect([declared('.oe-end > .environment-tag:not([data-custom])', 'flex'), declared('.oe-end > .environment-tag:not([data-custom])', 'max-width')]).toEqual([['none'], ['none']])

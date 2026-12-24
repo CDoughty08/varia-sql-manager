@@ -132,7 +132,7 @@ export const peekMessages = {
   noRows: 'It has no rows.',
   noDependencies: 'None found.',
   noResult: 'The query returned no result set. See Select Top 1000 Rows for its messages.',
-  rowsUnavailable: 'The top rows cannot be read here.'
+  rowsUnavailable: 'The preview rows cannot be read here.'
 } as const
 
 type ScriptReply = Awaited<ReturnType<VariaApi['scriptObjects']>>
@@ -848,7 +848,7 @@ export class PeekView extends SnapshotStore<PeekSnapshot> {
 
   /**
    * Reads the shown tab's part when this view has none or its read failed: the dependencies (apart from the properties, since
-   * a login may read those and not sys.sql_expression_dependencies), or the top rows.
+   * a login may read those and not sys.sql_expression_dependencies), or the preview rows.
    */
   private loadTab(): void {
     const open = this.getSnapshot().open

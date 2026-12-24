@@ -213,10 +213,10 @@ export function waitingNote(waiting: RowStatus['waiting']): string | undefined {
 
 /** A row's live chips. Their words are in the row's accessible name, so the chips are hidden from screen readers. Chips
  *  whose view waits for a live slot are its last read's: drawn faded, and their tooltips say as of when. */
-function StatusChips({ chips, waiting }: { chips: readonly StatusChip[]; waiting?: RowStatus['waiting'] }) {
+function StatusChips({ chips, waiting, style }: { chips: readonly StatusChip[]; waiting?: RowStatus['waiting']; style?: CSSProperties }) {
   const note = waitingNote(waiting)
   const tail = note ? [note[0].toUpperCase() + note.slice(1) + '.'] : []
-  return <span className={`oe-chips${waiting ? ' waiting' : ''}`} aria-hidden="true" data-waiting={waiting ? '' : undefined}>
+  return <span className={`oe-chips${waiting ? ' waiting' : ''}`} aria-hidden="true" data-waiting={waiting ? '' : undefined} style={style}>
     {chips.map(chip => <StatusPill key={chip.id} tone={chip.tone} label={displayText(chip.label)} {...chip.value !== undefined ? { value: displayText(chip.value) } : {}} size="small" title={[...chip.title.split('\n').map(displayText), ...tail].join('\n')} {...chip.icon !== undefined ? { icon: chip.icon } : {}} />)}
   </span>
 }
@@ -370,7 +370,7 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
         {incompatible && lockedProvider && <span className="oe-lock-tag" aria-hidden="true">
           <StatusPill tone="neutral" variant="tag" size="small" icon="lock" label={lockLabel} title={lockTitle} />
         </span>}
-        {chips && chips.length > 0 && <StatusChips chips={chips} />}
+        {chips && chips.length > 0 && <StatusChips chips={chips} style={{ '--oe-chip-digits': Math.max(...chips.map(chip => chip.value?.length ?? 0)) } as CSSProperties} />}
         {active && <span className="oe-active" title="Server of the active query" aria-hidden="true"><Icon name="file-code" /></span>}
         {actions}
       </span>

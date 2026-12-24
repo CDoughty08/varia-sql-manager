@@ -170,8 +170,8 @@ describe('server hairlines', () => {
   it('are single in the pinned bands too, beside their overflow row and the footer', () => {
     const lines = (edge: 'top' | 'bottom', headers: number[], overflow: number[]) => headers.map((_, at) => pinnedServerLines(edge, { headers, overflow }, at))
     expect(lines('top', [0, 5], [])).toEqual(['pane', 'above below'])
-    expect(lines('top', [5, 9], [0])).toEqual(['', 'above below'])
-    expect(lines('top', [5], [0])).toEqual(['below'])
+    expect(lines('top', [5, 9], [0])).toEqual(['above', 'above below'])
+    expect(lines('top', [5], [0])).toEqual(['above below'])
     expect(lines('bottom', [7, 8, 9], [])).toEqual(['above', 'above', 'above'])
   })
 })

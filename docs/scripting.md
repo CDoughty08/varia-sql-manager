@@ -48,8 +48,8 @@ last column; each takes the whole script, not the preview.
 A request that takes longer than 300 ms shows in the status bar with a spinner and Cancel (also Object
 Explorer: Cancel Scripting in the palette), after the connection's text in SQL Workbench and in SSIS Studio. At most 4 run
 at once; a cancelled request, or one whose server disconnects, opens nothing.
-A script that comes with warnings, such as parts left out because the login cannot see them, shows them in a notification
-that stays until it is dismissed; scripting the object again replaces it.
+A script that comes with warnings, such as parts left out because the login cannot see them, shows them whole in a
+notification that stays until it is dismissed (a long one scrolls); a new warning for the same object replaces it.
 
 ## Object kinds
 

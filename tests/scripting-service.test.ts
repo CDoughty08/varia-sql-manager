@@ -185,11 +185,11 @@ describe('ScriptingService', () => {
     await warned
     // The outcome stays in the status bar; what the script lacks is a warning that waits to be read, not a status text cut short.
     expect(scripting.getSnapshot().notice?.text).toMatch(/clipboard/i)
-    expect(warn.mock.calls).toEqual([[expect.stringMatching(/^scripting:/), 'Scripted dbo.Orders with 2 warnings: Descriptive headers were left out. A second warning.']])
-    const again = scripting.run('create', 'clipboard', orders)
+    expect(warn.mock.calls).toEqual([[expect.stringMatching(/^scripting:/), 'Scripted dbo.Orders with 2 warnings:\nDescriptive headers were left out.\nA second warning.']])
+    const again = scripting.run('create', 'newQuery', orders)
     requests[3].settle(ok('CREATE …', 'AppData', ['Descriptive headers were left out.']))
     await again
-    // Scripting the object again replaces its warning.
+    // Scripting the object again replaces its warning, whatever the destination.
     expect(warn.mock.calls[1]).toEqual([warn.mock.calls[0][0], 'Scripted dbo.Orders with a warning: Descriptive headers were left out.'])
   })
   it('refuses what it cannot script before sending anything', async () => {

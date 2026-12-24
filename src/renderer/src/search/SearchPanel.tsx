@@ -1100,13 +1100,19 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     if (layout === 'tab' && state) searchDetails.show(searchId, selectedServer ?? state.connectionId, selectedHit)
   }, [layout, searchId, state?.connectionId, selectedServer, selectedHit, detailsHidden])
   // Object Explorer's band opens with the first answer, so the tree below moves once; a slow one opens it to say it is searching.
-  const unanswered = pane && !!state?.text.trim() && !state.result && !state.error
-  const [slow, setSlow] = useState(false)
+  // Once open it stays until the box is empty, at its height while another server is asked, so the row clicked holds still.
+  const searching = pane && !!state?.text.trim(), unanswered = searching && !state.result && !state.error
+  const [open, setOpen] = useState(false)
   useEffect(() => {
-    if (!unanswered) { setSlow(false); return }
-    const timer = setTimeout(() => setSlow(true), slowAnswerMs)
+    if (!unanswered) { setOpen(searching); return }
+    if (open) return
+    const timer = setTimeout(() => setOpen(true), slowAnswerMs)
     return () => clearTimeout(timer)
-  }, [unanswered])
+  }, [searching, unanswered, open])
+  const answered = useRef(false), heldHeight = useRef<number>(undefined)
+  if (!unanswered) heldHeight.current = undefined
+  else if (answered.current && open) heldHeight.current ??= root.current?.offsetHeight
+  useLayoutEffect(() => { answered.current = searching && !unanswered || heldHeight.current !== undefined })
   if (!state) return null
   // The engines searched (every connected server's with All servers): their type chips show.
   const providers = searchProviders(connectionList.filter(connection => isLiveConnection(connection) && (!!state.allServers || connection.id === state.connectionId)))
@@ -1246,7 +1252,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const buildIndex = unbuilt.length ? <> <button type="button" className="object-search-build" onClick={() => { for (const id of unbuilt) objectSearch.build(id) }}>{unbuilt.length > 1 ? 'Build indexes' : 'Build index'}</button></> : null
   const paneSummary = result && asked && !state.requestId && !state.error && !result.problem && !result.partial
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
-  const showHits = !pane || (!!state.text.trim() && (!unanswered || slow))
+  const showHits = !pane || (searching && (!unanswered || open))
   // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be.
   const searched = pane && connectionList.filter(isLiveConnection).length > 1 ? workbench.connections.get(state.connectionId) : undefined
   const searchedName = searched && (searched.displayName ? { name: searched.displayName } : serverNameParts(searched.server)).name
@@ -1402,7 +1408,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       })
     } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
   }
-  return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${paneSize! * 100}%` } : undefined}>
+  return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${paneSize! * 100}%` } : heldHeight.current ? { height: heldHeight.current } : undefined}>
     <div className="object-search-query">
       <div className="object-search-bar">
         <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}

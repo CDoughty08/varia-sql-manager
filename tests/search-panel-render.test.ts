@@ -681,6 +681,32 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     await act(async () => { vi.advanceTimersByTime(1) })
     expect(open()[0]).toBe(true)
     expect(host.querySelector('.object-search-pane-status [role="status"]')!.textContent).toBe('srv-1 · Searching…')
+    // Another server selected in the tree: the band stays open, its filters the same elements, at the height it had.
+    await put(answer)
+    const band = host.querySelector<HTMLElement>('.object-search')!, filters = host.querySelector('.object-search-pane-filters')
+    let tall = 300
+    Object.defineProperty(band, 'offsetHeight', { configurable: true, get: () => tall })
+    const other = { connectionId: 'c2', result: undefined, asked: undefined, requestId: 'r3' }
+    await put(other)
+    tall = 120
+    await put({ requestId: 'r4' })
+    expect([open(), host.querySelector('.object-search-pane-filters') === filters, band.style.height]).toEqual([[true, true], true, '300px'])
+    await put({ ...answer, connectionId: 'c2' })
+    expect([open(), band.style.height]).toEqual([[true, true], ''])
+    // A band sized with its splitter keeps that size; one that showed an error stays open while it is asked again.
+    await act(async () => { objectSearch.update({ ...objectSearch.getSnapshot(), paneSize: 0.4 }) })
+    await put(other)
+    expect([open()[0], band.style.height, band.hasAttribute('data-sized')]).toEqual([true, '40%', true])
+    await put({ requestId: undefined, error: 'The search failed.' })
+    await put({ requestId: 'r5', error: undefined })
+    expect([open()[0], host.querySelector('.object-search-pane-filters') === filters]).toEqual([true, true])
+    // Emptied, it closes, and the next text waits for its first answer again.
+    await put({ text: '', requestId: undefined })
+    await put({ text: 'Orders', requestId: 'r6' })
+    expect([open()[0], band.style.height]).toEqual([false, ''])
+    // A short server name takes only its own width, so nothing is between it and the counts.
+    const name = stylesheetRules().filter(rule => !rule.at.length && rule.selector === '.object-search-scope-server').flatMap(rule => rule.declarations)
+    expect(name).toEqual(expect.arrayContaining([{ property: 'flex', value: '1 1 5em' }, { property: 'min-width', value: '0' }, { property: 'max-width', value: 'max-content' }]))
     // The status line keeps its room while it is empty, so the button after it stays at the row's end.
     expect(stylesheetRules().filter(({ selector, declarations }) => /object-search-summary:empty$/.test(selector) && declarations.some(({ property }) => property === 'display'))).toEqual([])
   })

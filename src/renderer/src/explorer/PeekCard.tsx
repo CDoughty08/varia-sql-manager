@@ -425,7 +425,7 @@ export function PeekRowsPart({ part }: { part: PeekPart<PeekRows> | undefined })
   // Only this run's entry: other tabs' results streaming do not draw the card again.
   const key = part?.status === 'ready' ? part.value.key : undefined
   const tab = useServiceSelector(results, all => key === undefined ? undefined : all[key])
-  if (part?.status !== 'ready') return <Pending part={part} loading="Reading the top rows…" />
+  if (part?.status !== 'ready') return <Pending part={part} loading="Reading the preview rows…" />
   if (!tab?.sets.length) return <p className="peek-note">{peekMessages.rowsUnavailable}</p>
   const read = tab.summary?.resultSets[0]?.rowsRead
   return <div className="peek-rows" data-peek-rows="">

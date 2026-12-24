@@ -514,6 +514,8 @@ describe('Table Properties unified inspector helpers and view', () => {
     for (const title of ['Overview', 'Definition', 'Storage &amp; Layout', 'Columns', 'Indexes &amp; Keys', 'Dependencies', 'Permissions &amp; RLS', 'Extended Properties', 'Preview Rows']) {
       expect(overviewHtml).toContain(title)
     }
+    // The rail names its space block as Peek does.
+    expect(overviewHtml).toContain('>Space allocation</h4>')
 
     // Dirty draft updates header verb to Apply · 1 and adds a modified dot to Overview.
     fixture.tableProperties.updateDraft(fixture.id, { lockEscalation: 'DISABLE' })

@@ -233,6 +233,27 @@ try {
     const sub = row.querySelector(part.explorerServerSub), chips = sub?.querySelector(part.explorerChips)
     return !!sub && !!chips && chips.getBoundingClientRect().right <= sub.getBoundingClientRect().right + 0.5
   }, part), layout).toBe(true)
+  // At any width, beside an address too long for the line, a server's chip has its word whole or not at all, and its count.
+  const words = await statusServer.evaluate((row, part) => {
+    const sub = row.querySelector(part.explorerServerSub), address = sub.querySelector(part.explorerSublabel), chips = sub.querySelector(part.explorerChips)
+    const label = chips.querySelector(part.statusPillLabel), value = chips.querySelector(part.statusPillValue), text = address.textContent, before = row.style.width
+    const range = row.ownerDocument.createRange(), seen = { whole: 0, gone: 0, cut: [] }
+    range.selectNodeContents(label)
+    address.textContent = '10.20.30.40 · corp.example'
+    for (let width = 170; width <= 480; width += 5) {
+      row.style.width = `${width}px`
+      const box = label.getBoundingClientRect().width, count = value.getBoundingClientRect(), room = chips.getBoundingClientRect()
+      const inside = count.left >= room.left - 0.5 && count.right <= room.right + 0.5
+      if (inside && box < 0.5) seen.gone++
+      else if (inside && box >= range.getBoundingClientRect().width - 0.5) seen.whole++
+      else seen.cut.push([width, box, inside])
+    }
+    address.textContent = text
+    row.style.width = before
+    return seen
+  }, part)
+  expect(words.cut).toEqual([])
+  expect(Math.min(words.whole, words.gone), JSON.stringify(words)).toBeGreaterThan(0)
   const prod = environmentPill(statusServer, 'explorer')
   await expect(prod).toHaveText('PROD')
   expect([await shown(prod.locator(part.statusPillLabel), part.explorerRow), await shown(statusServer.locator(part.explorerDot), part.explorerRow)], layout).toEqual([true, true])

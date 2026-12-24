@@ -437,7 +437,7 @@ document is open brings that tab forward). Its header names the server and the d
 state in SMO's words ("Normal", "Restoring, Standby", "Normal, Read-Only"), and offers Refresh, Discard Changes and
 Apply; Stop replaces them while the changes run. Its sections are SSMS's pages. General shows a Database Space
 `RatioBar` (and a Memory-Optimized Objects `RatioBar` when allocated memory is reported) plus click-to-copy `FactGrid`
-groups for backups, name, status, owner, date created, size, space available, number of users, memory-optimized memory
+groups for backups, name, status, owner, created, size, space available, number of users, memory-optimized memory
 and collation. Files and Filegroups list the database's files and filegroups read-only in this version, as natural-height
 results grids (Database files; Rows, FILESTREAM and Memory Optimized Data filegroups): select, copy with headers, sort
 and Save Results As as in query results, with zero nested vertical scrolling; an empty list says so in its
