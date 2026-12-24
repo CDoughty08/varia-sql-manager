@@ -79,15 +79,16 @@
 - **A steady query bar that fits narrow windows:** Selecting text, starting a query, its growing time and an
   open transaction no longer push the other buttons sideways, also in a split, and Execute and Cancel swap without fading
   through an unreadable color. As the window or a split gets narrower, the least important labels go first, so
-  server and database names stay in their box, buttons stay easy to click and Execute keeps its word for longer.
+  server and database names stay in their box, buttons stay easy to click, Execute keeps its word for longer and a
+  BigQuery estimate keeps its price beside **Parameters**.
 - **See what will run:** The execution scope is plain text for the whole query and a filled label when only a part of
   it, or both engines, will run. Where the bar has no room for it, an amber ring around Execute says that only the
   selection runs. With queries side by side, each bar shows its own query's selection, also the one you are not in.
 - **Checks and prompts no longer look like running queries:** While Varia checks a query's safety or estimates its
   cost, or a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a
-  timer, the status bar keeps its usual color, the tab says what the query waits for, and Query Targets says why the
-  targets are locked. The time starts when the query is sent. A typed confirmation starts with an empty field that no
-  longer shows the name to type in gray.
+  timer, the status bar keeps its usual color, the tab says what the query waits for, and Query Targets and a server
+  dragged onto the query say why its servers cannot change. The time starts when the query is sent. A typed confirmation
+  starts with an empty field that no longer shows the name to type in gray.
 - **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement
   unless you have moved on to something else, and **Next blocked statement** describes the one it moves to, with its line
   and its place among them, such as `Line 3, 2 of 2`. Queries for several servers do the same.

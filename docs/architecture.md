@@ -1500,11 +1500,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
     Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
     running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
-    appears in it, so a transaction moves no button either. A bar without that room (700 px or less) draws the chip after
-    its buttons (`order`), at the cost of the lists: no rule sizes or hides a control by whether the chip is there, or
-    Execute would change under the pointer that pressed it, and the arrow keys follow the order drawn. A label that does
-    not fit beside the chip wraps out of sight, so it is whole or gone, and no rule may shrink the room below the chip: a
-    BigQuery estimate gives way first, and where the chip comes after the buttons so does the estimate. The room is a
+    appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 800 px beside
+    BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or
+    hides a control by whether the chip is there, or Execute would change under the pointer that pressed it, and the arrow
+    keys follow the order drawn. A label that does not fit beside the chip wraps out of sight, so it is whole or gone, and
+    no rule may shrink the room below the chip: a BigQuery estimate gives way first, and where the chip comes after the buttons so does the estimate. The room is a
     container of its own, so a width rule for what is in it names the container it means (`query-bar`, `query-scope`).
     Wherever the scope label may be hidden, a ring on Execute (`data-selection`) says that only the selection runs, and every
     group's bar reads its own editor's selection (`EditorSelectionService`), not the active one's. In a status bar the

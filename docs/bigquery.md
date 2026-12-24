@@ -809,7 +809,7 @@ Messages).
   script `DECLARE` variables are referenced bare without `@`, so `@x` is always treated as a query parameter) or
   positional `?` placeholders, a **`Parameters (N)`** chip appears in the query bar (or open it from the Command Palette
   with **BigQuery: Open Query Parameters**). In narrow panes the Parameters and Session chips show icons to leave
-  room for the project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
+  room for the estimate, project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
   `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`),
   `ARRAY<T>` lists (requiring at least one item or an explicit empty-array `[]` confirmation), an explicit empty string
   (`''`), or `NULL`. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty

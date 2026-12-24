@@ -13,7 +13,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, explorerSash, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateWhole,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
   queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -500,11 +500,13 @@ try {
     await page.keyboard.press('Control+A')
     await page.keyboard.insertText(sql)
   }
+  // The emulator's own estimate. A number is what the last run processed, which leaves by itself once the text changes.
+  const estimated = () => expect(queryBar(page).getByRole('status', { name: 'Estimate: No estimate', exact: true })).toBeVisible({ timeout: 20000 })
   await setQuery('BEGIN TRANSACTION')
   await page.keyboard.press('F5')
   await expect(queryTransactionChip(page)).toBeVisible({ timeout: 20000 })
   await setQuery('SELECT order_id, region FROM sales.orders')
-  await expect(queryBar(page).getByRole('status', { name: /^Estimate: \d/ })).toBeVisible({ timeout: 20000 })
+  await estimated()
   expect(await queryTransactionChipGap(page)).toBeGreaterThan(0)
   for (const wider of [20, 60]) {
     const divider = await explorerSash(page).boundingBox(), y = divider.y + divider.height / 2
@@ -515,13 +517,13 @@ try {
     await expect.poll(async () => (await explorerSash(page).boundingBox()).x).toBeGreaterThan(divider.x + wider / 2)
     await expect.poll(() => queryTransactionChipGap(page), { message: `chip beside the estimate, Object Explorer ${wider}px wider` }).toBeGreaterThan(0)
   }
-  // A wider bar has the label's room between Execute and the Parameters button, as wide with the chip as without it.
+  // Beside the Parameters button a bar over 800px has the label's room, a narrower one none: neither moves the button as a transaction starts.
   const parameterQuery = 'SELECT order_id, region FROM sales.orders WHERE region = @region'
-  const estimated = () => expect(queryBar(page).getByRole('status', { name: 'Estimate: No estimate', exact: true })).toBeVisible({ timeout: 20000 }) // the emulator's
   const wideStarts = async () => {
     await setQuery(parameterQuery)
     await expect(queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ })).toBeVisible({ timeout: 20000 })
     await expect(queryBar(page).getByRole('status', { name: /^Estimate: Set parameters/ })).toBeVisible({ timeout: 20000 })
+    if (!await queryTransactionChip(page).count()) expect(await queryEstimateCutWidths(page, '≈ 10.00 MiB · < $0.01', [705, 900])).toEqual([])
     const starts = []
     for (const width of [1120, 1200]) {
       await resizeContent(app, page, width, 700)
@@ -543,7 +545,7 @@ try {
   await page.keyboard.press('F5')
   await expect(queryTransactionChip(page)).toHaveCount(0, { timeout: 20000 })
   await setQuery('SELECT order_id, region FROM sales.orders')
-  await expect(queryBar(page).getByRole('status', { name: /^Estimate: \d/ })).toBeVisible({ timeout: 20000 })
+  await estimated()
   await expect.poll(() => queryBarButtonStarts(page)).toEqual(buttonStarts)
   expect(await wideStarts()).toEqual(roomyStarts)
   await setQuery('SELECT order_id, region FROM sales.orders')

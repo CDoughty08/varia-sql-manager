@@ -467,6 +467,23 @@ export const statusTransactionChip = page => statusBar(page).getByRole('button',
 /** Whether the BigQuery estimate beside the active query's scope label shows its whole text. */
 export const queryEstimateWhole = page => queryBar(page).getByRole('status', { name: /^Estimate: / }).evaluate(chip =>
   [chip, ...chip.querySelectorAll('*')].every(item => item.scrollWidth <= item.clientWidth || getComputedStyle(item).display === 'inline'))
+/** The bar widths from `from` to `to`, every 5px, at which `label` is cut as the BigQuery estimate. The bar is as it was afterwards. */
+export const queryEstimateCutWidths = (page, label, [from, to]) => queryBar(page).evaluate((bar, [label, from, to]) => {
+  const chip = bar.querySelector('[role="status"][aria-label^="Estimate: "]'), texts = document.createTreeWalker(chip, NodeFilter.SHOW_TEXT)
+  let text = texts.nextNode()
+  while (text && !text.data.trim()) text = texts.nextNode()
+  const { data } = text, style = bar.getAttribute('style'), cut = []
+  text.data = label
+  bar.style.flex = 'none'
+  for (let width = from; width <= to; width += 5) {
+    bar.style.width = `${width}px`
+    if ([chip, ...chip.querySelectorAll('*')].some(item => item.scrollWidth > item.clientWidth && getComputedStyle(item).display !== 'inline')) cut.push(width)
+  }
+  text.data = data
+  if (style === null) bar.removeAttribute('style')
+  else bar.setAttribute('style', style)
+  return cut
+}, [label, from, to])
 /** How the scope label shows in its room: `whole`, `cut`, or `gone` where the transaction chip has the room. */
 export const queryScopeFit = scope => queryScope(scope).evaluate(label => {
   const box = label.getBoundingClientRect(), room = label.parentElement.getBoundingClientRect(), text = label.firstElementChild
