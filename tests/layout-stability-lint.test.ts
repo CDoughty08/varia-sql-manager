@@ -124,7 +124,9 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/^\.document-prompt-layer \.dialog-footer > \.sub-dialog-status \{[^}]*\bflex: 1 0 auto;/m)
     // Switching back to the SQL workspace focuses a waiting query's prompt, not its inert editor.
     // A prompt's notice (Show) from SSIS Studio asks for that query's prompt, not the focus remembered from before.
-    expect(read('src', 'renderer', 'src', 'App.tsx')).toMatch(/if \(workbench\.workspace\.takeReturnFocus\(\)\?\.\(\)\) return[^]*?focusInPlace\(remembered\)/)
+    const app = read('src', 'renderer', 'src', 'App.tsx')
+    expect(app).toMatch(/if \(workbench\.workspace\.takeReturnFocus\(\)\?\.\(\)\) return[^]*?focusWorkspace\(activeWorkspace\)/)
+    expect(app).toMatch(/const focusWorkspace = [^]*?remembered\)\) focusInPlace\(remembered\)/)
   })
 
   it('clips the dock shells and the editor\'s slot, which never scroll, in styles.css', () => {
