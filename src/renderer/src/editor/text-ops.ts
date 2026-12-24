@@ -538,7 +538,11 @@ export function applyTextOp(editor: TextOpEditor, source: string, op: TextOp): v
  * makes Monaco wrap every line again in one task.
  */
 export function lineNumberChars(text: string, least: number): number {
-  let lines = 1
-  for (let index = text.indexOf('\n'); index >= 0; index = text.indexOf('\n', index + 1)) lines++
-  return Math.max(least, String(lines).length)
+  const count = (part: string) => {
+    let found = 0
+    for (let index = text.indexOf(part); index >= 0; index = text.indexOf(part, index + part.length)) found++
+    return found
+  }
+  // Monaco ends a line at LF, CRLF and a lone CR.
+  return Math.max(least, String(1 + count('\n') + count('\r') - count('\r\n')).length)
 }

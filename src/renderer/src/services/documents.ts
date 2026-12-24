@@ -994,10 +994,13 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const mode: 'always' | 'near' | 'never' = entry?.plain ? 'never' : configured === true ? 'always' : configured === false ? 'never' : configured
     if (mode !== (this.matching.get(instance) ?? 'always')) { this.matching.set(instance, mode); instance.updateOptions({ matchBrackets: mode }) }
   }
-  /** Follows the model: while the editor still holds the last one, a new width would lay all of that one out again. */
+  /** Whether the editor's line numbers are not yet as wide as `entry` needs. */
+  private numbersDiffer(instance: editor.IStandaloneCodeEditor, entry: DocumentEntry | undefined): boolean {
+    return (entry?.numberChars ?? defaultNumberChars) !== (this.numbering.get(instance) ?? defaultNumberChars)
+  }
   private sizeNumbers(instance: editor.IStandaloneCodeEditor, entry: DocumentEntry | undefined): void {
+    if (!this.numbersDiffer(instance, entry)) return
     const chars = entry?.numberChars ?? defaultNumberChars
-    if (chars === (this.numbering.get(instance) ?? defaultNumberChars)) return
     this.numbering.set(instance, chars)
     instance.updateOptions({ lineNumbersMinChars: chars })
   }
@@ -1006,8 +1009,12 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const model = pane === 'secondary' ? entry?.secondaryModel : entry?.model
     this.matchBrackets(instance, entry)
     this.shown.set(instance, model ? { id, pane } : { id: '', pane })
+    // A new width lays out whatever the editor holds again, so it is set between the two models. Monaco keeps the focus from
+    // one model to the next, but not over none.
+    const resize = this.numbersDiffer(instance, entry), focused = resize && !!model && instance.hasTextFocus()
+    if (resize) { instance.setModel(null); this.sizeNumbers(instance, entry) }
     instance.setModel(model ?? null)
-    this.sizeNumbers(instance, entry)
+    if (focused) instance.focus()
     const viewState = pane === 'secondary' ? entry?.secondaryViewState : entry?.viewState
     if (model && viewState) instance.restoreViewState(viewState)
     if (model) this.applyPendingReveal(instance, id)

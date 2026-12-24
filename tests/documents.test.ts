@@ -562,7 +562,7 @@ describe('query documents', () => {
     const { documents, model, frames, frame } = documentFixture()
     const query = documents.create('query.sql', 'SELECT 1', 'master')
     const editor = new TestEditor(), width = { lineNumbersMinChars: 6 }
-    // What each width is applied to: the last model still in the editor would be wrapped again whole.
+    // What each width is applied to: a model in the editor, the last one or the next, would be wrapped again whole.
     const applied: unknown[] = []
     editor.updateOptions = options => { if ('lineNumbersMinChars' in options) applied.push([options, editor.model]) }
     documents.bindEditor(editor.asEditor())
@@ -571,11 +571,15 @@ describe('query documents', () => {
     expect(applied).toEqual([[width, model(long.id)]])
     while (frames.length) frame()
     documents.activate(query.id)
-    expect(applied.slice(1)).toEqual([[{ lineNumbersMinChars: 5 }, model(query.id)]])
+    expect(applied.slice(1)).toEqual([[{ lineNumbersMinChars: 5 }, null]])
+    expect([editor.model, editor.textFocus]).toEqual([model(query.id), false])
+    editor.focus()
     documents.activate(long.id)
-    expect(applied.slice(2)).toEqual([[width, model(long.id)]])
+    expect(applied.slice(2)).toEqual([[width, null]])
+    expect([editor.model, editor.textFocus]).toEqual([model(long.id), true])
     documents.openText({ name: 'short.xml', text: '<a>' + 'x'.repeat(gridLimits.documentFirstChunk) + '</a>', kind: 'xml' })
-    expect(applied.slice(3)).toEqual([[{ lineNumbersMinChars: 5 }, expect.anything()]])
+    expect(applied.slice(3)).toEqual([[{ lineNumbersMinChars: 5 }, null]])
+    expect(editor.textFocus).toBe(true)
   })
   it('gives every model the indentation settings when it is created and whenever they change', () => {
     let indentation = { tabSize: 4, indentSize: 4, insertSpaces: false }
