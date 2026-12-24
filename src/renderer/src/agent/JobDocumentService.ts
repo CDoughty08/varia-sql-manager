@@ -103,7 +103,7 @@ export interface JobDocumentState {
   readonly live?: JobLive
   /** The last finished run the live state named, kept while its connection is lost (the job as read may be older). */
   readonly lastSeen?: JobLastRun
-  /** A run ended: how many more samples History may read, though it does not show, to find that run's duration. */
+  /** The header waits for the last run's duration: how many more samples History may read for it, though it does not show. */
   readonly lastRunReads?: number
   /** A Start or Stop on its way. */
   readonly verb?: 'starting' | 'stopping'
@@ -349,6 +349,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       visible: id => this.historyShows(id),
       completions: connectionId => options.starts.completions(connectionId),
       sampled: id => this.lastRunSampled(id),
+      unfiltered: id => { const state = this.get(id); return !!state?.lastRunReads && jobLastRun(state).outcome !== 0 },
       subscribe: listener => { const a = options.connections.subscribe(listener), b = options.documents.subscribe(listener), c = this.subscribe(listener); return () => { a(); b(); c() } }
     })
   }
@@ -1585,7 +1586,12 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private follow(id: string, jobId: string): void {
     const live = this.options.live
     const current = this.views.get(id)
-    if (!live || current?.jobId === jobId.toLowerCase()) return
+    if (!live) return
+    if (current?.jobId === jobId.toLowerCase()) {
+      // The same job read again (Reload, a save): History looks once more for a duration it has not found.
+      if (!this.lastRunRead(this.get(id))) this.readLastRun(id, jobId)
+      return
+    }
     current?.stop()
     this.views.delete(id)
     const connectionId = this.connectionOf(id)
@@ -1615,16 +1621,15 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       if (!moved && !this.historyShows(id)) return
       // Live run turns on when the job starts (remembering the overlay before it) and goes back to that one when the run ends.
       const started = !!next?.running && !state.live?.running, stopped = !next?.running && !!state.live?.running
-      // The header names the run that ended (or ran whole between two samples) at once; History reads its duration.
-      const finished = !!state.live && !!next && !next.running && !next.gone && (stopped || next.lastRun !== state.live.lastRun)
+      // The header names the run that ended (or ran whole between two samples) at once; History reads its duration. The first sample (as the job
+      // opens, after a reconnect) can name a run that ended unseen.
+      const unread = !!next && !next.gone && (state.live ? !next.running && (stopped || next.lastRun !== state.live.lastRun) : !this.lastRunRead({ ...state, live: next }))
       this.patch(id, {
         live: next,
-        ...finished ? { lastRunReads: lastRunSamples } : started ? { lastRunReads: undefined } : {},
         ...started && state.flowOverlay !== 'live' ? { flowOverlay: 'live' as const, flowBefore: state.flowOverlay === 'last' ? 'last' as const : undefined } : {},
         ...stopped && state.flowOverlay === 'live' ? { flowOverlay: state.flowBefore, flowBefore: undefined } : {}
       })
-      // The first run of a job that had none when it opened: nothing has read its history yet.
-      if (finished) this.history.attach(id, jobId)
+      if (unread) this.readLastRun(id, jobId)
       // A step ended or the run did: History, while it shows, reads it now rather than at its next sample (event-driven, not a timer); hidden, it
       // stays paused and samples afresh when it shows again.
       if (moved && this.historyShows(id) && (next?.step !== state.live?.step || next?.running !== state.live?.running)) this.history.refresh(id)
@@ -1632,18 +1637,25 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.views.set(id, { jobId: jobId.toLowerCase(), handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
     // The header and Vitals name the last run's duration and the job's usual time, which only History reads: it reads them as the job opens, then
     // waits until its tab shows.
-    if (this.get(id)?.model?.job?.lastRun) {
-      this.patch(id, { lastRunReads: lastRunSamples })
-      this.history.attach(id, jobId)
-    }
+    if (this.get(id)?.model?.job?.lastRun) this.readLastRun(id, jobId)
+  }
+  /** Nothing is left for History to find for the header: the last run's duration is read, or the job has not run. */
+  private lastRunRead(state: JobDocumentState | undefined): boolean {
+    if (!state) return true
+    const last = jobLastRun(state)
+    return !last.started || jobLastRunDuration(last, this.history.get(state.id)) !== undefined
+  }
+  /** History reads the last run for the header, though its tab is closed; a job that had no run when it opened has no view of it before. */
+  private readLastRun(id: string, jobId: string): void {
+    this.patch(id, { lastRunReads: lastRunSamples })
+    this.history.attach(id, jobId)
   }
 
   /** History took a sample while the header waited for the last run's duration: the wait ends with that run, or after a few samples. */
   private lastRunSampled(id: string): void {
     const state = this.get(id)
     if (!state?.lastRunReads) return
-    const found = jobLastRunDuration(jobLastRun(state), this.history.get(id)) !== undefined
-    this.patch(id, { lastRunReads: found || state.lastRunReads === 1 ? undefined : state.lastRunReads - 1 })
+    this.patch(id, { lastRunReads: this.lastRunRead(state) || state.lastRunReads === 1 ? undefined : state.lastRunReads - 1 })
   }
 
   // --- Script ----------------------------------------------------------------------------------------------------------

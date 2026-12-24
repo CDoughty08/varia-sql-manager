@@ -317,7 +317,7 @@ export const agentAlertText = {
   delayRange: 'The delay is 0 to 86,400 seconds (a day).',
   noResponse: 'This alert runs no job and notifies no one, so it only counts occurrences.',
   readOnly: 'Read-only. SQL Server Agent\'s roles may view alerts, not change them; only sysadmin can.',
-  wmiReadOnly: 'WMI event alerts are shown read-only: When cannot be changed here yet; Then and Options can.',
+  wmiReadOnly: 'WMI event alerts are shown read-only: Then and Options can be changed, When cannot.',
   kindFixed: 'An alert keeps its type: to change it, create a new alert.',
   newOperatorName: 'The new operator needs a name.',
   newOperatorTaken: (name: string) => `${name} is already an operator on this server.`,

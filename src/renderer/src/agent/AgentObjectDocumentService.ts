@@ -25,7 +25,7 @@ import { SecretSlot, type SecretSlotField } from './SecretSlot'
 import { decodeKeptState, encodeKeptState, keptAgentText, rebaseKeptDraft, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
-import { leaveFields, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
+import { leaveFields, markedProblems, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
@@ -47,6 +47,8 @@ export interface AgentObjectDocumentState<Model, Draft> {
   readonly revision: number
   /** Moves only with the person's edits: what the close prompt compares. */
   readonly edits: number
+  /** Edited since it was last read. */
+  readonly touched?: true
   readonly changes: number
   /** Which required fields a new object's user has come to, and whether Save was tried: what is still missing is said from then on. */
   readonly seen?: RequiredSeen
@@ -192,7 +194,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const draft = { ...state.draft, ...patch }
     const field = state.error?.field as Field | undefined
     const fieldError = field !== undefined && this.changedFields(state.draft, draft).includes(field)
-    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, ...fieldError ? { error: undefined } : {} })
+    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, touched: true, ...fieldError ? { error: undefined } : {} })
     this.afterDraft(id)
   }
   /** A password field changed: its value goes to the slot; the snapshot learns only what it is. */
@@ -202,7 +204,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const secrets = this.slot.set(id, field, value)
     const current = state.secrets
     if (current.secret === secrets.secret && current.matches === secrets.matches && current.wellFormed === secrets.wellFormed && current.tooLong === secrets.tooLong) return
-    this.patch(id, { secrets, edits: state.edits + 1 })
+    this.patch(id, { secrets, edits: state.edits + 1, touched: true })
     this.afterDraft(id)
   }
   problems(id: string) {
@@ -211,6 +213,13 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   }
   /** The problems to show: a new object's required fields are said to be empty once they were left or Save was tried. */
   shownProblems(id: string) { return shownProblems(this.problems(id), this.get(id)?.seen) }
+  /** Those that mark a tab. */
+  markedProblems(id: string) { return markedProblems(this.shownProblems(id), this.untouched(id)) }
+  /** A new object as it opened or was read again: nothing typed, copied or restored since, and Save not tried. */
+  private untouched(id: string): boolean {
+    const state = this.get(id)
+    return !!state?.model && !this.hasObject(state.model) && !state.touched && !state.seen?.saveTried && !this.options.documents.get(id)?.dirty
+  }
   /** The focus left these required fields. */
   leaveField(id: string, ...fields: readonly string[]): void {
     const state = this.get(id), seen = state && leaveFields(state.seen, this.problems(id), fields)
@@ -286,7 +295,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     }
     // A read that replaces the draft (Reload) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
-    this.patch(id, { phase: 'ready', model, draft: this.initialDraft(model, current), revision: current.revision + 1, changes: 0, seen: undefined, error: undefined, unread: undefined, restored: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
+    this.patch(id, { phase: 'ready', model, draft: this.initialDraft(model, current), revision: current.revision + 1, changes: 0, touched: undefined, seen: undefined, error: undefined, unread: undefined, restored: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
     if (notice) this.feedback.say(id, namedNotice(this.noticeName(state), notice))
     this.options.documents.setDirty(id, false)
     this.schedulePreview(id, 0)

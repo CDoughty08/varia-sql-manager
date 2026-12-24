@@ -274,13 +274,26 @@ describe("the job document's History section", () => {
   })
 })
 
+/** Delivers samples of the job's watched slot. */
+function watchedTicks(live: { readonly handles: unknown }) {
+  const watched = (live.handles as FakeLiveHandle[]).find(handle => handle.spec.source === 'agent.jobs')!
+  let seq = 0
+  return (sample: Partial<Record<'status' | 'step' | 'steps' | 'started' | 'lastOutcome' | 'lastRun', number>>) => {
+    const fields = ['status', 'step', 'steps', 'started', 'lastOutcome', 'lastRun'] as const, metrics: (number | null)[] = Array.from({ length: 19 }, () => null)
+    fields.forEach((field, index) => { metrics[index] = sample[field] ?? null })
+    metrics[18] = 20261121023000 + ++seq
+    watched.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: metrics as number[] }] })
+  }
+}
+
 describe("the job document's watched state and History", () => {
   it('redraws for the server clock alone only while History shows, and reads History again when a step or the run ends', async () => {
-    const { jobDocuments, history, live } = opened()
+    const { jobDocuments, history, live, deliver } = opened()
     const id = jobDocuments.openJob('c1', 'Nightly load')
     await settled()
     jobDocuments.openHistory(id)
-    jobDocuments.history.attach(id, job)
+    // The read for the header, as the job opens, is done.
+    await deliver({ 0: table(0, [runRow(20, { runDate: '2026-11-20 02:00:00' })]), 1: table(1, []), 3: table(3, []) })
     const watched = (live.handles as FakeLiveHandle[]).find(handle => handle.spec.source === 'agent.jobs')!
     const tick = (status: number, step: number, now: number) => {
       const metrics = Array.from({ length: 19 }, () => 0)
@@ -335,14 +348,7 @@ describe("the job document's watched state and History", () => {
     for (let sample = 0; sample < 3; sample++) await deliver(lists)
     jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, section: 'general' })
     expect(history()!.owner.visible()).toBe(false)
-    const watched = (live.handles as FakeLiveHandle[]).find(handle => handle.spec.source === 'agent.jobs')!
-    let seq = 0
-    const tick = (sample: Partial<Record<'status' | 'step' | 'steps' | 'started' | 'lastOutcome' | 'lastRun', number>>) => {
-      const fields = ['status', 'step', 'steps', 'started', 'lastOutcome', 'lastRun'] as const, metrics: (number | null)[] = Array.from({ length: 19 }, () => null)
-      fields.forEach((field, index) => { metrics[index] = sample[field] ?? null })
-      metrics[18] = 20261121023000 + ++seq
-      watched.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: metrics as number[] }] })
-    }
+    const tick = watchedTicks(live)
     tick({ status: 1, step: 1, steps: 2, started: 20261121023000, lastOutcome: 1, lastRun: 20261120023000 })
     expect(history()!.owner.visible()).toBe(false)
     const refreshes = history()!.refreshes
@@ -363,6 +369,79 @@ describe("the job document's watched state and History", () => {
     await settled()
     expect(jobDocuments.get(id)?.live).toBeUndefined()
     expect(jobLastRun(jobDocuments.get(id)!)).toEqual({ outcome: 1, started: 20261122023000 })
+  })
+  it('reads a run that ended while disconnected, and looks again for one it did not find on Reload', async () => {
+    const { jobDocuments, history, live, deliver, connections, connect } = opened()
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    const first = runRow(20, { runDate: '2026-11-20 02:00:00' }), lists = { 0: table(0, [first]), 1: table(1, []), 3: table(3, []) }
+    const duration = () => jobLastRunDuration(jobLastRun(jobDocuments.get(id)!), jobDocuments.history.get(id))
+    await deliver(lists)
+    const tick = watchedTicks(live)
+    tick({ status: 4, lastOutcome: 0, lastRun: 20261120020000 })
+    // A run already read asks for nothing.
+    expect([duration(), history()!.owner.visible()]).toEqual(['00:01:00', false])
+    connections.disconnected('c1')
+    await settled()
+    connect(connectionInfo('c1', 2))
+    await settled()
+    tick({ status: 4, lastOutcome: 1, lastRun: 20261121023000 })
+    expect(jobLastRun(jobDocuments.get(id)!)).toEqual({ outcome: 1, started: 20261121023000 })
+    expect([duration(), !!jobDocuments.get(id)!.lastRunReads, history()!.owner.visible()]).toEqual([undefined, true, true])
+    // Its row is late: the wait ends without it, and Reload looks again.
+    for (let sample = 0; sample < 3; sample++) await deliver(lists)
+    expect(history()!.owner.visible()).toBe(false)
+    jobDocuments.reload(id)
+    await settled()
+    expect(history()!.owner.visible()).toBe(true)
+    await deliver({ ...lists, 0: table(0, [runRow(21, { runDuration: '00:00:33' }), first]) })
+    expect([duration(), history()!.owner.visible()]).toEqual(['00:00:33', false])
+    jobDocuments.reload(id)
+    await settled()
+    expect(history()!.owner.visible()).toBe(false)
+  })
+  it('still reads the usual time of a job that is already running when it opens', async () => {
+    const { jobDocuments, history, live, deliver } = opened()
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    watchedTicks(live)({ status: 1, step: 1, steps: 2, started: 20261121023000, lastOutcome: 0, lastRun: 20261120020000 })
+    expect(jobDocuments.get(id)!.live!.running).toBe(true)
+    expect(history()!.owner.visible()).toBe(true)
+    await deliver({ 0: table(0, [runRow(20, { runDate: '2026-11-20 02:00:00' })]), 1: table(1, []), 3: table(3, [{ usualStep: '0', usualSeconds: '60', usualRuns: '1' }]) })
+    expect(jobDocuments.history.get(id)!.usual!.job).toBe(60)
+    expect(history()!.owner.visible()).toBe(false)
+  })
+  it('finds the run that just succeeded while History lists only failed runs, without changing the list', async () => {
+    const { jobDocuments, history, live, deliver } = opened()
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    const failed = runRow(20, { runDate: '2026-11-20 02:00:00', runOutcome: 'Failed', runTone: 'error' })
+    await deliver({ 0: table(0, [failed]), 1: table(1, []), 3: table(3, []) })
+    jobDocuments.history.setFailedOnly(id, true)
+    await deliver({ 0: table(0, [failed]) })
+    const all = () => (live.handles as FakeLiveHandle[]).filter(handle => handle.spec.source === 'agent.history' && handle !== history())
+    const tick = watchedTicks(live)
+    tick({ status: 1, step: 1, steps: 2, started: 20261121023000, lastOutcome: 0, lastRun: 20261120020000 })
+    expect(all()).toEqual([])
+    tick({ status: 4, lastOutcome: 1, lastRun: 20261121023000 })
+    expect(all().map(view => [view.spec.args, view.owner.visible(), view.disposed])).toEqual([[{ jobs: [job], usual: true }, true, false]])
+    // Failed's own samples cannot hold the run, so they do not end the wait.
+    for (let sample = 0; sample < 4; sample++) await deliver({ 0: table(0, [failed]) })
+    expect(jobDocuments.get(id)!.lastRunReads).toBe(3)
+    await historyDelivery(() => all()[0]!)({ 0: table(0, [runRow(21, { runDuration: '00:00:33' }), failed]), 1: table(1, []), 3: table(3, []) })
+    expect(jobLastRunDuration(jobLastRun(jobDocuments.get(id)!), jobDocuments.history.get(id))).toBe('00:00:33')
+    expect(jobDocuments.history.get(id)).toMatchObject({ failedOnly: true, runs: [{ key: { instance: 20 } }], spark: [{ key: { instance: 21 } }, { key: { instance: 20 } }] })
+    expect([all().map(view => view.disposed), history()!.owner.visible()]).toEqual([[true], false])
+    // Choosing All while it waits needs no second view, nor does a run that failed.
+    tick({ status: 4, lastOutcome: 1, lastRun: 20261122023000 })
+    expect(all().map(view => view.disposed)).toEqual([true, false])
+    jobDocuments.history.setFailedOnly(id, false)
+    expect(all().map(view => view.disposed)).toEqual([true, true])
+    jobDocuments.history.setFailedOnly(id, true)
+    tick({ status: 4, lastOutcome: 0, lastRun: 20261123023000 })
+    expect(all().map(view => view.disposed)).toEqual([true, true, true])
+    jobDocuments.history.closed(id)
+    expect(all().every(view => view.disposed)).toBe(true)
   })
 })
 

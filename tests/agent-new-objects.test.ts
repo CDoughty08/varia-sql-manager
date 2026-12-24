@@ -4,14 +4,16 @@
 import { act, createElement, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
-import { agentAlertText, notifyEmail } from '../src/shared/actions/agent-alert'
+import { agentAlertText, notifyEmail, notifyPager } from '../src/shared/actions/agent-alert'
 import { agentJobText, uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
-import { agentOperatorText, type AgentOperatorsModel } from '../src/shared/actions/agent-operator'
+import { agentOperatorText, withCell, type AgentOperatorsModel } from '../src/shared/actions/agent-operator'
 import { agentProxyText, credentialText } from '../src/shared/actions/agent-proxy'
-import { scheduleNameField, type AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
+import { scheduleFieldsOf, scheduleNameField, type AgentScheduleRecord, type AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
-import { leaveFields, shownProblems, stillMissing } from '../src/shared/agent/required'
-import { scheduleText } from '../src/shared/agent/schedule'
+import { mailCheck } from '../src/shared/agent/overview'
+import { leaveFields, markedProblems, shownProblems, stillMissing } from '../src/shared/agent/required'
+import { defaultSchedule, scheduleText } from '../src/shared/agent/schedule'
+import AgentOverview from '../src/renderer/src/agent/AgentOverview'
 import AlertDocument from '../src/renderer/src/agent/AlertDocument'
 import CredentialDocument from '../src/renderer/src/agent/CredentialDocument'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
@@ -22,6 +24,7 @@ import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { stylesheetRules } from './fixtures/css-rules'
+import { dropDisabledFocus } from './fixtures/focus'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -91,6 +94,8 @@ describe('required fields of something new', () => {
     expect(shownProblems([name], { saveTried: true })).toEqual([name])
     expect(stillMissing([name, wrong, name, { severity: 'warning', message: 'Careful.' }])).toBe('It needs a name.\nThat is taken.')
     expect(stillMissing([])).toBeUndefined()
+    const careful = { severity: 'warning' as const, message: 'Careful.' }
+    expect([markedProblems([wrong, careful], true), markedProblems([wrong, careful], false)]).toEqual([[wrong], [wrong, careful]])
   })
 })
 
@@ -122,7 +127,8 @@ describe('a new object\'s document', () => {
     const heading = host.querySelector('.document-heading')!.textContent!
     expect(heading.split(title)).toHaveLength(2)
     expect(errors(host)).toEqual([])
-    expect(host.querySelector('[data-problem="error"]')).toBeNull()
+    // Neither an error nor a warning marks a tab nobody has worked in.
+    expect(host.querySelector('[data-problem]')).toBeNull()
     expect(host.querySelector('[aria-invalid="true"]')).toBeNull()
     expect(fixture.documents.get(id)?.dirty).toBe(false)
     // Unavailable, with why.
@@ -180,6 +186,134 @@ describe('a new object\'s document', () => {
   })
 })
 
+/** Runs a save with its answer held back, so the focus drops from what it turns off as it does in Chromium, then answers it. */
+async function saveDropping(fixture: Fixture, save: () => unknown): Promise<boolean> {
+  let answer!: () => void
+  fixture.api.executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }) }))
+  await act(async () => { void save(); await settled() })
+  const dropped = dropDisabledFocus()
+  await act(async () => { answer(); await settled() })
+  return dropped
+}
+const answers = (fixture: Fixture, patch: Partial<ActionDescribeResult>) => fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { ...described, ...patch } }))
+const buttonOf = (root: ParentNode, words: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === words)!
+
+describe('the keyboard focus after a save or a read', () => {
+  const record = { ...defaultSchedule(20261122), id: 4, name: 'Hourly', owner: 'sa', jobCount: 0, version: 1, modified: '2026-11-20T10:00:00.000' } as AgentScheduleRecord
+  it('goes to a created schedule\'s row, and back to the field a save turned off', async () => {
+    const fixture = workbench()
+    const id = fixture.schedules.open('c1', true)
+    const host = await mount(fixture, SchedulesDocument as ComponentType<{ documentId: string }>, id)
+    await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, name: 'Hourly' }); await settled() })
+    const create = buttonOf(host, 'Create')
+    create.focus()
+    answers(fixture, { agentSchedules: { ...schedulesModel, schedules: [record] } })
+    await saveDropping(fixture, () => create.click())
+    const row = host.querySelector<HTMLElement>('.agent-schedules-row[aria-current]')!
+    expect(row.textContent).toBe('Hourly')
+    expect(document.activeElement).toBe(row)
+    // Ctrl+S from Name.
+    const field = host.querySelector<HTMLInputElement>('[data-schedule-name]')!
+    await act(async () => { fixture.schedules.update(id, { ...scheduleFieldsOf(record), name: 'Every hour' }); field.focus(); await settled() })
+    answers(fixture, { agentSchedules: { ...schedulesModel, schedules: [{ ...record, name: 'Every hour', version: 2 }] } })
+    expect(await saveDropping(fixture, () => fixture.schedules.save(id))).toBe(true)
+    expect(document.activeElement).toBe(field)
+  })
+  it('stays in the document when a credential is saved from a password field', async () => {
+    const saved = { credential: { id: 9, name: 'Cred', identity: 'CONTOSO\\svc', created: '2025-03-02T10:20:00', modified: '2026-11-08T16:02:11.123' }, platform: 'box' as const, providers: [], usedBy: [], usedByTruncated: false }
+    const type = (service: Fixture['credentialDocuments'], id: string) => { service.setSecret(id, 'secret', 'a test value'); service.setSecret(id, 'confirm', 'a test value') }
+    for (const existing of [false, true]) {
+      const fixture = workbench(existing ? { credentialDocument: saved } : {}), service = fixture.credentialDocuments
+      const id = existing ? service.openCredential('c1', 'Cred') : service.newCredential('c1')
+      const host = await mount(fixture, CredentialDocument, id)
+      await act(async () => { if (existing) service.setChange(id, true); else service.updateDraft(id, { name: 'Cred', identity: 'CONTOSO\\svc' }); type(service, id); await settled() })
+      rowOf(host, 'Confirm password').querySelector('input')!.focus()
+      answers(fixture, { credentialDocument: saved })
+      expect(await saveDropping(fixture, () => service.save(id))).toBe(true)
+      expect(document.activeElement, existing ? 'existing' : 'new').toBe(host.querySelector('[data-inspector-tab="credential"]'))
+    }
+  })
+  const operatorsCase: Pick<Case, 'title' | 'document' | 'open' | 'change'> = {
+    title: 'Operators and Notifications', document: OperatorsDocument, open: f => f.operatorsDocuments.open('c1', { kind: 'agent' }),
+    change: (f, id) => f.operatorsDocuments.updateDraft(id, matrix => withCell(matrix, 'Severity 017', 'DBA Team', notifyEmail | notifyPager))
+  }
+  it.each([...cases, operatorsCase].map(item => ({ ...item, noun: item === operatorsCase ? 'notifications' : item.title.replace('New ', '').toLowerCase() })))('$title asks before Reload drops changes, and Reload keeps the focus through the read', async ({ title, document: view, open, change, noun }) => {
+    const fixture = workbench()
+    const id = open(fixture)
+    await settled()
+    if (title === 'New Job') fixture.jobDocuments.startBlank(id)
+    const host = await mount(fixture, view, id)
+    await act(async () => { change(fixture, id); await settled() })
+    const services = [fixture.alertDocuments, fixture.operatorDocuments, fixture.proxyDocuments, fixture.credentialDocuments, fixture.jobDocuments, fixture.operatorsDocuments]
+    const service = services.find(item => item.get(id))!
+    const reload = buttonOf(host, 'Reload'), question = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+    reload.focus()
+    await act(async () => { service.reload(id); await settled() })
+    expect(question()?.textContent).toContain(`Discard your changes and read the ${noun} again?`)
+    const reads = fixture.api.describeObject.mock.calls.length
+    let read!: () => void
+    fixture.api.describeObject.mockImplementationOnce(() => new Promise(resolve => { read = () => resolve({ ok: true, value: described }) }))
+    await act(async () => { buttonOf(question()!, 'Discard and Reload').click(); await settled() })
+    expect(question()).toBeNull()
+    expect(fixture.api.describeObject.mock.calls.length).toBe(reads + 1)
+    expect(service.get(id)!.phase).toBe('loading')
+    expect(document.activeElement).toBe(reload)
+    // Reading turns Reload off, which drops the focus.
+    dropDisabledFocus()
+    await act(async () => { read(); await settled() })
+    expect(fixture.documents.get(id)?.dirty).toBe(false)
+    // As it opened, so no tab is marked again either.
+    expect(host.querySelector('.inspector-tab [data-problem]')).toBeNull()
+    // New Job goes back to its first choice, which has no Reload.
+    expect(document.activeElement).toBe(title === 'New Job' ? host.querySelector('.agent-job-start-choice') : reload)
+  })
+})
+
+describe('an Agent document\'s header, tabs and Vitals', () => {
+  it('has a job\'s last outcome in a word, its usual time listed before History is read, and room for a run in progress', async () => {
+    const job = {
+      jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+      netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastRun: '2026-11-20T02:00:00', lastOutcome: 0
+    }
+    const fixture = workbench({ agentJobDocument: { ...jobModel, job, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
+    const id = fixture.jobDocuments.openJob('c1', 'Nightly')
+    const host = await mount(fixture, JobDocument, id)
+    const fact = (label: string) => [...host.querySelectorAll<HTMLElement>('.inspector-vitals-body .fact-grid-row')].find(row => row.querySelector('dt')!.textContent === label)!.querySelector('dd')!
+    expect(fixture.jobDocuments.history.get(id)?.loaded).toBeFalsy()
+    expect(fact('Usual time').textContent).toBe('—')
+    expect(fact('State').textContent).toBe('Failed')
+    expect(fact('State').querySelector('[title]')!.getAttribute('title')).toBe('Idle · Last run failed')
+    const duration = [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === 'Duration')!
+    expect(duration.title).toBe('Reading the run history…')
+    // As wide as it gets, so Next Run and Owner stay in place as a run starts and ends.
+    expect(duration.querySelector('dd')!.dataset.reserve).toBe('In progress usual 00:00:00')
+    expect(host.textContent).not.toContain('Multi-server')
+  })
+  it('marks the tab of a saved alert or operator whose notifications reach no one with a warning', async () => {
+    const quiet = { ...operator, email: '' }
+    const fixture = workbench({
+      agentOperatorDocument: { ...server, operator: quiet, alerts: [], notifications: [], jobs: [] },
+      agentAlertDocument: {
+        ...server, operators: [quiet], notifications: [{ operator: 'DBA Team', methods: notifyEmail }], jobs: [], databases: ['master'],
+        alert: { id: 7, name: 'Severity 017', enabled: true, kind: 'event', messageId: 0, severity: 17, database: '', keyword: '', condition: '', wmiNamespace: '', wmiQuery: '', jobId: '', jobName: '', delay: 60, includeIn: 0, message: '', occurrences: 0 }
+      }
+    } as unknown as Partial<ActionDescribeResult>)
+    const marks = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>('.inspector-tab-mark')].map(lead => lead.dataset.problem)
+    expect(marks(await mount(fixture, OperatorDocument, fixture.operatorDocuments.open('c1', { kind: 'agentOperator', name: 'DBA Team' })))).toEqual(['warning', undefined, undefined])
+    expect(marks(await mount(fixture, AlertDocument, fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' })))).toEqual(['warning'])
+  })
+  it('names SQL Server Agent once in the overview\'s header', async () => {
+    const fixture = workbench()
+    const host = await mount(fixture, AgentOverview as ComponentType<{ documentId: string }>, fixture.agentOverview.open('c1'))
+    expect(host.querySelector('.document-heading')!.textContent!.split('SQL Server Agent')).toHaveLength(2)
+  })
+  it('has no notes about what Varia does not do yet', () => {
+    const facts = { reads: { mail: { state: 'ok' }, jobs: { state: 'ok' }, alerts: { state: 'ok' }, agent: { state: 'ok' } }, mailXps: 0, jobs: [], alerts: [] } as unknown as Parameters<typeof mailCheck>[0]
+    expect(mailCheck(facts)).toMatchObject({ title: 'Agent mail is not set up', detail: expect.stringContaining('Configure Database Mail and SQL Server Agent\'s mail profile in a query window') })
+    expect([mailCheck(facts).detail, agentAlertText.wmiReadOnly].filter(text => /\byet\b/.test(text))).toEqual([])
+  })
+})
+
 describe('the Agent\'s fields and facts', () => {
   const rules = stylesheetRules()
   const value = (selector: string, property: string) => rules.filter(rule => !rule.at.length && rule.selector.split(/,\s*/).includes(selector)).flatMap(rule => rule.declarations).filter(declaration => declaration.property === property).at(-1)?.value
@@ -191,6 +325,8 @@ describe('the Agent\'s fields and facts', () => {
     expect([input.readOnly, input.className]).toEqual([true, 'property-input'])
     const readOnly = 'input.property-input:read-only:not(:disabled)'
     expect([value(readOnly, 'background'), value(readOnly, 'border-color')]).toEqual(['transparent', 'transparent'])
+    // The focus ring, inside the box, stays clear of the words, which start where the facts' do.
+    expect([value(readOnly, 'padding-inline'), value(readOnly, 'margin-inline-start')]).toEqual(['var(--varia-space-1)', 'calc(-1 * var(--varia-space-1))'])
   })
   it('keeps the labels of Add Recommended Alerts and Delete apart from their fields, in the shared rows', async () => {
     const fixture = workbench()

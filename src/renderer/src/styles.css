@@ -4224,8 +4224,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
    control. A field's description shows whole in the hint strip under the sections while its row is hovered or holds focus. The sections column is the container the sheet's layout follows. */
 .document-sections { container: document-sections / inline-size; }
 .properties-fields { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-/* Catalog Properties: the maintenance note, its icon at the first line. */
-/* A note that starts with an icon in the Agent documents: the icon at the first line, apart from the words. */
+/* A note that starts with an icon, in the Agent documents and Catalog Properties (its maintenance note): the icon at the first line, apart
+   from the words. */
 :is([data-agent-job], [data-agent-schedules], [data-agent-proxy], [data-credential], [data-agent-alert], [data-agent-operator]) p.field-note:has(> .codicon:first-child),
 .ssis-catalog-fields > .field-note, .agent-step-edit .field-note:has(> .codicon) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
 :is([data-agent-job], [data-agent-schedules], [data-agent-proxy], [data-credential], [data-agent-alert], [data-agent-operator]) p.field-note > .codicon:first-child,
@@ -4271,8 +4271,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 textarea.property-input { height: auto; padding-block: var(--varia-space-1); resize: vertical; }
 .property-input[data-changed] { font-weight: 600; }
-/* A value that cannot be changed here reads as text, not as a box to type in; the focus ring stays, since its text can be selected and copied. */
-input.property-input:read-only:not(:disabled) { padding-inline: 0; border-color: transparent; border-inline: 0; background: transparent; color: var(--varia-foreground); cursor: text; }
+/* A value that cannot be changed here reads as text, not as a box to type in; the focus ring stays, since its text can be selected and copied: the
+   padding holds it clear of the words, which start where the facts' do. */
+input.property-input:read-only:not(:disabled) { margin-inline-start: calc(-1 * var(--varia-space-1)); padding-inline: var(--varia-space-1); border-color: transparent; border-inline: 0; background: transparent; color: var(--varia-foreground); cursor: text; }
 input.property-input:read-only:not(:disabled, :focus-visible) { outline: none; }
 /* An inset focus ring, as the inspector's and Agent's fields: drawn outside it would cover the error line beneath. */
 .property-field-control .property-input:focus-visible { outline-offset: calc(-1 * var(--varia-space-0)); }
@@ -5404,16 +5405,19 @@ input.property-input:read-only:not(:disabled, :focus-visible) { outline: none; }
 .tab-label::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .inspector-tab-count { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 .inspector-tab-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--varia-panelTitle-activeBorder); }
-/* In the tab's own padding, so an edit's first dot moves none of the tabs after it. */
-.inspector-tab { position: relative; padding: 0 var(--varia-space-4); }
-.inspector-tab:first-child { margin-left: calc(-1 * var(--varia-space-4)); }
-.inspector-tab > .inspector-tab-dot { position: absolute; top: calc(50% - 2px); inset-inline-end: var(--varia-space-1); }
-/* The key's digit and the problem mark, in the tab's own padding: its words stay in its middle, and neither moves them as it comes and goes. */
-.inspector-tab-lead { position: absolute; inset-inline-start: 0; top: calc(50% - 8px); display: inline-grid; place-items: center; width: calc(var(--varia-space-4) - var(--varia-space-0)); height: 16px; }
-.inspector-tab-lead > * { grid-area: 1 / 1; }
-.inspector-tab-lead > .codicon { font-size: var(--varia-glyph-sm); }
-:is(.inspector-tab-lead, .inspector-tab-menu-problem)[data-problem="error"] > .codicon { color: var(--varia-errorForeground); }
-:is(.inspector-tab-lead, .inspector-tab-menu-problem)[data-problem="warning"] > .codicon { color: var(--varia-warningForeground); }
+/* The dot of an edit before the words, the problem mark and the key's digit after them, all in the tab's own padding: none moves its words or the
+   tabs after it as it comes and goes, and the first tab, whose words start close to the pane's edge, has room for each. */
+.inspector-tab { position: relative; padding: 0 calc(var(--varia-space-4) + var(--varia-space-1)); }
+/* The first tab's words start where the document's do, so its padding is that inset and no more. */
+.inspector-tab:first-child { margin-left: calc(-1 * var(--varia-space-4)); padding: 0 var(--varia-space-4); }
+.inspector-tab > .inspector-tab-dot { position: absolute; top: calc(50% - 2px); inset-inline-start: calc(var(--varia-space-2) + var(--varia-space-0)); }
+.inspector-tab:first-child > .inspector-tab-dot { inset-inline-start: calc(var(--varia-space-1) + var(--varia-space-0)); }
+.inspector-tab-mark { position: absolute; inset-inline-end: var(--varia-space-1); top: calc(50% - 8px); display: inline-grid; place-items: center; width: var(--varia-space-3); height: 16px; }
+.inspector-tab:first-child > .inspector-tab-mark { inset-inline-end: var(--varia-space-0); }
+.inspector-tab-mark > * { grid-area: 1 / 1; }
+.inspector-tab-mark > .codicon { font-size: var(--varia-glyph-sm); }
+:is(.inspector-tab-mark, .inspector-tab-menu-problem)[data-problem="error"] > .codicon { color: var(--varia-errorForeground); }
+:is(.inspector-tab-mark, .inspector-tab-menu-problem)[data-problem="warning"] > .codicon { color: var(--varia-warningForeground); }
 .inspector-tab-idx { display: inline-flex; align-items: center; justify-content: center; min-width: 12px; height: 16px; border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); font-size: var(--varia-size-xs); line-height: 1; font-variant-numeric: tabular-nums; opacity: 0; }
 .inspector-frame[data-mod-held] .inspector-tab-idx { opacity: 1; }
 .inspector-frame[data-mod-held] .inspector-tab-idx + .codicon { visibility: hidden; }
@@ -5552,7 +5556,7 @@ input.property-input:read-only:not(:disabled, :focus-visible) { outline: none; }
   .page-tab:not([aria-selected="true"]), .page-tab:not([aria-selected="true"]):hover:not(:disabled) { padding-bottom: 2px; border-bottom-width: 0; background: transparent; }
   .page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled) { forced-color-adjust: none; border-bottom-color: Highlight; background: Highlight; color: HighlightText; }
   .page-tab[aria-selected="true"]:focus-visible { outline: 2px solid HighlightText; outline-offset: -4px; }
-  .page-tab[aria-selected="true"] > .inspector-tab-count, .page-tab[aria-selected="true"] > .inspector-tab-lead > .codicon { color: inherit; }
+  .page-tab[aria-selected="true"] > .inspector-tab-count, .page-tab[aria-selected="true"] > .inspector-tab-mark > .codicon { color: inherit; }
   .page-tab[aria-selected="true"] > :is(.inspector-tab-dot, .connect-tab-badge, .ssis-ed-badge, .ssis-sub-tab-count, .agent-job-diff-badge), .page-tab[aria-selected="true"] .inspector-tab-idx { forced-color-adjust: auto; }
   .varia-sash::after { forced-color-adjust: none; background: CanvasText; }
   .varia-sash:not([aria-disabled="true"]):hover::after, .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after { forced-color-adjust: none; background: Highlight; }

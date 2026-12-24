@@ -12,6 +12,7 @@ import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import { saveVerbLabel } from '../kit/document-frame'
 import { DocumentFrameView, useHeaderVerbs, VerbButton, type HeaderVerb } from '../kit/DocumentFrame'
+import { useHeldFocus } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
@@ -196,7 +197,9 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   const timelineRead = useMemo(() => model && timelineFiltered(model, timelineFilter), [model, timelineFilter])
   const jobNames = useMemo(() => scheduleJobNames(model, state?.scheduleJobs), [model, state?.scheduleJobs])
   const refreshVerbs = useHeaderVerbs([{ command: 'agentSchedules.refresh', args: { tabId: documentId }, label: 'Refresh' }])
-  const filterBox = useRef<HTMLInputElement>(null)
+  const filterBox = useRef<HTMLInputElement>(null), root = useRef<HTMLDivElement>(null)
+  // A save turns the fields off, and a created or deleted schedule takes the one being edited away: the focus goes to the selected one's row.
+  const heldFocus = useHeldFocus(root, () => state?.busy ? undefined : root.current?.querySelector<HTMLElement>('.agent-schedules-row[aria-current]') ?? filterBox.current)
   if (!state) return null
   const counts = { all: model?.schedules.length ?? 0, unused: model?.schedules.filter(record => record.jobCount === 0).length ?? 0, disabled: model?.schedules.filter(record => !record.enabled).length ?? 0 }
   const viewId = `agent-schedules-view-${documentId}`
@@ -220,7 +223,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   </>
   const failure = errorInDocument(state)
   const progress = state.busy ? schedulesText.busy[state.busy] : state.phase === 'loading' ? schedulesText.reading : undefined
-  const body = <div className="document-body agent-schedules-doc">
+  const body = <div ref={root} className="document-body agent-schedules-doc" {...heldFocus}>
     <div className="activity-pane-tools one-row agent-schedules-tools" role="toolbar" aria-label="Schedules">
       <SearchField id={filterId} inputRef={filterBox} className="activity-filter-box" label="Filter schedules or jobs" placeholder="Filter schedules or jobs" maxLength={agentLimits.nameChars} value={state.filter}
         data-agent-schedules-focus onChange={text => service.setFilter(documentId, text)} />

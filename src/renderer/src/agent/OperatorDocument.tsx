@@ -161,6 +161,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
   if (!state) return <div className="agent-operator-document" />
   const { model, draft } = state
   const editable = operatorDocuments.canEdit(state.id), problems = operatorDocuments.shownProblems(state.id) as readonly AgentOperatorProblem[]
+  const marked = operatorDocuments.markedProblems(state.id) as readonly AgentOperatorProblem[]
   const changed = model?.operator && state.base && draft ? new Set<AgentOperatorField>(changedAgentOperatorFields(state.base, draft)) : new Set<AgentOperatorField>()
   const args = { tabId: state.id }
   const verbs: Verb[] = [{ command: 'agentOperator.reload', args, label: 'Reload' }, { command: 'agentOperator.save', args, ...saveVerbLabel(!!model?.operator, state.changes), reason: operatorDocuments.saveBlocked(state.id), emphasis: 'primary' }]
@@ -176,7 +177,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
     layout: 'flow',
     ...section.id === 'notifications' && model?.alerts && draft ? { count: draft.notify.length } : {},
     modified: sectionFields[section.id]!.some(field => changed.has(field)),
-    problem: worstProblem(...problems.filter(problem => sectionFields[section.id]!.includes(problem.field)).map(problem => problem.severity)),
+    problem: worstProblem(...marked.filter(problem => sectionFields[section.id]!.includes(problem.field)).map(problem => problem.severity)),
     content: content(section.id)
   }))
   const saved = state.target.kind === 'agentOperator', name = model?.operator?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Operator')

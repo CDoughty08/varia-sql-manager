@@ -11,6 +11,10 @@ export function shownProblems<P extends Problem>(problems: readonly P[], seen?: 
   if (seen?.saveTried || problems.every(problem => problem.required === undefined)) return problems
   return problems.filter(problem => problem.required === undefined || !!seen?.left?.includes(problem.required))
 }
+/** The shown problems that mark a tab: a new object nobody has touched has no warning on its tabs yet, though the page says it as a note. */
+export function markedProblems<P extends Problem>(shown: readonly P[], untouched: boolean): readonly P[] {
+  return untouched ? shown.filter(problem => problem.severity === 'error') : shown
+}
 /** The focus left these fields: the ones still empty are said from now on. The same object when nothing changes. */
 export function leaveFields(seen: RequiredSeen | undefined, problems: readonly Problem[], fields: readonly string[]): RequiredSeen | undefined {
   const left = fields.filter(field => !seen?.left?.includes(field) && problems.some(problem => problem.required === field))

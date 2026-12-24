@@ -266,8 +266,8 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     void this.describe(id, undefined, undefined, !!this.get(id)?.restored)
   }
   /** Reads the schedules; true when this read landed (not failed, dropped for a later one, or closed). With `reread`, it is there to put
-   *  a reopened document's kept drafts on the schedules as read now (AG-6g), and says so. */
-  private async describe(id: string, notice?: string, select?: string, reread = false): Promise<boolean> {
+   *  a reopened document's kept drafts on the schedules as read now (AG-6g), and says so. `select` names the schedule to select then. */
+  private async describe(id: string, notice?: string, select?: (model: AgentSchedulesModel) => string | undefined, reread = false): Promise<boolean> {
     const connectionId = this.connectionOf(id)
     if (!this.get(id) || !connectionId) return false
     // Only the latest read lands: one started before a later one (a Refresh and then a toggle's read) is dropped.
@@ -287,10 +287,11 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     const drafts = Object.fromEntries(Object.entries(current.drafts).filter(([key]) => key === newScheduleKey || ids.has(key)))
     const wantedName = this.pendingNames.get(id)
     if (wantedName !== undefined) this.pendingNames.delete(id)
-    const matched = select === undefined && wantedName !== undefined
+    const chosen = select?.(model)
+    const matched = chosen === undefined && wantedName !== undefined
       ? model.schedules.find(record => record.name === wantedName) ?? model.schedules.find(record => record.name.toLowerCase() === wantedName.toLowerCase())
       : undefined
-    const selected = select ?? (matched ? String(matched.id) : current.selected === newScheduleKey || (current.selected && ids.has(current.selected)) ? current.selected : undefined)
+    const selected = chosen ?? (matched ? String(matched.id) : current.selected === newScheduleKey || (current.selected && ids.has(current.selected)) ? current.selected : undefined)
     // Kept drafts wait for the first read that lands, whatever asked for it: a Refresh or the read after a save as much as the reconnect's.
     const kept = !!current.restored || this.rereadOn.has(id)
     this.rereadOn.delete(id)
@@ -645,11 +646,10 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     this.patch(id, { drafts })
     this.dirtyChanged(id)
     // A created schedule is selected once read: the newest of that name (sp_add_schedule allows duplicates, so an older read may hold another).
-    const read = await this.readAfter(id, 'saving', save.op === 'create' ? schedulesText.created(name) : schedulesText.saved(name), save.op === 'create' ? undefined : key)
-    if (read && save.op === 'create') {
-      const created = this.get(id)?.model?.schedules.filter(record => record.name === name).sort((a, b) => b.id - a.id)[0]
-      if (created) this.select(id, String(created.id))
-    }
+    await this.readAfter(id, 'saving', save.op === 'create' ? schedulesText.created(name) : schedulesText.saved(name), save.op !== 'create' ? () => key : model => {
+      const created = model.schedules.filter(record => record.name === name).sort((a, b) => b.id - a.id)[0]
+      return created && String(created.id)
+    })
     return true
   }
   /** Below sysadmin, whether the login is in SQLAgentOperatorRole (agent.profile), once per document and connection (a reconnect as another login reads it again); a failed read leaves the box greyed. */
@@ -728,7 +728,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   }
   /** The read after a save, toggle, delete or STALE, with the document still busy: neither an edit begun from the schedules as they
    *  were nor another toggle (whose read would drop this one) can start until it lands. */
-  private async readAfter(id: string, busy: NonNullable<SchedulesState['busy']>, notice?: string, select?: string): Promise<boolean> {
+  private async readAfter(id: string, busy: NonNullable<SchedulesState['busy']>, notice?: string, select?: (model: AgentSchedulesModel) => string | undefined): Promise<boolean> {
     this.patch(id, { busy, ...notice ? { unread: true as const } : {} })
     try { return await this.describe(id, notice, select) } finally { this.patch(id, { busy: undefined }) }
   }

@@ -32,7 +32,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
 import { decodeKeptState, encodeKeptState, keptAgentText, rebaseKeptDraft, sameShape } from '../../../shared/agent/kept.ts'
 import type { QueryDocument } from '../documents'
-import { leaveFields, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
+import { leaveFields, markedProblems, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
@@ -76,6 +76,8 @@ export interface AgentObjectState<M = unknown, D = unknown> {
   readonly preset?: AgentAlertPreset
   readonly revision: number
   readonly edits: number
+  /** Edited since it was last read. */
+  readonly touched?: true
   readonly changes: number
   /** Which required fields a new object's user has come to, and whether Save was tried: what is still missing is said from then on. */
   readonly seen?: RequiredSeen
@@ -260,7 +262,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const state = this.get(id)
     if (state?.draft === undefined || !this.canEdit(id)) return
     const draft = update(state.draft)
-    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, error: undefined })
+    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, touched: true, error: undefined })
     this.afterDraft(id)
   }
   problems(id: string): readonly Problem[] {
@@ -269,6 +271,13 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
   }
   /** The problems to show: a new object's required fields are said to be empty once they were left or Save was tried. */
   shownProblems(id: string): readonly Problem[] { return shownProblems(this.problems(id), this.get(id)?.seen) }
+  /** Those that mark a tab. */
+  markedProblems(id: string): readonly Problem[] { return markedProblems(this.shownProblems(id), this.untouched(id)) }
+  /** A new object as it opened or was read again: nothing typed, copied or restored since, and Save not tried. */
+  private untouched(id: string): boolean {
+    const state = this.get(id)
+    return !!state?.model && !this.spec.exists(state.model) && !state.touched && !state.seen?.saveTried && !this.options.documents.get(id)?.dirty
+  }
   /** The focus left these required fields. */
   leaveField(id: string, ...fields: readonly string[]): void {
     const state = this.get(id), seen = state && leaveFields(state.seen, this.problems(id), fields)
@@ -344,7 +353,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const draft = this.spec.exists(model) ? base : this.spec.initial(model, current.preset)
     // A read that replaces the draft (Reload) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
-    this.patch(id, { phase: 'ready', model, base, draft, revision: current.revision + 1, changes: 0, seen: undefined, unread: false, restored: undefined, error: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
+    this.patch(id, { phase: 'ready', model, base, draft, revision: current.revision + 1, changes: 0, touched: undefined, seen: undefined, unread: false, restored: undefined, error: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
     if (notice) this.feedback.say(id, after === 'save' || !this.objectName(state.target) ? namedNotice(this.noticeName(state), notice) : notice)
     // New Alert and New Operator stay clean until their first edit, as New Job does, so closing an untouched one asks nothing.
     this.options.documents.setDirty(id, false)

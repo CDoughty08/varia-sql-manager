@@ -2,7 +2,7 @@
 // live state, Start/Stop split button, Vitals toggle, Reload, Save, Hero KPI strip, Ctrl+1..N tabs (optional Changes from source,
 // General, Steps, Schedules, Notifications & Alerts, History), STALE compare banner, New Job start panel, Create several full-height
 // table, FieldHints strip and Script drawer. JobDocumentService keeps every state; this only draws it.
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import {
   agentJobFieldLabels, agentJobFieldSection, agentJobFields, agentJobText, changedAgentJobFields, gateClosedText, initialAgentJobDraft, notificationGates, uncategorizedCategory,
   type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobProblem, type AgentNotifyLevel
@@ -255,14 +255,19 @@ function NewAlertForJob({ state, jobId, jobName }: { readonly state: JobDocument
 /** New Job's start panel: Blank, or Copy an existing job (a pick of the jobs msdb lets the login see). */
 function StartPanel({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
   const { quickInput } = useWorkbench()
-  const copy = useRef<HTMLButtonElement>(null)
+  const copy = useRef<HTMLButtonElement>(null), blank = useRef<HTMLButtonElement>(null)
+  // Reload brings a new job back to this choice, and the button that asked for it went with the job's own frame.
+  useEffect(() => {
+    const doc = blank.current?.ownerDocument
+    if (doc && (!doc.activeElement || doc.activeElement === doc.body)) blank.current!.focus({ preventScroll: true })
+  }, [])
   const jobs = state.model?.jobs ?? []
   const pick = () => quickInput.show({
     ariaLabel: 'Copy an existing job', placeholder: 'Select the job to copy', noun: 'jobs', items: jobs.map(name => ({ id: name, label: name, icon: 'agent-job' as const })),
     ...copy.current ? { anchor: copy.current } : {}, onDidAccept: item => void service.startCopy(state.id, item.id)
   })
   return <div className="agent-job-start" role="group" aria-label="New Job">
-    <button type="button" className="agent-job-start-choice" data-agent-job-focus disabled={!!state.copying} onClick={() => service.startBlank(state.id)}>
+    <button type="button" ref={blank} className="agent-job-start-choice" data-agent-job-focus disabled={!!state.copying} onClick={() => service.startBlank(state.id)}>
       <Icon name="add" /><span><strong>{agentJobText.newBlank}</strong><span className="field-note">{agentJobText.newBlankHint}</span></span>
     </button>
     <button type="button" ref={copy} className="agent-job-start-choice" disabled={!jobs.length || !!state.copying} onClick={pick}>
@@ -587,8 +592,8 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       label: 'Duration',
       value: lastRunDuration ?? '—',
       ...(historyView?.loaded && usualSeconds !== undefined ? { sub: `usual ${durationText(usualSeconds)}` } : {}),
-      reserve: '00:00:00 usual 00:00:00',
-      ...(lastRunDuration ? usualSeconds !== undefined ? { title: `Usual: ${usualTimeHint.toLowerCase()}` } : {} : { title: !lastRun.started ? 'The job has not run yet.' : historyEnded ? `The run history could not be read. ${historyEnded.message}` : historyView?.loaded ? 'History does not list this run.' : 'Reading the run history…' })
+      reserve: 'In progress usual 00:00:00',
+      ...(lastRunDuration ? usualSeconds !== undefined ? { title: `Usual: ${usualTimeHint.toLowerCase()}` } : {} : { title: !lastRun.started ? 'The job has not run yet.' : historyEnded ? `The run history could not be read. ${historyEnded.message}` : historyView?.loaded && !state.lastRunReads ? 'History does not list this run.' : 'Reading the run history…' })
     },
     {
       id: 'nextRun',

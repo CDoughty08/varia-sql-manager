@@ -72,7 +72,9 @@ export interface JobHistoryServiceOptions {
   readonly visible: (id: string) => boolean
   /** A sample came and what it held is read (or it held nothing). */
   readonly sampled?: (id: string) => void
-  /** Tells when connectionOf or visible may have changed. */
+  /** Whether the header waits for a run that did not fail, which a sample taken under Failed never lists. */
+  readonly unfiltered?: (id: string) => boolean
+  /** Tells when connectionOf, visible or unfiltered may have changed. */
   readonly subscribe: (listener: () => void) => () => void
   readonly newId: () => string
   readonly generationOf?: (connectionId: string) => number | undefined
@@ -100,6 +102,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   private readonly settling = new Map<string, number>()
   // Sections shown while their connection was not usable: each opens its view when the connection is back.
   private readonly pending = new Map<string, string>()
+  // Under Failed, a second view of All's runs while `unfiltered` asks for one: the list keeps its filter, and the chart gets All as read now.
+  private readonly unfilteredViews = new Map<string, { readonly handle: LiveHandle; readonly stop: () => void }>()
   private readonly unsubscribe: () => void
   private disposed = false
 
@@ -108,6 +112,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.unsubscribe = options.subscribe(() => {
       for (const [id, jobId] of [...this.pending]) if (options.connectionOf(id)) { this.pending.delete(id); this.attach(id, jobId) }
       for (const [id, state] of Object.entries(this.getSnapshot().documents)) {
+        this.followUnfiltered(id)
         const source = this.source(id)
         if (this.reads.get(id)?.source !== source) {
           this.reads.delete(id)
@@ -145,6 +150,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (this.views.has(id)) {
       this.views.get(id)!.stop()
       this.views.delete(id)
+      this.endUnfiltered(id)
       this.reads.delete(id)
       this.lastReads.delete(id)
       this.argsDirty.delete(id)
@@ -156,18 +162,12 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!connectionId) { this.pending.set(id, job); return }
     this.pending.delete(id)
     let ended = false
-    const owner: LiveOwner = {
-      key: 'agent-job-history:' + id, visible: () => this.options.visible(id), connectionId: () => this.options.connectionOf(id), closed: () => ended,
-      connectionGeneration: () => {
-        const current = this.options.connectionOf(id)
-        return current ? this.options.generationOf?.(current) : undefined
-      },
-      subscribe: listener => this.options.subscribe(listener)
-    }
+    const owner = this.owner('agent-job-history:' + id, id, () => ended)
     this.put(id, fresh(job))
     const handle = live.open({ connectionId, source: agentHistorySource, args: jobHistoryArgs(job), probes: [{ probe: agentHistoryProbe, intervalMs: historySpec.intervalMs.default }] }, owner)
     const ticks = handle.onTick(({ tick }) => {
-      const sampled = () => this.options.sampled?.(id)
+      // While All is read beside Failed, only that view's samples can list the run.
+      const sampled = () => { const all = this.unfilteredViews.get(id); if (!all || all.handle.getSnapshot().status === 'ended') this.options.sampled?.(id) }
       const sample = tick.samples.find(item => item.probe === agentHistoryProbe)
       if (!sample) { sampled(); return }
       // The live handle retains tables across restarts. Only a fresh step sample can verify the old message.
@@ -177,6 +177,52 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       void this.read(id, sample.tables?.map(entry => entry.table), freshStartEvidence(tick, sample)).then(sampled).catch(onUnexpectedError)
     })
     this.views.set(id, { jobId: job, handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
+    this.followUnfiltered(id)
+  }
+  private owner(key: string, id: string, closed: () => boolean): LiveOwner {
+    return {
+      key, visible: () => this.options.visible(id), connectionId: () => this.options.connectionOf(id), closed,
+      connectionGeneration: () => {
+        const current = this.options.connectionOf(id)
+        return current ? this.options.generationOf?.(current) : undefined
+      },
+      subscribe: listener => this.options.subscribe(listener)
+    }
+  }
+
+  /** Opens the second view while Failed hides the run the header waits for, and ends it with the wait. */
+  private followUnfiltered(id: string): void {
+    const state = this.get(id), connectionId = this.options.connectionOf(id), live = this.options.live
+    if (this.disposed || !live || !connectionId || !state?.failedOnly || !this.views.has(id) || !this.options.unfiltered?.(id)) { this.endUnfiltered(id); return }
+    if (this.unfilteredViews.has(id)) return
+    let ended = false
+    const handle = live.open({ connectionId, source: agentHistorySource, args: jobHistoryArgs(state.jobId), probes: [{ probe: agentHistoryProbe, intervalMs: historySpec.intervalMs.default }] },
+      this.owner('agent-job-history-all:' + id, id, () => ended))
+    const ticks = handle.onTick(({ tick }) => {
+      const read = tick.samples.some(item => item.probe === agentHistoryProbe) ? this.readUnfiltered(id, handle) : Promise.resolve()
+      void read.then(() => { if (this.unfilteredViews.get(id)?.handle === handle) this.options.sampled?.(id) }).catch(onUnexpectedError)
+    })
+    this.unfilteredViews.set(id, { handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
+  }
+  private endUnfiltered(id: string): void {
+    const view = this.unfilteredViews.get(id)
+    if (!view) return
+    this.unfilteredViews.delete(id)
+    view.stop()
+  }
+  private async readUnfiltered(id: string, handle: LiveHandle): Promise<void> {
+    const before = this.get(id)
+    if (!before) return
+    let read: CellsRead
+    try { read = await cells(handle.table(agentHistoryProbe, 0), 0, windowReadLimit(before.window)) } catch (error) {
+      if (!isTransientResultError(error)) onUnexpectedError(error)
+      return
+    }
+    const state = this.get(id)
+    if (!state?.failedOnly || this.unfilteredViews.get(id)?.handle !== handle) return
+    const runs = reuseRuns(read.rows.map(cell => runOf(cell)).filter((run): run is JobHistoryRun => !!run), state.runs, state.spark), now = Date.now()
+    this.lastAllSampleAt.set(id, now)
+    this.patch(id, { spark: sameRuns(runs, state.spark) ? state.spark : runs, sparkMore: read.total > runs.length, sparkSampledAt: now, sparkHasNewerFailure: undefined })
   }
 
   /** How the view failed, for the section to say in place of its runs. */
@@ -212,6 +258,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     })
     this.settling.set(id, 0)
     this.sendArgs(id, 'filter')
+    this.followUnfiltered(id)
   }
   /** Switches the Run History analytics window (`20`, `50`, `100`, `'all'`) and re-slices immediately; only re-reads when the held runs do not yet cover the new window. */
   setWindow(id: string, window: JobHistoryWindow): void {
@@ -261,6 +308,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       })
       this.settling.set(id, 0)
       this.sendArgs(id, 'filter')
+      this.followUnfiltered(id)
       return
     }
     this.selectRun(id, key)
@@ -330,6 +378,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   closed(id: string): void {
     this.views.get(id)?.stop()
     this.views.delete(id)
+    this.endUnfiltered(id)
     this.pending.delete(id)
     this.reads.delete(id)
     this.lastReads.delete(id)
@@ -347,8 +396,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.lastReads.clear()
     this.argsDirty.clear()
     this.lastAllSampleAt.clear()
-    for (const view of this.views.values()) view.stop()
+    for (const view of [...this.views.values(), ...this.unfilteredViews.values()]) view.stop()
     this.views.clear()
+    this.unfilteredViews.clear()
     this.clearListeners()
   }
 

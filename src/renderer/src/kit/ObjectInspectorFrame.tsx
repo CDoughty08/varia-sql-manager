@@ -11,6 +11,7 @@ import Icon from '../Icon'
 import { formatCount } from '../results/status'
 import { DocumentHeader, useHeaderVerbs, type Crumb, type HeaderVerb, type Verb } from './DocumentFrame'
 import type { ProblemSeverity } from './document-frame'
+import { useHeldFocus } from './held-focus'
 import {
   defaultInspectorVitals, inspectorStripFade, inspectorTabKey, measureStripTabs, offEdgeTabIds,
   resolveTabShortcutTarget, revealSelectedTab, stepScrollDelta, stripClipState, tabInView, tabShortcutDigit, tabShortcutLabel,
@@ -153,23 +154,15 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       setHasFocus(true)
     }
   }, [])
-  const lastFocusedRef = useRef<HTMLElement | null>(null)
+  // Saving turns the fields off, or empties a password field by drawing it anew: the focus is back once it can be, else on the section's tab.
+  const heldFocus = useHeldFocus(localRootRef, () => selectedTabButton())
   const handleRootFocus = (event: FocusEvent<HTMLDivElement>) => {
+    heldFocus.onFocusCapture(event)
     hadFocusRef.current = true
-    lastFocusedRef.current = event.target as unknown as HTMLElement
     setHasFocus(true)
   }
-  // Saving turns the fields off, which drops the focus of the one being typed in: once it can be typed in again, it has the focus back, unless
-  // the user has gone elsewhere meanwhile.
-  const droppedRef = useRef<HTMLElement | null>(null)
-  useLayoutEffect(() => {
-    const last = lastFocusedRef.current, doc = localRootRef.current?.ownerDocument
-    if (last?.matches(':disabled')) { droppedRef.current = last; return }
-    const dropped = droppedRef.current
-    droppedRef.current = null
-    if (dropped?.isConnected && dropped === last && hadFocusRef.current && doc?.activeElement === doc?.body) dropped.focus({ preventScroll: true })
-  })
   const handleRootBlur = (event: FocusEvent<HTMLDivElement>) => {
+    heldFocus.onBlurCapture(event)
     const next = event.relatedTarget as Node | null
     if (next && event.currentTarget.contains(next)) return
     if (next) hadFocusRef.current = false
@@ -197,6 +190,9 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   // Whether the selected tab was in view when the strip was last read: a resize then keeps it there, and leaves a strip the user scrolled away.
   const selectedInView = useRef(true)
+  // The strip's width when a resize last placed it: at another one, a tab out of view is the resize's doing, not the user's.
+  const placedWidth = useRef<number | undefined>(undefined)
+  const selectedTabButton = () => stripRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
 
   const focusTabButton = useCallback((tabId: string, preventScroll = false) => {
     const button = stripRef.current?.querySelector<HTMLElement>(`[role="tab"][data-inspector-tab="${CSS.escape(tabId)}"]`)
@@ -213,8 +209,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     const nextOff = offEdgeTabIds(metrics, boxes)
     const selected = strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.dataset.inspectorTab
     const box = boxes.find(item => item.id === selected)
-    // A strip in a hidden document has no width to say.
-    if (box && metrics.clientWidth > 0) selectedInView.current = tabInView(metrics, box)
+    // A strip in a hidden document has no width to say; one just resized (by the arrows and +N coming in beside it, too) is placed again first.
+    if (box && metrics.clientWidth > 0 && (reveal || metrics.clientWidth === placedWidth.current)) selectedInView.current = tabInView(metrics, box)
     setClip(prev => prev.start === nextClip.start && prev.end === nextClip.end && prev.overflow === nextClip.overflow ? prev : nextClip)
     setOffEdge(prev => {
       if (prev.size === nextOff.size && [...prev].every(key => nextOff.has(key))) return prev
@@ -228,8 +224,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   useLayoutEffect(() => {
     const changed = prevTabRef.current !== currentId
     prevTabRef.current = currentId
-    // Reveal instantly when the selected tab changes, never scrolling an already-visible tab.
-    syncStrip(changed)
+    // Reveal instantly when the selected tab changes, or when a count or mark on another one pushes it out, never scrolling an already-visible tab.
+    syncStrip(changed || selectedInView.current)
     if (!changed || !hadFocusRef.current || !currentId) return
     const root = localRootRef.current, doc = root?.ownerDocument, active = doc?.activeElement
     // Switching tabs can unmount the focused control inside the previous panel, dropping focus to body/null.
@@ -239,8 +235,12 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   useEffect(() => {
     const strip = stripRef.current
     if (!hasTabs || !strip) return
+    placedWidth.current = strip.clientWidth
     syncStrip(true)
-    const observer = observeResize(strip, () => syncStrip(selectedInView.current && strip.clientWidth > 0))
+    const observer = observeResize(strip, () => {
+      placedWidth.current = strip.clientWidth
+      syncStrip(selectedInView.current && strip.clientWidth > 0)
+    })
     return () => observer.dispose()
   }, [hasTabs, syncStrip])
 
@@ -426,8 +426,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
               aria-selected={selected} aria-controls={`${id}-panel`}
               tabIndex={tab.id === rovingId ? 0 : -1} disabled={tab.disabled} title={tooltip}
               onClick={() => { if (!tab.disabled && tab.id !== currentId) onSelectTab(tab.id) }}>
-              {/* The key's digit and the problem mark share the tab's leading padding, so neither moves the tabs as it comes and goes. */}
-              <span className="inspector-tab-lead" data-problem={tab.problem} aria-hidden="true">
+              {/* The key's digit and the problem mark share the tab's trailing padding, so neither moves the tabs as it comes and goes. */}
+              <span className="inspector-tab-mark" data-problem={tab.problem} aria-hidden="true">
                 {digit !== undefined && <span className="inspector-tab-idx">{digit}</span>}
                 {tab.problem && <Icon name={tab.problem} />}
               </span>

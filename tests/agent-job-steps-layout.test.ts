@@ -430,6 +430,8 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     await render()
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
 
+    // Live run has its icon with no run too: one that came with a run would widen the switch.
+    expect(host.querySelector('[data-show="live"] .codicon')).not.toBeNull()
     expect(capturedOptions).toHaveLength(1)
     expect(capturedOptions[0]?.camera).toEqual(savedCam)
     expect(capturedOptions[0]?.revealSelected).toBe(false)

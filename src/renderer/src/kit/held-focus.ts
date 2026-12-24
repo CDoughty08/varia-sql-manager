@@ -1,0 +1,37 @@
+import { useEffect, useRef, type FocusEvent } from 'react'
+
+/**
+ * Keeps the keyboard focus in part of a document while a save or a read turns its controls off, draws them anew or takes them away, each of
+ * which drops the focus to the page: the control has it back once it can take it again, or the one drawn in its place (by its id), or else
+ * `fallback`, which names nothing while a read may still bring it. Someone who has gone elsewhere meanwhile is left there. Spread the handlers on
+ * the root.
+ */
+export function useHeldFocus(root: { readonly current: HTMLElement | null }, fallback: () => HTMLElement | null | undefined): {
+  readonly onFocusCapture: (event: FocusEvent<HTMLElement>) => void
+  readonly onBlurCapture: (event: FocusEvent<HTMLElement>) => void
+} {
+  const last = useRef<HTMLElement | null>(null)
+  const dropped = useRef(false)
+  // After every render, as each may turn a control off, on, or take it away, and after the effects of what it holds: a list that puts the focus on
+  // the row in a gone one's place knows better.
+  useEffect(() => {
+    const element = last.current, doc = root.current?.ownerDocument
+    if (!element || !doc) return
+    if (!element.isConnected || element.matches(':disabled')) dropped.current = true
+    if (!dropped.current) return
+    const active = doc.activeElement
+    if (active && active !== doc.body && active !== element) { last.current = null; dropped.current = false; return }
+    const back = element.isConnected ? element : (element.id ? root.current?.querySelector<HTMLElement>(`#${CSS.escape(element.id)}`) : undefined) ?? fallback()
+    if (!back || back.matches(':disabled')) return
+    dropped.current = false
+    if (active !== back) back.focus({ preventScroll: true })
+  })
+  return {
+    onFocusCapture: event => { last.current = event.target as HTMLElement; dropped.current = false },
+    onBlurCapture: event => {
+      const left = event.target as HTMLElement
+      // A window that loses the focus keeps its active element, and a control turned off or removed did not give the focus up.
+      if (event.relatedTarget || (left.isConnected && !left.matches(':disabled') && left.ownerDocument.activeElement !== left)) last.current = null
+    }
+  }
+}

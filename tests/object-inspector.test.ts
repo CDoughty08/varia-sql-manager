@@ -15,6 +15,7 @@ import {
 import PropertyField, { FieldHints, FieldHintStrip } from '../src/renderer/src/kit/PropertyField'
 import RatioBar, { ratioShares } from '../src/renderer/src/kit/RatioBar'
 import { stylesheetRules } from './fixtures/css-rules'
+import { dropDisabledFocus } from './fixtures/focus'
 import { workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -184,6 +185,37 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(strip.scrollLeft).toBe(0)
     expect(more().hasAttribute('data-holds-selected')).toBe(true)
     expect(more().getAttribute('aria-label')).toMatch(/hidden, with the current one, .+\)$/)
+  })
+  it('keeps the selected tab in view when narrowing brings in the overflow buttons, which narrow the strip again', () => {
+    const observers: { cb: () => void; target?: Element }[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly entry: { cb: () => void; target?: Element }
+      constructor(cb: () => void) { this.entry = { cb }; observers.push(this.entry) }
+      observe(target: Element) { this.entry.target = target }
+      disconnect() {}
+    })
+    const view = (tabs: readonly InspectorTab[]) => createElement(ObjectInspectorFrameView, { id: 'insp', title: 'Orders', tabs, activeTab: 'sec-5', onSelectTab: () => {}, platform: 'win32' })
+    const el = mount(view(makeTabs(5)))
+    const strip = el.querySelector<HTMLElement>('.inspector-tab-strip')!, more = () => el.querySelector<HTMLElement>('.inspector-tab-more')
+    const width = (value: number) => Object.defineProperty(strip, 'clientWidth', { configurable: true, value })
+    const observed = () => act(() => { observers.filter(item => item.target === strip).forEach(item => item.cb()) })
+    setStripGeometry(strip, [100, 100, 100, 100, 100], 500)
+    observed()
+    expect(more()).toBeNull()
+    width(400)
+    observed()
+    expect([strip.scrollLeft, more() !== null]).toEqual([100, true])
+    // The buttons take their room; the scroll event of the first reveal comes before the strip's next resize is told.
+    width(300)
+    act(() => { strip.dispatchEvent(new Event('scroll')) })
+    observed()
+    expect(strip.scrollLeft).toBe(200)
+    expect(more()!.hasAttribute('data-holds-selected')).toBe(false)
+    // A count that comes in on an earlier tab does not push it out either.
+    setStripGeometry(strip, [140, 100, 100, 100, 100], 300, 200)
+    act(() => { root!.render(view(makeTabs(5).map((tab, index) => index ? tab : { ...tab, count: 1000 }))) })
+    expect(strip.scrollLeft).toBe(240)
+    vi.unstubAllGlobals()
   })
 
   it('hides the Vitals rail, sash, and toggle below 680 px container width without mutating open state', () => {
@@ -376,7 +408,7 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
       id: 'insp', title: 'Orders', tabs: [tab('General'), tab('Steps', { problem: 'warning' }), tab('Schedules', { problem: 'error' })], activeTab: 'General', onSelectTab: () => {}
     }))
     const button = (id: string) => el.querySelector<HTMLElement>(`[data-inspector-tab="${id}"]`)!
-    const lead = (id: string) => button(id).querySelector<HTMLElement>('.inspector-tab-lead')!
+    const lead = (id: string) => button(id).querySelector<HTMLElement>('.inspector-tab-mark')!
     expect(['General', 'Steps', 'Schedules'].map(id => lead(id).dataset.problem)).toEqual([undefined, 'warning', 'error'])
     expect(['General', 'Steps', 'Schedules'].map(id => lead(id).querySelector('.codicon')?.className ?? '')).toEqual(['', expect.stringContaining('codicon-warning'), expect.stringContaining('codicon-error')])
     expect(button('Steps').textContent).toContain('(has a warning)')
@@ -386,10 +418,15 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
       rules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
     // Nothing that comes and goes on a tab takes part in the strip's layout.
     expect(value('.inspector-tab > .inspector-tab-dot', 'position')).toBe('absolute')
-    expect(value('.inspector-tab-lead', 'position')).toBe('absolute')
-    // The room on both sides of the words is the same, and as wide as the mark needs.
-    expect(value('.inspector-tab', 'padding')).toBe('0 var(--varia-space-4)')
-    expect(value('.inspector-tab-lead', 'width')).toBe('calc(var(--varia-space-4) - var(--varia-space-0))')
+    expect(value('.inspector-tab-mark', 'position')).toBe('absolute')
+    // The dot is before the words and the mark after them, clear of the tab's edge, so the first tab's mark is not against the pane's.
+    expect(value('.inspector-tab', 'padding')).toBe('0 calc(var(--varia-space-4) + var(--varia-space-1))')
+    expect(value('.inspector-tab > .inspector-tab-dot', 'inset-inline-start')).toBe('calc(var(--varia-space-2) + var(--varia-space-0))')
+    expect([value('.inspector-tab-mark', 'inset-inline-end'), value('.inspector-tab-mark', 'width')]).toEqual(['var(--varia-space-1)', 'var(--varia-space-3)'])
+    // The first tab's words start on the document's own inset.
+    expect([value('.inspector-tab:first-child', 'padding'), value('.inspector-tab:first-child', 'margin-left')]).toEqual(['0 var(--varia-space-4)', 'calc(-1 * var(--varia-space-4))'])
+    expect(value('.inspector-tab:first-child > .inspector-tab-dot', 'inset-inline-start')).toBe('calc(var(--varia-space-1) + var(--varia-space-0))')
+    expect(value('.inspector-tab:first-child > .inspector-tab-mark', 'inset-inline-end')).toBe('var(--varia-space-0)')
   })
 
   it('gives a field that a save turned off the focus back once it can be typed in again', () => {
@@ -400,17 +437,45 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     const el = mount(view(false)), field = el.querySelector<HTMLInputElement>('#field')!
     act(() => { field.focus() })
     act(() => { root!.render(view(true)) })
-    // Chromium drops the focus of a field that is disabled, without a blur event.
-    act(() => { field.blur() })
+    expect(dropDisabledFocus()).toBe(true)
+    expect(document.activeElement).toBe(document.body)
+    act(() => { root!.render(view(true)) })
+    expect(document.activeElement).toBe(document.body)
     act(() => { root!.render(view(false)) })
     expect(document.activeElement).toBe(field)
     // Not when the user went elsewhere meanwhile.
     const other = document.createElement('button')
     host!.append(other)
     act(() => { root!.render(view(true)) })
+    dropDisabledFocus()
     act(() => { other.focus() })
     act(() => { root!.render(view(false)) })
     expect(document.activeElement).toBe(other)
+    // Nor when they left the field before.
+    act(() => { field.focus() })
+    act(() => { field.blur() })
+    act(() => { root!.render(view(true)) })
+    act(() => { root!.render(view(false)) })
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('gives the focus of a field drawn anew to the one in its place, or to the section\'s tab when there is none', () => {
+    const view = (key: string, disabled: boolean, gone = false) => createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Cred', activeTab: 'general', onSelectTab: () => {},
+      tabs: [{ id: 'general', title: 'General', layout: 'flow', content: gone ? null : createElement('input', { key, id: 'field', disabled }) }]
+    })
+    const el = mount(view('a', false)), field = () => el.querySelector<HTMLInputElement>('#field')!
+    act(() => { field().focus() })
+    act(() => { root!.render(view('a', true)) })
+    dropDisabledFocus()
+    act(() => { root!.render(view('b', true)) })
+    expect(document.activeElement).toBe(document.body)
+    act(() => { root!.render(view('b', false)) })
+    expect(document.activeElement).toBe(field())
+    act(() => { root!.render(view('b', true)) })
+    dropDisabledFocus()
+    act(() => { root!.render(view('b', false, true)) })
+    expect(document.activeElement).toBe(el.querySelector('[data-inspector-tab="general"]'))
   })
 
   it('supports Vitals sash pointer drag via followPointerDrag, double-click reset, and keyboard resize without clobbering clamped widths', () => {

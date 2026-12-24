@@ -18,13 +18,13 @@ export const frameLimits = {
   spyOffset: 24
 } as const
 
-/** A section as the list names it; `problem` marks one whose fields need attention (a glyph, and words in its name). */
 /** How bad a problem is, where it is marked on a tab: an error stops the save, a warning does not. */
 export type ProblemSeverity = 'error' | 'warning'
 /** The worse of what a tab or section has: an error over any warning, nothing for none. */
 export function worstProblem(...severities: readonly (ProblemSeverity | undefined)[]): ProblemSeverity | undefined {
   return severities.includes('error') ? 'error' : severities.includes('warning') ? 'warning' : undefined
 }
+/** A section as the list names it; `problem` marks one whose fields need attention (a glyph, and words in its name). */
 export interface SectionInfo { readonly id: string; readonly title: string; readonly problem?: boolean }
 
 export interface FrameState {

@@ -265,7 +265,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   const tabs: InspectorTab[] = [{
     id: 'alert', title: 'Alert', layout: 'flow',
     modified: state.changes > 0,
-    problem: worstProblem(...problems.map(problem => problem.severity)),
+    problem: worstProblem(...alertDocuments.markedProblems(state.id).map(problem => problem.severity)),
     content: flowContent
   }]
   const saved = state.target.kind === 'agentAlert', name = model?.alert?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Alert')

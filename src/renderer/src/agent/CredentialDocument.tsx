@@ -126,7 +126,7 @@ export default function CredentialDocument({ documentId }: { documentId: string 
     const props: SectionProps = { state, model, draft, editable, problems, service: credentialDocuments }
     return section === 'credential' ? <CredentialSection {...props} /> : <UsedBySection state={state} model={model} draft={draft} />
   }
-  const problem = state.error?.field ? 'error' : worstProblem(...problems.map(item => item.severity))
+  const problem = state.error?.field ? 'error' : worstProblem(...credentialDocuments.markedProblems(state.id).map(item => item.severity))
   const visibleSections = credentialSections.filter(section => section.id !== 'usedBy' || !!model?.credential)
   const activeTab = visibleSections.some(section => section.id === state.frame.section) ? state.frame.section : 'credential'
   const tabs: InspectorTab[] = visibleSections.map(section => ({
