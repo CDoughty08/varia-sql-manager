@@ -249,7 +249,7 @@ describe('designer layout rules', () => {
   it('narrows the designer, run and parameter bars by their own width and never scrolls the designer bar', () => {
     expect(rule('.ssis-designer-headers')).toContain('container: ssis-designer / inline-size;')
     expect(rule('.ssis-designer-bar')).not.toContain('overflow-x')
-    expect(css).toMatch(/@container ssis-designer \(max-width: 679px\) \{\s*\.ssis-sub-tab > \.tab-label \{/)
+    expect(css).toMatch(/@container ssis-designer \(max-width: 759px\) \{\s*\.ssis-sub-tab > \.tab-label \{/)
     expect(css).toMatch(/@container ssis-designer \(max-width: 919px\) \{\s*\.ssis-run-compactable/)
     expect(css).not.toMatch(/@media \(max-width: \d+px\) \{\s*\.ssis-(?:run-compactable|port-)/)
     expect(rule('.ssis-params-tab')).toContain('container: ssis-params / inline-size;')

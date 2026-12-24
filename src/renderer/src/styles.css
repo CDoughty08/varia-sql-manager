@@ -7497,7 +7497,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-clean-git-status { display: inline-flex; align-items: center; margin-right: 4px; flex: none; }
 /* Once every button that can has moved to More actions, the design surfaces become icons, then the save state a dot (its
    border, which forced colours keep) and Save an icon. Their names stay for screen readers and in the tooltips. */
-@container ssis-designer (max-width: 679px) {
+@container ssis-designer (max-width: 759px) {
   .ssis-sub-tab > .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @container ssis-designer (max-width: 439px) {

@@ -1173,7 +1173,7 @@ try {
 
   // However narrow the canvas, the bar has no hole where the task's kind did not fit.
   const cfPane = cfToolbar.locator('..')
-  for (const width of [720, 700, 680, 660, 640, 620]) {
+  for (const width of [760, 720, 700, 680, 660, 640, 620]) {
     await barsFitAt(cfPane, [cfToolbar], width)
     await expect.poll(async () => await widestGap(selectionBar) <= 12 && (await toolbarReach(selectionBar)).overflow <= 0, { message: `Selection bar at ${width} px` }).toBe(true)
   }
