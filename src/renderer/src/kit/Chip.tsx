@@ -1,5 +1,6 @@
-import type { ReactNode, Ref, WheelEvent } from 'react'
+import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref, type WheelEvent } from 'react'
 import type { IconId } from '../../../shared/icons'
+import { observeResize } from '../core/windows'
 import Icon from '../Icon'
 import { formatCount } from '../results/status'
 
@@ -38,11 +39,35 @@ export function ChipTag({ label, title, onRemove, disabled, buttonRef }: {
 
 /** A labelled row of chips; each chip is its own button and tab stop, as a row of toggle buttons is. `dense` chips fit a
  *  pane's toolbar: shorter than its other controls, on one line. A `scroll` row gives way in a narrow toolbar rather than
- *  wrapping it: it scrolls sideways (the wheel too), its last chip cut at the edge, and a focused chip scrolls into view. */
+ *  wrapping it: it scrolls sideways (the wheel too), its last chip cut at the edge, and a focused chip scrolls into view. So
+ *  does a pressed one when the row gets narrower, or something other than the row presses it: what filters the rows shows. */
 export function ChipGroup({ label, dense, scroll, children }: { readonly label: string; readonly dense?: boolean; readonly scroll?: boolean; readonly children: ReactNode }) {
   const wheel = (event: WheelEvent<HTMLDivElement>) => {
     const row = event.currentTarget
     if (row.scrollWidth > row.clientWidth && Math.abs(event.deltaY) > Math.abs(event.deltaX)) row.scrollLeft += event.deltaY
   }
-  return <div className={'chip-group' + (dense ? ' dense' : '') + (scroll ? ' scroll' : '')} role="group" aria-label={label} onWheel={scroll ? wheel : undefined}>{children}</div>
+  const row = useRef<HTMLDivElement>(null), pressed = useRef('')
+  const reveal = useCallback(() => {
+    const group = row.current
+    if (!group || group.scrollWidth <= group.clientWidth) return
+    const view = group.getBoundingClientRect(), boxes = [...group.querySelectorAll('[aria-pressed="true"]')].map(chip => chip.getBoundingClientRect())
+    if (!boxes.length || boxes.some(box => box.left >= view.left - 1 && box.right <= view.right + 1)) return
+    const { left, right } = boxes[0]!
+    group.scrollLeft += left < view.left || right - left > view.width ? left - view.left : right - view.right
+  }, [])
+  useLayoutEffect(() => {
+    if (!scroll || !row.current) return
+    const watching = observeResize([row.current], reveal)
+    return () => watching.dispose()
+  }, [scroll, reveal])
+  // A chip pressed in the row itself is where the user is: the row stays still under the pointer.
+  useLayoutEffect(() => {
+    const group = row.current
+    if (!scroll || !group) return
+    const now = [...group.children].map(chip => chip.getAttribute('aria-pressed') === 'true' ? '1' : '0').join('')
+    if (now === pressed.current) return
+    pressed.current = now
+    if (!group.contains(group.ownerDocument.activeElement)) reveal()
+  })
+  return <div ref={row} className={'chip-group' + (dense ? ' dense' : '') + (scroll ? ' scroll' : '')} role="group" aria-label={label} onWheel={scroll ? wheel : undefined}>{children}</div>
 }

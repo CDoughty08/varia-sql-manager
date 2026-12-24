@@ -7,10 +7,14 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { registerGridTarget } from '../src/renderer/src/grid/anchor'
 import type { GridViewOptions } from '../src/renderer/src/grid/GridView'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
-import { messagesMost } from '../src/renderer/src/ssis/run-page'
+import { messagesMost, messagesWidest } from '../src/renderer/src/ssis/run-page'
 import { liveProbes } from '../src/shared/live/catalog'
 import { stylesheetRules } from './fixtures/css-rules'
+import { SnapshotStore } from '../src/renderer/src/core/store'
+import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
+import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import type { FakeLiveHandle } from './fixtures/live-handle'
+import { settle as settled } from './fixtures/settle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -60,6 +64,18 @@ it('shows the fixed owner in Operations and lets Focus run activate it', async (
 })
 
 const failingProbe = { status: 'live' as const, probes: { 'ssis.operations.list': { state: 'failing' as const, intervalMs: 2000, effectiveIntervalMs: 2000, lastSampleAt: 1, series: [], error: { probe: 'ssis.operations.list' as const, code: 'TIMEOUT', message: 'The catalog did not answer in time.', retryInMs: 1000, terminal: false } } } }
+/** The first table of a live view, with `rows` by its columns' ids. */
+const liveTable = (probe: keyof typeof liveProbes, rows: readonly Readonly<Record<string, string>>[]) => {
+  const columns = liveProbes[probe].tables![0]!.columns, cells = rows.map(row => columns.map(column => row[column.id] ?? ''))
+  const snapshot = { rowsAvailable: rows.length, rowsExpected: rows.length, state: 'complete', columns, truncated: false }
+  return {
+    mode: 'snapshot', descriptor: snapshot,
+    handle: {
+      getSnapshot: () => snapshot, subscribe: () => () => {},
+      getWindow: async (first: number, count: number) => ({ first, count: cells.slice(first, first + count).length, colStart: 0, colEnd: columns.length, text: cells.slice(first, first + count).flat(), flags: new Uint8Array(cells.length * columns.length) })
+    }
+  } as unknown as LiveTable
+}
 it('offers Refresh, the header\'s word, where the rows would be while operations keep failing to be read', async () => {
   const { operations, live, host, mount } = setup()
   const id = operations.open('source', 'operations')
@@ -71,6 +87,56 @@ it('offers Refresh, the header\'s word, where the rows would be while operations
   expect(banner.textContent).toContain('The catalog did not answer in time.')
   expect([...banner.querySelectorAll('button')].map(button => button.textContent)).toContain('Refresh')
   expect(banner.textContent).not.toContain('Retry')
+  // Its own text is the announcement: the header adds nothing.
+  expect(host.querySelector('.document-heading [role="status"].visually-hidden')!.textContent).toBe('')
+})
+
+it('keeps the rows it has while operations fail to be read: a chip in the header says so, aloud too, and holds Refresh', async () => {
+  const { operations, live, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const id = operations.open('source', 'operations')
+  await mount([id])
+  const handle = live.handles.at(-1) as FakeLiveHandle
+  handle.tables.set('ssis.operations.list:0', liveTable('ssis.operations.list', [{ operationId: '105', type: 'Create and start execution', status: 'Running' }]))
+  await act(async () => handle.set({ status: 'live', probes: { 'ssis.operations.list': { state: 'ok', intervalMs: 2000, effectiveIntervalMs: 2000, lastSampleAt: 1, series: [] } } } as never))
+  // A region that is there before it speaks is one assistive technology reads.
+  const said = host.querySelector('.document-heading [role="status"].visually-hidden')!
+  const chip = () => host.querySelector<HTMLButtonElement>('.document-heading .ssis-state-chip')
+  expect(said.textContent).toBe('')
+  expect(chip()).toBeNull()
+  await act(async () => handle.set(failingProbe as never))
+  expect(host.querySelector('.inline-error')).toBeNull()
+  expect(host.querySelector('.ssis-operations-empty')).toBeNull()
+  expect(said.isConnected && said.textContent).toBe('Operations are out of date')
+  await act(async () => chip()!.click())
+  const reason = document.querySelector('.ssis-state-popover')!
+  expect(reason.textContent).toContain('The catalog did not answer in time.')
+  expect(button(reason, 'Refresh')).toBeDefined()
+})
+
+it('gives the columns of Operations and of a run\'s messages room for words that come after the first rows', async () => {
+  const { operations, live, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const room = (label: string) => {
+    const grid = grids.filter(options => options.label === label).at(-1)!
+    return Object.fromEntries((grid.widest ?? []).flatMap((text, index) => text === undefined ? [] : [[grid.descriptor.columns[index]!.name, text]]))
+  }
+  const id = operations.open('source', 'operations')
+  await mount([id])
+  const handle = live.handles.at(-1) as FakeLiveHandle
+  handle.tables.set('ssis.operations.list:0', liveTable('ssis.operations.list', [{ operationId: '105', status: 'Running' }]))
+  await act(async () => { handle.set({ status: 'live' }); handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [] }) })
+  const wholeTime = expect.stringMatching(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d$/)
+  expect(room('Operations')).toEqual({ Status: 'Ended unexpectedly', Start: wholeTime, End: wholeTime, Duration: expect.stringMatching(/^\d\d:\d\d:\d\d\.\d{3}$/) })
+  // A finished run's list and a live one's, whose columns go by the catalogue's ids.
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  await mount([operations.openExecution('source', 103)])
+  await settle()
+  expect(room('Messages')).toEqual({ Event: 'PostValidate' })
+  const messages = liveProbes['ssis.execution.live'].tables!.find(table => table.id === 'messages')!
+  expect(messages.columns.filter(column => Object.hasOwn(messagesWidest, column.id)).map(column => column.name)).toEqual(['Event'])
 })
 
 const packageRuns = [105, 104, 103, 102, 101]
@@ -82,7 +148,7 @@ const run = (id: number, status = 7) => ({ ok: true as const, value: { elapsedMs
   ...id < 105 ? { newer: id + 1 } : {}
 } } })
 const button = (root: ParentNode, name: string) => [...root.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
-const settle = () => act(async () => { for (let turn = 0; turn < 6; turn++) await new Promise(resolve => setTimeout(resolve, 0)) })
+const settle = () => act(() => settled(6))
 
 it('keeps the run, its path and the focus on the page while the run stepped to is read, and steps again meanwhile', async () => {
   const { operations, api, host, mount } = setup()
@@ -156,6 +222,69 @@ it('leads on from a run that cannot be read, and moves the focus to the bar of t
   expect((document.activeElement as HTMLElement).dataset.run).toBe('102')
 })
 
+it('keeps the focus in the page across Alt+Left and Alt+Right: on the same control of the run stepped to', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.openExecution('source', 105)
+  await mount([id])
+  await settle()
+  await act(async () => button(host, 'Older run').click())
+  await settle()
+  const title = () => host.querySelector('.document-title')!.textContent
+  const step = async (delta: -1 | 1) => { await act(async () => operations.step(id, delta)); await settle() }
+  const controls: readonly [string, () => HTMLElement][] = [
+    ['a tab', () => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent!.startsWith('Details'))!],
+    ['the messages', () => host.querySelector<HTMLElement>('.ssis-run-messages [role="grid"]')!],
+    ['a chip', () => host.querySelector<HTMLElement>('.ssis-run-messages-bar .chip')!],
+    ['a section', () => host.querySelector<HTMLElement>('.ssis-run-section-toggle')!]
+  ]
+  for (const [name, control] of controls) {
+    for (const [delta, expected] of [[-1, 'Execution 105'], [1, 'Execution 104']] as const) {
+      const before = control()
+      await act(async () => before.focus())
+      expect(document.activeElement, name).toBe(before)
+      await step(delta)
+      expect(title()).toBe(expected)
+      expect(document.activeElement, name).toBe(control())
+    }
+  }
+  // A bar of the run history is the run's own.
+  await act(async () => host.querySelector<HTMLElement>('.ssis-history-bar[aria-current]')!.focus())
+  await step(-1)
+  expect((document.activeElement as HTMLElement).dataset.run).toBe('105')
+  // While the next run is read, the page it was in is inert: the document holds the focus, not the page's body.
+  let answer = () => {}
+  api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId)) })) as never)
+  await act(async () => controls[1]![1]().focus())
+  await act(async () => operations.openExecution('source', 101))
+  expect(document.activeElement).toBe(host.querySelector('.ssis-document'))
+  await act(async () => answer())
+  await settle()
+  expect(title()).toBe('Execution 101')
+  expect(document.activeElement).toBe(controls[1]![1]())
+})
+
+it('reads the chosen message only for its own run: the next run stepped to starts with none', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.openExecution('source', 105)
+  await mount([id])
+  await settle()
+  const none = 'Select a message to read it whole.', detail = () => host.querySelector('.ssis-run-messages')!.textContent
+  expect(detail()).toContain(none)
+  await act(async () => grids.filter(({ label }) => label === 'Messages').at(-1)!
+    .onSelection({ entry: 'document', active: { row: 0, column: 1 }, anchor: { row: 0, column: 1 }, blocks: [{ anchor: { row: 0, column: 1 }, focus: { row: 0, column: 1 } }] } as never))
+  expect(detail()).toContain('Message of 105')
+  await act(async () => button(host, 'Older run').click())
+  await settle()
+  expect(host.querySelector('.document-title')!.textContent).toBe('Execution 104')
+  expect(detail()).toContain(none)
+})
+
 it('asks before a stop, and shows one on its way, over the page rather than in it', async () => {
   const { operations, api, host, mount } = setup()
   document.body.append(host)
@@ -177,12 +306,17 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
   expect(document.activeElement!.textContent).toBe('Keep running')
   expect(document.getElementById(question()!.getAttribute('aria-describedby')!)!.textContent).toContain('Daily.dtsx')
   expect(flow()).toEqual(before)
-  // A press elsewhere leaves the run alone, as Escape does.
+  // A press elsewhere leaves the run alone, as Escape does, and the focus to what was pressed.
+  const focused: string[] = []
+  Object.assign((operations as unknown as { readonly options: object }).options, { focus: (target: string) => { focused.push(target) } })
   await act(async () => { host.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
   expect(question()).toBeNull()
+  expect(operations.get(id)!.confirm).toBeUndefined()
+  expect(focused).toEqual([])
   await act(async () => operations.requestStop(id))
   await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
   expect(question()).toBeNull()
+  expect(focused).toEqual([id])
   expect(api.executeSsis).not.toHaveBeenCalled()
   await act(async () => operations.requestStop(id))
   await act(async () => button(question()!, 'Stop Operation').click())
@@ -199,6 +333,70 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
   expect(host.querySelector('.document-heading button')).toBeNull()
   expect(flow()).toEqual(before)
   expect(verbs()).toEqual(actions)
+})
+
+it('takes the Stop question back when another tab covers the document, and asks again on the way back', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, 2)) as never)
+  const id = operations.openExecution('source', 105)
+  await mount([id])
+  await settle()
+  const question = () => document.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Stop Operation"]')
+  await act(async () => operations.requestStop(id))
+  expect(question()).not.toBeNull()
+  // The editor draws only the tab in front.
+  await mount([])
+  expect(question()).toBeNull()
+  expect(operations.get(id)!.confirm).toBeUndefined()
+  await mount([id])
+  await settle()
+  expect(question()).toBeNull()
+  const stop = button(host, 'Stop Operation')
+  expect(stop.disabled).toBe(false)
+  await act(async () => stop.click())
+  expect(question()).not.toBeNull()
+  expect(api.executeSsis).not.toHaveBeenCalled()
+  // One asked before its document is drawn is drawn with it, at a place of the document's.
+  await act(async () => operations.answerStop(id, false))
+  await mount([])
+  await act(async () => operations.requestStop(id))
+  await mount([id])
+  expect(question()).not.toBeNull()
+  expect(question()!.style.left).toMatch(/^\d+px$/)
+})
+
+it('keeps room in the heading for a stop on its way, so its chip moves nothing that is there', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, 2)) as never)
+  let answer = (_result: unknown) => {}
+  api.executeSsis.mockImplementation((() => new Promise(resolve => { answer = resolve })) as never)
+  const room = () => host.querySelector('.document-heading .ssis-stopping-room'), chip = () => host.querySelector<HTMLElement>('.document-heading .ssis-state-chip.fill')
+  const list = operations.open('source', 'operations')
+  await mount([list])
+  expect(room()).not.toBeNull()
+  const id = operations.openExecution('source', 105)
+  await mount([id])
+  await settle()
+  expect(room()).not.toBeNull()
+  await act(async () => operations.requestStop(id))
+  await act(async () => button(document.querySelector('[role="alertdialog"]')!, 'Stop Operation').click())
+  await settle()
+  expect(room()).toBeNull()
+  // Its words may be cut, so its tip says them.
+  expect(chip()!.title).toContain('Stopping operation 105…')
+  await act(async () => answer({ ok: true, value: { steps: [{ status: 'done', title: 'Stop' }], elapsedMs: 1 } }))
+  await settle()
+  expect(chip()).toBeNull()
+  expect(room()).not.toBeNull()
+  const css = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.at.length === 0 && rule.selector.split(', ').includes(selector)).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
+  const least = css('.document-heading .state-chip-trigger.ssis-state-chip.fill')
+  expect(least).toMatchObject({ flex: '1 1 0', 'max-width': 'max-content' })
+  expect(css('.document-heading .ssis-stopping-room')).toMatchObject({ flex: 'none', width: least['min-width'] })
+  for (const heading of ['.ssis-monitor-list .document-heading', '.document-frame[data-ssis-run] .document-heading']) expect(css(heading)['flex-wrap']).toBe('nowrap')
 })
 
 it('keeps a run whose refresh fails on the page, with the reason and Retry behind a chip in its header', async () => {
@@ -221,10 +419,17 @@ it('keeps a run whose refresh fails on the page, with the reason and Retry behin
   expect(reason.textContent).toContain('Timed out')
   // Reading again brings the chip's end, and the focus in its popover goes to the page.
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
-  await act(async () => button(reason, 'Retry').click())
+  const focused: string[] = []
+  operations.focus = target => { focused.push(target) }
+  const retry = button(reason, 'Retry')
+  retry.focus()
+  await act(async () => retry.click())
   await settle()
   expect(host.querySelector('.document-heading .ssis-state-chip')).toBeNull()
   expect(document.querySelector('.ssis-state-popover')).toBeNull()
+  expect(focused).toEqual([id])
+  // Where the app's focus(id) goes.
+  expect(host.querySelector(`[data-ssis-operations="${id}"] [role="grid"]`)).not.toBeNull()
 })
 
 it('keeps the preview\'s place in All Executions, and opens the run a double-click chose wherever its second press lands', async () => {
@@ -248,14 +453,23 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   await act(async () => { press(refresh(), 1); press(refresh(), 2) })
   await settle()
   expect(operations.place(id)?.kind).toBe('list')
-  const grid = document.createElement('div')
-  grid.setAttribute('role', 'grid')
-  grid.innerHTML = '<div role="row" data-row="0"></div>'
-  host.querySelector('.ssis-monitor-list')!.append(grid)
-  const row = grid.firstElementChild!
-  registerGridTarget(grid, () => ({ row: 0 }))
+  let row: Element
   Object.assign(document, { elementsFromPoint: () => [row] })
   cleanups.push(() => { delete (document as { elementsFromPoint?: unknown }).elementsFromPoint })
+  const rowIn = (pane: string) => {
+    const grid = document.createElement('div')
+    grid.setAttribute('role', 'grid')
+    grid.innerHTML = '<div role="row" data-row="0"></div>'
+    host.querySelector(pane)!.append(grid)
+    registerGridTarget(grid, () => ({ row: 0 }))
+    return grid.firstElementChild!
+  }
+  // A message's row is not a run's: a double-click there reads the message where it is.
+  row = rowIn('.ssis-monitor-detail')
+  await act(async () => { press(row, 1); press(row, 2) })
+  await settle()
+  expect(operations.place(id)?.kind).toBe('list')
+  row = rowIn('.ssis-monitor-list')
   const reads = api.executionSsis.mock.calls.length
   await act(async () => { press(row, 1); press(refresh(), 2) })
   await settle()
@@ -264,6 +478,28 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   // Other lists have no preview to keep a place for.
   await act(async () => operations.open('source', 'operations'))
   expect(monitor().dataset.preview).toBe('false')
+})
+
+it('says in the preview\'s place why it shows no run: none chosen, a row that is no execution, or no server', async () => {
+  const { operations, connections, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  const said = () => host.querySelector('.ssis-monitor-detail .empty-state')!.textContent
+  expect(said()).toContain('Select an execution to preview')
+  const columns = liveProbes['ssis.operations.list'].tables![0]!.columns.map(column => column.id)
+  const grid = new class extends SnapshotStore<LiveGridSnapshot> { show(next: unknown) { this.publish(next as LiveGridSnapshot) } }({ newRows: 0, following: true, lost: false })
+  operations.attachGrid(id, grid as unknown as LiveGrid)
+  const text = columns.map(column => ({ operationId: '44', type: 'Validate project', status: 'Succeeded', project: 'Loads' } as Record<string, string>)[column] ?? '')
+  await act(async () => grid.show({ activeKey: '44', selection: { active: { row: 0 } }, table: { mode: 'snapshot', handle: { getWindow: async () => ({ count: 1, text }) } } }))
+  await settle()
+  expect(operations.get(id)!.selected).toMatchObject({ id: 44 })
+  expect(said()).toContain('Nothing to preview')
+  expect(said()).toContain('Operation 44')
+  await act(async () => connections.remove('source'))
+  expect(said()).toContain('again to preview its executions.')
+  expect(said()).not.toContain('Select an execution')
 })
 
 it('heads a preview as the run\'s own page: its name once, the page\'s verbs on this run, and Close at the heading\'s end', async () => {
@@ -353,6 +589,21 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   expect(picker()).toBeNull()
   expect(focused).toEqual([id])
   expect(host.querySelector('.ssis-filters')).not.toBeNull()
+  // Widened with the popover open, the tab shows the filters in place, with what was typed; narrow again, they are folded.
+  const resize = async (to: number) => { width = to; await act(async () => { for (const run of [...resized]) run() }) }
+  await act(async () => operations.closePreview(id))
+  await resize(700)
+  await act(async () => button(host, 'Filters').click())
+  const typed = popover()!.querySelector<HTMLInputElement>('.ssis-filter-field input')!
+  typed.focus()
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(typed, 'Sales'); typed.dispatchEvent(new Event('input', { bubbles: true })) })
+  await resize(1400)
+  expect(popover()).toBeNull()
+  expect(operations.get(id)!.filters).toMatchObject({ folder: 'Sales' })
+  expect(focused).toEqual([id, id])
+  await resize(700)
+  expect(button(host, 'Filters, 1 on')).toBeDefined()
+  expect(popover()).toBeNull()
 })
 
 it('says as of when its counts are once the server is disconnected, and turns the filters off where they are', async () => {

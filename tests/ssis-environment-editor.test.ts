@@ -7,7 +7,7 @@ import type { SsisCatalogModel, SsisEnvironmentModel, SsisFolderModel, SsisProje
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { GridViewState } from '../src/renderer/src/results/ResultsService'
-import { listTable, parameterSource, parameterValue, sensitiveMask, yesNo } from '../src/renderer/src/ssis/properties-view'
+import { listTable, parameterSource, parameterValue, sensitiveMask, SsisList, yesNo } from '../src/renderer/src/ssis/properties-view'
 import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
 import { ssisFocuser } from '../src/renderer/src/ssis/focus'
 import SsisProperties from '../src/renderer/src/ssis/SsisProperties'
@@ -369,6 +369,29 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     const open = (command: string) => { const trigger = button(container, command); act(() => { trigger.focus(); trigger.click() }); return trigger }
     return { fixture, documentId, container, choose, open, refresh }
   }
+
+  it('sizes every catalog list again when a refresh brings a longer name than its columns were sized for', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const table = (name: string) => listTable([name], [{ title: 'Name', value: item => item }])
+    const referring = (name: string): SsisProjectModel => ({ ...referencing, references: [{ id: 7, type: 'R', environment: name, validationStatus: 'N' }] })
+    const lists: readonly [string, (name: string, state: GridViewState) => ReturnType<typeof createElement>][] = [
+      ['a plain list', (name, state) => createElement(SsisList, { label: 'List', table: table(name), empty: 'None', suggestedName: 'List', state })],
+      ['Variables', (name, state) => createElement(SsisEnvironmentEditor, { documentId: 'd', model: environment, label: 'List', table: table(name), empty: 'None', suggestedName: 'List', state })],
+      ['Parameters', (name, state) => createElement(SsisParameterBindings, { documentId: 'd', model: project, label: 'List', table: table(name), empty: 'None', suggestedName: 'List', state })],
+      ['References', (name, state) => createElement(SsisReferences, { documentId: 'd', model: referring(name), state })]
+    ]
+    for (const [label, list] of lists) {
+      const state = gridState(), page = (name: string) => createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: list(name, state) })
+      const { root } = mount(page('Test'))
+      // As the grid leaves it once its first rows are drawn; a refresh with nothing longer keeps the widths, the user's too.
+      state.sized = true
+      act(() => { root.render(page('Prod')) })
+      expect(state.sized, label).toBe(true)
+      act(() => { root.render(page('Production of every warehouse')) })
+      expect(state.sized, label).toBe(false)
+    }
+  })
 
   it.each([
     ['environment', 'Add variable', '[aria-label="Add environment variable"]', 'input'],

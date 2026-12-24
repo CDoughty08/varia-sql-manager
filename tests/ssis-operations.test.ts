@@ -46,8 +46,8 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   copy = vi.fn(async (_headers: boolean) => ({ ok: true as const, value: { rows: 1, bytes: 1, truncatedCells: 0, partial: false } }))
   cells: string[] = []
   setKey(activeKey?: string) { this.publish({ ...this.getSnapshot(), activeKey }) }
-  snapshot(key: string, left?: string, read?: Promise<void>, known = true) {
-    const cells = [key, 'Create and start execution', 'Running', 'F', 'P', 'Load.dtsx', '']
+  snapshot(key: string, left?: string, read?: Promise<void>, known = true, type = 'Create and start execution') {
+    const cells = [key, type, 'Running', 'F', 'P', 'Load.dtsx', '']
     const table = { mode: 'snapshot', handle: { getWindow: async () => { await read; return { count: 1, text: cells } } },
       ...left ? { tracked: { keys: [left], rows: [-1] } } : {} }
     this.publish({ ...known ? { activeKey: key } : {}, selection: { active: { row: 1 } }, table } as unknown as LiveGridSnapshot)
@@ -353,6 +353,25 @@ describe('Integration Services Operations documents', () => {
       await vi.advanceTimersByTimeAsync(400)
       expect(api.executionSsis).toHaveBeenCalledTimes(1)
       expect(service.get(id)?.preview?.executionId).toBe(82)
+    } finally { vi.useRealTimers() }
+  })
+  it('moves through rows that are no execution without a word: only Open says why it opens nothing', async () => {
+    const { operations: service, notifications } = operations()
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    vi.useFakeTimers()
+    try {
+      for (const [key, how] of [['44', 'click'], ['45', undefined]] as const) {
+        grid.snapshot(key, undefined, undefined, true, 'Validate project')
+        service.choosePreview(id, how)
+        await vi.advanceTimersByTimeAsync(400)
+        expect(service.get(id)?.selected?.id).toBe(Number(key))
+      }
+      expect(service.get(id)?.preview).toBeUndefined()
+      expect(notifications.getSnapshot().visible).toEqual([])
+      await service.selectedExecution(id)
+      expect(notifications.getSnapshot().visible.at(-1)?.message).toContain('Operation 45')
     } finally { vi.useRealTimers() }
   })
   it('coalesces keyboard steps at 300 ms and reads only the final row after settling', async () => {

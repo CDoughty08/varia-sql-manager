@@ -16,7 +16,7 @@ references, below), which adds and removes a project's environment references; a
 ## Monitoring several executions
 
 In **All Executions**, select a row to inspect its run alongside the list. The preview's side of the document is
-there from the start, so nothing moves when a run appears in it or you close it, and a double-click opens the run at any speed. The preview keeps the execution ID
+there from the start, so nothing moves when a run appears in it or you close it, and a double-click on its row opens the run. The preview keeps the execution ID
 when the list changes. Its header is the full page's, with the same buttons for this run (**Stop Operation** and **Pause**
 only while it runs) and **Close preview** at the top right. In a narrow group the preview takes the list's place, and
 **Choose another execution** returns to the list; the filters fold behind a **Filters** button, which counts those that
@@ -137,7 +137,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
   under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. **Stop Operation** asks
-  beside its button, over the page: **Keep running**, Escape or a click elsewhere leaves the operation alone. While a
+  beside its button, over the page: **Keep running**, Escape, a click elsewhere or another tab leaves the operation alone. While a
   request is in flight (for example, waiting on SSISDB locks), the header shows **Stopping operation**; choose it to
   **Cancel** the request. When the list can no longer be read, its last rows stay and the header says since when they are
   stale; choose that for the reason and **Refresh**. Stop results appear in a toast. Changing the selection or navigating to another page
@@ -153,7 +153,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
   duration (with the package's usual time), error and warning counts, caller and environment, with arrows for Older run and Newer run. The run you step from stays, dimmed, until the next one is
-  read, and the arrow keeps the focus, so Enter steps on.
+  read, and the arrow keeps the focus, so Enter steps on. Back and Forward (Alt+Left and Alt+Right) keep the focus on the same control of the page they lead to.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`
   (`ssis.execution.live`, configurable `1 s / 2 s / 5 s` interval, Pause/Resume, and **Stop Operation** right in the header),
   streaming live messages newest-first through `LiveGridPane`, updating live task bars and `%` progress from `PreExecute` /
@@ -171,7 +171,8 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   - **Messages**: chips for the SSIS events the run logged, in the order a run logs them (All, Problems, then PreValidate,
     PostValidate, PreExecute, Information, Warning, Error, TaskFailed and the rest, each with its count), and the messages in a
     core grid filling the rest of the page, newest first, with the grid's column filters, sort, Copy and Save Results As.
-    A task chosen on the timeline shows as a tag after the chips; its cross brings every task's messages back.
+    A task chosen on the timeline shows as a tag after the chips; its cross brings every task's messages back. Where the
+    chips have less room than they need they scroll, and the one that is on stays in view.
     Beside it (below it in a narrow document) the selected message reads whole, with its source, path, source type and code,
     and its own Copy: the grid shows one line of a message, and real ones run to paragraphs.
   - **Data Flows**: aggregated row counts and buffer counts per Data Flow path (`catalog.execution_data_statistics`, populated at

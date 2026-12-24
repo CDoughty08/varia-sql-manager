@@ -42,7 +42,9 @@ it('writes nothing over the bars: This run, and the numbers of the runs picked t
   expect(css('.ssis-history-mark')).toMatchObject({ position: 'absolute', bottom: 'var(--ssis-history-plot)' })
   expect(css('.ssis-history-chart')['margin-top']).toBe('calc(var(--varia-line-xs) + var(--varia-space-1))')
   // A picked run is outlined inside its bar, the grid's run around it.
-  expect(css('.ssis-history-plot > .ssis-history-bar[data-compare-selected]')['box-shadow']).toMatch(/^inset /)
+  // The outline is at most 2px and at most 15% of a bar, whose width is the plot's over their number: a thin bar still shows its colour.
+  expect(css('.ssis-history-plot > .ssis-history-bar[data-compare-selected]')['box-shadow']).toBe('inset 0 0 0 min(2px, 15cqi / var(--ssis-history-bars)) var(--varia-foreground)')
+  expect(document.querySelector('.ssis-history-chart')!.getAttribute('style')).toContain('--ssis-history-bars:3')
 })
 
 describe('RunHistory card placement regression coverage', () => {

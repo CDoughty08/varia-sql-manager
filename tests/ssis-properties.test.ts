@@ -399,6 +399,12 @@ describe('SSIS properties view', () => {
     const none = `<span class="fact-grid-val"><span class="ssis-properties-none"><span aria-hidden="true">—</span><span class="visually-hidden">${noneLabel}</span></span></span>`
     expect(markup('general')).toContain(`<dt>Description</dt><dd>${none}</dd>`)
     expect(markup('general')).toContain(`<dt>Last validated</dt><dd>${none}</dd>`)
+    // The code font is for names alone: numbers, times and words keep the page's own.
+    const inCode = (item: ReactElement) => [...html(item).matchAll(/<dt>([^<]+)<\/dt><dd[^>]*><span class="fact-grid-val mono">/g)].map(match => match[1])
+    const general = (model: SsisProjectModel | SsisPackageModel | SsisEnvironmentModel | SsisFolderModel) => inCode(createElement('div', null, ssisSectionViews(viewState(model)).find(section => section.id === 'general')!.content))
+    expect([project, pkg, environment, folder].map(general)).toEqual([['Name', 'Folder', 'Deployed by'], ['Name', 'Folder', 'Project'], ['Name', 'Folder', 'Created by'], ['Name', 'Created by']])
+    for (const term of ['Identifier', 'Version LSN']) expect(markup('general')).toContain(`<dt>${term}</dt>`)
+    expect(html(createElement('div', null, ssisSectionViews(viewState(pkg))[0]!.content))).toContain('<dt>Version</dt>')
     // Each list is a page grid named for its section, whose Save suggests a file named for the object and the list.
     const packages = list(sections.find(section => section.id === 'packages'))
     expect(packages).toMatchObject({ label: 'Packages', suggestedName: 'Loads-Packages', empty: 'This project has no packages.' })

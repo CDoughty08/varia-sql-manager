@@ -16,6 +16,7 @@ import { NotificationService } from '../src/renderer/src/core/notifications'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { minimapVisibilityStore, registerVisibleMinimap } from '../src/renderer/src/ssis-studio/canvas/minimap-visibility'
+import { settle } from './fixtures/settle'
 import { manualTimers, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -84,6 +85,25 @@ describe('StateChipPopover', () => {
     const trigger = host.querySelector('button')!
     expect(trigger.matches('.ui-button.toolbar-action[data-control-size="dense"][data-control-variant="secondary"]')).toBe(true)
     expect(trigger.classList.contains('state-chip-trigger')).toBe(false)
+  })
+
+  it('closes a transient popover when another workspace covers its trigger, and keeps a pinned one', async () => {
+    const layer = document.body.appendChild(document.createElement('div'))
+    layer.className = 'workspace-layer'
+    const open = { transient: true, pinned: true }
+    const popover = (kind: 'transient' | 'pinned') => createElement(function Harness() {
+      const [shown, setShown] = useState(true)
+      open[kind] = shown
+      return createElement(StateChipPopover, { open: shown, onOpenChange: setShown, tone: 'info', dismissOnOutsideClick: kind === 'transient', triggerContent: kind, children: kind })
+    })
+    const host = layer.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    act(() => root.render([popover('pinned'), popover('transient')].map((element, key) => createElement('div', { key }, element))))
+    expect(open).toEqual({ transient: true, pinned: true })
+    await act(async () => { layer.dataset.workspaceHidden = 'false'; await settle() })
+    expect(open).toEqual({ transient: true, pinned: true })
+    await act(async () => { layer.dataset.workspaceHidden = 'true'; await settle() })
+    expect(open).toEqual({ transient: false, pinned: true })
   })
 
   it('portals directly into a secondary ownerDocument without flashing into main document.body and positions/handles clicks in that document', () => {

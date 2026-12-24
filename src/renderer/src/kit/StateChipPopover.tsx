@@ -214,7 +214,7 @@ export default function StateChipPopover({
 
     const view = doc.defaultView ?? window
     const onResize = () => {
-      // Another tab or workspace over the control hides it, not the popover, which is outside both.
+      // What hides the control (a list the preview replaces) does not hide the popover, which is outside it.
       if (anchorRef.current && trigger && trigger.getClientRects().length === 0) close(false)
       else positionPopover()
     }
@@ -275,6 +275,14 @@ export default function StateChipPopover({
 
       const adoption = windows.onDidAdopt(() => close(false))
       disposers.push(() => adoption.dispose())
+
+      // The popover is outside the workspace of its trigger, which keeps its place while the other workspace covers it.
+      const layer = trigger?.closest('.workspace-layer')
+      if (layer && typeof MutationObserver === 'function') {
+        const switched = new MutationObserver(() => { if (layer.getAttribute('data-workspace-hidden') === 'true') close(false) })
+        switched.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
+        disposers.push(() => switched.disconnect())
+      }
     }
 
     if (dismissOnModal) {

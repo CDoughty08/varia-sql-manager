@@ -25,6 +25,8 @@ export function messagesTable(messages: readonly SsisExecutionMessage[]): LocalT
 /** The messages' first Source width: a long task name leaves the message in view, and the pane beside the grid names the task
  *  whole. By name for the page's grid, by the catalogue's id for the live one. */
 export const messagesMost = { source: 200, Source: 200 }
+/** Every event a run usually logs fits, whichever its first messages are. Named as `messagesMost` is. */
+export const messagesWidest = { event: 'PostValidate', Event: 'PostValidate' }
 
 const count = (value: number | undefined) => value === undefined ? null : String(value)
 /** A package's runs as the package page's grid shows them, newest first. */

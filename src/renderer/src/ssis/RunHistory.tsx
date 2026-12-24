@@ -211,7 +211,7 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
   const dense = bars.length > denseBars ? '' : undefined
   const labels = new Map(axis.map(item => [item.index, item.text]))
   if (bars.length === 0) return null
-  return <div className="ssis-history-chart" style={{ height: `${height}px`, '--ssis-history-height': `${height}px` } as CSSProperties}>
+  return <div className="ssis-history-chart" style={{ height: `${height}px`, '--ssis-history-height': `${height}px`, '--ssis-history-bars': bars.length } as CSSProperties}>
     <div className="ssis-history-y" aria-hidden="true">{[top, top / 2, 0].map(value => <span key={value} style={{ bottom: at(value) }}>{axisDuration(value)}</span>)}</div>
     <div ref={plot} className="ssis-history-plot" role="group" aria-label={label} data-dense={dense}
       onKeyDown={keyDown} onMouseLeave={() => setShown(undefined)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setShown(undefined) }}>

@@ -719,7 +719,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.selectionTimers.set(id, setTimeout(() => {
       this.selectionTimers.delete(id)
       if (this.grids.get(id) !== entry || entry.grid.getSnapshot().activeKey !== expected || this.choices.get(id) !== serial) return
-      void this.selectedExecution(id).then(target => {
+      void this.selectedExecution(id, true).then(target => {
         if (target && String(target.executionId) === expected && this.choices.get(id) === serial && this.grids.get(id) === entry && this.get(id)?.preset === 'executions')
           this.preview(id, target.executionId)
         // A refresh can retire the rows before the row is read: the next revision reads it again for the same choice.
@@ -1532,8 +1532,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     return !!selected && !!state.connectionId && (selected.pending || selected.type === executionOperationType) && this.live(id) && this.actionPlace(id)?.kind === 'list'
   }
   /** The selected execution once its cells are read, with the connection to read it on; an operation of another type says why
-   *  in a toast instead. */
-  async selectedExecution(id: string): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
+   *  in a toast instead, unless `quiet` (the preview that follows the selection, which nobody asked for). */
+  async selectedExecution(id: string, quiet = false): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
     const grid = this.grids.get(id)
     const before = this.get(id), place = this.actionPlace(id)
     if (!before?.connectionId || !before.selected || place?.kind !== 'list' || !this.live(id)) return
@@ -1547,7 +1547,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       || selected.id !== before.selected.id || this.options.documents.getSnapshot().activeId !== id
       || (!before.selected.pending && !sameOperation(selected, before.selected))
       || this.generations.get(id) !== generation || state.connectionId !== before.connectionId) return
-    if (selected.type !== executionOperationType) { this.tell(id, 'info', executionText.notExecution(selected.id)); return }
+    if (selected.type !== executionOperationType) { if (!quiet) this.tell(id, 'info', executionText.notExecution(selected.id)); return }
     return { connectionId: state.connectionId, executionId: selected.id, ...selected.expectedExecution }
   }
 
