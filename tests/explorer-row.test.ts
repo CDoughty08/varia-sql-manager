@@ -9,7 +9,7 @@ import { agentChips, agentJobChips, databaseChips, serverChips } from '../src/sh
 import { RowKind } from '../src/renderer/src/explorer/tree-model'
 import type { TreeNode } from '../src/renderer/src/explorer/tree-model'
 import { stylesheetRules } from './fixtures/css-rules'
-import { selectorParts } from './fixtures/css-cascade'
+import { computed, selectorParts } from './fixtures/css-cascade'
 import { colorKeys, cssVariable } from '../src/shared/theme/registry'
 import { contrastPairs } from '../src/shared/theme/contrast-pairs'
 import { serverNameParts } from '../src/shared/server-name'
@@ -527,9 +527,18 @@ describe('Object Explorer row styles', () => {
     expect(badgeOrder.every(at => at >= 0)).toBe(true)
     expect([...badgeOrder].sort((a, b) => a - b)).toEqual(badgeOrder)
     expect([...rowOrder].sort((a, b) => a - b)).toEqual(rowOrder)
-    // Forced colors keep a selected badge on Highlight, the focused tree's too (the more specific rule above would win it).
-    const forced = stylesheetRules().find(rule => rule.at.join(' ') === '@media (forced-colors: active)' && selectorParts(rule.selector).includes('.explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge'))
-    expect(forced?.declarations).toContainEqual({ property: 'background', value: 'Highlight' })
+  })
+  it('keep a selected row\'s badge and dot in the system selection colors under forced colors, focused or not, in the tree and pinned', () => {
+    const row = ['.explorer-row', '[aria-selected="true"]', ':hover'], pinned = ['.explorer-pinned-server', '.explorer-row', '[data-selected]', ':hover']
+    const places = { row: [['.explorer-tree'], row], 'focused row': [['.explorer-tree', ':focus'], row], pinned: [['.explorer-tree-frame'], pinned], 'focused pinned': [['.explorer-tree-frame', ':focus-within'], pinned] }
+    for (const [place, ancestors] of Object.entries(places)) {
+      const drawn = (simple: string[], ...parents: string[][]) => { const style = computed(simple, true, [...ancestors, ...parents]); return ['background-color', 'color', 'border-color'].map(property => style.get(property)) }
+      // A folder's filter badge sits beside its icon; a server has none.
+      for (const parent of ancestors[1] === row ? ['.oe-icon', '.oe-filtered'] : ['.oe-icon']) {
+        for (const badge of ['disabled', 'unavailable', 'noAccess']) expect(drawn(['.oe-badge', `[data-badge="${badge}"]`], [parent]).slice(0, 2), `${place} ${parent} ${badge}`).toEqual(['Highlight', 'HighlightText'])
+      }
+      expect([drawn(['.oe-dot']), drawn(['.oe-dot', '[data-state="error"]'])].map(([background, , border]) => [background, border]), place).toEqual([['HighlightText', 'HighlightText'], ['Highlight', 'HighlightText']])
+    }
   })
   it('keep a login\'s name whole up to 65 % of its row while its static chips give way first (M5)', () => {
     expect(declared('.explorer-row.static-chips', '--oe-label-share')).toEqual(['65cqw'])

@@ -1217,7 +1217,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) {
   .explorer-row[aria-selected="true"], .explorer-tree:focus .explorer-row[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .explorer-row[aria-selected="true"] .oe-sublabel, .explorer-row[aria-selected="true"] .oe-icon, .explorer-row[aria-selected="true"] .oe-twistie { color: HighlightText; }
-  .explorer-row[aria-selected="true"] :is(.oe-icon, .oe-filtered) .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-filtered .oe-badge { color: HighlightText; background: Highlight; }
+  .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-row[aria-selected="true"] .oe-filtered .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-filtered .oe-badge { color: HighlightText; background: Highlight; }
   /* The connection dot keeps its shape: filled while connected, a ring otherwise. */
   .oe-dot { forced-color-adjust: none; border-color: CanvasText; background: CanvasText; }
   .oe-dot[data-state="error"], .oe-dot[data-state="lost"] { border-color: CanvasText; background: Canvas; }
@@ -1238,7 +1238,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-pinned-server[data-selected]:focus-visible { outline: 2px solid HighlightText; outline-offset: -2px; }
   .explorer-pinned-server[data-selected] .status-pill { color: inherit; border-color: currentColor; background: transparent; }
   .explorer-pinned-server[data-selected] .oe-sublabel, .explorer-pinned-server[data-selected] .oe-icon, .explorer-pinned-server[data-selected] .oe-twistie, .explorer-pinned-server[data-selected] .oe-active { color: HighlightText; }
-  .explorer-pinned-server[data-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
+  .explorer-pinned-server[data-selected] .oe-icon .oe-badge, .explorer-tree-frame:focus-within .explorer-pinned-server[data-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
   .explorer-pinned-server[data-selected] .oe-dot { border-color: HighlightText; background: HighlightText; }
   .explorer-pinned-server[data-selected] .oe-dot[data-state="error"], .explorer-pinned-server[data-selected] .oe-dot[data-state="lost"] { border-color: HighlightText; background: Highlight; }
   /* The theme's outline can vanish on the system's selection colour; the focused row gets a 2 px outline in CanvasText, or HighlightText when selected. */
