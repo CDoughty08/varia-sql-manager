@@ -276,7 +276,7 @@ describe('a choice of one', () => {
     // Each control by its label or, where the page has others that filter what is held, by what its choice calls.
     const costly: readonly (readonly [file: string, control: string])[] = [
       ['ssis-studio/ScriptEditorTab.tsx', 'Script execution tier'], ['ssis-studio/ScriptEditorTab.tsx', 'Tier B runtime deployment'], ['ssis-studio/RemoteWinFormsModal.tsx', 'transport mode'],
-      ['ssis-studio/ImportSsisdbModal.tsx', 'Import source'], ['BigQuerySessionChip.tsx', 'setMode('], ['bigquery/JobHistory.tsx', 'service.setScope('], ['agent/JobHistory.tsx', 'history.setWindow('],
+      ['ssis-studio/ImportSsisdbModal.tsx', 'Import source'], ['ssis-studio/SemanticDiffView.tsx', 'Diff comparison mode'], ['BigQuerySessionChip.tsx', 'setMode('], ['bigquery/JobHistory.tsx', 'service.setScope('], ['agent/JobHistory.tsx', 'history.setWindow('], ['agent/JobHistory.tsx', 'history.setFailedOnly('],
       ['agent/LogFileViewer.tsx', 'service.setDays('], ['restore/RestoreDatabase.tsx', 'update({ source:'], ['restore/RestoreFiles.tsx', 'update({ source:'],
       ['plans/PlanDocument.tsx', 'label="View"'], ['plans/PlanViewer.tsx', 'Plan shown'], ['deadlocks/DeadlockDocument.tsx', 'label="View"']
     ]

@@ -1198,6 +1198,50 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(container.textContent).toContain('FreshTaskInA')
   })
 
+  it('keeps a running comparison while the arrow keys look through the modes, and never says no file is selected when one is', async () => {
+    const file = { relativePath: 'Orders.dtsx', fileName: 'Orders.dtsx', status: 'modified' as const, fileKind: 'dtsx' as const }
+    let resolve: ((value: SsisSemanticDiffResultDto) => void) | null = null
+    const onCompare = vi.fn()
+      .mockImplementationOnce(() => new Promise<SsisSemanticDiffResultDto>(done => { resolve = done }))
+      .mockImplementationOnce(() => Promise.reject(new Error('Git could not read the file.')))
+      .mockImplementation(() => new Promise<SsisSemanticDiffResultDto>(() => {}))
+    const props = (id: string) => ({
+      workspace: { ...emptySsisWorkspace(), kind: 'project' as const, name: id, trusted: true },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: false, currentBranch: 'main', refs: [], remotes: [], changedFiles: [file] },
+      onCompare
+    })
+    const row = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('.ssis-diff-file-row')!
+    const mode = (host: HTMLElement, name: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(option => option.textContent?.includes(name))!
+    const main = (host: HTMLElement) => host.querySelector('.ssis-diff-main')!.textContent
+    const again = 'No comparison to showChoose Orders.dtsx again to compare it, or choose another changed file.'
+
+    const running = mount(createElement(SemanticDiffView, props('Running')))
+    expect(main(running)).toContain('No SSIS file selected')
+    act(() => { row(running).click() })
+    act(() => { mode(running, 'Working Tree').focus() })
+    for (const [key, name] of [['ArrowRight', 'Branch vs Branch'], ['ArrowLeft', 'Working Tree']] as const) {
+      act(() => { document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+      expect([document.activeElement === mode(running, name), mode(running, 'Working Tree').getAttribute('aria-checked')]).toEqual([true, 'true'])
+    }
+    await act(async () => {
+      resolve!({ fileKind: 'dtsx', fileStatus: 'modified', hintsLoaded: false, wasEncrypted: false, locked: false, lockedCode: null, lockedMessage: null, addedCount: 0, modifiedCount: 0, removedCount: 0, relativePath: 'Orders.dtsx', beforeLabel: 'HEAD', afterLabel: 'Working Tree', controlFlowCanvas: null, dataFlowCanvases: [], codeDocument: null, items: [] })
+      await Promise.resolve()
+    })
+    expect(running.querySelector('.ssis-diff-summary-bar')?.textContent).toContain('Orders.dtsx')
+
+    // A comparison that failed, then one given up by changing mode: the file stays selected without a result.
+    const failed = mount(createElement(SemanticDiffView, props('Failed')))
+    await act(async () => { row(failed).click(); await Promise.resolve() })
+    expect(failed.querySelector('.ssis-diff-error')?.textContent).toContain('Git could not read the file.')
+    expect([row(failed).getAttribute('aria-selected'), main(failed)]).toEqual(['true', again])
+    act(() => { row(failed).click() })
+    act(() => { mode(failed, 'Local File').click() })
+    // Local File has no list to choose a changed file from.
+    expect(main(failed)).toBe('No comparison to showPick a baseline and a target, then choose Compare Offline.')
+    act(() => { mode(failed, 'Working Tree').click() })
+    expect([row(failed).getAttribute('aria-selected'), main(failed)]).toEqual(['true', again])
+  })
+
   it('selects a filtered-out canvas node without snapping back to filteredItems[0] (P2-01)', async () => {
     const diffWithCanvas: SsisSemanticDiffResultDto = {
       fileKind: 'dtsx',

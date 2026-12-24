@@ -1374,7 +1374,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     <div className="object-search-query">
       <div className="object-search-bar">
         <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
-            maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} onChange={text => set({ text })} onKeyDown={onInputKey}>
+          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} onChange={text => set({ text })} onKeyDown={onInputKey}>
           {pane ? <SearchPopover label={`Search options${optionsActive ? ': active' : ''}`} title="Search options" icon="settings-gear" compact active={optionsActive}>
             {(['caseSensitive', 'wholeWord', 'regex'] as const).map((key, index) => <label key={key} className="object-search-check">
               <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match Case', 'Match Whole Word', 'Use Regular Expression'][index]}</span>

@@ -1297,7 +1297,7 @@ export default function SemanticDiffView({
           {diffResult?.wasEncrypted && <span className="ssis-pill warn" title="Sensitive values redacted"><Icon name="lock" />Secrets Redacted</span>}
         </div>
         <div className="ssis-diff-header-actions">
-          <Segmented id={`${refsListId}-mode`} label="Diff comparison mode" scroll value={mode} segments={diffModes} onChange={next => handleSwitchMode(next as SsisDiffMode)} />
+          <Segmented id={`${refsListId}-mode`} label="Diff comparison mode" manual scroll value={mode} segments={diffModes} onChange={next => handleSwitchMode(next as SsisDiffMode)} />
           {onClose && <button
             type="button"
             className="ui-button"
@@ -1539,8 +1539,10 @@ export default function SemanticDiffView({
       </>}
     >
       <main className="ssis-diff-main">
-        {diffLoading ? <EmptyState icon="loading" title="Computing 4-layer semantic SSIS diff…" /> : !diffResult ? <EmptyState icon="git-compare" title="No SSIS file selected"
-          detail="Choose a changed file to compare its control flow, data flow lineage, SQL, scripts, parameters and connection managers." /> : diffResult.locked && diffResult.lockedCode === 'ENCRYPTED_PACKAGE_LOCKED' ? <div className="ssis-diff-locked-state" data-testid="ssis-diff-locked-prompt">
+        {diffLoading ? <EmptyState icon="loading" title="Computing 4-layer semantic SSIS diff…" /> : !diffResult ? mode === 'localFile' ? <EmptyState icon="git-compare" title="No comparison to show" detail="Pick a baseline and a target, then choose Compare Offline." />
+          : selectedFile ? <EmptyState icon="git-compare" title="No comparison to show" detail={<>Choose <bdi>{selectedFile.fileName}</bdi> again to compare it, or choose another changed file.</>} />
+            : <EmptyState icon="git-compare" title="No SSIS file selected"
+              detail="Choose a changed file to compare its control flow, data flow lineage, SQL, scripts, parameters and connection managers." /> : diffResult.locked && diffResult.lockedCode === 'ENCRYPTED_PACKAGE_LOCKED' ? <div className="ssis-diff-locked-state" data-testid="ssis-diff-locked-prompt">
           <Icon name="lock" />
           <strong>Package Encrypted (EncryptAllWithPassword)</strong>
           <p>{diffResult.lockedMessage || 'Unlock this project to decrypt the package in memory and view its semantic diff (inner sensitive values stay redacted).'}</p>

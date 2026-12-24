@@ -7138,7 +7138,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-vault-hint { margin-top: -6px; padding-left: 22px; }
 .ssis-inline-warning { margin: 0; padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-xs); }
 
-
 .ssis-vault-status { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); font-weight: 500; }
 .ssis-vault-status.is-ok { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 .ssis-vault-status.is-warn { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
@@ -7909,7 +7908,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-script-ed-mode-card-desc code { font-family: var(--varia-font-mono); color: var(--varia-foreground); overflow-wrap: anywhere; }
 
 .ssis-script-ed-shared-panel { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: 10px var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); border: 1px solid var(--varia-panel-border); }
-
 
 .ssis-script-ed-var-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); flex: 1; min-height: 0; }
 @media (max-width: 720px) { .ssis-script-ed-var-grid { grid-template-columns: 1fr; } }

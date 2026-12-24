@@ -696,6 +696,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
             <Segmented
               id={`agent-job-history-${state.id}-runs`}
               labelledBy={filterLabelId}
+              manual
               segments={[{ value: 'all', label: 'All' }, { value: 'failed', label: 'Failed' }]}
               value={view.failedOnly ? 'failed' : 'all'}
               onChange={next => history.setFailedOnly(state.id, next === 'failed')}

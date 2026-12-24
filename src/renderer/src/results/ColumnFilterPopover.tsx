@@ -705,11 +705,11 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
       </select>
     </div>
     <SearchField inputRef={searchBox} label="Search values" placeholder="Search values" value={search} maxLength={wire.search.maxText} disabled={condition === 'null' || condition === 'notNull'}
-        onChange={setSearch} onKeyDown={event => {
-          if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) event.preventDefault()
-          // Down from the search goes to the list, as in Excel's filter list.
-          else if (event.key === 'ArrowDown' && summary && listRows > 0) { event.preventDefault(); viewport.current?.focus({ preventScroll: true }) }
-        }} />
+      onChange={setSearch} onKeyDown={event => {
+        if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) event.preventDefault()
+        // Down from the search goes to the list, as in Excel's filter list.
+        else if (event.key === 'ArrowDown' && summary && listRows > 0) { event.preventDefault(); viewport.current?.focus({ preventScroll: true }) }
+      }} />
     {load.status === 'loading' && <p className="column-filter-note" role="status">Listing values…</p>}
     {load.status === 'error' && <p className="column-filter-note error" role="alert">{load.message}</p>}
     {readError && <p className="column-filter-note error" role="alert">{readError}</p>}
