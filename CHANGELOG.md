@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### New and improved
+
+- **Each query tab remembers its results layout** across reruns until you close the tab. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
+
 ### Fixes
 
 - **Create SQL Server Agent alerts and operators from the Agent node:** Right\-click SQL Server Agent in Object Explorer and choose New › Alert… or New › Operator…\. The Alerts folder now offers Add Recommended Alerts…\. These items never appeared before\. Logins below sysadmin see the same items, and what they open is read\-only with the reason\.

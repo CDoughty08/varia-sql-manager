@@ -2172,9 +2172,7 @@ try {
   // The width is one for both sides, and the panel kept its cards through the move.
   await expect(sash).toHaveAttribute('aria-valuenow', '316')
   await expect(columnProfile(page)).toContainText('100 rows')
-  // Remembered: closed and opened again, it has the width (a width still waiting to be saved when it closes is saved then,
-  // tests/column-profile-panel.test.ts); a double-click on the sash
-  // goes back to 300 px, so later steps see the default.
+  // The query keeps the width when the panel closes. Double-clicking the sash restores the Options default.
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
   await show('Profile').click()

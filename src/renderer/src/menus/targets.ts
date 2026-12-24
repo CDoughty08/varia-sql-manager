@@ -331,6 +331,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
  * for the focused grid's (a Peek card's grid belongs to no query tab).
  */
 export function argsFor(target: MenuTarget): CommandArgs {
+  if (target.kind === 'columnProfile' || target.kind === 'cellPreview') return { tabId: target.tabId }
   // The toolbar’s menu captures its focused entry and check marks when opened.
   if (target.kind === 'resultsTools') return { tabId: target.tabId, outputQueryId: target.queryId, outputEntry: target.entry, state: target.state }
   const tabId = target.kind === 'editor' || target.kind === 'documentTab' || target.kind === 'output' || target.kind === 'tableDesigner' || target.kind === 'ssisOperations' || target.kind === 'jobHistory' || target.kind === 'jobActivity' || target.kind === 'agentStep' ? target.tabId : undefined

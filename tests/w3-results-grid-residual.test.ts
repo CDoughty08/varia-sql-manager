@@ -23,7 +23,7 @@ import GridShell, { type GridShellBusy } from '../src/renderer/src/grid/GridShel
 import ResultGrid from '../src/renderer/src/grid/ResultGrid'
 import ResultsTabs, { selectedEntry } from '../src/renderer/src/grid/ResultsTabs'
 import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
-import { manualTimers } from './fixtures/workbench'
+import { manualTimers, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -67,6 +67,7 @@ function resultsFixture() {
   const panes = new Box<any>({})
   const workbench = {
     resultClient: client, platform: 'win32', results, highlights, compare, pivot, resultsSearch, settings, documents, queries, panes,
+    output: { subscribe: () => () => {}, getSnapshot: () => 0, get: () => ({}) },
     gestures: gesturesFor('win32'),
     commands: { execute: vi.fn() },
     keybindings: { subscribe: () => () => {}, getRevision: () => 0, lookup: () => undefined },
@@ -283,6 +284,52 @@ describe('M19: GridShell coordinates held aria-busy without clobbering GridView 
 })
 
 describe('M30: ResultGrid, GridShell & ResultsTabs narrow resultsSearch and settings subscriptions', () => {
+  it('draws whitespace marks and row size bars independently in two mounted query grids', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    // Give GridView a viewport in happy-dom so it paints the actual cells and row number gutters.
+    for (const [key, size] of [['clientWidth', 600], ['offsetWidth', 600], ['clientHeight', 220]] as const) {
+      vi.spyOn(HTMLElement.prototype, key, 'get').mockReturnValue(size)
+    }
+    const ids = ['a.sql', 'b.sql'].map(name => f.documents.create(name, '', 'master').id)
+    for (const [i, tabId] of ids.entries()) {
+      f.results.begin(tabId, tabId)
+      await f.results.finish(tabId, tabId, { summary: summaryOf([descriptor(i + 1, { index: 0 })]) })
+      const handle = f.resultClient.handle(i + 1)!
+      vi.spyOn(handle, 'peekWindow').mockReturnValue({
+        first: 0, count: 2, colStart: 0, colEnd: 2, text: ['1', 'a b\nc', '2', 'x'], flags: new Uint8Array(4)
+      })
+      vi.spyOn(handle, 'rowBytes').mockResolvedValue({ first: 0, bytes: [12, 6], rowsAvailable: 2, estimated: [] })
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()) })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f as unknown as Workbench,
+        children: ids.map(tabId => createElement(ResultGrid, {
+          key: tabId, tabId, entry: f.results.getSnapshot()[tabId].sets[0], count: 1, focused: true, onFocus: () => {}
+        }))
+      }))
+    })
+    const drawn = () => [...host.querySelectorAll('[data-result-grid]')].map(grid => [
+      grid.querySelector('[aria-rowindex="2"] [role="gridcell"][aria-colindex="3"]')?.textContent,
+      [...grid.querySelectorAll<HTMLElement>('.rg-rn')].some(mark => mark.style.getPropertyValue('--rg-rs') !== '')
+    ])
+    await vi.waitFor(() => expect(drawn()).toEqual([['a b c', true], ['a b c', true]]))
+    await act(async () => {
+      await f.commands.execute('output.showSpaces', { tabId: ids[0] }, 'toolbar')
+      await f.commands.execute('output.toggleRowSize', { tabId: ids[0] }, 'toolbar')
+    })
+    await vi.waitFor(() => expect(drawn()).toEqual([['a·b c', false], ['a b c', true]]))
+
+    // Only the grid without overrides follows changes in Options.
+    await act(async () => { await f.settings.update({ 'queryResults.grid.whitespace': 'all', 'queryResults.grid.rowSize': false }) })
+    await vi.waitFor(() => expect(drawn()).toEqual([['a·b c', false], ['a·bLFc', false]]))
+    await act(async () => { await f.settings.choose('queryResults.grid.rowSize', true) })
+    await vi.waitFor(() => expect(drawn()).toEqual([['a·b c', false], ['a·bLFc', true]]))
+  })
+
   it('skips re-rendering ResultGrid and GridShell on unrelated settings and other-tab search, while reacting to relevant updates', () => {
     const f = resultsFixture()
     f.results.begin('t1', 'q1')

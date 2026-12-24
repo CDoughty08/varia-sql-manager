@@ -552,25 +552,27 @@ describe('results as tabs', () => {
 })
 
 describe('the results layout toggle', () => {
-  it('switch between Stacked and Tabs through the setting, and check Show Results as Tabs while Tabs is on', async () => {
+  it('keeps the layout with the query and follows Options until the first toggle', async () => {
     const fixture = workbenchFixture()
     try {
-      const { commands, api, context, settings } = fixture
-      // Tabs is the default (PR 14).
+      const { commands, api, context, settings, documents } = fixture
+      const other = documents.create('other.sql', '', 'master')
+      const tab = documents.create('query.sql', '', 'master')
       expect(settings.getSnapshot().values['queryResults.grid.layout']).toBe('tabs')
       expect(context.getState().resultsTabs).toBe(true)
       expect(commands.isToggled('output.toggleResultsTabs')).toBe(true)
       await commands.execute('output.toggleResultsTabs', undefined, 'toolbar')
-      expect(settings.getSnapshot().values['queryResults.grid.layout']).toBe('stacked')
+      expect(commands.isToggled('output.toggleResultsTabs', { tabId: other.id })).toBe(true)
       expect(context.getState().resultsTabs).toBe(false)
       expect(commands.isToggled('output.toggleResultsTabs')).toBe(false)
       await commands.execute('output.toggleResultsTabs', undefined, 'palette')
       expect(settings.getSnapshot().values['queryResults.grid.layout']).toBe('tabs')
-      expect(api.updateSettings.mock.calls).toEqual([[{ 'queryResults.grid.layout': 'stacked' }], [{ 'queryResults.grid.layout': 'tabs' }]])
-      // Two quick presses, the second before the first is saved, cancel out.
+      // Two quick presses cancel out.
       await Promise.all([commands.execute('output.toggleResultsTabs', undefined, 'toolbar'), commands.execute('output.toggleResultsTabs', undefined, 'toolbar')])
-      expect(api.updateSettings.mock.calls.slice(2)).toEqual([[{ 'queryResults.grid.layout': 'stacked' }], [{ 'queryResults.grid.layout': 'tabs' }]])
-      expect(settings.getSnapshot().values['queryResults.grid.layout']).toBe('tabs')
+      expect(api.updateSettings).not.toHaveBeenCalled()
+      await settings.choose('queryResults.grid.layout', 'stacked')
+      expect(commands.isToggled('output.toggleResultsTabs', { tabId: tab.id })).toBe(true)
+      expect(commands.isToggled('output.toggleResultsTabs', { tabId: other.id })).toBe(false)
     } finally { fixture.dispose() }
   })
 })
