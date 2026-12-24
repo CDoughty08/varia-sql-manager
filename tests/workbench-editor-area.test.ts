@@ -654,21 +654,22 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       const origRaf = window.requestAnimationFrame
       window.requestAnimationFrame = callback => { queued.push(callback); return queued.length }
       cleanups.push(() => { window.requestAnimationFrame = origRaf })
+      const mainWindow = windows.add(window)
+      cleanups.push(() => mainWindow.dispose())
+      const controller = new EditorAreaController(f.workbench, f.adapter)
       await act(async () => {
-        root.render(createElement(WorkbenchProvider, {
-          workbench: f.workbench,
-          children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller: new EditorAreaController(f.workbench, f.adapter) })
-        }))
+        root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller }) }))
       })
       /** What the mouse does: the press moves the keyboard to the button unless it is prevented. */
       const press = async (id: string) => {
         const close = host.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"] .tab-close`)!
+        close.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
         if (close.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))) close.focus()
         await act(async () => { close.click() })
         await act(async () => { for (let frame = queued.shift(); frame; frame = queued.shift()) frame(performance.now()) })
       }
       const text = (id: string) => host.querySelector<HTMLTextAreaElement>(`[data-text="${id}"]`)!
-      return { ...f, press, text }
+      return { ...f, controller, press, text }
     }
 
     it('leaves the keyboard where it is when another tab closes', async () => {
@@ -709,6 +710,32 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       await press('a')
       expect(store.getSnapshot().activeId).toBe('c')
       expect(focused.at(-1)).toBe('c')
+    })
+
+    it('keeps to its own window while the active document is in another one', async () => {
+      const { press, text, focused, controller, editorGroups, store } = await mounted(['a', 'b', 'c', 'd'].map(id => makeDoc(id, `${id}.dtsx`)))
+      vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+      await act(async () => { editorGroups.popOut('a') })
+      const popout = controller.popoutCoordinator.records[0].window
+      /** The user typed in the popout, then came back to the main window, where nothing had the keyboard or a text did. */
+      const back = async (to?: HTMLElement) => {
+        await act(async () => { controller.activateWindow(controller.popoutCoordinator.records[0].id) })
+        expect(store.getSnapshot().activeId).toBe('a')
+        if (to) to.focus()
+        else (document.activeElement as HTMLElement | null)?.blur()
+        await act(async () => { store.set({ ...store.getSnapshot(), activeId: 'a' }) })
+        vi.mocked(popout.focus).mockClear()
+        focused.length = 0
+      }
+      const shown = () => controller.paneFor(undefined)!.api.activePanel?.id
+      const first = shown()!, others = ['b', 'c', 'd'].filter(id => id !== first)
+      await back()
+      await press(others[0])
+      expect([store.getSnapshot().activeId, new Set(focused), vi.mocked(popout.focus).mock.calls.length]).toEqual([first, new Set([first]), 0])
+      // The shown one, with its text still focused: the next one there takes over.
+      await back(text(first))
+      await press(first)
+      expect([shown(), store.getSnapshot().activeId, focused.at(-1), vi.mocked(popout.focus).mock.calls.length]).toEqual([others[1], others[1], others[1], 0])
     })
 
     it('closes on a middle-click too, with the modifier Shortcuts gives it, and never from the rename box or another button', async () => {

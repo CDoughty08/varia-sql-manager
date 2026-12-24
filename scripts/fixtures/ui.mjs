@@ -315,7 +315,7 @@ export const part = {
   explorerServerRow: '.explorer-row.server',
   activeDocumentTab: '.query-tab.active',
   /** The document tabs at the left end of their strip, one a row. */
-  firstColumnTab: '.dv-tab[data-first-column]',
+  tabByDivider: '.dv-tab[style*="--tab-ring-left: 2px"]',
   dialogPages: '.object-dialog-pages',
   titleBarMenus: '.title-bar-menus'
 }
@@ -828,6 +828,23 @@ const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
 const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
 export const pane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="sql"]`)
 export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="sql"]`)
+/** Drags a panel by its tab onto a cell of the compass over another, and holds it there. Gives the box the compass shows. */
+export async function aimGuide(source, target, position, scope = 'panel') {
+  const page = source.page(), shown = selector => page.locator(selector).filter({ visible: true })
+  // Dockview finishes laying out a moved or redocked panel over the next frames; the drag starts where its tab ends up.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  const tab = await source.boundingBox(), over = await target.boundingBox()
+  await page.mouse.move(tab.x + 20, tab.y + tab.height / 2); await page.mouse.down()
+  await page.mouse.move(over.x + over.width / 2 + 95, over.y + over.height / 2, { steps: 5 })
+  // Either workspace's.
+  await expect(shown('.docking-guides:not([hidden])')).toBeVisible()
+  await expect(shown(part.dockingGuideCell)).toHaveCount(9)
+  const cell = await shown(`[data-guide-position="${position}"][data-guide-scope="${scope}"]`).boundingBox()
+  await page.mouse.move(cell.x + cell.width / 2, cell.y + cell.height / 2, { steps: 3 })
+  await expect(shown(part.dockingPreview)).toBeVisible()
+  await expect(shown(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', position)
+  return shown(part.dockingPreview).boundingBox()
+}
 /** The close button on a panel's dock tab, which shows only while the tab does (a group of several panels, or Window › Panel Tabs). */
 export const closePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="sql"]').getByRole('button', { name: 'Close ' + paneTitles[id], exact: true })
 /** The ⋯ button in a panel's own header, which opens the panel's menu. */

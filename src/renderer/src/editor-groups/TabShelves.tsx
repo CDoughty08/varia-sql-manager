@@ -228,6 +228,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     const rowHeight = parseFloat(view.getComputedStyle(this.list).getPropertyValue('--varia-documentTab')) || densities[defaultDensity].documentTab
     const groupHeight = this.group.element.clientHeight
     const headerTop = this.header.offsetTop
+    const divided = this.dividers()
     const tabs = this.group.panels.map(panel => this.adapter.get(panel.id)).filter((tab): tab is TTab => tab !== undefined)
     const pinned = tabs.filter(tab => tab.pinned), unpinned = tabs.filter(tab => !tab.pinned)
     const membership = JSON.stringify([pinned.map(tab => tab.id), unpinned.map(tab => tab.id)])
@@ -303,21 +304,24 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     for (const item of planned) {
       item.node.dataset.tabShelf = item.key
       item.node.toggleAttribute('data-tab-overflow', item.overflow)
-      item.node.toggleAttribute('data-first-column', !item.overflow && item.left === 0)
+      ringInset(item.node, 'left', item.overflow || item.left < 0 ? 0 : divided.left - item.left)
       item.node.style.left = `${item.left}px`
       item.node.style.width = `${cellWidth}px`
       item.node.style.height = `${rowHeight}px`
     }
     for (const [id, node] of nodes) {
       const position = id === undefined ? undefined : positions.get(id)
-      node.toggleAttribute('data-first-row', position === this.scrollTop)
+      const top = position === undefined ? -1 : position - this.scrollTop
+      ringInset(node, 'top', top < 0 ? 0 : divided.top - top)
       node.style.top = `${position === undefined ? overflowTop : position - this.scrollTop}px`
     }
     const heightChanged = this.header.style.height !== `${this.viewportHeight}px`
     this.list.style.height = `${this.viewportHeight}px`
     this.header.style.height = `${this.viewportHeight}px`
     this.list.style.setProperty('--tab-stack-scroll-top', `${this.scrollTop}px`)
-    this.header.style.setProperty('--tab-shelf-line', `${shelves.length > 1 ? shelves[1].top - this.scrollTop - 1 : -1}px`)
+    const line = shelves.length > 1 ? shelves[1].top - this.scrollTop - 1 : -1
+    this.header.toggleAttribute('data-shelf-line', line >= 0 && line < this.viewportHeight)
+    this.header.style.setProperty('--tab-shelf-line', `${line}px`)
     this.resetScroll()
     this.shelves = shelves.map(shelf => ({ ...shelf, scrollTop: this.scrollTop }))
     const listed = (items: readonly TTab[]) => items.map(tab => [tab.id, tab.name, tab.overflowKey ?? tab.overflowTooltip ?? tab.tooltip ?? '', tab.icon, tab.readOnly, tab.busy, tab.dirty])
@@ -336,6 +340,16 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     const width = this.group.element.clientWidth, alone = this.group.panels.length < 2
     const count = `${width && alone ? Math.max(0, Math.min(countWidth, countWidth + width - roomyGroup)) : countWidth}px`
     if (this.header.style.getPropertyValue('--tab-count-width') !== count) this.header.style.setProperty('--tab-count-width', count)
+  }
+
+  /** How much of the strip's left and top edge a divider covers, one of the editor groups or of the panels around them. */
+  private dividers(): { readonly left: number; readonly top: number } {
+    let shell: Element | undefined
+    for (let node = this.group.element.closest('.dv-shell'); node; node = node.parentElement?.closest('.dv-shell') ?? null) shell = node
+    const strip = this.header.getBoundingClientRect(), sashes = shell ? Array.from(shell.querySelectorAll('.dv-sash'), sash => sash.getBoundingClientRect()) : []
+    const at = (x: number, y: number) => sashes.find(sash => x > sash.left && x < sash.right && y > sash.top && y < sash.bottom)
+    const left = at(strip.left + 1, strip.top + strip.height / 2), top = at(strip.left + strip.width / 2, strip.top + 1)
+    return { left: left ? left.right - strip.left : 0, top: top ? top.bottom - strip.top : 0 }
   }
 
   /** The tabs scrolled out of the strip, in its order: more than half of each is out of view. A shelf's own "… N more" has the rest. */
@@ -437,6 +451,14 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
   }
 }
 
+/** What had the keyboard when a strip stopped showing it: a row of a list, or the button of one. */
+interface LostFocus { readonly list: HTMLElement | null; readonly index: number }
+type WatchFocus = (node: HTMLButtonElement | null) => () => void
+
+function focusTab(group: DockviewGroupPanel, id: string | undefined): void {
+  if (id !== undefined) group.model.tabsListElement.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus({ preventScroll: true })
+}
+
 /** Each shelf's final cell offers the tabs that do not fit its stacked rows. */
 export default function TabShelves({ group, windowId, adapter }: {
   readonly group: DockviewGroupPanel
@@ -460,29 +482,51 @@ export default function TabShelves({ group, windowId, adapter }: {
     return () => { current.dispose(); layout.current = null }
   }, [group, groupKey, resolvedAdapter, workbench])
   const refreshLayout = useCallback(() => { layout.current?.refresh() }, [])
+  const lost = useRef<LostFocus | undefined>(undefined)
+  // React detaches a ref while its element, going away, still has the keyboard.
+  const watchFocus = useCallback<WatchFocus>(node => () => {
+    if (!node || node.ownerDocument.activeElement !== node) return
+    const list = node.closest<HTMLElement>('.query-shelf-overflow')
+    lost.current = { list, index: list ? [...list.querySelectorAll('button')].indexOf(node) : -1 }
+  }, [])
+  useLayoutEffect(() => {
+    const from = lost.current
+    if (!from) return
+    lost.current = undefined
+    const rows = from.list?.isConnected && from.list.matches(':popover-open') ? from.list.querySelectorAll('button') : []
+    if (rows.length) rows[Math.min(from.index, rows.length - 1)]!.focus()
+    else focusTab(group, group.activePanel?.id)
+  })
   const list = group.model.tabsListElement
-  return <>{createPortal(shelves.map(shelf => <ShelfControls key={String(shelf.pinned)} group={group} shelf={shelf} workspace={resolvedAdapter.workspace} overflowNoun={resolvedAdapter.overflowNoun} useTabMarks={resolvedAdapter.useTabMarks} onRefresh={refreshLayout} />), list)}
+  return <>{createPortal(shelves.map(shelf => <ShelfControls key={String(shelf.pinned)} group={group} shelf={shelf} workspace={resolvedAdapter.workspace} overflowNoun={resolvedAdapter.overflowNoun} useTabMarks={resolvedAdapter.useTabMarks} watchFocus={watchFocus} onRefresh={refreshLayout} />), list)}
     {createPortal(<div className="query-shelf-feedback" role="status" aria-label="Tab stack height" aria-live="polite" aria-atomic="true" hidden={!feedback} style={{ top: feedback?.top ?? 0 }}>{feedback?.message}</div>, group.element)}
-    <TabStripMore group={group} tabs={outside} workspace={resolvedAdapter.workspace} useTabMarks={resolvedAdapter.useTabMarks} onRefresh={refreshLayout} />
+    <TabStripMore group={group} tabs={outside} workspace={resolvedAdapter.workspace} useTabMarks={resolvedAdapter.useTabMarks} watchFocus={watchFocus} onRefresh={refreshLayout} />
   </>
 }
 
 /** How many tabs are scrolled out of the strip, opening a list of them. */
-function TabStripMore({ group, tabs, workspace, useTabMarks, onRefresh }: {
+function TabStripMore({ group, tabs, workspace, useTabMarks, watchFocus, onRefresh }: {
   readonly group: DockviewGroupPanel
   readonly tabs: readonly ShelfTabItem[]
   readonly workspace: WorkspaceId
   readonly useTabMarks?: (id: string) => TabMarks
+  readonly watchFocus: WatchFocus
   readonly onRefresh: () => void
 }) {
   const { gestures } = useWorkbench()
   const id = `tab-outside-${workspace}-${group.id}`, label = `Show ${tabs.length} ${tabs.length === 1 ? 'tab' : 'tabs'} out of view`
   return <div className="tab-strip-more">
-    {tabs.length > 0 && <button type="button" aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id} onKeyDown={openerKeyDown}>
+    {tabs.length > 0 && <button type="button" ref={watchFocus} aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id} onKeyDown={openerKeyDown}>
       {tabs.length > 99 ? '99+' : tabs.length}<Icon name="chevron-down" />
     </button>}
-    <OverflowList group={group} id={id} label="Tabs out of view" tabs={tabs} useTabMarks={useTabMarks} onRefresh={onRefresh} />
+    <OverflowList group={group} id={id} label="Tabs out of view" tabs={tabs} useTabMarks={useTabMarks} watchFocus={watchFocus} onRefresh={onRefresh} />
   </div>
+}
+
+/** The styles' own inset is none. */
+function ringInset(tab: HTMLElement, side: 'left' | 'top', inset: number): void {
+  if (inset > 0) tab.style.setProperty(`--tab-ring-${side}`, `${inset}px`)
+  else tab.style.removeProperty(`--tab-ring-${side}`)
 }
 
 const plainKey = (event: KeyboardEvent) => !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
@@ -512,11 +556,11 @@ function listKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
 const noMarks = (): TabMarks => ({})
 
 /** One tab in an overflow list, with the marks it would show in the strip. Its name is the tab's; the marks are its description. */
-function OverflowRow({ tab, useTabMarks = noMarks, choose }: { readonly tab: ShelfTabItem; readonly useTabMarks?: (id: string) => TabMarks; readonly choose: () => void }) {
+function OverflowRow({ tab, useTabMarks = noMarks, watchFocus, choose }: { readonly tab: ShelfTabItem; readonly useTabMarks?: (id: string) => TabMarks; readonly watchFocus: WatchFocus; readonly choose: () => void }) {
   const { environment, environmentAbout, run = tab.busy ? 'Running' : undefined, waiting } = useTabMarks(tab.id)
   const environmentText = environmentTag(environment)?.description
   const description = [tab.iconLabel, environmentText && (environmentAbout ? `${environmentAbout}: ${environmentText}` : environmentText), tab.readOnly && 'Read-only', run, tab.dirty && 'Unsaved changes'].filter(Boolean).join('. ')
-  return <button type="button" aria-label={tab.name} aria-description={description || undefined} data-dialect={tab.dialect} data-multi-server={tab.overflowBadge || undefined}
+  return <button type="button" ref={watchFocus} aria-label={tab.name} aria-description={description || undefined} data-dialect={tab.dialect} data-multi-server={tab.overflowBadge || undefined}
     title={tab.overflowTooltip ?? tab.tooltip ?? tab.name} onClick={choose}>
     {tab.icon && <Icon name={tab.icon} className="tab-icon" />}
     <span className="tab-name">{tab.name}</span>
@@ -528,12 +572,13 @@ function OverflowRow({ tab, useTabMarks = noMarks, choose }: { readonly tab: She
 }
 
 /** The tabs a strip does not show, as a popover its button opens; choosing one shows it. */
-function OverflowList({ group, id, label, tabs, useTabMarks, onRefresh }: {
+function OverflowList({ group, id, label, tabs, useTabMarks, watchFocus, onRefresh }: {
   readonly group: DockviewGroupPanel
   readonly id: string
   readonly label: string
   readonly tabs: readonly ShelfTabItem[]
   readonly useTabMarks?: (id: string) => TabMarks
+  readonly watchFocus: WatchFocus
   readonly onRefresh: () => void
 }) {
   const overflow = useRef<HTMLDivElement>(null)
@@ -553,29 +598,30 @@ function OverflowList({ group, id, label, tabs, useTabMarks, onRefresh }: {
     if (!hasOverflow) overflow.current?.hidePopover?.()
   }, [hasOverflow])
   return <div className="query-shelf-overflow" id={id} popover="auto" ref={overflow} role="group" aria-label={label} onKeyDown={listKeyDown}>
-    {tabs.map(tab => <OverflowRow key={tab.id} tab={tab} useTabMarks={useTabMarks} choose={() => {
+    {tabs.map(tab => <OverflowRow key={tab.id} tab={tab} useTabMarks={useTabMarks} watchFocus={watchFocus} choose={() => {
       overflow.current?.hidePopover?.()
       group.panels.find(panel => panel.id === tab.id)?.api.setActive()
       onRefresh()
-      group.model.tabsListElement.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(tab.id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus({ preventScroll: true })
+      focusTab(group, tab.id)
     }} />)}
   </div>
 }
 
-function ShelfControls({ group, shelf, workspace, overflowNoun, useTabMarks, onRefresh }: {
+function ShelfControls({ group, shelf, workspace, overflowNoun, useTabMarks, watchFocus, onRefresh }: {
   readonly group: DockviewGroupPanel
   readonly shelf: ShelfState<ShelfTabItem>
   readonly workspace: WorkspaceId
   readonly overflowNoun: string
   readonly useTabMarks?: (id: string) => TabMarks
+  readonly watchFocus: WatchFocus
   readonly onRefresh: () => void
 }) {
   const { gestures } = useWorkbench()
   const name = shelf.pinned ? 'pinned' : overflowNoun, id = `tab-overflow-${workspace}-${group.id}-${name}`
   const label = `Show ${shelf.hidden.length} more ${name} ${shelf.hidden.length === 1 ? 'tab' : 'tabs'}`
   return <div className="query-shelf" data-shelf-controls={shelf.pinned ? 'pinned' : 'unpinned'} data-rows={shelf.rows} style={{ top: `calc(${shelf.top}px - var(--tab-stack-scroll-top, 0px))`, height: shelf.height } as CSSProperties}>
-    {shelf.hidden.length > 0 && <button type="button" className="query-shelf-more" aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id}
+    {shelf.hidden.length > 0 && <button type="button" ref={watchFocus} className="query-shelf-more" aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id}
       style={{ left: shelf.overflowLeft, top: shelf.overflowTop, width: shelf.cellWidth }} onPointerDown={event => event.stopPropagation()} onKeyDown={openerKeyDown}>… {shelf.hidden.length} more</button>}
-    <OverflowList group={group} id={id} label={`More ${name} tabs`} tabs={shelf.hidden} useTabMarks={useTabMarks} onRefresh={onRefresh} />
+    <OverflowList group={group} id={id} label={`More ${name} tabs`} tabs={shelf.hidden} useTabMarks={useTabMarks} watchFocus={watchFocus} onRefresh={onRefresh} />
   </div>
 }

@@ -1146,8 +1146,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups-dock { --dv-tabs-and-actions-container-height: var(--varia-documentTab); --dv-tab-font-size: var(--varia-size-sm); }
 .editor-groups .dv-tabs-and-actions-container { background: var(--varia-documentTabs-background); }
 .editor-groups .dv-tab { padding: 0; background: none; }
-/* Each shelf's line goes on under the count and the group's buttons, to the group's edge: the pinned shelf's at the height TabShelves gives. */
-.editor-groups .query-shelves-header { align-items: flex-start; box-shadow: inset 0 -1px 0 var(--varia-documentTabs-border); background: linear-gradient(var(--varia-documentTabs-border), var(--varia-documentTabs-border)) 0 var(--tab-shelf-line, -1px) / 100% 1px no-repeat var(--varia-documentTabs-background); }
+/* Each shelf's line goes on under the count and the group's buttons, to the group's edge: the pinned shelf's at the height TabShelves gives.
+   They are borders, since forced colors drop shadows and gradients. */
+.editor-groups .query-shelves-header { position: relative; align-items: flex-start; }
+.editor-groups .query-shelves-header::after, .editor-groups .query-shelves-header[data-shelf-line]::before { content: ''; position: absolute; left: 0; right: 0; border-bottom: 1px solid var(--varia-documentTabs-border); pointer-events: none; }
+.editor-groups .query-shelves-header::after { bottom: 0; }
+.editor-groups .query-shelves-header::before { top: var(--tab-shelf-line); }
 .editor-groups .dv-tabs-container.query-shelves.dv-tabs-container--wrap { position: relative; flex: 1 1 0; min-width: 0; overflow: hidden; scrollbar-width: none; container-type: inline-size; }
 .editor-groups .query-shelves-header > .dv-void-container { flex: none; width: 0; }
 .editor-groups .query-shelves > .dv-tab { position: absolute; min-width: 0; box-sizing: border-box; }
@@ -1189,12 +1193,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* A document tab's keyboard ring (and the mark of the tab a menu is for) is inset, so the strip cannot clip it, and drawn over
    the tab, whose fill would cover a ring behind it. The 4 px dividers between groups and panels paint over the outer 2 px of the
-   first tab in a row and of the top row, so the ring starts after them there. */
+   tabs beside and under them, so TabShelves starts the ring after them there. */
 .editor-groups .dv-tab:focus-visible, .editor-groups .dv-tab[data-menu-target] { outline: none; box-shadow: none; }
-.editor-groups .dv-tab { --tab-ring-top: 0px; --tab-ring-left: 0px; }
-.editor-groups .dv-tab[data-first-row] { --tab-ring-top: 2px; }
-.editor-groups .dv-tab[data-first-column] { --tab-ring-left: 2px; }
-.editor-groups .dv-tab:is(:focus-visible, [data-menu-target])::after { content: ''; position: absolute; inset: var(--tab-ring-top) 0 0 var(--tab-ring-left); z-index: 5; width: auto; height: auto; pointer-events: none; }
+.editor-groups .dv-tab:is(:focus-visible, [data-menu-target])::after { content: ''; position: absolute; inset: var(--tab-ring-top, 0px) 0 0 var(--tab-ring-left, 0px); z-index: 5; width: auto; height: auto; pointer-events: none; }
 .editor-groups .dv-tab[data-menu-target]::after { outline: 1px solid var(--varia-focusBorder) !important; outline-offset: -1px; }
 .editor-groups .dv-tab:focus-visible::after { outline: 2px solid var(--varia-focusBorder) !important; outline-offset: -2px; }
 .editor-groups[data-tab-style] .dv-tabs-container .dv-tab:focus-visible .query-tab { opacity: 1; }

@@ -389,7 +389,7 @@ try {
   })
   const wholeRing = { ring: ['solid', '2px', '-2px', 'none'], covered: [] }
   const ringed = documentTab(page, await activeDocument(page).getAttribute('aria-label'))
-  expect(await tabRing(documentTabs(page).locator(part.firstColumnTab).first())).toEqual(wholeRing)
+  expect(await tabRing(documentTabs(page).locator(part.tabByDivider).first())).toEqual(wholeRing)
   // The focus selects a tab, so this one comes last.
   expect(await tabRing(ringed)).toEqual(wholeRing)
   await expect(ringed).toHaveAttribute('aria-selected', 'true')

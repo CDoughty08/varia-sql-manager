@@ -6,6 +6,7 @@ import { variaScriptSdkDisplayName } from '../src/shared/backend-tfm.ts'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
   activeGroupEditorText,
+  aimGuide,
   backendReady,
   clickToClose,
   clickToolbarAction,
@@ -1428,7 +1429,31 @@ try {
   await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
   await expect(ssisPane(page, 'editor')).toBeVisible()
   await expect(ssisPane(page, 'search')).toBeHidden()
-  console.log('SSIS Studio smoke [9b/12]: pane menus, Window menu, tabbed auxiliary window and layout reset verified.')
+  // A panel dropped beside any other, not only the editor, lands where the compass showed it, and no other panel changes size
+  // to make its room but the one it shares it with.
+  await nativeLayout('window.togglePanelTabs')
+  await expect(ssisPaneTab(page, 'properties')).toBeVisible()
+  // The group holds a pane's tab and the pane, as the compass shows them.
+  const dockedBox = async id => {
+    const tab = await ssisPaneTab(page, id).boundingBox(), box = await ssisPane(page, id).boundingBox()
+    return { x: box.x, y: tab.y, width: box.width, height: box.y + box.height - tab.y }
+  }
+  for (const [id, target, side, kept] of [
+    ['properties', 'solutionExplorer', 'bottom', 'solutionExplorer'],
+    ['solutionExplorer', 'properties', 'bottom', 'properties'],
+    ['properties', 'solutionExplorer', 'left', 'solutionExplorer']
+  ]) {
+    const { width } = await dockedBox(kept), preview = await aimGuide(ssisPaneTab(page, id), ssisPane(page, target), side)
+    await page.mouse.up()
+    const drop = `${id} on the ${side} of ${target}`
+    for (const edge of ['x', 'y', 'width', 'height']) await expect.poll(async () => Math.abs((await dockedBox(id))[edge] - preview[edge]), { message: `${drop}: ${edge}` }).toBeLessThanOrEqual(1)
+    expect((await dockedBox(kept)).width, `${drop}: the width of ${kept}`).toBeCloseTo(width, 0)
+    await nativeLayout('layout.reset')
+    await expect.poll(async () => (await dockedBox('properties')).x > (await dockedBox('editor')).x && (await dockedBox('solutionExplorer')).x < (await dockedBox('editor')).x).toBe(true)
+  }
+  await nativeLayout('window.togglePanelTabs')
+  await expect(ssisPaneTab(page, 'properties')).toBeHidden()
+  console.log('SSIS Studio smoke [9b/12]: pane menus, Window menu, tabbed auxiliary window, layout reset and docking beside every panel verified.')
 
   // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
   await overviewTab.click()

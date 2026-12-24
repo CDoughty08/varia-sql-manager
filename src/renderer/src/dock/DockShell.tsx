@@ -12,7 +12,7 @@ import { paneDrag } from '../popouts/drag'
 import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
 import type { PaneLocation } from '../services/panes'
 import { computeReturnLocation, dockComponents, dockThemes, EmptyWorkspace, PaneContext, paneHost, PaneShellContext, PaneTab, RestoredContext, type DockShellProps, type PanelPlacementDefaults, type PaneHosts, type PaneShellContextValue, type ReturnLocation, type WorkspaceShellHandle } from './dock-chrome'
-import { dockAxis, holdDockSizes, keepDockSizes, sizeNow, type DockSizes, type WantedSize } from './dock-sizes'
+import { dockAxis, dockLanding, holdDockSizes, keepDockSizes, sizeNow, type DockSizes, type WantedSize } from './dock-sizes'
 import { DockPopoutManager, type DockPopoutRecord } from './DockPopoutManager'
 import LayoutManagerDialog from './LayoutManagerDialog'
 
@@ -503,7 +503,10 @@ function DockShellInner<
         undefined,
         undefined,
         {
-          landing: (ids, side) => { const axis = dockAxis(side), id = ids[0] as TPaneId; return axis && dockSize(api, id, axis, propsRef.current.panelDefaults(id, api)) },
+          landing: (ids, side, target) => {
+            const id = ids[0] as TPaneId, defaults = propsRef.current.panelDefaults(id, api)
+            return dockLanding(api, ids, side, sizeOn(api, id, side, defaults), { width: defaults.minimumWidth, height: defaults.minimumHeight }, target)
+          },
           hold: (ids, side) => {
             const id = ids[0] as TPaneId, settle = holdDockSizes(api, ids)
             return () => settle(sizeOn(api, id, side))

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
+  aimGuide, backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
   part, primaryAction, expectDialogSpacing, expectEditorShown, editorTextbox, editorScrollableAncestors } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -111,20 +111,6 @@ async function done() { await page.getByRole('button', { name: 'Done', exact: tr
 async function menu(id) { await application.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id) }
 async function windowPane(id) { await menu('window.' + id) }
 const x = async id => (await pane(id).boundingBox()).x
-async function aimGuide(source, destination, position, scope = 'panel') {
-  // Dockview finishes laying out a moved or redocked panel over the next frames; the drag starts where its tab ends up.
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-  const headerBox = await source.boundingBox(), target = await pane(destination).boundingBox()
-  await page.mouse.move(headerBox.x + 20, headerBox.y + headerBox.height / 2); await page.mouse.down()
-  await page.mouse.move(target.x + target.width / 2 + 95, target.y + target.height / 2, { steps: 5 })
-  await expect(page.locator(part.dockingGuides)).toBeVisible()
-  await expect(page.locator(part.dockingGuideCell)).toHaveCount(9)
-  const guide = await page.locator(`[data-guide-position="${position}"][data-guide-scope="${scope}"]`).boundingBox()
-  await page.mouse.move(guide.x + guide.width / 2, guide.y + guide.height / 2, { steps: 3 })
-  await expect(page.locator(part.dockingPreview)).toBeVisible()
-  await expect(page.locator(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', position)
-}
-
 try {
   await ready()
   expect(await x('explorer')).toBeGreaterThan(await x('editor'))
@@ -276,7 +262,7 @@ try {
   await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
   console.log('Layout checks: a panel keeps its width when it closes and opens, docks elsewhere and back, or was tabbed or alone.')
   // Real pointer docking, followed by a keyboard-accessible move action.
-  await aimGuide(paneTab(page, 'explorer'), 'editor', 'right')
+  await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'right')
   await page.screenshot({ path: resolve('artifacts', 'docking-guides.png') })
   // The compass shows and gives the panel the width it keeps, not half of the editor.
   await expect.poll(async () => (await page.locator(part.dockingPreview).filter({ visible: true }).boundingBox()).width).toBeCloseTo(resizedWidth, 0)
@@ -305,7 +291,7 @@ try {
   await done()
   console.log('Layout checks: import and invalid-file recovery passed.')
 
-  await aimGuide(paneTab(page, 'explorer'), 'editor', 'center')
+  await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'center')
   await page.mouse.up()
   await expect.poll(() => page.locator('.dv-groupview').filter({ has: paneTab(page, 'explorer') }).locator(paneTab(page, 'editor')).count()).toBe(1)
   await manage()
@@ -345,7 +331,7 @@ try {
   await expect.poll(text).toBe(typed)
   await expect(paneTab(page, 'explorer').locator('[title^="Drag to dock"]')).toHaveAttribute('title', 'Drag to dock')
   // Outer cells split the entire workspace, not just the hovered destination.
-  await aimGuide(paneTab(page, 'explorer'), 'editor', 'left', 'workspace')
+  await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'left', 'workspace')
   await page.mouse.up()
   // Relative to the workspace rather than a pixel height: Windows shrinks the window to fit small displays (1024x768 on CI).
   await expect.poll(async () => (await page.locator(part.workbench).boundingBox()).height - (await pane('explorer').boundingBox()).height).toBeLessThan(40)
@@ -412,7 +398,7 @@ try {
   // A window-level release or interrupted workspace drag must restore the nested editor's pointer input.
   for (const signal of ['pointerup', 'pointercancel', 'blur', 'Escape', 'missed-release']) {
     const before = [await x('explorer'), await x('editor')]
-    await aimGuide(paneTab(page, 'explorer'), 'editor', 'right')
+    await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'right')
     await expect(page.locator(part.editorArea)).toHaveCSS('pointer-events', 'none')
     const box = await page.locator(part.activeDockingGuideCell).boundingBox()
     if (signal === 'Escape') await page.keyboard.press('Escape')

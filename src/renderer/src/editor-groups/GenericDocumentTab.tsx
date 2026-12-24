@@ -18,10 +18,11 @@ const accentVariable = (accent: string | undefined): Record<string, string> => a
  * inline rename), metadata/subtitle slot, dirty dot, fixed 20 px pin & close slots, roving focus, tooltip, and
  * workspace-scoped `MenuService` target.
  */
-export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
+export default function GenericDocumentTab({ headerProps, adapter, windowId, focusShown }: {
   readonly headerProps: IDockviewPanelHeaderProps
   readonly adapter: TabDocumentAdapter
   readonly windowId?: string
+  readonly focusShown: () => void
 }) {
   const { api, containerApi } = headerProps
   const workbench = useWorkbench(), id = api.id
@@ -72,7 +73,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
   const hasMetadata = customContent !== undefined && customContent !== null && customContent !== false
     ? true
     : !!item.subtitle
-  const closing = { disabled: storeBusy, focusShown: () => adapter.focusDocument(adapter.store.getSnapshot().activeId), close: () => adapter.close(id, 'toolbar') }
+  const closing = { disabled: storeBusy, focusShown, close: () => adapter.close(id, 'toolbar') }
   return <div
     className={selected ? 'query-tab active' : 'query-tab'}
     ref={ref}

@@ -334,8 +334,8 @@ export function patchDockviewMultiWindow(code: string): string {
     ].join('\n'),
     'patchDockviewMultiWindow(Tabs.PointerDragController)'
   )
-  // A tab dropped on the empty part of a wrapped strip (Varia's tab shelves), or on the count and buttons after it, lands at
-  // the end of the row under the pointer. Dockview only commits drags that began in the strip, and never starts tracking
+  // A tab dropped on the empty part of a wrapped strip (Varia's tab shelves), or on the count and buttons after it, lands last
+  // in its own shelf there, pinned or not, whichever row is under the pointer. Dockview only commits drags that began in the strip, and never starts tracking
   // those in a wrapped one.
   next = replaceExact(
     next,
@@ -427,10 +427,36 @@ export function patchDockviewMultiWindow(code: string): string {
     ].join('\n'),
     [
       '\t\tthis._wrapRowEnd = void 0;',
+      '\t\tconst shelfEnd = getHitTestRoot(this._tabsList).elementFromPoint(clientX, clientY)?.closest(".dv-tab") ? void 0 : this._ownShelfEnd();',
+      '\t\tif (shelfEnd !== void 0) return shelfEnd;',
       '\t\tconst isVertical = this._direction === "vertical";',
       '\t\tconst entries = this._wrappedDragEntries();'
     ].join('\n'),
     'patchDockviewMultiWindow(TabReorderController.computeWrappedInsertionIndex)'
+  )
+  // The line is on the last of the shelf's tabs in view: the last one may be scrolled out, or in a list of the rest.
+  next = replaceExact(
+    next,
+    '\t_wrappedDragEntries() {',
+    [
+      '\t_ownShelfEnd() {',
+      '\t\tconst id = getPanelData()?.panelId, source = id && this.accessor.element.querySelector(`.dv-tab[data-tab-panel-id="${CSS.escape(id)}"]`);',
+      '\t\tconst shelf = source ? source.dataset.tabShelf : void 0;',
+      '\t\tif (!shelf) return void 0;',
+      '\t\tconst own = this._tabs.map((tab, index) => ({ index, element: tab.value.element })).filter((tab) => tab.element.dataset.tabShelf === shelf);',
+      '\t\tconst others = own.filter((tab) => tab.element !== source), end = others.length ? others : own;',
+      '\t\tif (!end.length) return shelf === "pinned" ? 0 : this._tabs.length;',
+      '\t\tconst view = this._tabsList.getBoundingClientRect();',
+      '\t\tconst shown = end.filter((tab) => {',
+      '\t\t\tconst rect = tab.element.getBoundingClientRect(), middle = rect.top + rect.height / 2;',
+      '\t\t\treturn rect.right > view.left && rect.right <= view.right + 1 && middle > view.top && middle < view.bottom;',
+      '\t\t});',
+      '\t\tthis._wrapRowEnd = (shown.at(-1) ?? end.at(-1)).element;',
+      '\t\treturn end.at(-1).index + 1;',
+      '\t}',
+      '\t_wrappedDragEntries() {'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.ownShelfEnd)'
   )
   // Before a tab scrolled out past the strip's end is after the last one in view, where the line can be seen.
   next = replaceExact(
@@ -454,14 +480,18 @@ export function patchDockviewMultiWindow(code: string): string {
   next = replaceExact(
     next,
     [
-      '\t\t\tif (this._tabs[index].value.panel.id === sourceId) return;',
-      '\t\t\tel.classList.add("dv-tab--reorder-before");',
-      '\t\t\tthis._wrapIndicatorEl = el;'
+      '\t\tif (index < count) {',
+      '\t\t\tconst el = this._tabs[index].value.element;',
+      '\t\t\tif (this._tabs[index].value.panel.id === sourceId) return;'
     ].join('\n'),
     [
-      '\t\t\tif (this._tabs[index].value.panel.id === sourceId) return;',
-      '\t\t\tthis._wrapIndicatorEl = this._wrapRowEnd ?? el;',
-      '\t\t\tthis._wrapIndicatorEl.classList.add(this._wrapRowEnd ? "dv-tab--reorder-after" : "dv-tab--reorder-before");'
+      '\t\tif (this._wrapRowEnd) {',
+      '\t\t\tif (this._tabs[index]?.value.panel.id === sourceId) return;',
+      '\t\t\tthis._wrapIndicatorEl = this._wrapRowEnd;',
+      '\t\t\tthis._wrapIndicatorEl.classList.add("dv-tab--reorder-after");',
+      '\t\t} else if (index < count) {',
+      '\t\t\tconst el = this._tabs[index].value.element;',
+      '\t\t\tif (this._tabs[index].value.panel.id === sourceId) return;'
     ].join('\n'),
     'patchDockviewMultiWindow(TabReorderController.updateWrapDropIndicator)'
   )

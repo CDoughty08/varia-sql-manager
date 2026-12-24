@@ -793,6 +793,30 @@ try {
     await expect(editorGroups(page)).toHaveCount(1)
     await expect.poll(pair).toEqual([firstTab, secondTab])
   }
+  // Beside a pinned row a tab still lands last in its own row, where the line is, whichever row the pointer is beside.
+  const besidePinned = async (name, space, after, order) => {
+    await textbox().focus()
+    await page.keyboard.press('Control+\\')
+    await expect(editorGroups(page)).toHaveCount(2)
+    const point = await space(editorGroups(page).first())
+    await drag(documentTab(page, name), point, async () => expect(await tabDropCaret(page).evaluate(tab => tab.textContent)).toContain(after))
+    await expect(editorGroups(page)).toHaveCount(1)
+    await expect.poll(async () => (await documentTabs(page).getByRole('tab').evaluateAll(tabs => tabs.map(tab => {
+      const { x, y } = tab.getBoundingClientRect()
+      return { name: tab.getAttribute('aria-label'), x, y }
+    }).sort((a, b) => a.y - b.y || a.x - b.x).map(tab => tab.name))).filter(name => order.includes(name))).toEqual(order)
+  }
+  await page.keyboard.press('Control+n')
+  await expect.poll(() => activeDocumentName(page)).not.toBe(secondTab)
+  const thirdTab = await activeDocumentName(page)
+  await pinDocumentButton(page, firstTab).click()
+  // The buttons are beside the pinned row, the blank end of the strip beside the other.
+  await besidePinned(thirdTab, group => middleOf(newQueryInGroupButton(group)), secondTab, [firstTab, secondTab, thirdTab])
+  await pinDocumentButton(page, thirdTab).click()
+  await besidePinned(thirdTab, async group => { const row = await documentTab(group, secondTab).boundingBox(); return { x: row.x + row.width + 40, y: row.y + row.height / 2 } }, firstTab, [firstTab, thirdTab, secondTab])
+  await closeDocumentButton(page, thirdTab).click()
+  await pinDocumentButton(page, firstTab, true).click()
+  await expect.poll(pair).toEqual([firstTab, secondTab])
   // The line that says where a tab lands goes once the pointer leaves the strip for the editor.
   const countPlace = await middleOf(tabCountPlace(editorGroups(page).first())), heldTab = await middleOf(documentTab(page, firstTab)), overEditor = await middleOf(editorGroups(page).first())
   await page.mouse.move(heldTab.x, heldTab.y)

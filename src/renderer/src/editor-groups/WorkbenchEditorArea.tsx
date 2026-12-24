@@ -14,7 +14,8 @@ import GenericDocumentTab from './GenericDocumentTab'
 import TabShelves from './TabShelves'
 import type { EditorPopoutRecord, TabDocumentAdapter } from './tab-document-host'
 
-export const PaneWindowContext = createContext<{ readonly windowId?: string; readonly status?: EditorStatusService }>({})
+/** The window a tab is in, and how what that window shows takes the keyboard. */
+export const PaneWindowContext = createContext<{ readonly windowId?: string; readonly status?: EditorStatusService; readonly focusShown?: () => void }>({})
 const AdapterContext = createContext<TabDocumentAdapter | null>(null)
 const ControllerContext = createContext<EditorAreaController | null>(null)
 const RestoredContext = createContext(false)
@@ -32,9 +33,9 @@ function WorkbenchPanel({ api }: IDockviewPanelProps) {
 
 function WorkbenchTab(props: IDockviewPanelHeaderProps) {
   const adapter = useContext(AdapterContext)!
-  const { windowId } = useContext(PaneWindowContext)
+  const { windowId, focusShown } = useContext(PaneWindowContext)
   if (adapter.renderTab) return <>{adapter.renderTab(props.api.id, { props, api: props.api, containerApi: props.containerApi, windowId })}</>
-  return <GenericDocumentTab headerProps={props} adapter={adapter} windowId={windowId} />
+  return <GenericDocumentTab headerProps={props} adapter={adapter} windowId={windowId} focusShown={focusShown!} />
 }
 
 /**
@@ -107,7 +108,7 @@ export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus
   const [restored, setRestored] = useState(false)
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null)
   const paneVersionRef = useRef(0)
-  const paneContext = useMemo(() => ({ windowId, status: localStatus }), [windowId, localStatus])
+  const paneContext = useMemo(() => ({ windowId, status: localStatus, focusShown: () => controller.focusShown(windowId) }), [controller, windowId, localStatus])
   const bumpVersion = useCallback(() => {
     paneVersionRef.current += 1
     onPaneVersion?.(paneVersionRef.current)

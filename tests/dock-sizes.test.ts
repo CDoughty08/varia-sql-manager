@@ -1,30 +1,127 @@
-import type { DockviewApi } from 'dockview-react'
-import { describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { createDockview, type DockviewApi, type SerializedDockview } from 'dockview-react'
+import { afterEach, describe, expect, it } from 'vitest'
 import { computeReturnLocation } from '../src/renderer/src/dock/dock-chrome'
-import { dockAxis, lineSizes, sizeNow } from '../src/renderer/src/dock/dock-sizes'
+import { arrangeDock, dockAxis, dockLanding, holdDockSizes, keepDockSizes, sizeNow, type DockPane } from '../src/renderer/src/dock/dock-sizes'
+import type { Rect } from '../src/renderer/src/docking-guides'
 
-/** Sets sizes as Dockview does: the panes beside the one resized keep theirs, and the last one takes the difference. */
-function settle(line: readonly { readonly pane: string; readonly size: number }[], sets: readonly (readonly [string, number])[]): Record<string, number> {
-  const sizes = line.map(item => item.size), total = sizes.reduce((sum, size) => sum + size, 0)
-  for (const [pane, size] of sets) {
-    sizes[line.findIndex(item => item.pane === pane)] = size
-    sizes[sizes.length - 1] = 0
-    sizes[sizes.length - 1] = total - sizes.reduce((sum, value) => sum + value, 0)
+type Side = 'left' | 'right' | 'top' | 'bottom'
+/** A line of panes with their lengths; a line inside one runs across it. Tabs share a pane: 'a+b'. */
+type Layout = readonly (readonly [pane: string | Layout, size: number])[]
+
+const sides = ['left', 'right', 'top', 'bottom'] as const
+const least: Record<string, readonly [number, number]> = { editor: [320, 180], explorer: [200, 100], properties: [260, 100], variables: [200, 160], search: [200, 160] }
+const docks: { dispose(): void }[] = []
+afterEach(() => { while (docks.length) docks.pop()!.dispose() })
+
+/** A real Dockview of that size, whose panes have the workbench's least sizes. */
+function dock(layout: Layout, width = 1440, height = 636): DockviewApi {
+  const api = createDockview(document.createElement('div'), { proportionalLayout: false, createComponent: () => ({ element: document.createElement('div'), init: () => {} }) } as Parameters<typeof createDockview>[1])
+  docks.push(api)
+  api.layout(width, height)
+  const views: string[] = []
+  const node = ([pane, size]: Layout[number]): object => typeof pane === 'string'
+    ? (views.push(...pane.split('+')), { type: 'leaf', size, data: { id: pane, views: pane.split('+'), activeView: pane.split('+')[0] } })
+    : { type: 'branch', size, data: pane.map(node) }
+  const root = { type: 'branch', size: height, data: layout.map(node) }
+  const panels = Object.fromEntries(views.map(id => [id, { id, contentComponent: 'pane', title: id, minimumWidth: least[id]![0], minimumHeight: least[id]![1] }]))
+  api.fromJSON({ grid: { root, width, height, orientation: 'HORIZONTAL' }, panels } as unknown as SerializedDockview)
+  api.layout(width, height)
+  return api
+}
+
+/** Where Dockview has each pane, from the sizes along its own lines. */
+function boxes(api: DockviewApi): Record<string, Rect> {
+  type Node = SerializedDockview['grid']['root']
+  const found: Record<string, Rect> = {}, { root, orientation } = api.toJSON().grid
+  const walk = (node: Node, box: Rect, across: boolean): void => {
+    if (node.type === 'leaf') { for (const id of (node.data as { views: string[] }).views) found[id] = box; return }
+    let at = 0
+    for (const child of node.data as Node[]) {
+      const size = child.size!
+      walk(child, across ? { ...box, x: box.x + at, width: size } : { ...box, y: box.y + at, height: size }, !across)
+      at += size
+    }
+    expect(at, 'a line fills its place').toBe(across ? box.width : box.height)
   }
-  return Object.fromEntries(line.map((item, index) => [item.pane, sizes[index]!]))
+  walk(root, { x: 0, y: 0, width: api.width, height: api.height }, orientation === 'HORIZONTAL')
+  return found
+}
+
+const asked = (id: string, axis: string): number | undefined => axis === 'width' ? ({ explorer: 278, properties: 332, editor: 830 } as Record<string, number>)[id] : ({ variables: 240, search: 240 } as Record<string, number>)[id]
+/** Drags the pane `id` to that side of `target`'s group, or of the whole dock; the preview the compass showed, and what came of it. */
+function drop(api: DockviewApi, id: string, side: Side, target?: string) {
+  const asks = (axis: 'width' | 'height') => axis === dockAxis(side) ? asked(id, axis) : undefined
+  const panel = api.getPanel(id)!, onto = target === undefined ? undefined : api.getPanel(target)!.group
+  const preview = dockLanding(api, [id], side, asks, { width: 0, height: 0 }, onto), settle = holdDockSizes(api, [id])
+  const group = onto ?? api.addGroup({ direction: side === 'top' ? 'above' : side === 'bottom' ? 'below' : side })
+  panel.api.moveTo({ group, position: onto ? side : 'center' })
+  settle(asks)
+  return { preview, after: boxes(api) }
+}
+
+const beside: Layout = [['explorer', 278], ['editor', 830], ['properties', 332]]
+const under: Layout = [['explorer', 278], [[['editor', 396], ['variables', 240]], 830], ['properties', 332]]
+const layouts: Record<string, Layout> = {
+  beside, under,
+  stacked: [[[['explorer', 236], ['search', 400]], 278], [[['editor', 396], ['variables', 240]], 830], ['properties', 332]],
+  row: [['explorer', 278], [[['editor', 396], [[['variables', 415], ['search', 415]], 240]], 830], ['properties', 332]],
+  tabbed: [['explorer', 278], ['editor', 830], ['properties+variables', 332]],
+  'no editor': [['explorer', 278], ['properties', 1162]]
 }
 
 describe('dock pane sizes', () => {
-  it('gives a reopened pane its size, the others theirs, and the largest the rest, wherever each is in the line', () => {
-    const wanted = new Map([['explorer', 278], ['editor', 1162], ['properties', 332]])
-    // Dockview shares the line out evenly when a pane joins it.
-    const line = (...panes: string[]) => panes.map(pane => ({ pane, size: 1440 / panes.length }))
-    for (const panes of [['explorer', 'editor', 'properties'], ['properties', 'explorer', 'editor'], ['editor', 'explorer', 'properties']])
-      expect(settle(line(...panes), lineSizes(line(...panes), wanted, 'editor')), panes.join()).toEqual({ explorer: 278, editor: 830, properties: 332 })
+  it.each(Object.keys(layouts))('lands every pane where the compass showed it, on each side of each other pane and of the dock: %s', name => {
+    const all = Object.keys(boxes(dock(layouts[name]!)))
+    for (const [width, height] of [[1440, 636], [1180, 560]] as const) for (const id of all) for (const target of [...all.filter(other => other !== id), undefined]) for (const side of sides) {
+      const { preview, after } = drop(dock(layouts[name]!, width, height), id, side, target)
+      expect(after[id], `${id} ${side} of ${target ?? 'the dock'} at ${width}`).toEqual(preview)
+      for (const [pane, box] of Object.entries(after)) expect([pane, box.width >= least[pane]![0], box.height >= least[pane]![1]]).toEqual([pane, true, true])
+    }
   })
-  it('keeps the size a pane has when nothing else is asked for', () => {
-    const line = [{ pane: 'editor', size: 900 }, { pane: 'explorer', size: 540 }]
-    expect(settle(line, lineSizes(line, new Map([['editor', 1162]]), 'editor'))).toEqual({ editor: 900, explorer: 540 })
+
+  it('gives a pane docked on a side pane its size, and the editor gives and takes the room', () => {
+    const size = (box: Rect | undefined) => [box?.width, box?.height]
+    const below = drop(dock([['explorer', 278], [[['editor', 396], ['search', 240]], 830], ['properties', 332]]), 'search', 'bottom', 'properties').after
+    expect([size(below.search), size(below.properties), size(below.explorer), size(below.editor)]).toEqual([[332, 240], [332, 396], [278, 636], [830, 636]])
+    // The column keeps the width of the pane it began as.
+    const column = drop(dock(beside), 'properties', 'bottom', 'explorer').after
+    expect([size(column.explorer), column.properties!.width, column.editor!.width]).toEqual([[278, 318], 278, 1162])
+    const row = drop(dock(under), 'properties', 'right', 'variables').after
+    expect([size(row.properties), size(row.variables), size(row.explorer), size(row.editor)]).toEqual([[332, 240], [830, 240], [278, 636], [1162, 396]])
+    // Wider than the pane it is dropped on, it takes the rest from the editor.
+    const narrow = drop(dock(beside), 'properties', 'left', 'explorer')
+    expect(narrow.preview).toEqual({ x: 0, y: 0, width: 332, height: 636 })
+    expect([narrow.after.explorer, narrow.after.editor!.width]).toEqual([{ x: 332, y: 0, width: 278, height: 636 }, 830])
+  })
+
+  it('gives the room of a closed pane to the editor, also where its column is split, and takes it back', () => {
+    const api = dock([['explorer', 278], [[['editor', 396], ['search', 240]], 414], ['properties', 332]], 1024)
+    keepDockSizes(api, 'explorer', () => api.getPanel('explorer')!.api.close())
+    expect([boxes(api).editor!.width, boxes(api).search!.width, boxes(api).properties!.width]).toEqual([692, 692, 332])
+    keepDockSizes(api, 'explorer', () => {
+      const panel = api.addPanel({ id: 'explorer', component: 'pane', minimumWidth: 200, minimumHeight: 100, position: { referencePanel: 'editor', direction: 'left' } })
+      panel.group.api.moveTo({ position: 'left' })
+    }, axis => axis === 'width' ? 278 : undefined)
+    expect(Object.entries(boxes(api)).map(([id, box]) => [id, box.width]).sort()).toEqual([['editor', 414], ['explorer', 278], ['properties', 332], ['search', 414]])
+  })
+
+  it('keeps the editor wide when it is the one that is moved', () => {
+    const { after } = drop(dock(beside), 'editor', 'bottom', 'explorer')
+    expect([after.editor!.width, after.explorer!.width, after.properties!.width]).toEqual([1108, 1108, 332])
+  })
+
+  it('without the editor gives the room to the longest pane, and in a dock too small takes it from the newcomer first', () => {
+    const pane = (width: number, least = 100): DockPane => ({ size: { width, height: 600 }, minimum: { width: least, height: 100 } })
+    const line = { axis: 'width', children: ['a', 'b', 'c'] } as const
+    const widths = (panes: Record<string, DockPane>, width: number, room?: string) => [...arrangeDock(line, new Map(Object.entries(panes)), { width, height: 600 }, room).values()].map(box => box.width)
+    expect(widths({ a: pane(300), b: pane(500), c: pane(200) }, 1200)).toEqual([300, 700, 200])
+    expect(widths({ a: pane(300), b: pane(500), c: pane(200) }, 1200, 'c')).toEqual([300, 500, 400])
+    const moved: DockPane = { minimum: { width: 200, height: 100 }, wanted: () => 400 }
+    expect(widths({ a: pane(300, 250), b: pane(500, 320), c: moved }, 900)).toEqual([300, 320, 280])
+    expect(widths({ a: pane(300, 250), b: pane(500, 320), c: moved }, 780)).toEqual([260, 320, 200])
+    // One that asks for nothing shares with the pane that gives the room.
+    expect(widths({ a: pane(300), b: pane(600), c: { ...moved, wanted: () => undefined } }, 900)).toEqual([300, 300, 300])
   })
   it('restores a small pane at its size and one that had most of the dock with the room it has now', () => {
     expect(sizeNow({ size: 278, total: 1440 }, 1000)).toBe(278)

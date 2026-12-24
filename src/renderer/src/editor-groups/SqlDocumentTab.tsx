@@ -109,7 +109,7 @@ export function useSqlTabMarks(id: string): TabMarks {
 /** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running (or waiting at its own prompt) and unsaved marks, Pin, Close, and inline rename. */
 export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const workbench = useWorkbench(), id = api.id
-  const { windowId } = useContext(PaneWindowContext)
+  const { windowId, focusShown = () => workbench.documents.focusActive() } = useContext(PaneWindowContext)
   const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(document => document.id === id))
   const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
   const query = useServiceSelector(workbench.queries, snapshot => snapshot[id])
@@ -193,7 +193,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const tabIconLabel = isMulti ? (isCross ? 'Cross-Engine SELECT' : tab.provider === 'bigquery' ? 'Multi-Project BigQuery' : 'Multi-Server SQL') : kind.label
   const sid = !isMulti && isQuery && spid !== undefined && <span className="tab-sid" title={session} aria-hidden="true">{`SID ${spid}`}</span>
   const metadata = isMulti ? true : !!(sid || rememberedServer || environmentTag(environment))
-  const closing = { disabled: busy, focusShown: () => workbench.documents.focusActive(), close: () => void workbench.commands.execute('file.close', { tabId: id }, 'toolbar') }
+  const closing = { disabled: busy, focusShown, close: () => void workbench.commands.execute('file.close', { tabId: id }, 'toolbar') }
   return <div
     className={selected ? 'query-tab active' : 'query-tab'}
     ref={ref}

@@ -526,6 +526,18 @@ try {
   await closeDocumentButton(tornOff, 'SQLQuery4.sql').click()
   await expect(documentTab(tornOff, 'SQLQuery4.sql')).toHaveCount(0)
 
+  // The X in the main window closes a tab there, and leaves the popout, where the active query is, behind the main window.
+  await newQueryInGroupButton(editorGroups(page).first()).click()
+  await expect(documentTab(page, 'SQLQuery5.sql')).toBeVisible()
+  await editorTextbox(tornOff).focus()
+  await tornOff.evaluate(() => { const focus = window.focus.bind(window); globalThis.popoutRaised = 0; window.focus = () => { globalThis.popoutRaised++; focus() } })
+  await editorViewLines(tornOff).click()
+  await page.evaluate(() => { document.activeElement.blur() })
+  await closeDocumentButton(page, 'SQLQuery5.sql').click()
+  await expect(documentTab(page, 'SQLQuery5.sql')).toHaveCount(0)
+  await expect(editorTextbox(page)).toBeFocused()
+  expect(await tornOff.evaluate(() => globalThis.popoutRaised)).toBe(0)
+
   // Case 1: dragging from tornOff over Main's EditorArea lights up Main's 9-cell compass LIVE, and dropping on right cell splits Main.
   const mainGroupBox = await editorGroups(page).first().boundingBox()
   const [edInPop, edYInPop] = await mapTargetToSourceClient(tornRect.name, 'main', ...center(mainGroupBox))

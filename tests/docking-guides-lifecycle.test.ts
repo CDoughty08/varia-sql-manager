@@ -222,7 +222,7 @@ describe('docking guide drag cleanup', () => {
   })
 
   it('shows and drops a panel at the size it keeps, whichever of Dockview and the compass commits the drop', async () => {
-    const settled = vi.fn(), hold = vi.fn(() => settled), f = fixture({ landing: (_ids, side) => side === 'right' ? 278 : undefined, hold })
+    const landing = vi.fn(() => ({ x: 522, y: 0, width: 278, height: 600 })), settled = vi.fn(), hold = vi.fn(() => settled), f = fixture({ landing, hold })
     f.start(472, 300)
     expect([f.preview.style.left, f.preview.style.width]).toEqual(['522px', '278px'])
     f.root.dispatchEvent(f.pointer('pointerup', 0, 472, 300))
@@ -245,7 +245,7 @@ describe('docking guide drag cleanup', () => {
   })
 
   it('hides Dockview\'s half-size highlight while a cell of the compass shows where a panel that keeps its size lands', () => {
-    const f = fixture({ landing: () => 278, hold: () => () => {} }), hidden = () => f.root.hasAttribute('data-dock-landing')
+    const f = fixture({ landing: () => ({ x: 0, y: 0, width: 278, height: 600 }), hold: () => () => {} }), hidden = () => f.root.hasAttribute('data-dock-landing')
     const move = (x: number, y: number) => { f.root.dispatchEvent(f.pointer('pointermove', 1, x, y)); vi.advanceTimersByTime(50) }
     f.start(436, 300)
     expect([hidden(), f.preview.style.width]).toEqual([true, '278px'])

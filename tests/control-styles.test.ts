@@ -61,9 +61,7 @@ describe('shared control styles', () => {
   it('draws a document tab\'s ring over the tab, whose fill cannot cover it, and clear of the dividers beside its strip', () => {
     const tab = '.editor-groups .dv-tab', ring = `${tab}:is(:focus-visible, [data-menu-target])::after`
     expect([value(`${tab}:focus-visible::after`, 'outline'), value(`${tab}:focus-visible::after`, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder) !important', '-2px'])
-    expect([value(ring, 'position'), value(ring, 'z-index'), value(ring, 'inset')]).toEqual(['absolute', '5', 'var(--tab-ring-top) 0 0 var(--tab-ring-left)'])
-    // Dockview's dividers are 4 px wide, half of it over what comes after them.
-    expect([value(`${tab}[data-first-row]`, '--tab-ring-top'), value(`${tab}[data-first-column]`, '--tab-ring-left')]).toEqual(['2px', '2px'])
+    expect([value(ring, 'position'), value(ring, 'z-index'), value(ring, 'inset')]).toEqual(['absolute', '5', 'var(--tab-ring-top, 0px) 0 0 var(--tab-ring-left, 0px)'])
     expect(value(`${tab}:focus-visible, ${tab}[data-menu-target]`, 'outline')).toBe('none')
   })
 

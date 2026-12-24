@@ -78,7 +78,7 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 
 ## Moving documents
 
-Drag a tab along a strip to reorder, onto another strip to move (on a strip's empty part, or the count and buttons after it, it lands last in that row), onto the docking compass (the workspace's SSMS-style
+Drag a tab along a strip to reorder, onto another strip to move (on a strip's empty part, or the count and buttons after it, it lands last in its own row there, the pinned or the unpinned one, wherever the pointer is), onto the docking compass (the workspace's SSMS-style
 guides over the group under the pointer) to tab into that group or split it, or past the window's edge to tear a text tab
 into a new OS query window. Dragging a text tab over another Varia window lights up that window's live docking compass
 (docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is

@@ -72,17 +72,16 @@ export function guideCells(rect: Rect): GuideCell[] {
   return cells
 }
 export function contains(rect: Rect, x: number, y: number) { return rect.width > 0 && rect.height > 0 && x >= rect.x && y >= rect.y && x <= rect.x + rect.width && y <= rect.y + rect.height }
-export function landingRect(rect: Rect, position: Position, size?: number): Rect {
+export function landingRect(rect: Rect, position: Position): Rect {
   if (position === 'center') return { ...rect }
-  const horizontal = position === 'left' || position === 'right', whole = horizontal ? rect.width : rect.height
-  const length = size !== undefined && size < whole ? size : whole / 2
-  return { x: rect.x + (position === 'right' ? whole - length : 0), y: rect.y + (position === 'bottom' ? whole - length : 0),
-    width: horizontal ? length : rect.width, height: horizontal ? rect.height : length }
+  const horizontal = position === 'left' || position === 'right'
+  return { x: rect.x + (position === 'right' ? rect.width / 2 : 0), y: rect.y + (position === 'bottom' ? rect.height / 2 : 0),
+    width: rect.width / (horizontal ? 2 : 1), height: rect.height / (horizontal ? 1 : 2) }
 }
 /** How a dock whose panels keep their sizes takes a drop. Without it a dropped panel takes half of its target. */
 export interface DropSizes {
-  /** The length the dragged panels take when they dock on this side, for the preview. */
-  landing(ids: readonly string[], position: Position): number | undefined
+  /** Where in the dock the panels land on this side of `target`, or of the whole dock; undefined for half of it. */
+  landing(ids: readonly string[], position: Position, target: DockviewGroupPanel | undefined): Rect | undefined
   /** Called before a drop on this side (none for a tab strip); the result sets the sizes after it. */
   hold(ids: readonly string[], position: Position | undefined): () => void
 }
@@ -430,11 +429,12 @@ export class DockingGuides implements PositionResolver {
       this.clearActiveCell()
       nextActive?.classList.add('active')
       this.activeCell = nextActive
-      // Dockview's own highlight is half of the target, more than a panel that keeps its size takes: only the preview shows.
+      // Dockview's own highlight is half of the target, not where a panel that keeps its size lands: only the preview shows.
       if (this.sizes && nextActive) this.root.setAttribute('data-dock-landing', '')
     }
     if (hit) {
-      place(this.preview, landingRect(hit.cell.edge ? rootRect : rect, hit.cell.position, this.sizes?.landing([...this.sourceIds], hit.cell.position)))
+      const { position, edge } = hit.cell, landing = this.sizes?.landing([...this.sourceIds], position, edge ? undefined : this.target)
+      place(this.preview, landing ? { ...landing, x: rootRect.x + landing.x, y: rootRect.y + landing.y } : landingRect(edge ? rootRect : rect, position))
       this.preview.hidden = false
     }
   }

@@ -5,6 +5,7 @@ import Icon from '../Icon'
 
 interface TabClose {
   readonly disabled?: boolean
+  /** Gives the keyboard to the document shown in the tab's own window. */
   focusShown(): void
   close(): void
 }

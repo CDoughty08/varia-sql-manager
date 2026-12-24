@@ -104,6 +104,12 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     if (changed) this.publish()
   }
 
+  /** Gives the keyboard to what this window shows, which need not be the active document: the user may have left that one in another window. */
+  focusShown(windowId: string | undefined): void {
+    this.activateWindow(windowId)
+    this.adapter.focusDocument(this.adapter.store.getSnapshot().activeId)
+  }
+
   registerPane(windowId: string | undefined, api: DockviewApi, root: HTMLElement, localStatus?: EditorStatusService): void {
     if (this.disposed || (windowId && !this.popoutCoordinator.popoutById(windowId))) return
     const key = paneKey(windowId)
@@ -264,7 +270,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     const open = new Set(list.map(document => document.id))
     const focused = this.focusedDocument()
     const tabFocusLeaves = !!focused && !open.has(focused)
-    const closingFocus = [...this.panes.values()].some(pane => pane.api.panels.some(panel => !open.has(panel.id) && panel.group.activePanel === panel && this.losesFocus(panel)))
+    const closingPane = [...this.panes.values()].find(pane => pane.api.panels.some(panel => !open.has(panel.id) && panel.group.activePanel === panel && this.losesFocus(panel)))
     let mainOnlyOpenedFromPopout = false
 
     for (const [docId, winId] of [...this.popoutCoordinator.owners]) {
@@ -328,14 +334,19 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       if (tabFocusLeaves && ownerPane) {
         focusWindowOf(ownerPane.root)
         ownerPane.root.querySelector(`[data-tab-id="${CSS.escape(activeId)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus()
-      } else if (closingFocus && ownerPane) {
+      } else if (closingPane && closingPane === ownerPane) {
         focusWindowOf(ownerPane.root)
         this.focusLater(ownerPane.root.ownerDocument)
       } else if (emptyPopouts.length > 0 && ownerPane) {
         focusWindowOf(ownerPane.root)
         this.focusLater(ownerPane.root.ownerDocument)
+      } else if (closingPane) {
+        // The active document is in another window, which stays behind the one the user closed a tab in.
+        this.activateWindow(closingPane.windowId)
+        if (closingPane.api.panels.length) this.focusLater(closingPane.root.ownerDocument)
+        else this.focusEmpty(closingPane)
       }
-    } else if (!open.size && (tabFocusLeaves || closingFocus || emptyPopouts.length > 0)) {
+    } else if (!open.size && (tabFocusLeaves || closingPane || emptyPopouts.length > 0)) {
       focusWindowOf(mainPane.root)
       this.focusEmpty(mainPane)
     }
