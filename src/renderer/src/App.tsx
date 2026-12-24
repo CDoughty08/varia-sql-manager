@@ -470,6 +470,12 @@ export default function App() {
   const versions = health ? `SMO ${health.smoVersion} / SqlClient ${health.sqlClientVersion}` : undefined
 
   const disconnectServer = useStableCallback((id: string, remove?: boolean) => disconnect(id, remove))
+  /** The connection being made was asked for from the backend's notice, over a document that is still the one in use. */
+  const connectKeepsFocusRef = useRef(false)
+  /** Once connected: the new server in Object Explorer has the focus, or with `keepFocus` the active document. */
+  const focusConnected = useCallback((keepFocus: boolean) => {
+    focusWhenDrawn(nextFrame, () => { if (keepFocus) focusAfterNotice(); else workspaceRef.current?.reveal('explorer', { focus: true }) }, { preserveUserInput: true })
+  }, [focusAfterNotice])
   const triggerConnect = useCallback((trigger: ConnectRequestTrigger, failure?: ReconnectFailure) => {
     const plan = planConnectRequest(showConnectRef.current > 0, !!detailsReviewRef.current, ++connectRequestSeq.current, trigger, connectionDefaults(workbench.platform))
     if (plan.action === 'open') {
@@ -482,6 +488,7 @@ export default function App() {
       setPendingExecuteKind(plan.pendingExecuteKind)
       setPendingMonitor(plan.pendingMonitor)
       pendingBridgeSqlRef.current = plan.pendingBridgeSql
+      connectKeepsFocusRef.current = !!plan.keepFocus
       setIncomingConnect(undefined)
       setShowConnect(1)
       return
@@ -509,7 +516,7 @@ export default function App() {
     manageLayouts: mode => workspaceRef.current?.manage(mode),
     resetLayout: () => workspaceRef.current?.reset(),
     showConnect: () => triggerConnect({ kind: 'open' }),
-    reconnect: async id => {
+    reconnect: async (id, { keepFocus = false } = {}) => {
       const lost = workbench.connections.get(id)
       if (!lost) return
       const tab = documents.active
@@ -520,7 +527,7 @@ export default function App() {
       const target = lost.targetId && workbench.connectionTargets.get(lost.targetId)
       const trigger: ConnectRequestTrigger = {
         kind: 'reconnect', reconnecting: id, targetId: target ? target.id : undefined,
-        options: lost.options, autoReconnect: workbench.connections.details(id)?.autoReconnect
+        options: lost.options, autoReconnect: workbench.connections.details(id)?.autoReconnect, keepFocus
       }
       const state = workbench.backend.getSnapshot().state
       if (target && target.inExplorer && !showConnectRef.current && state.status === 'ready') {
@@ -536,7 +543,7 @@ export default function App() {
           setExplorerError(result.warning ?? '')
           if (input === windows.inputRevision) {
             selectConnectionRoot(result.connectionId)
-            focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true }), { preserveUserInput: true })
+            focusConnected(keepFocus)
           }
           return
         }
@@ -557,7 +564,7 @@ export default function App() {
     tabPaneWith: (pane, other) => workspaceRef.current?.tabWith(pane, other),
     movePaneToWindow: pane => workspaceRef.current?.moveToWindow(pane),
     movePaneToMainWindow: pane => workspaceRef.current?.moveToMainWindow(pane)
-  }), [disconnectServer, workbench, triggerConnect, selectConnectionRoot, reviewConnectionDetails])
+  }), [disconnectServer, workbench, triggerConnect, selectConnectionRoot, reviewConnectionDetails, focusConnected])
   // Readiness comes from main's backend state; health only fills the status bar tooltip, once per generation.
   useEffect(() => {
     if (!readyGeneration) return
@@ -673,6 +680,7 @@ export default function App() {
     setPendingExecuteKind(request.pendingExecuteKind)
     setPendingMonitor(!!request.pendingMonitor)
     pendingBridgeSqlRef.current = request.pendingBridgeSql
+    connectKeepsFocusRef.current = !!request.keepFocus
   }, [])
   async function finishConnected(opened: OpenedConnection, choice: 'selected' | 'current' | 'cancel', changedMessage = 'This connection changed while reviewing its details. Select it again to reconnect.'): Promise<boolean> {
     detailsReviewRef.current = undefined
@@ -728,7 +736,7 @@ export default function App() {
         return true
       }
       // A provisional root can appear while Connect still holds focus. Transfer it only after the picker has unmounted.
-      focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true }), { preserveUserInput: true })
+      focusConnected(connectKeepsFocusRef.current)
       if (bridgeSql) {
         documents.newQuery(bridgeSql.sql, undefined, info.id, bridgeSql.database || info.database)
         opened.association?.complete()

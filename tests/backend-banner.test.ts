@@ -77,10 +77,13 @@ describe('BackendBanner single-crash Copy details', () => {
     const host = document.createElement('div'), editor = document.createElement('textarea')
     document.body.append(host, editor)
     const api = backendApi(readyBackend(1)), connections = new ConnectionService(), backend = new BackendStateService(api, connections)
-    const commands = new CommandService({ state: () => contextRecord('win32', { hasReconnectableConnection: true, backendReady: true }), modalOpen: () => false })
-    const reconnectAll = vi.fn()
+    let reconnectable = true
+    const contextListeners = new Set<() => void>()
+    const commands = new CommandService({ state: () => contextRecord('win32', { hasReconnectableConnection: true, hasLostConnection: reconnectable, backendReady: true }), modalOpen: () => false })
+    const reconnectAll = vi.fn(), reconnect = vi.fn()
     commands.register('connection.reconnectAll', { run: reconnectAll })
-    const workbench = { backend, commands, context: { subscribe: () => () => {} } } as unknown as Workbench
+    commands.register('connection.reconnect', { run: reconnect })
+    const workbench = { backend, commands, context: { subscribe: (listener: () => void) => { contextListeners.add(listener); return () => { contextListeners.delete(listener) } } } } as unknown as Workbench
     const root = createRoot(host)
     cleanups.push(() => { act(() => { root.unmount() }); backend.dispose(); commands.dispose(); connections.dispose(); host.remove(); editor.remove() })
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(BackendBanner, { onFocusLost: () => { editor.focus() } }) })) })
@@ -97,6 +100,11 @@ describe('BackendBanner single-crash Copy details', () => {
     expect(reconnectAll).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(editor)
     expect(popover()).not.toBeNull()
+    // Reconnect… asks that the focus stay out of Object Explorer, and gives it up as it goes while its server connects.
+    await press('Reconnect…')
+    expect(reconnect.mock.calls[0]?.[0]).toMatchObject({ keepFocus: true })
+    await act(async () => { reconnectable = false; for (const listener of contextListeners) listener() })
+    expect([!!popover(), button('Reconnect…'), document.activeElement]).toEqual([true, undefined, editor])
     // A button still focused as the last connection comes back does not leave the focus on the page.
     act(() => { button('Copy details').focus() })
     await act(async () => { connections.replace('server-a', connectionInfo('server-a2', 2), options) })

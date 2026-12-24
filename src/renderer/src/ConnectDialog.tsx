@@ -962,7 +962,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
    *  Explorer connections need the new one (the notice says so), or false when nothing was saved. */
   async function save(chosen: ConnectionOptions = options): Promise<'saved' | 'warned' | false> {
     if (locked || !loaded) return false
-    if (isBigQuery) return bigQueryReady(bigQuery) && !bigQueryAdvancedError ? saveBigQuery(undefined, undefined, 'save') : false
+    if (isBigQuery) return bigQueryReady(bigQuery) ? saveBigQuery(undefined, undefined, 'save') : false
     const labelled = labelledOptions(chosen)
     if (!labelled) return false
     const typed = usesPassword(labelled.authentication) && !!labelled.password
@@ -1165,6 +1165,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function bigQueryLabelled(from: BigQueryConnectionOptions = bigQuery): BigQueryConnectionOptions | undefined {
     if (bigQueryAdvancedError) {
       setError(''); setProperties('advanced')
+      setTimeout(() => dialog.current?.querySelector<HTMLInputElement>('.connect-advanced-panel [aria-invalid="true"]')?.focus(), 0)
       return undefined
     }
     const environment = parseEnvironment(from.environment)
@@ -1177,7 +1178,6 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   /** Saves BigQuery's form (or a History row's star) to History; with `how`, it stays there though it never connected. */
   async function saveBigQuery(favorite?: boolean, profile?: BigQueryConnectionProfile, how?: 'save'): Promise<'saved' | false> {
-    if (!profile && bigQueryAdvancedError) return false
     // The entry Cancel asks about, else the first with these settings, as main would find it.
     const previous = profile ?? bigQuerySelected ?? bigQueryEntry ?? bigQueryMatches[0]
     const labelled = profile ? profile.options : bigQueryLabelled(bigQueryKept(bigQuery, previous))

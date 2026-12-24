@@ -38,8 +38,9 @@ export interface ShellHost {
   manageLayouts(mode: 'save' | 'load'): void
   resetLayout(): void
   showConnect(): void
-  /** Reconnects an offline target, prompting when the connection needs attention. */
-  reconnect(connectionId: string): Promise<void> | void
+  /** Reconnects an offline target, prompting when the connection needs attention. Object Explorer then takes the focus;
+   *  with `keepFocus` it goes to the active document instead. */
+  reconnect(connectionId: string, options?: { readonly keepFocus?: boolean }): Promise<void> | void
   /** Opens the Connection Environment dialog for a connected server. */
   editEnvironment(connectionId: string): void
   /** Closes a panel as its × button does: its content and state are kept for when it is shown again. */
@@ -352,13 +353,14 @@ export function shellContribution(
       when: args => lostNode(args) !== null,
       run: args => {
         const node = lostNode(args)
-        if (node) return host.reconnect(node.connectionId)
+        const reconnect = (id: string) => args?.keepFocus ? host.reconnect(id, { keepFocus: true }) : host.reconnect(id)
+        if (node) return reconnect(node.connectionId)
         const association = documents.active?.targetId ?? documents.active?.connectionId
         const active = association ? connections.get(association) : undefined
-        if (offline(active) && active) return host.reconnect(active.id)
+        if (offline(active) && active) return reconnect(active.id)
         quickInput.show({
           ariaLabel: 'Reconnect', placeholder: 'Select a disconnected server to reconnect', noun: 'servers',
-          items: serverItems(connections.getSnapshot().filter(connection => offline(connection) && connection.inExplorer !== false)), onDidAccept: item => host.reconnect(item.id)
+          items: serverItems(connections.getSnapshot().filter(connection => offline(connection) && connection.inExplorer !== false)), onDidAccept: item => reconnect(item.id)
         })
       }
     }),

@@ -2836,7 +2836,8 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   session while it runs, the next one says so, and a run that got no session leaves the reason to the next. A **Fresh
   each run** query says nothing. Once every connection a restart took is live again or removed, its banner closes; the
   status bar chip keeps the report, with "These connections no longer need reconnecting.", until **Dismiss**. When a
-  banner's button goes away, focus returns to the document, or in SSIS Studio to where it was there.
+  banner's button goes away, or its **Reconnect…** has connected, focus returns to the document, or in SSIS Studio to
+  where it was there.
 
 ## Limits
 

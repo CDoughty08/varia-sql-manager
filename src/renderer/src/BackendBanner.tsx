@@ -44,6 +44,12 @@ function NoticeContent({ onFocusLost, children }: { readonly onFocusLost?: () =>
   return <div ref={content} className="backend-banner-content">{children}</div>
 }
 
+/** Off while its server connects, so it goes away before the notice does and gives up the focus itself. */
+function ReconnectButton({ onFocusLost, onClick }: { readonly onFocusLost?: () => void; readonly onClick: () => void }) {
+  const button = useFocusLost<HTMLButtonElement>(onFocusLost)
+  return <button ref={button} type="button" onClick={onClick}>Reconnect…</button>
+}
+
 export interface BackendBannerProps {
   readonly compact?: boolean
   readonly tooltip?: string
@@ -123,7 +129,7 @@ export default function BackendBanner({ compact = false, tooltip, onFocusLost }:
           // The button leaves as soon as the pass starts, while the notice stays until it is through.
           onFocusLost?.()
         }}>Reconnect All</button>}
-        {canReconnect && <button type="button" onClick={() => { void commands.execute('connection.reconnect', undefined, 'toolbar') }}>Reconnect…</button>}
+        {canReconnect && <ReconnectButton onFocusLost={onFocusLost} onClick={() => { void commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }} />}
         {copy && <button type="button" onClick={copy}>{copied === details ? 'Copied' : 'Copy details'}</button>}
         <button type="button" onClick={() => backend.dismiss()}>Dismiss</button>
       </div>

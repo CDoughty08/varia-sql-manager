@@ -68,7 +68,9 @@ export function explorerContribution({ commands, documents, connections, explore
   /** The offline servers of Object Explorer each folder's Connect Folder asked to reconnect, however often it ran. */
   const folderReconnects = new Map<string, readonly string[]>()
   const cancelFolderConnect = (folderId: string) => {
-    for (const id of folderReconnects.get(folderId) ?? []) if (connections.connectionTargets.get(id)?.lifecycle.state !== 'connected') startupReconnect?.cancel(id)
+    // One moved out of the folder since is no longer the folder's to end.
+    const members = new Set(explorer.folderServerNodes(folderId).map(server => server.targetId))
+    for (const id of folderReconnects.get(folderId) ?? []) if (members.has(id) && connections.connectionTargets.get(id)?.lifecycle.state !== 'connected') startupReconnect?.cancel(id)
     folderReconnects.delete(folderId)
     const run = folderConnectRuns.get(folderId)
     if (!run) return

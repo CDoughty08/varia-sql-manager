@@ -983,6 +983,72 @@ describe('Save and Test Connection', () => {
     expect(notice(view)).toEqual(['History was unreadable and was set aside.', 'warning', true])
   })
 
+  it('draws every other warning with its color and icon', async () => {
+    const look = (note: Element | null | undefined) => [note?.getAttribute('data-tone'), !!note?.querySelector('[data-icon="warning"]')]
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id], rejectedPasswords: [saved.id] })
+    const varia = (window as unknown as { varia: VariaApi }).varia
+    // A saved password refused before.
+    await view.choose('Sql profile')
+    expect(look(view.host.querySelector('#connect-password-rejected'))).toEqual(['warning', true])
+    // An Advanced value out of range.
+    await act(async () => view.button('Advanced').click())
+    await pick(view, '#advanced-packetSize', '100')
+    expect(look(view.host.querySelector('#connect-advanced-error'))).toEqual(['warning', true])
+    // Browse: a search that failed, and one that found some with a warning.
+    for (const [answer, says] of [[{ ok: false, error: 'No network.' }, 'No network.'], [{ ok: true, value: { servers: [], warning: 'The search was cut short.' } }, 'The search was cut short.']] as const) {
+      varia.discoverServers = vi.fn(async () => answer) as unknown as VariaApi['discoverServers']
+      await view.reopen()
+      await act(async () => view.button('Browse').click())
+      const note = [...view.host.querySelectorAll('#connection-sources .field-note')].find(item => item.textContent === says)
+      expect(look(note)).toEqual(['warning', true])
+    }
+    for (const failure of [{ passwordForgotten: true }, { credentialRejected: true }] as const) {
+      // One forgotten or refused by the connect it opens for says so from the start, while History still loads.
+      const opening = await mount(undefined, { profiles: [saved], holdLibrary: true })
+      await opening.reopen(undefined, { initial: saved.options, initialFailure: { ok: false, error: 'Login failed.', code: 'SQL_ERROR', ...failure } })
+      expect(notice(opening).slice(1)).toEqual(['warning', true])
+      await opening.releaseLibrary()
+      expect(notice(opening).slice(1)).toEqual(['warning', true])
+    }
+  })
+
+  it('warns when a changed password was not kept in History and the connect after it is stopped', async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
+    for (const historyWarning of ['History could not be saved.', undefined]) {
+      await view.choose('Sql profile')
+      view.api.connect.mockResolvedValueOnce({ ok: false, error: 'Password must be changed.', code: 'SQL_ERROR', details: { number: 18488, state: 1, class: 14, server: saved.options.server } })
+        .mockResolvedValueOnce({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
+      view.api.changePassword.mockResolvedValueOnce({ ok: true, value: { changed: true, ...historyWarning ? { historyWarning } : {} } })
+      await act(async () => view.button('Connect').click())
+      await pick(view, '#connect-new-password', 'New#Strong1')
+      await pick(view, '#connect-confirm-password', 'New#Strong1')
+      await act(async () => view.button('Change Password & Connect').click())
+      expect(notice(view)).toEqual(historyWarning ? [`${historyWarning} Connection canceled.`, 'warning', true] : ['Your password was changed, and the connection attempt was canceled.', null, false])
+    }
+  })
+
+  it('keeps a line under Remember password where passwords cannot be kept only for what a remembered one can say there', async () => {
+    const saved = sqlProfile(), line = (view: Awaited<ReturnType<typeof mount>>) => {
+      const row = view.host.querySelector('#connect-remember-note')!.closest('.property-row')!.previousElementSibling!
+      return row.classList.contains('connect-note-row')
+    }
+    expect(line(await mount(undefined, { profiles: [], noPasswordStorage: true, initial: saved.options }))).toBe(false)
+    expect(line(await mount(undefined, { profiles: [saved], savedPasswords: [saved.id], noPasswordStorage: true, initial: saved.options }))).toBe(true)
+  })
+
+  it("says why Save in the close prompt is refused once, above the footer", async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], initial: saved.options })
+    await act(async () => view.button('Advanced').click())
+    await pick(view, '#advanced-packetSize', '100')
+    await act(async () => view.button('Connection Properties').click())
+    await pick(view, '#connect-name', 'Renamed')
+    await act(async () => view.button('Cancel').click())
+    await act(async () => promptButton('Save').click())
+    expect(view.saveConnectionProfile).not.toHaveBeenCalled()
+    expect(view.host.querySelector('.connect-outcome')!.textContent!.split('Packet size must be between 512 and 32767.')).toHaveLength(2)
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('advanced-packetSize'))
+  })
+
   it('warns when a pasted connection string has nothing to fill in', async () => {
     const view = await mount()
     await act(async () => view.button('Connection String').click())
@@ -1455,6 +1521,29 @@ describe('a server typed by hand that a saved connection already names', () => {
       await act(async () => view.button('Save').click())
       expect(view.profiles().map(value => value.options.displayName)).toEqual(['One', save ? 'Mine' : 'Ten', 'Two'])
     }
+  })
+
+  it("gives an environment chosen before any server up to the saved connection typed, so none shows another's", async () => {
+    for (const own of [undefined, 'Production']) {
+      const view = await mount(undefined, { profiles: [entry(1, 'sql-1', '', { displayName: 'One', environment: own })], initial: blank() })
+      await pick(view, '#connect-environment', 'Development')
+      // One not saved keeps it.
+      await pick(view, '#connect-server', 'sql')
+      expect(field<HTMLSelectElement>(view, '#connect-environment').value).toBe('Development')
+      await pick(view, '#connect-server', 'sql-1')
+      expect(field<HTMLSelectElement>(view, '#connect-environment').value).toBe(own ?? '')
+      await act(async () => view.button('Cancel').click())
+      expect([prompt(), view.closed.mock.calls.length]).toEqual([null, 1])
+    }
+  })
+
+  it('does not count a color typed in another case as a change', async () => {
+    const view = await mount(undefined, { profiles: [entry(1, 'sql-1', '', { displayName: 'One', color: '#E51400' })], initial: blank() })
+    await pick(view, '#connect-server', 'sql-1')
+    await pick(view, '#connect-color-custom', '#123456')
+    await pick(view, '#connect-color-custom', '#e51400')
+    await act(async () => view.button('Connect').click())
+    expect(view.onConnected.mock.calls[0]?.[6]).toEqual([])
   })
 
   it('asks before Cancel drops a name typed before its server, as one typed after it, and Connect counts it', async () => {

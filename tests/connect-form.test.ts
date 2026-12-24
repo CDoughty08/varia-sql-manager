@@ -68,6 +68,8 @@ describe('Connect dialog v2 form', () => {
     expect(valueOf('.connect-dialog .connect-note-row', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6 + var(--varia-space-1))')
     expect(valueOf('.connect-folder-note', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6)')
     expect(valueOf('.connect-form-scroll', 'scrollbar-gutter')).toBe('stable')
+    // The account line's icon stays beside its first line rather than taking one of its own.
+    expect([valueOf('.bq-account .field-note', 'flex-wrap'), valueOf('.bq-account .field-note', 'align-items')]).toEqual([undefined, 'flex-start'])
     // Every note a line can show is stacked there unseen, so the line is as tall as the tallest in a narrow form too.
     expect([valueOf('.connect-note-space', 'display'), valueOf('.connect-note-space > *', 'grid-area')]).toEqual(['grid', '1 / 1'])
     expect([valueOf('.connect-note-space > [data-note]::before', 'content'), valueOf('.connect-note-space > [data-note]::before', 'visibility')]).toEqual(['attr(data-note)', 'hidden'])
@@ -239,6 +241,9 @@ describe('Connect dialog v2 form', () => {
     expect(planConnectRequest(false, false, 1, { kind: 'monitor' }, blank)).toMatchObject({ action: 'open', options: blank, pendingMonitor: true })
     // Already open + plain Connect button: raises only, never clearing reconnecting or pendingExecute.
     expect(planConnectRequest(true, false, 2, { kind: 'open' }, blank)).toEqual({ action: 'raise' })
+    // Reconnect from the backend's notice leaves the focus with the document, through a dialog opened for it or one already open.
+    expect(planConnectRequest(false, false, 1, { kind: 'reconnect', options: serverA, keepFocus: true }, blank)).toMatchObject({ action: 'open', keepFocus: true })
+    expect(planConnectRequest(true, false, 2, { kind: 'reconnect', options: serverA, keepFocus: true }, blank)).toMatchObject({ action: 'incoming', request: { keepFocus: true } })
     // Already open + F5 on another tab: emits an incoming request so App waits for ConnectDialog to accept it.
     expect(planConnectRequest(true, false, 2, { kind: 'execute', pendingExecute: 'tab-b', reconnecting: 'target-b', targetId: 'target-b', options: serverA, autoReconnect: 'off' }, blank)).toEqual({
       action: 'incoming',

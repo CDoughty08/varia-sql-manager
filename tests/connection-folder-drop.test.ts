@@ -434,6 +434,18 @@ describe('Object Explorer drops at the end of a folder', () => {
       await fire(tree, 'drop', transfer)
       expect(rows().nodes.slice(0, rows().count).map(node => node?.label)).toEqual(['Beta', 'end-srv-c', 'end-srv-a', 'Alpha', 'end-srv-b'])
       expect(workbench.explorer.node(workbench.explorer.getSnapshot().selected!)?.label).toBe('end-srv-a')
+
+      // One the folder does not take stays where it is, and so does the selection.
+      await act(async () => { workbench.explorer.select(rows().nodes.find(node => node?.label === 'end-srv-c')!.id) })
+      const assign = vi.spyOn(service, 'assignConnection').mockReturnValue(false)
+      transfer = dataTransfer()
+      box(rowOf('Beta'), 0, 22)
+      await fire(rowOf('end-srv-b'), 'dragstart', transfer)
+      await fire(rowOf('Beta'), 'dragover', transfer, 11)
+      await fire(tree, 'drop', transfer)
+      expect(assign).toHaveBeenCalledOnce()
+      assign.mockRestore()
+      expect(workbench.explorer.node(workbench.explorer.getSnapshot().selected!)?.label).toBe('end-srv-c')
     } finally {
       act(() => root.unmount())
       host.remove()

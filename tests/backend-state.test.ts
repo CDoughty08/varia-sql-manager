@@ -196,6 +196,9 @@ describe('backend context keys and commands', () => {
     documents.create('a.sql', '', 'master', 'server-b')
     await commands.execute('connection.reconnect', undefined, 'menu')
     expect(host.reconnect).toHaveBeenCalledWith('server-b')
+    // The backend's notice asks for the focus to stay with the document.
+    await commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar')
+    expect(host.reconnect).toHaveBeenLastCalledWith('server-b', { keepFocus: true })
     // Otherwise a picker over the lost connections only.
     documents.create('b.sql', '', 'master')
     connect(connectionInfo('server-c', 2))

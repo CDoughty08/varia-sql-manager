@@ -3034,7 +3034,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connection-preview textarea { width: 100%; resize: vertical; font: var(--varia-size-sm)/1.5 var(--varia-font-mono); overflow-wrap: anywhere; }
 .connect-inline-action { margin-inline-start: var(--varia-space-1); }
 .bq-account { min-height: calc(var(--varia-size-xs) * 1.6); }
-.bq-account .field-note { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.bq-account .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); overflow-wrap: anywhere; }
+.bq-account .field-note > [data-icon] { flex: none; height: calc(var(--varia-size-xs) * 1.6); }
 .bq-unit { flex: 0 0 84px; width: 84px; }
 .bq-unit-label { flex: 0 0 84px; width: 84px; color: var(--varia-descriptionForeground); }
 .bq-source-path { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); overflow-wrap: anywhere; }

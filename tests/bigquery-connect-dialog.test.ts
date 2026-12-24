@@ -378,6 +378,22 @@ describe('Connect dialog: BigQuery', () => {
     expect(stored(2)).toEqual(['Beta', undefined, undefined])
   })
 
+  it("forgets a Location and cost cap set before another connection was chosen, so Save writes neither over a third's", async () => {
+    const cap = 2 ** 30
+    const saved = (value: number, project: string, location: string): BigQueryConnectionProfile => ({ id: id(value), options: { provider: 'bigquery', project, authentication: 'gcloud', displayName: project, location, maximumBytesBilled: value * cap }, favorite: true, autoReconnect: 'inherit' })
+    const view = await mount({ bigQuery: [saved(1, 'varia-alpha', 'EU'), saved(2, 'varia-beta', 'US')], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    await view.set('#connect-bq-project', 'varia-new')
+    await view.set('#connect-bq-location', 'asia-east1')
+    await view.click('Advanced')
+    await view.set('#bq-max-bytes', '9')
+    await act(async () => [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.textContent?.includes('varia-beta'))!.click())
+    await view.click('Connection Properties')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    await view.set('#connect-name', 'Production')
+    await view.click('Save')
+    expect(view.library().map(({ options }) => [options.displayName, options.location, options.maximumBytesBilled])).toEqual([['Production', 'EU', cap], ['varia-beta', 'US', 2 * cap]])
+  })
+
   it('saves to the entry Cancel names when several have its settings', async () => {
     const saved = (value: number, displayName: string): BigQueryConnectionProfile => ({ id: id(value), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName }, favorite: true, autoReconnect: 'inherit' })
     const view = await mount({ bigQuery: [saved(1, 'First'), saved(2, 'Second')], initial: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName: 'Second' } })
@@ -486,10 +502,43 @@ describe('Connect dialog: BigQuery', () => {
     view.api.discoverDatabases.mockRejectedValueOnce(new Error('The backend stopped.'))
     await view.click('Load datasets')
     expect(note('#connect-bq-dataset')).toEqual(['Could not load datasets: The backend stopped. You can type a dataset name.', 'warning', true])
+    // So are settings that cannot be asked with.
+    const asked = view.api.discoverDatabases.mock.calls.length
+    await view.set('#connect-bq-dataset', 'not a dataset!')
+    await view.click('Load datasets')
+    expect(view.api.discoverDatabases).toHaveBeenCalledTimes(asked)
+    expect([note('#connect-bq-dataset')[0] !== '', ...note('#connect-bq-dataset').slice(1)]).toEqual([true, 'warning', true])
     // The same failure where Browse lists the projects.
     view.api.bigQueryProjects.mockResolvedValueOnce({ ok: false, error: 'Access denied.' })
     await view.click('Browse')
     expect(view.host.querySelector('#connection-sources .field-note[data-tone="warning"]')?.textContent).toContain('Could not load projects')
+  })
+
+  it('has room for the account line before it says who signs in, whichever credential does', async () => {
+    const view = await mount({ initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    const line = () => view.$('.bq-account')!, room = () => [...line().parentElement!.querySelectorAll('[data-note]')].map(item => item.getAttribute('data-note'))
+    expect(line().parentElement!.className).toBe('connect-note-space')
+    expect(room()).toEqual(['Checking the account…', 'Signed in to gcloud as firstname.lastname@example.com'])
+    await view.set('#connect-bq-auth', 'serviceAccountKey')
+    expect(room()).toContain(line().textContent)
+    expect(room()).toContain('Checking the account…')
+    expect(room().at(-1)).toMatch(/^Service account .+gserviceaccount\.com$/)
+  })
+
+  it("says why Save in the close prompt is refused once, above the footer", async () => {
+    const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }, favorite: true }
+    const view = await mount({ bigQuery: [saved], initial: saved.options })
+    await view.click('Advanced')
+    await view.set('#bq-max-bytes', '-5')
+    const reason = view.$('#connect-advanced-error')!.textContent!
+    await view.click('Connection Properties')
+    await view.click('Cancel')
+    await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(item => item.textContent === 'Save')!.click())
+    expect(view.api.saveConnectionProfile).not.toHaveBeenCalled()
+    expect(reason).not.toBe('')
+    expect(view.$('.connect-outcome')!.textContent!.split(reason)).toHaveLength(2)
+    // Its field is there to correct.
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('bq-max-bytes'))
   })
 
   it('asks before closing a new BigQuery connection that was filled in and never saved', async () => {
@@ -678,6 +727,14 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.api.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ options: expect.objectContaining({ costPrompt: true, costThreshold: 0 }) }))
     // A live connection with these settings follows what Save named at once.
     expect(connectedWith).toHaveBeenLastCalledWith(expect.objectContaining({ costPrompt: true, costThreshold: 0 }), true)
+  })
+  it("offers BigQuery Advanced's Reset when the prompt box is all that is set", async () => {
+    const view = await mount({ initial: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }, bigQuery: [{ id: id(2), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', costPrompt: false }, favorite: false }] })
+    await view.click('Advanced (1 set)')
+    const reset = () => view.$<HTMLButtonElement>('.connect-advanced-toolbar button')!
+    expect(reset().disabled).toBe(false)
+    await act(async () => reset().click())
+    expect(reset().disabled).toBe(true)
   })
   it("offers BigQuery Advanced's Reset only once something is set, and keeps each note under its field", async () => {
     const view = await mount({ bigQuery: [] })

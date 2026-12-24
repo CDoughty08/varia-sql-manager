@@ -186,7 +186,8 @@ others (authentication, login, Encrypt, Trust server certificate, Host name in c
 certificate, failover partner or network protocol) forgets it, and Save says so. Without Remember password, Save keeps the settings and says the password was not kept. A line under
 Remember password says which applies. That line, and the one under Database Name, keep room for the longest thing they can
 say at the dialog's width, so typing a password or loading the databases moves no field; only the error of a list that
-could not be loaded may take more lines. BigQuery's project and dataset lines do the same.
+could not be loaded may take more lines. BigQuery's project and dataset lines do the same, and its account line keeps
+room for a usual account name.
 
 Typing the settings of a saved connection fills in its labels too (Name, Color, Environment and Open tabs read-only by
 default), as choosing it from the list does, so Connect and Cancel do not ask about labels you never changed. The labels
@@ -194,7 +195,9 @@ follow whichever saved connection the settings name, a chosen one whose database
 server takes them away. A label you set or cleared yourself is for the saved connection the settings named then, or the
 first one they come to name on that server: it stays as you left it for that one and for settings not saved yet, while
 another saved connection shows its own. One set before any server was typed is for the first saved one you type. Cancel
-asks about it, and Connect saves it, as for one set after. Save makes the labels that connection's, so nothing set
+asks about it, and Connect saves it, as for one set after. Environment is the exception: one chosen before the server
+gives way, without a question, to the saved connection's own (none included), so a server never shows a tag meant for
+another. Save makes the labels that connection's, so nothing set
 before it follows you to another.
 
 An Advanced value out of range turns off Connect, Save, Test Connection, Add favorite and Register server. A line above the

@@ -1767,6 +1767,18 @@ async function bigQueryEmulator() {
     await expect(dialog.getByLabel('Server Name', { exact: true })).toHaveCount(0)
     await expect(dialog.getByRole('button', { name: 'Undo', exact: true })).toBeVisible()
     expect(await tabsTop()).toBe(before)
+    // The account line has its room before it says who signs in, in a form too narrow to say it on one line too.
+    const usualSize = await connectContentSize(), projectTop = async () => (await dialog.getByLabel('Project', { exact: true }).boundingBox()).y
+    for (const width of [usualSize[0], 740]) {
+      await size(width, usualSize[1])
+      await expect.poll(async () => Math.abs((await dialog.boundingBox()).width - width) <= 2).toBe(true)
+      await serverTypeChoice(dialog, 'SQL Server').click()
+      await serverTypeChoice(dialog, 'BigQuery').click()
+      const top = await projectTop()
+      await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
+      expect(await projectTop(), `account at ${width}`).toBe(top)
+    }
+    await size(...usualSize)
     await expect(dialog.getByRole('tab', { name: 'Connection String', exact: true })).toHaveCount(0)
     await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
     await expectControlHeight(dialog.getByLabel('Project', { exact: true }))

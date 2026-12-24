@@ -743,6 +743,28 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   })
 
+  it('Disconnect Folder leaves the reconnect of a server moved out of the folder alone', async () => {
+    const view = await folderOfServers(2, [1])
+    try {
+      view.api.connect.mockResolvedValueOnce({ ok: false, error: 'Refused.' })
+      await view.run('explorer.connectFolder')
+      await vi.waitFor(() => { expect(view.api.connect).toHaveBeenCalledTimes(1); expect(view.states()).toEqual(['connected', 'disconnected']) })
+      view.connectionFolders.createFolder('Other', folderBId)
+      view.connectionFolders.assignConnection(view.keyOf(2), folderBId)
+      view.api.connect.mockImplementation(() => new Promise(() => {}))
+      void view.startupReconnect.reconnect('00000000-0000-4000-8000-000000000002', 1)
+      await vi.waitFor(() => expect(view.states()).toEqual(['connected', 'connecting']))
+      const disconnecting = view.run('explorer.disconnectFolder')
+      await vi.waitFor(() => expect(view.disconnectPrompts.getSnapshot()).toBeDefined())
+      expect(view.disconnectPrompts.getSnapshot()!.servers.map(server => server.name)).toEqual(['srv-1'])
+      view.answer('keep-tabs')
+      await disconnecting
+      expect(view.states()).toEqual(['disconnected', 'connecting'])
+    } finally {
+      view.dispose()
+    }
+  })
+
   it('Disconnect Folder lists its servers in the order the folder shows them', async () => {
     const view = await folderOfServers(3, [1, 2, 3])
     try {

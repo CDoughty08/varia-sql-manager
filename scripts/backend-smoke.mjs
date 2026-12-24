@@ -355,6 +355,8 @@ try {
   await clickToClose(dialog.getByRole('button', { name: 'Update Credentials and Reconnect', exact: true }))
   await dialogClosed(bannerReconnect.window, 'Connect')
   await expect(lostServerRows(page)).toHaveCount(0)
+  // Asked for from the notice, over the query: the focus goes back there, not to Object Explorer.
+  await expect(editorTextbox(page)).toBeFocused()
   await expect(await explorerRow(page, 'crash-server')).toHaveAttribute('aria-expanded', 'true')
   await expect(await explorerRow(page, 'crash-server')).toHaveAttribute('id', retainedRootId)
   await expect(explorerSearchBox(page)).toHaveCount(1)
@@ -484,6 +486,18 @@ try {
   await expect.poll(() => page.evaluate(() => document.activeElement?.closest('[data-workspace]')?.getAttribute('data-workspace'))).toBe('ssis')
   await workspaces.getByRole('tab', { name: 'SQL Workbench' }).click()
   console.log('Reconnect All passed: Activity Monitor and Query Store came back in their own tabs.')
+
+  step = 'Reconnect from the notice'
+  // Without a dialog, too, the notice's Reconnect… gives the focus to the query in front once its server is back.
+  await toolbarButton(page, 'New query').click()
+  await expect(queryStatus(page)).toContainText('pages-server')
+  await app.evaluate(() => globalThis.__variaTest.kill())
+  await ready(9)
+  await banner().getByRole('button', { name: 'Reconnect…', exact: true }).click()
+  await expect(lostServerRows(page).filter({ hasText: 'pages-server' })).toHaveCount(0)
+  await expect(queryStatus(page)).not.toContainText('Disconnected')
+  await expect(editorTextbox(page)).toBeFocused()
+  console.log('Reconnect from the notice passed: the focus is in the query.')
   expect(failures).toEqual([])
 
   step = 'quit'

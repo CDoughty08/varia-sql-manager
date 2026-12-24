@@ -25,6 +25,10 @@ const datasetPlace = (location: string) => `This dataset is in ${location}.`
 const projectNotes: readonly RoomFor[] = [projectsLoading, noProjects, firstProjects(maxProjectPages * 1000), [projectError('-')!, 'icon']]
 const datasetNotes: readonly RoomFor[] = [datasetsLoading, noDatasets, `${datasetsListed(1000)} ${datasetPlace([...bigQueryLocations].sort((a, b) => b.length - a.length)[0])}`]
 
+/** A usual account of each kind, for the room its line keeps. */
+const usualUser = 'firstname.lastname@example.com', usualServiceAccount = 'service-account@project-123456.iam.gserviceaccount.com'
+const accountChecking = 'Checking the account…'
+
 /** The account line: who Google will sign in as, before connecting (bigquery.account). */
 export type AccountState = { state: 'idle' } | { state: 'checking' } | { state: 'ok'; account: BigQueryAccount } | { state: 'failed'; error: string }
 const accountKinds: Record<BigQueryAccount['kind'], string> = {
@@ -173,16 +177,18 @@ export function BigQueryConnectFields({ options, keyFileName, locked, lists, onC
   const dataset = options.dataset?.trim() ? lists.datasets.find(value => value.name === options.dataset?.trim()) : undefined
   const locations = options.location && !(bigQueryLocations as readonly string[]).includes(options.location) ? [...bigQueryLocations, options.location] : bigQueryLocations
   const { account } = lists
+  const needsKeyFile = keyMode && `Choose the ${bigQueryKeyFileLabels[keyMode].toLowerCase()} to see which account signs in.`
+  const accountNotes: readonly RoomFor[] = [...needsKeyFile ? [needsKeyFile] : [], [accountChecking, 'icon'], [accountText(keyMode ? { kind: 'serviceAccount', account: usualServiceAccount } : { kind: 'user', account: usualUser }), 'icon']]
   return <>
     <div className="property-row"><label htmlFor="connect-bq-auth">Authentication</label><select className="ui-field" id="connect-bq-auth" value={options.authentication} disabled={locked} onChange={event => onAuthentication(event.target.value as BigQueryAuthenticationMode)}>{bigQueryAuthenticationModes.map(mode => <option key={mode} value={mode}>{bigQueryAuthenticationLabels[mode]}</option>)}</select></div>
     {keyMode && <div className="property-row"><label htmlFor="connect-bq-keyfile">{bigQueryKeyFileLabels[keyMode]}</label><div className="property-input-action"><input className="ui-field" id="connect-bq-keyfile" readOnly disabled={locked} value={options.keyFile ? keyFileName ?? 'Chosen file' : ''} placeholder="No file chosen" aria-describedby="connect-bq-keyfile-note" /><button className="ui-button" data-control-variant="secondary" type="button" disabled={locked} onClick={onBrowseKeyFile}>Browse…</button></div></div>}
     {keyMode && <div className="property-row"><span /><p className="field-note" id="connect-bq-keyfile-note">Varia remembers where the file is, not what is in it, and reads it each time it connects.</p></div>}
-    <div className="property-row"><span /><div className="bq-account" role="status" aria-live="polite">
-      {!ready ? <p className="field-note">Choose the {keyMode ? bigQueryKeyFileLabels[keyMode].toLowerCase() : 'credential'} to see which account signs in.</p>
-        : account.state === 'checking' ? <p className="field-note"><Icon name="loading" spin /> Checking the account…</p>
+    <div className="property-row"><span /><NoteSpace notes={accountNotes}><div className="bq-account" role="status" aria-live="polite">
+      {!ready ? <p className="field-note">{needsKeyFile}</p>
+        : account.state === 'checking' ? <p className="field-note"><Icon name="loading" spin />{accountChecking}</p>
           : account.state === 'ok' ? <p className="field-note" data-tone="success"><Icon name="pass" />{accountText(account.account)}</p>
-            : account.state === 'failed' ? <p className="field-note" data-tone="warning"><Icon name="warning" />{account.error} <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void lists.checkAccount()}>Check again</button></p> : null}
-    </div></div>
+            : account.state === 'failed' ? <p className="field-note" data-tone="warning"><Icon name="warning" /><span>{account.error} <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void lists.checkAccount()}>Check again</button></span></p> : null}
+    </div></NoteSpace></div>
     <div className="property-row"><label htmlFor="connect-bq-project">Project</label><div className="property-input-action"><input className="ui-field" id="connect-bq-project" list="bq-projects" required maxLength={bigQueryLimits.project} disabled={locked} value={options.project} placeholder="Billing project id" spellCheck={false} autoComplete="off" {...projectProblem ? { 'aria-invalid': true, 'aria-describedby': 'connect-bq-project-note' } : {}} onChange={event => onChange({ project: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label="Load projects" title="Load the projects this account can see" disabled={locked || lists.projectsBusy || !ready} onClick={() => void lists.loadProjects()}><Icon name={lists.projectsBusy ? 'loading' : 'refresh'} spin={lists.projectsBusy} /></button></div><datalist id="bq-projects">{lists.projects.map(project => <option key={project.id} value={project.id} label={project.friendlyName} />)}</datalist></div>
     <div className="property-row connect-note-row"><span /><NoteSpace notes={projectNotes}><LoadStatus id="connect-bq-project-note" note={projectProblem ? { text: projectProblem, failed: true } : lists.projectsBusy ? { text: projectsLoading } : lists.projectsNote} /></NoteSpace></div>
     <div className="property-row"><label htmlFor="connect-bq-location">Location</label><select className="ui-field" id="connect-bq-location" value={options.location ?? ''} disabled={locked} onChange={event => onChange({ location: event.target.value || undefined })}><option value="">Automatic (from the dataset)</option>{locations.map(location => <option key={location} value={location}>{location}</option>)}</select></div>

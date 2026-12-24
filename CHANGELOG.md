@@ -71,10 +71,10 @@
   name, color or production tag over another's. Saving a BigQuery connection found by typing its project keeps its saved
   location and maximum bytes billed unless you change them.
 - **A steady Connect form:** typing a password, checking Remember password, loading databases, projects or datasets and
-  changing the server type no longer move the fields, in a narrow window too. Only a list that could not be loaded may take
-  more lines, for its error. What Save does with the password is now said under Remember password.
+  changing the server type no longer move the fields, in a narrow window too. Only an error, or a very long BigQuery
+  account name, may take more lines. What Save does with the password is now said under Remember password.
 - **Why Connect is off:** when an Advanced value is out of range, the reason shows above the buttons on every tab, and on each
-  button it turns off.
+  button it turns off. Saving a BigQuery connection from the closing question then takes you to that value, as for SQL Server.
 - **Warnings that look like warnings:** warnings in the Connect dialog have a warning color and icon, a list that could not be
   loaded and a password that was not kept included, and a folder name that is taken says so right under its field.
 - **Reconnect All brings your pages back:** Activity Monitor, Query Store, Properties and the other open pages of a server
@@ -85,7 +85,8 @@
   the green dot of a connected one.
 - **The restart notice gets out of the way:** once every lost connection is back, the notice closes by itself. A server
   lost in an earlier restart and still disconnected keeps it open too, unless you dismissed that notice. Its report
-  stays behind the status bar until you dismiss it, and the keyboard goes back to your query or page. The next notice
+  stays behind the status bar until you dismiss it, and the keyboard goes back to your query or page, after its Reconnect
+  buttons too. The next notice
   then counts only what its own restart took. While the backend is not responding, the status bar turns amber like the
   notice, not red.
 - **The right reason for a new session:** after you disconnect and reconnect, Messages says the old session ended because
