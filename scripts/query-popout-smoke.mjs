@@ -780,6 +780,7 @@ try {
   // Production query and moves none of them.
   const factLefts = () => statusBar(safetyPop).evaluate((bar, facts) => facts.map(fact => Math.round(bar.querySelector(fact).getBoundingClientRect().left)), [queryFacts.server, queryFacts.database])
   await application.evaluate(() => { globalThis.__qpState.transaction = true })
+  await focusQueryWindow(application, safetyPop)
   await editorTextbox(guardedGroup).focus()
   await safetyPop.keyboard.press(`${mod}+a`)
   await safetyPop.keyboard.insertText('SELECT 1 AS open_transaction')

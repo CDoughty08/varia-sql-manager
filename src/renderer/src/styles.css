@@ -1417,7 +1417,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @container (max-width: 450px) { .query-bar .multi-swatch-stack { display: none; } }
 /* Reserve the target before sizing the optional estimate and execution scope, including in split groups. */
 .query-bar[data-bigquery] .query-bar-actions { flex-shrink: 1; min-width: 0; }
-.query-bar[data-bigquery] .query-scope-room { flex-shrink: 1000000; }
+.query-bar[data-bigquery] .query-scope-room { flex-shrink: 1000000; min-width: 5em; }
+.query-bar[data-bigquery] .query-scope-text { padding: 0 var(--varia-space-1); }
 .query-bar[data-bigquery] .query-connection { flex-shrink: 0; max-width: 40%; }
 .bigquery-cost-chip { display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 18em; }
 .query-connection { --query-connection-start: calc(var(--varia-space-2) + 1px); position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--varia-space-1); flex: 0 1 auto; min-width: 0; height: var(--varia-control); margin-left: auto; padding-inline-start: var(--query-connection-start); background: var(--varia-input-background); border-radius: var(--varia-radius-sm); }

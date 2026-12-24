@@ -483,6 +483,12 @@ try {
   await toolbarButton(page, 'New query').click()
   await editorTextbox(page).focus()
   await page.keyboard.insertText('SELECT order_id, region FROM sales.orders')
+  // At minimum size the scope label's room gives way before the estimate beside it does.
+  const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1024, 700)
+  await expect.poll(() => queryEstimateWhole(page)).toBe(true)
+  await resizeContent(app, page, ...initialSize)
+  await editorTextbox(page).focus()
   await page.keyboard.press('F5')
   await expect(outputStatus(page)).toContainText(/^Completed · /, { timeout: 30000 })
   const result = resultGrid(page, 'Result 1')
@@ -496,10 +502,7 @@ try {
   await expect(timeline).toContainText('Last sample: 200 ms')
   await expect(timelineToggle).toHaveAttribute('aria-expanded', 'false')
   // At minimum size the plan toolbar wraps. The full toggle must remain above the status bar.
-  const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
   await resizeContent(app, page, 1024, 700)
-  // The scope label's room gives way before the estimate beside it does.
-  await expect.poll(() => queryEstimateWhole(page)).toBe(true)
   await expect(timelineToggle).toBeInViewport({ ratio: 1 })
   await timelineToggle.click()
   const chart = timeline.getByRole('img', { name: /^BigQuery Slot Timeline/ })

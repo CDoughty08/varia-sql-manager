@@ -422,7 +422,7 @@ describe('query bar', () => {
       .toEqual(['inline-grid', '1 / 1', 'hidden', 'attr(data-text)'])
     // The label's room keeps its width whatever it holds and shrinks long before the connection's names do, or a BigQuery estimate.
     expect([value('.query-scope-room', 'grid-template-columns'), value('.query-scope-room', 'min-width'), value('.query-scope-face', 'container-type'), value('.query-bar-actions', 'flex')]).toEqual(['minmax(0, 18em)', '7em', 'inline-size', '0 1000000 auto'])
-    expect([value('.query-bar[data-bigquery] .query-scope-room', 'flex-shrink'), value('.bigquery-cost-chip', 'flex')]).toEqual(['1000000', '0 1 auto'])
+    expect([value('.query-bar[data-bigquery] .query-scope-room', 'flex-shrink'), value('.query-bar[data-bigquery] .query-scope-room', 'min-width'), value('.bigquery-cost-chip', 'flex')]).toEqual(['1000000', '5em', '0 1 auto'])
     // Only a narrower run draws a pill; at rest it is plain text, not a disabled button.
     expect(value('.query-bar .query-scope', 'background')).toBeUndefined()
     // Execute keeps a word down to a split's bar: its long ones go first, and not where a bar has fewer buttons beside it.
