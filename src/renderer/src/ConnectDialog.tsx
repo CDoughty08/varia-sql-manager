@@ -2094,7 +2094,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         <div className="connect-form-pane">
           <div className="connect-form-header">
             <div className="connect-engine-row">
-              <Segmented id="connect-server-type" label="Server type" segments={serverTypeSegments} value={serverType.type} disabled={locked} onChange={type => changeServerType(type as ProviderId)} />
+              <Segmented id="connect-server-type" label="Server type" manual segments={serverTypeSegments} value={serverType.type} disabled={locked} onChange={type => changeServerType(type as ProviderId)} />
               <div className="connect-header-actions">
                 {isBigQuery
                   ? <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !loaded || !ready} onClick={() => void saveBigQuery(!bigQuerySelected?.favorite)}><Icon name={bigQuerySelected?.favorite ? 'star-full' : 'star-empty'} />{bigQuerySelected?.favorite ? 'Remove favorite' : 'Add favorite'}</button>

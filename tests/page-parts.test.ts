@@ -289,6 +289,7 @@ describe('a choice of one', () => {
   it('waits for a deliberate pick where it writes files, goes back to a server or rebuilds a graph', () => {
     // Each control by its label or, where the page has others that filter what is held, by what its choice calls.
     const costly: readonly (readonly [file: string, control: string])[] = [
+      ['ConnectDialog.tsx', 'connect-server-type'],
       ['ssis-studio/ScriptEditorTab.tsx', 'Script execution tier'], ['ssis-studio/ScriptEditorTab.tsx', 'Tier B runtime deployment'], ['ssis-studio/RemoteWinFormsModal.tsx', 'transport mode'],
       ['ssis-studio/ImportSsisdbModal.tsx', 'Import source'], ['ssis-studio/SemanticDiffView.tsx', 'Diff comparison mode'], ['BigQuerySessionChip.tsx', 'setMode('], ['bigquery/JobHistory.tsx', 'service.setScope('], ['agent/JobHistory.tsx', 'history.setWindow('], ['agent/JobHistory.tsx', 'history.setFailedOnly('],
       ['agent/LogFileViewer.tsx', 'service.setDays('], ['restore/RestoreDatabase.tsx', 'update({ source:'], ['restore/RestoreFiles.tsx', 'update({ source:'],

@@ -120,6 +120,15 @@ describe('Connect dialog: BigQuery', () => {
     const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1000) })
     await settle()
     expect(view.api.bigQueryAccount).not.toHaveBeenCalled()
+    // The arrow keys only move to BigQuery: passing over it must not sign in or swap the form.
+    const type = (value: string) => view.$<HTMLButtonElement>(`#connect-server-type [data-value="${value}"]`)!
+    await act(async () => {
+      type('sqlserver').focus()
+      type('sqlserver').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    await settle()
+    expect([document.activeElement === type('bigquery'), view.serverType()]).toEqual([true, 'sqlserver'])
+    expect(view.api.bigQueryAccount).not.toHaveBeenCalled()
     await view.setServerType('bigquery')
     await settle()
     expect(view.api.bigQueryAccount).toHaveBeenCalledTimes(1)
