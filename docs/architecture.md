@@ -563,6 +563,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     the larger possible Monaco model before display. The allowance fits one maximum binary value in hex
     with its prefix and model. Hiding the drawer cancels fills and releases visible text. Only pins in
     `CellPreviews` may keep hidden text under a separate `uiCacheUnits` limit.
+  - Large values fill Monaco a chunk a frame, in Cell Preview and in a document (`DocumentService.fill`).
+    Reserve the gutter for the whole value's last line number (`lineNumbersMinChars`) before the chunks
+    arrive: under Word Wrap a gutter that gains a digit makes Monaco wrap every line again in one task.
   - `GridView` works in drawn rows and columns for geometry, pools and scrolling, and meets the result's rows and columns
     at named seams (`selection`/`select`, `sourceRange`, a cell's lookup in `paintCell`, `targetOf`, `buttonColumn`, Open
     Value and Fit), each the identity in a table; saved state, marks and callbacks are always in result coordinates.
@@ -1368,8 +1371,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   editor, including the two dialect editors in Cross-Engine. The query modifier and output slot clip overflow.
   The split excludes the sash from the percentage base. At least 485 px are needed for Right. Reserve one
   toolbar row, two below 400 px. An inactive tab reserves exactly the same bar, sash and shown output space
-  for the first editor measure. Only the visible tab mounts viewers. Reveal and Hide intentionally resize
-  the editor. Progress, failure and Cancel controls must never change the reserved space.
+  for the first editor measure. Only the visible tab mounts viewers, and a tab shown again mounts its output
+  in a task after the editor's (`useDeferredValue` in `QuerySplit`): closing or switching a tab must not do
+  both in one. Code that needs the output's elements right after an activation waits for them, as
+  `focusOutput` does. Reveal and Hide intentionally resize the editor. Progress, failure and Cancel controls
+  must never change the reserved space.
   - `QueryOutputService` tracks selection, placement, visibility and unread content by document ID. The
     layout, selected tab, outer editor, current workspace and owning window determine visibility. Explicit
     navigation can activate a document and raise its owner. Execution and passive restore cannot. A restored

@@ -3753,6 +3753,9 @@ async function workbench(id, method, params, credit) {
       return respond(id, { firstRow: params.firstRow, bytes: Array.from({ length: Math.max(0, end - params.firstRow) }, (_, k) => rowBytesOf(source, params.firstRow + k)), rowsAvailable: rows, estimated: [] })
     }
     case 'results.profile': {
+      // Profiling blocks this one thread. Send what is already written first, so a page read before it is not held back
+      // (the real backend profiles off its frame loop).
+      await new Promise(done => process.stdout.write('', done))
       const source = sourceOf(id, params.resultId, params.viewId)
       if (!source) return
       if (params.columns.some(column => isHidden(source.columns[column]))) return fail(id, 'INVALID_PARAMS', "The column is not one of the result's.")

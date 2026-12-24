@@ -2,7 +2,7 @@
 
 Follow-up implementation plan for unifying OS popout window chrome, drag-and-drop tactile feedback, and universal tab popout support across both **SQL Workbench** and **SSIS Studio**.
 
-> **Status:** Planned follow-up off `prerelease/ssis-studio`. Once shipped, fold standing behaviour into [docs/popout-windows.md](popout-windows.md) and [docs/editor-groups.md](editor-groups.md) and delete this plan file per `CLAUDE.md`.
+> **Status:** SSIS Studio's popout windows and the shared WebGL context budget have shipped ([popout-windows.md](popout-windows.md), [ssis-studio.md](ssis-studio.md)). This page keeps only what is left: tab-bar drag feedback (W1), frameless chrome (W2), popouts for every SQL Workbench tab (W3) and the closing checks (W5). Once shipped, fold standing behaviour into [popout-windows.md](popout-windows.md) and [editor-groups.md](editor-groups.md) and delete this page.
 
 ---
 
@@ -13,11 +13,10 @@ Today Varia supports three independent OS child-window patterns (`src/main/popou
 - **Workspace panel popouts** (`varia-popout-<uuid>`): native OS frame + `.popout-header` tab bar (`PopoutFrame.tsx`, up to 16 windows in `popoutLimits`).
 - **OS query popout windows** (`varia-editor-<uuid>`): native OS frame + `.popout-header.query-popout-header` + Dockview `.dv-tabs-and-actions-container` tab strip (`QueryPopoutWindow.tsx`, up to 16 windows in `editorPopoutLimits`), gated exclusively to `isTextDocument` tabs.
 
-This leaves four concrete gaps reported in real multi-monitor workflows:
+This leaves three concrete gaps reported in real multi-monitor workflows:
 1. **Incomplete document coverage in SQL Workbench:** All `CustomDocumentKind` tabs in `src/renderer/src/documents.ts` are blocked from popping out by `isTextDocument` gates in `EditorArea.tsx`, `EditorGroupService`, and `contributions/editor.ts`.
-2. **No OS popout windows in SSIS Studio:** `SsisStudioShell` (`src/renderer/src/ssis-studio/Shell.tsx`) renders `PackageDesignerTab` (`.dtsx`), `ScriptEditorTab` (`.cs`), `ProjectParamsTab`, `EnvMatrixTab`, and `SemanticDiffView` inside a single Dockview root with no tear-off or cross-monitor window support.
-3. **3-stacked-header-row chrome inconsistency:** OS query popouts currently stack (1) a native OS title bar (`frame: true`), (2) `.query-popout-header` (`28 px`), and (3) Dockview's `.dv-tabs-and-actions-container` (`40 px`/`44 px`), wasting vertical space and mismatching both the main window (`titleBarStyle: 'hidden'`) and `DialogWindow` Calm Pro chrome.
-4. **Drag-and-drop feedback & drop-target bugs:**
+2. **3-stacked-header-row chrome inconsistency:** OS query popouts currently stack (1) a native OS title bar (`frame: true`), (2) `.query-popout-header` (`28 px`), and (3) Dockview's `.dv-tabs-and-actions-container` (`40 px`/`44 px`), wasting vertical space and mismatching both the main window (`titleBarStyle: 'hidden'`) and `DialogWindow` Calm Pro chrome.
+3. **Drag-and-drop feedback & drop-target bugs:**
    - Dragging a tab past a window edge gives no pointer-attached tear-off preview before release.
    - Dragging a tab from an OS popout back onto another window's tab bar shows no tab-strip insertion line (only the body's 9-cell compass).
    - Dragging a tab from a split pane into the empty tab-strip space to the right of existing tabs shows Dockview's vertical blue insertion indicator yet silently drops nothing on release unless hovering directly over an existing `.dv-tab`.
@@ -96,7 +95,7 @@ Eliminate the native OS title bar and redundant `.popout-header` row across all 
 
 ---
 
-### C. Universal Tab Popout Support (SQL Workbench + SSIS Studio)
+### C. Universal Tab Popout Support (SQL Workbench)
 
 #### 1. SQL Workbench: All `CustomDocumentKind` tabs
 Support every `CustomDocumentKind` in `src/renderer/src/documents.ts`, including the `ssisDocumentKinds` from `src/shared/ssis/catalog.ts`.
@@ -132,29 +131,13 @@ Support every `CustomDocumentKind` in `src/renderer/src/documents.ts`, including
      - `src/renderer/src/ssis/RunHistory.tsx:119`
      - `src/renderer/src/ssis/SsisProperties.tsx:28,54,60`
      - `src/renderer/src/ssis/SsisReferences.tsx:85`
-   - Fix `src/renderer/src/agent/FlowCanvas.ts:154` (remove duplicate global `document.addEventListener('visibilitychange', ...)` so only `this.ownerDocument` is tracked, and wire into the WebGL context budget below).
+   - Fix `src/renderer/src/agent/FlowCanvas.ts:154` (remove duplicate global `document.addEventListener('visibilitychange', ...)` so only `this.ownerDocument` is tracked).
    - Fix `src/renderer/src/live/ChartView.ts:135,160,164`: bind `requestFrame`, `devicePixelRatio`, and `observeDevicePixelRatio` to `windowOf(root)` (rebound on `windows.onDidAdopt`) so popped-out Activity Monitor, Agent, and SSIS charts render on the popout's own vsync and monitor DPR instead of Main's.
    - **Per-popout `LiveOwner` visibility.** Share per-window visibility tracking with query output. Use the current owner window’s `varia:popout-state` in `LiveService` so a visible popout keeps sampling when Main is minimized. Apply hidden-view settings when the popout itself is hidden or minimized.
 
-#### 2. SSIS Studio: OS Popout Windows for Designers, Scripts, Parameters, Env Matrix & Diff
-Enable independent OS popout windows for all SSIS Studio tabbed documents in `src/renderer/src/ssis-studio/Shell.tsx`:
-- `PackageDesignerTab` (`.dtsx` Control Flow, Data Flow, Event Handlers — panel `ssis-pkg-<id>`)
-- `ScriptEditorTab` (`.cs` Monaco script editor — panel `ssis-script`, extended to per-script panel IDs `ssis-script-<sessionId>` or single-session ownership tracking)
-- `ProjectParamsTab` (`ssis-params-<projectId>`)
-- `EnvMatrixTab` (`ssis-env-matrix-<projectId>`)
-- `SemanticDiffView` (`ssis-semantic-diff`)
-
-**Architecture:**
-1. **Unified `varia-editor-<uuid>` & `varia-popout-<uuid>` window hosts:** Reuse the exact same `EditorPopoutCoordinator` (`WorkbenchEditorArea`), `DockPopoutManager` (`DockShell`), `PopoutWindows` registry, `varia:window-rects`, `varia:popout-raise`, and `varia:popout-close` IPCs — tagging SSIS popout roots with `data-workspace="ssis-popout"` (deliberately NOT `data-workspace="ssis"` so `pixi-lifecycle.ts`'s `workspaceOf()` treats popped-out `.dtsx` canvases as independent surfaces that stay alive even when Main switches to SQL Workbench, while `windows.workspaceOf(child) === 'ssis'` keeps SSIS commands, keybindings, and menus scoped cleanly!).
-2. **Shared coordinators instead of a separate SSIS popout controller:** Unifying SSIS Studio onto `DockShell` and `WorkbenchEditorArea` eliminates the need for a duplicate `SsisPopoutController`. Both SQL Workbench and SSIS Studio share one `EditorPopoutCoordinator` (`src/renderer/src/editor-groups/EditorPopoutCoordinator.ts`), one `DockPopoutManager` (`src/renderer/src/dock/DockPopoutManager.ts`), and one Path A `WebGLContextBudget` inside `PixiCanvasHost` (`src/renderer/src/core/pixi-canvas.ts` + `pixi-lifecycle.ts`). Cross-workspace drops are rejected by workspace-scoped `paneDrag`/`documentDrag` and `paneForWindowName('main')`.
-3. **Durable session stores & cross-window PixiJS/Minimap/Dialog hardening:**
-   - Durable SSIS document state (`PackageDesignerSessionStore`, `ScriptSessionStore`, `ProjectParamsSessionStore`, `EnvMatrixSessionStore`, `SemanticDiffSessionStore`, `VariablesSessionStore`) lives under `SsisDocumentService` outside React mount lifetime, surviving pop-out, split, and dock-back with zero lost edits or undo stacks.
-   - `SsisCanvasEngine`, `PlanCanvas`, and `FlowCanvas` share `PixiCanvasHost`'s Path A `WebGLContextBudget` (`MAX_LIVE_WEBGL_CONTEXTS = 10`, immediate release on inactive sub-tabs/hidden workspaces/hidden documents to crisp 2D snapshots, 3-tier focus/telemetry/LRU eviction, and clean rehydration).
-   - `Minimap.tsx` reads `windowOf(canvas).devicePixelRatio` / `requestAnimationFrame`; `canvas-registry.ts` uses `windows.activeElement()` + `isElement()` and per-`(packageId, window)` Data Viewer find handlers; `WinFormsOverlay` portals outside hidden `[data-workspace="ssis"]`; `DialogWindow.tsx` + `PopoutWindows` track `parentId` for Monitor-2 dialog anchoring, z-order, and dialog-first teardown.
-
 ---
 
-### D. Window Limits, Resource Benchmarking & WebGL Context Budgeting
+### D. Window Limits, Resource Benchmarking & Persistence
 
 #### 1. Window Limits & Benchmarking Protocol
 Current hard limits in `src/shared/popouts.ts` and `src/shared/editor-groups.ts`:
@@ -172,27 +155,7 @@ Current hard limits in `src/shared/popouts.ts` and `src/shared/editor-groups.ts`
   - Share `editorPopoutLimits.maxWindows` across SQL Workbench + SSIS Studio `varia-editor-*` windows. Keep `popoutLimits` separate for panel windows. Only Object Explorer can pop out as a SQL Workbench panel. Query output moves with the editor.
   - Default target cap: keep `editorPopoutLimits.maxWindows = 16` unless benchmark gates (`< 35 MB` incremental RSS/window, `varia:window-rects` p95 `< 4 ms`, zero dropped frames during drag) justify raising to `24`. Any cap change updates `src/shared/popouts.ts`, `src/shared/editor-groups.ts`, and `tests/` in one commit.
 
-#### 2. Chromium ~16-Context Per-Renderer WebGL Budget Manager
-Because every `about:blank` popout runs in the main renderer process, **all** PixiJS canvases across Main and all popouts compete for Chromium's ~16-context per-renderer WebGL ceiling:
-- `SsisCanvasEngine` (Control Flow, Data Flow, Event Handlers in `PackageDesignerTab`)
-- `PlanCanvas` (plan documents, Plan History and each query’s Execution Plan view in the main window or a query window)
-- `FlowCanvas` (SQL Server Agent job flow in `JobStepsFlow`)
-
-**Design (`WebGLContextBudget` in `src/renderer/src/core/pixi-lifecycle.ts`):**
-- Maintain a process-wide registry of every PixiJS surface (`registerPixiSurface` extended with optional `suspend(): Promise<void> | void` and `restore(): Promise<void> | void` hooks alongside `pause()`/`resume()`).
-- Enforce a conservative live-context ceiling (`MAX_LIVE_WEBGL_CONTEXTS = 10`, leaving >= 6 slots of headroom below Chromium's ~16 limit for DevTools, transient mount overlap during pop-out/dock-back, and `DataFlowView` sub-tab switches).
-- **Eviction & Rehydration Policy:**
-  1. Surfaces in a **minimized/hidden OS window**, an **inactive Dockview tab**, or a **hidden workspace layer** immediately call `pause()` (stopping tickers/rAF) and become eligible for LRU context eviction after a short idle grace (`2 s`) or immediately when a newly focused/visible surface needs a slot.
-  2. On **eviction (`suspend`)**:
-     - Snapshot the current canvas into a lightweight 2D `<canvas>` or static bitmap placeholder matching the current viewport dimensions (so an unfocused monitor window still shows the diagram visually instead of a blank box!).
-     - Preserve `Camera` + scene state in memory.
-     - Tear down PixiJS renderer textures and call `gl.getExtension('WEBGL_lose_context')?.loseContext()` + `app.destroy(true)` so Chromium frees the GPU context immediately.
-  3. On **rehydration (`restore`)**:
-     - Triggered automatically on pointer hover/enter, window `focus`/`restore`, `IntersectionObserver` becoming visible, or workspace switch back.
-     - Acquires a slot from `WebGLContextBudget` (evicting the least-recently-focused inactive surface if at `MAX_LIVE_WEBGL_CONTEXTS`), re-initializes the PixiJS `Application` with the window's current `devicePixelRatio`, re-renders the current scene at the preserved `Camera`, and swaps out the 2D snapshot placeholder seamlessly.
-  4. Never evict the currently focused window's visible active canvas; if a user visibly displays `> 10` simultaneous non-minimized PixiJS canvases across multiple monitors, keep the 10 most recently interacted-with canvases live on WebGL and keep the remaining unfocused ones showing their crisp 2D snapshot until hovered/clicked (updating their 2D snapshot on live execution ticks at a throttled `2 Hz` if actively running!).
-
-#### 3. Hot Exit / Reload Persistence & Disconnected-Monitor Recovery
+#### 2. Hot Exit / Reload Persistence & Disconnected-Monitor Recovery
 - **SQL Workbench (`EditorGroupsLayout.windows` in `src/shared/editor-groups.ts`):**
   - Extend `EditorPopoutWindow` schema with optional `maximized?: boolean` (keeping `bounds` as the normal non-maximized DIP rectangle so un-maximizing restores cleanly, matching `src/main/window-state.ts`).
   - Persist text-document popouts as today; ephemeral custom documents (Activity Monitor, Table Designer, etc.) remain excluded from Hot Exit (`place(id) === undefined`), so `remapEditorGroups` naturally omits windows that held only ephemeral custom tabs while preserving any co-located SQL tabs.
@@ -212,7 +175,6 @@ Because every `about:blank` popout runs in the main renderer process, **all** Pi
 | **W1** | **DnD Precision & Tear-Off Feedback:** Fix split-pane empty tab-strip drop (`patchDockviewMultiWindow`), cross-window tab-bar insertion highlight & index placement (`DockingGuides`, `EditorArea.tsx`), and pooled floating tear-off ghost (`src/main/drag-ghost.ts`, `varia:drag-ghost` IPC + Wayland fallback). | `electron.vite.config.ts`, `src/renderer/src/docking-guides.ts`, `src/renderer/src/editor-groups/EditorArea.tsx`, `src/main/drag-ghost.ts`, `src/main/index.ts`, `src/main/validation.ts`, `src/preload/index.ts`, `src/renderer/src/styles.css` | Vitest (`docking-guides`, `patchDockviewMultiWindow`, zod schema); `scripts/editor-smoke.mjs` & `scripts/query-popout-smoke.mjs` verifying split-pane empty-strip append, cross-window tab-bar drop index, and ghost show/hide lifecycle. |
 | **W2** | **Unified Frameless Calm Pro Chrome:** Switch `varia-editor-*` and `varia-popout-*` to `frame: false` (Win/Linux) / `titleBarStyle: 'hidden'` (macOS); merge top bar (drag region, Dockview/panel tabs, Move Back button, Wayland drag grip, Min/Max/Close controls); add `varia:popout-window-action` & `varia:popout-state` IPCs and `normalBounds` tracking. | `src/main/popout-windows.ts`, `src/main/index.ts`, `src/preload/index.ts`, `src/shared/popouts.ts`, `src/shared/editor-groups.ts`, `src/renderer/src/editor-groups/QueryPopoutWindow.tsx`, `src/renderer/src/popouts/PopoutFrame.tsx`, `src/renderer/src/editor-groups/EditorArea.tsx`, `src/renderer/src/styles.css` | Vitest (`popout-windows.test.ts`, `editor-groups.test.ts`); `scripts/popout-smoke.mjs` & `scripts/query-popout-smoke.mjs` verifying single-row chrome height, maximize/restore/minimize round-trip, `normalBounds` persistence, and zero 3-row header stacking. |
 | **W3** | **Universal SQL Workbench Popouts & Limits Benchmark:** Remove `isTextDocument` popout gates for all `CustomDocumentKind` tabs; fix audited `ResizeObserver`/`ownerDocument`/`ChartView`/`FlowCanvas` seams; preserve provider state on move; wire per-popout minimize visibility into `LiveService`; run `scripts/bench-popouts.mjs` to lock limits. | `src/renderer/src/services/editor-groups.ts`, `src/renderer/src/editor-groups/EditorArea.tsx`, `src/renderer/src/contributions/editor.ts`, `src/renderer/src/live/LiveService.ts`, `src/renderer/src/live/ChartView.ts`, `src/renderer/src/activity/*`, `src/renderer/src/agent/*`, `src/renderer/src/designer/DesignerGrid.tsx`, `src/renderer/src/ssis/*`, `src/renderer/src/search/SearchFilters.tsx`, `scripts/bench-popouts.mjs` | Vitest (`editor-groups`, `live-service`, `chart-view`); `scripts/query-popout-smoke.mjs` popping out & docking back Table Designer, Activity Monitor, Agent Job Activity, SSIS Operations, Help, and Search Objects; benchmark report recorded in PR description. |
-| **W4** | **SSIS Studio OS Popouts & Shared WebGL Context Budget (shipped via unified `WorkbenchEditorArea` + `DockShell` + `PixiCanvasHost`):** Durable session stores under `SsisDocumentService`; unified OS popouts for SSIS outer panes (`solutionExplorer`, `variables`, `search`) and all SSIS document tabs via shared `DockPopoutManager` and `EditorPopoutCoordinator`; `Minimap.tsx` DPR/rAF and `canvas-registry.ts` cross-realm routing; Path A `WebGLContextBudget` (`MAX_LIVE_WEBGL_CONTEXTS = 10`) in `PixiCanvasHost` + `pixi-lifecycle.ts`; `DialogWindow` + `PopoutWindows` `parentId` parenting & teardown. | `src/renderer/src/core/pixi-canvas.ts`, `src/renderer/src/core/pixi-lifecycle.ts`, `src/renderer/src/ssis-studio/Shell.tsx`, `src/renderer/src/ssis-studio/SsisDocumentService.ts`, `src/renderer/src/ssis-studio/canvas/SsisCanvasEngine.ts`, `src/renderer/src/ssis-studio/canvas/Minimap.tsx`, `src/renderer/src/ssis-studio/canvas/canvas-registry.ts`, `src/renderer/src/plans/PlanCanvas.ts`, `src/renderer/src/agent/FlowCanvas.ts`, `src/renderer/src/popouts/DialogWindow.tsx`, `src/main/popout-windows.ts` | Vitest (`pixi-webgl-budget`, `ssis-canvas-registry`, `popout-windows`, `dialog-window`, `plan-canvas-rendering`, `flow-canvas-rendering`); `scripts/ssis-studio-smoke.mjs` popping out `.dtsx` + `.cs`, switching Main to SQL Workbench while editing/undoing in popout, and docking back. |
 | **W5** | **End-to-End Smoke, Visual Polish & Docs:** Full cross-platform smoke pass (Windows + `npm run test:smoke:wsl -- popout query-popout editor ssis-studio`), `1920×1080` Dark & Light multi-window screenshots, update `docs/popout-windows.md`, `docs/editor-groups.md`, Getting Started guides (`src/shared/help/catalog.ts`), and `CHANGELOG.md`, and remove `docs/universal-popout-windows-plan.md`. | `scripts/popout-smoke.mjs`, `scripts/query-popout-smoke.mjs`, `scripts/editor-smoke.mjs`, `scripts/ssis-studio-smoke.mjs`, `docs/popout-windows.md`, `docs/editor-groups.md`, `src/shared/help/`, `CHANGELOG.md` | Full `npm run check`, `npm run test:smoke`, `npm run test:smoke:wsl`, and visual sign-off on `1920×1080` Dark/Light multi-window captures. |
 
 ### Risk Register
@@ -223,7 +185,6 @@ Because every `about:blank` popout runs in the main renderer process, **all** Pi
 | **Windows/Linux frameless maximize, resize borders & Aero Snap** | `frame: false` can lose resize hit-testing, cover the taskbar on maximize, or break Win+Arrow / edge Aero Snap if `-webkit-app-region: drag` overlaps resize edges or `resizable`/`maximizable` flags mismatch. | Keep a `4 px` inset non-drag margin around frameless window edges (or Electron's native frameless resize borders with `resizable: true, maximizable: true`); verify Win+Left/Right/Up snap, taskbar clearance, mixed-DPI `setBounds` correction (matching `src/main/index.ts:867-870`), and Linux WM maximize bounds tracking (`window-state.ts` pattern) via `test:smoke:wsl`. |
 | **macOS traffic lights & tab-strip collision** | First tab or close button overlaps macOS red/yellow/green traffic lights when `titleBarStyle: 'hidden'`. | Apply `trafficLightPosition: windowControls().trafficLights` (`metrics.ts:166`) and reserve `80 px` left padding on the top-left-most tab strip only (`.popout-window[data-platform="darwin"]`), clearing it when the window enters macOS fullscreen. |
 | **Linux Wayland missing global screen coordinates** | `BrowserWindow.getBounds()` reports `(0, 0)` and cursor screen coordinates are unavailable, breaking coordinate-based cross-window drop and OS ghost positioning. | Keep `snap.wayland` + `isDegenerateWaylandRects` detection (`docking-guides.ts:27-30`); preserve the HTML5 `documentDrag` dock-back grip inside the merged top bar, fall back to in-window tear-off edge pill, and let the compositor place torn-off windows safely. |
-| **Chromium ~16-context per-renderer WebGL ceiling** | Opening multiple `.dtsx` packages + SQL execution plans + Agent flows across monitors triggers `webglcontextlost` and black canvases. | Enforce `MAX_LIVE_WEBGL_CONTEXTS = 10` in `WebGLContextBudget` (`pixi-lifecycle.ts`), capturing 2D canvas snapshots before `WEBGL_lose_context` + `app.destroy(true)` and rehydrating transparently on focus/visibility. |
 | **Hot Exit disconnected-monitor & DPI-change recovery** | Restored popouts open off-screen or mis-sized after undocking a laptop or changing monitor scaling. | Persist normal (non-maximized) DIP bounds + `maximized` boolean; validate every restored popout through `onDisplay()` (`src/main/popout-windows.ts:54-60`), docking refused windows back into Main automatically with zero lost tabs. |
 | **Custom document / SSIS designer state loss on reparent** | Moving an unsaved Table Designer, Properties tab, or `.dtsx` package across windows unmounts the source React tree and could discard unsaved edits or undo stacks. | Keep all dirty/draft/undo state in renderer services (`DocumentService` providers and `PackageDesignerSessionStore`) outside Dockview panel mount lifetime; add round-trip pop-out -> edit -> dock-back -> undo smoke assertions. |
 | **Renderer trust boundary regression** | New `varia:popout-window-action` or `varia:drag-ghost` IPCs or pooled ghost window could widen attack surface. | Keep `childPreferences` (`preload: undefined`, `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webviewTag: false`) on every child and ghost window; validate every IPC argument with strict zod schemas in `src/main/validation.ts` and enforce `trusted()` main-frame sender verification. |

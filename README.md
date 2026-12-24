@@ -1,6 +1,6 @@
 # Varia SQL Manager
 
-A fast, cross-platform desktop workbench for Microsoft SQL Server: a T-SQL editor, query results, execution plans and
+A fast, cross-platform desktop workbench for Microsoft SQL Server and Google BigQuery: a SQL editor, query results, execution plans and
 database management tools in one app, with SSMS's features and keys and a modern look.
 
 [![CI](https://github.com/CDoughty08/varia-sql-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/CDoughty08/varia-sql-manager/actions/workflows/ci.yml)
@@ -12,42 +12,29 @@ database management tools in one app, with SSMS's features and keys and a modern
 
 ## Highlights
 
-- **Query editor**: Monaco-based T-SQL editor with IntelliSense, Go To Definition (F12) and Peek (Ctrl+hover, Alt+F12), `GO`
-  batches, and a separate session per query tab. [Query hints](docs/language-services.md#query-hints) show types, row counts and links to retained results in SQL Server and BigQuery.
-- **Results** stay with each query, below the editor or to its right. Sort, filter, search, highlight, transpose,
-  pivot, profile and compare in-memory results without running the query again. View [named results](docs/named-result-sets-scope.md)
-  as tabs or stacked and export to CSV, tab-delimited text, JSON or Excel.
-- **Execution plans**: estimated, actual and live plans on a GPU canvas, plan history and side-by-side comparison, plus
-  Client Statistics.
-- **Object Explorer**: browse servers and databases, Search Objects, View Dependencies, Script As, Table Designer,
-  object properties and actions, Restore Database.
-- **Monitoring**: Activity Monitor (sessions, blocking, expensive queries, waits, file I/O), the
-  [Deadlock Graph Viewer](docs/deadlock-viewer.md) (`.xdl` files and live `system_health` deadlocks), and the Integration
-  Services Catalog, with live data that refreshes on its own.
-- **SSIS Studio**: dedicated workspace beside SQL Workbench (lossless switcher, Ctrl+Shift+W) for opening and creating
-  multi-project `.sln`/`.slnx`/`.dtproj`/`.dtsx` solutions with Clean Git `.varia.json` layouts, PixiJS Control Flow / Data
-  Flow / Column Lineage designers, native Calm Pro editors in maximizable OS windows, live SSIS Expression Editor,
-  externalized C# scripts (Roslyn IntelliSense, Tier A `net472` & Tier B `.NET 11` Proxy), deterministic `.ispac` builds,
-  Pre-Deploy Diff & `SSISDB` deploy/import, and Windows local execution with Pause-at-Start debugging
-  ([SSIS Studio](docs/ssis-studio.md)).
-- **SQL Server Agent**: Jobs, Job Activity Monitor, Alerts, Operators, Proxies and Error Logs in Object Explorer; each job,
-  alert, operator, proxy and credential opens as a document tab with its steps, schedules, notifications and history, and
-  saves in one transaction that refuses to overwrite someone else's change; the Log File Viewer, shared schedules, Create
-  Job Like This and Create several, Script As, and Start, Stop and Restart of the Agent service from a Windows client.
-  Object Explorer, Job Properties and both Job Activity Monitors share duplicate-start protection for the same connection target in a window
-  ([SQL Server Agent](docs/sql-server-agent.md)).
-- **Workbench**: VS Code-style command palette (F1), editor groups, popout windows, hot exit that restores tabs and
-  connections, a main window that reopens where you left it (safely back on screen if a monitor is gone), remappable keyboard shortcuts and mouse gestures, Dark, Light or System themes, customizable.
+- **Query editor**: T-SQL editor with IntelliSense, Go To Definition (F12) and Peek (Alt+F12), `GO` batches, formatting,
+  and a separate session per query tab. [Query hints](docs/language-services.md#query-hints) show types, row counts and
+  links to results beside the SQL.
+- **Results** stay with each query. Sort, filter, search, highlight, transpose, pivot, profile and compare them without
+  running the query again, [name them](docs/named-result-sets-scope.md) from the SQL, and export to CSV, tab-delimited
+  text, JSON or Excel.
+- **Execution plans**: estimated, actual and live plans, plan history, side-by-side comparison and Client Statistics.
+- **Object Explorer**: Search Objects, View Dependencies, Script As, Table Designer, object properties and actions, and
+  Restore Database.
+- **Monitoring**: [Activity Monitor](docs/activity-monitor.md), [Query Store](docs/query-store.md),
+  [deadlock graphs](docs/deadlock-viewer.md) and the
+  [Integration Services catalog](docs/integration-services.md), with live data that refreshes on its own.
+- **[SQL Server Agent](docs/sql-server-agent.md)**: jobs, schedules, alerts, operators, proxies, history and error logs,
+  edited in document tabs that refuse to overwrite someone else's change.
+- **[SSIS Studio](docs/ssis-studio.md)**: open, design, script, build, compare, deploy and run Integration Services
+  solutions without Visual Studio.
+- **[Google BigQuery](docs/bigquery.md)**: GoogleSQL with IntelliSense, sessions per tab, cost estimates beside Execute,
+  large results read on demand from BigQuery, and Job History, using the Google credentials you already have.
+- **[Multi-server and Cross-Engine queries](docs/multi-server-query.md)**: run one query on several SQL Servers or BigQuery
+  projects, or run read-only SELECTs across both engines side by side.
+- **Workbench**: command palette (F1), editor groups, popout windows, hot exit, remappable shortcuts and mouse gestures, and
+  Dark, Light or System themes you can customize.
 - **Authentication**: SQL Server, Windows (Kerberos on Linux and macOS) and Microsoft Entra ID.
-- **Google BigQuery**: connect with the Google credentials you already have (gcloud, a service account key or
-  identity federation), browse projects and datasets, edit GoogleSQL with IntelliSense, run queries and scripts in per-tab
-  sessions with the cost estimate beside Execute, keep results too large for memory windowed in BigQuery, and follow jobs
-  in Job History ([BigQuery](docs/bigquery.md)).
-- **Multi-server and Cross-Engine queries**: select multiple SQL Servers or BigQuery projects in Object Explorer, choose
-  **Coordinated Transaction** (all-or-nothing local/session transactions, no MSDTC) or **Fire and Forget** with inline
-  BigQuery cost estimates, or run read-only **Cross-Engine SELECT** queries across Transact-SQL and GoogleSQL side by
-  side with **Summary**, **Combined**, **Compare**, and filtered **Messages**
-  ([Multi-server and Cross-Engine queries](docs/multi-server-query.md)).
 
 Varia supports SQL Server 2016 through 2025 and runs on Windows, Linux and macOS.
 
@@ -83,11 +70,11 @@ self-signed certificate. Windows authentication on Linux and macOS needs the sys
 
 ## Not yet available
 
-SQLCMD mode, Results to Text and Results to File (you can [export grid results](docs/results-tools.md)),
-table data editing (Edit Top 200 Rows), Import/Export Data, the Generate Scripts
-wizard, IntelliSense for Entra connections, backup, and database user and role dialogs (logins are supported). A few SQL
-Server Agent pages, such as multi-server targets and job categories, are still to come
-([parity with SSMS](docs/sql-server-agent.md#parity-with-ssms)).
+- SQLCMD mode, Results to Text and Results to File (you can [export grid results](docs/results-tools.md))
+- Table data editing (Edit Top 200 Rows), Import/Export Data and the Generate Scripts wizard
+- Backup, and database user and role dialogs (logins are supported)
+- A few SQL Server Agent pages, such as multi-server targets and managing job categories
+  ([parity with SSMS](docs/sql-server-agent.md#parity-with-ssms))
 
 ## Build from source
 
@@ -137,19 +124,19 @@ An Electron + React + Monaco + Dockview front end talks to a .NET sidecar (Micro
 length-prefixed MessagePack protocol on stdio. The renderer is sandboxed and untrusted; it reaches the system only
 through a small preload API that main verifies, and query results stay in backend memory under a budget with explicit truncation, never on disk (a windowed BigQuery result keeps only a budgeted block cache and reads the rest from BigQuery).
 
-- [Architecture invariants](docs/architecture.md)
-- [IPC protocol](docs/ipc.md)
-- [CI](docs/ci.md) and [testing](docs/testing.md)
-
 ## Documentation
 
 | Area | Docs |
 | --- | --- |
-| Editor | [Language services](docs/language-services.md), [commands](docs/commands.md), [gestures](docs/gestures.md), [editor groups](docs/editor-groups.md), [query history](docs/query-history.md), [hot exit](docs/hot-exit.md), [popout windows](docs/popout-windows.md), [multi-server and Cross-Engine queries](docs/multi-server-query.md), [BigQuery](docs/bigquery.md) |
-| Results | [Result grid tools](docs/results-tools.md), [named results](docs/named-result-sets-scope.md), [execution plans](docs/execution-plans.md) |
-| Objects | [Object Explorer](docs/object-explorer.md), [connections](docs/connections-explorer.md), [object actions](docs/object-actions.md), [Search Objects](docs/object-search.md), [scripting](docs/scripting.md), [Table Designer](docs/table-designer.md) |
-| Monitoring | [Activity Monitor](docs/activity-monitor.md), [Deadlock Graph Viewer](docs/deadlock-viewer.md), [Query Store](docs/query-store.md), [live data](docs/live.md), [Integration Services](docs/integration-services.md), [SSIS Studio](docs/ssis-studio.md), [SQL Server Agent](docs/sql-server-agent.md) |
-| App | [Settings](docs/settings.md), [themes](docs/themes/README.md), [updates](docs/updates.md), [About](docs/about.md), [Getting Started](docs/getting-started.md), [release notes](docs/release-notes.md) |
+| Editor | [Language services](docs/language-services.md), [GoogleSQL](docs/googlesql.md), [commands](docs/commands.md), [gestures](docs/gestures.md), [editor groups](docs/editor-groups.md), [query history](docs/query-history.md), [hot exit](docs/hot-exit.md), [popout windows](docs/popout-windows.md), [multi-server and Cross-Engine queries](docs/multi-server-query.md) |
+| Results | [Result grid tools](docs/results-tools.md), [named results](docs/named-result-sets-scope.md), [operation progress](docs/result-operation-progress.md), [execution plans](docs/execution-plans.md) |
+| Connections and objects | [Connections](docs/connections-explorer.md), [network and proxies](docs/network.md), [BigQuery](docs/bigquery.md), [Object Explorer](docs/object-explorer.md), [Search Objects](docs/object-search.md), [object actions](docs/object-actions.md), [scripting](docs/scripting.md), [Table Designer](docs/table-designer.md) |
+| Monitoring | [Activity Monitor](docs/activity-monitor.md), [Query Store](docs/query-store.md), [Deadlock Graph Viewer](docs/deadlock-viewer.md), [SQL Server Agent](docs/sql-server-agent.md) |
+| Integration Services | [Catalog](docs/integration-services.md), [SSIS Studio](docs/ssis-studio.md), [remote SSIS host](docs/remote-ssis-host.md) |
+| App | [Getting Started](docs/getting-started.md), [settings](docs/settings.md), [themes](docs/themes/README.md), [status bar and memory](docs/status-bar-memory.md), [updates](docs/updates.md), [release notes](docs/release-notes.md), [About](docs/about.md) |
+| Internals | [Architecture](docs/architecture.md), [IPC protocol](docs/ipc.md), [connection ownership](docs/connection-ownership.md), [live data](docs/live.md), [search index](docs/search-index.md), [page compression](docs/page-compression-findings.md), [pivot performance](docs/pivot-performance-findings.md), [icons](docs/icons.md) |
+| Contributing | [Testing](docs/testing.md), [CI](docs/ci.md), [writing help guides](docs/help-authoring.md) |
+| Plans, not built yet | [Result comparison, next round](docs/result-comparison-next-plan.md), [universal popout windows](docs/universal-popout-windows-plan.md) |
 
 ## License
 

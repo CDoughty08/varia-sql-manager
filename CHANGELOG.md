@@ -76,7 +76,7 @@
 
 <!-- ui-fixes:output -->
 
-- **Long values load without shifting:** The text in Cell Preview and in tabs opened from a cell no longer moves sideways or wraps again as the line numbers get longer while the value loads.
+- **Smoother work with large values:** Cell Preview, and tabs opened from a cell, fill a value of many thousands of lines without pausing, moving sideways or wrapping again each time its line numbers gain a digit. Closing or switching to a tab with results takes less time before the editor responds.
 
 #### Execution plans
 
@@ -110,9 +110,10 @@
 - **Job Activity Monitor stays put when Agent stops:** a chip in its header says that SQL Server Agent stopped, with **Start Agent…** in its popover, or that the jobs could not be read again, with **Retry**. The buttons and the job list no longer move down for it.
 - **View History says how many jobs it takes:** with more than 64 jobs picked, both job monitors gray it out and say why instead of showing an error afterwards.
 - **A steadier Log File Viewer:** **Recycle** is now one menu that names the Agent and SQL Server logs, and its result and Delete History's no longer push the list down. **Delete History** speaks of one job when only one is checked. Buttons stay put as you choose logs, the title stays readable in small windows, the **Step #** box is no longer cut off, and messages use the free width of the list. While SQL Server Agent is stopped or the history cannot be read again, a chip in its header says so instead of a line that pushes the lists down.
-- **Agent menus and wording that agree:** **New** on SQL Server Agent also offers **Operator…** and, for SQL Server on Windows, **Alert…**; the Alerts folder offers **Add Recommended Alerts…**, written the same in Agent Overview and Operators and Notifications; jobs have a single **Compare Job…**; everything under **New** has the same icon; **Send test e-mail** has an envelope icon; **Enable** has the same icon in the job monitors' toolbars as in the menus; and dates and button order are consistent. **Delete** now has a bin icon throughout Object Explorer.
+- **Agent menus and wording that agree:** **Add Recommended Alerts…** is written the same everywhere; jobs have a single **Compare Job…**; everything under **New** has the same icon; **Send test e-mail** has an envelope icon; **Enable** has the same icon in the job monitors' toolbars as in the menus; and dates and button order are consistent. **Delete** now has a bin icon throughout Object Explorer.
 - **A tidier Schedules list:** every row has the same height and lines up its text, so switching a schedule on or off moves nothing. The header counts schedules instead of calling them all shared, and the timeline hides its scroll slider when everything fits.
 - **Icons after a restart:** Varia no longer starts without icons when it reopens straight into a job or another tab without an editor.
+- **Create SQL Server Agent alerts and operators from the Agent node:** Right-click SQL Server Agent in Object Explorer and choose **New › Alert…** (SQL Server on Windows) or **New › Operator…**. The Alerts folder now offers **Add Recommended Alerts…**. These items never appeared before. Logins below sysadmin see the same items, and what they open is read-only with the reason.
 
 <!-- ui-fixes:agentjob -->
 

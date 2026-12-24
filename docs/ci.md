@@ -12,10 +12,13 @@ the Measurements below with the new baseline.
   tested), every push to main and manual runs. Newer PR and main pushes cancel their earlier runs; manual runs always
   finish (tags run release.yml, not CI). The repository is public, so minutes cost nothing, but GitHub runs only 20 of its jobs at once (5 on
   macOS).
-- **Jobs.** A scope job classifies the complete change, then the 12 validation jobs start together, and a final
-  `CI result` job checks their outcomes. Each validation job builds what it needs, so one failure hides nothing and the
+- **Jobs.** A scope job classifies the complete change, then the validation jobs start together (11 on a PR,
+  12 on main), and a final `CI result` job checks their outcomes. Each validation job builds what it needs, so one failure hides nothing and the
   run takes as long as its longest job:
-  - `npm run check` on Linux, Windows and macOS.
+  - `npm run check` on Linux and Windows, plus macOS on main pushes and full manual runs. PRs leave macOS out for now:
+    GitHub cancels a macOS job no runner picks up in 15 minutes, which failed the required check without running anything.
+    The release gate needs a passing `CI result` on the tagged commit, so the main push is the macOS check before a
+    release ([release-notes.md](release-notes.md)). To bring macOS back to PRs, delete the matrix's `exclude`.
   - The live .NET checks on Linux in two jobs (`slot: [1, 2]`): slot 1 runs `--live-group 1/3`, `tests/*-live.test.ts`,
     the SQL language service live suite against the container, Kerberos, and BigQuery against its emulator
     (`--bigquery-emulator-live`, the image pinned by digest: about 2 s of checks after the pull on a developer machine).
@@ -25,8 +28,8 @@ the Measurements below with the new baseline.
     missing SQL configuration fails loudly instead of silently skipping live slices; the pinned BigQuery emulator is
     started only in the shard that owns `connections-smoke.mjs`) and three on Windows (`scripts/smoke-shards.mjs`, which
     splits `test:smoke` by each platform's times in its `suiteSeconds`). The other BigQuery suites (results, Explorer,
-    Job History) need no emulator: they run against loopback REST fakes on both platforms. macOS skips the PR smoke
-    shards to keep the 1-macOS-job-per-PR budget; a compact macOS UI smoke check runs inside macOS packaging (`package.yml`).
+    Job History) need no emulator: they run against loopback REST fakes on both platforms. macOS has no smoke
+    shards, to save its few runner slots; a compact macOS UI smoke check runs inside macOS packaging (`package.yml`).
   - Nothing in CI contacts a real BigQuery project: the real-project checks are local and opt-in (docs/testing.md).
   - The Linux benchmarks (`bench`, `bench:e2e -- --live`, `bench:grid -- --live`, and `bench:startup` under xvfb, with floors enforced).
 - **Report-only work stays off PRs.** Linux's 1024x768 repeats of the scripting and results suites (Windows runners'
@@ -228,8 +231,8 @@ in CLAUDE.md, which the owner decides.
    copies failed on these, so until they are fixed a stress run counts only failures outside them. TsqlFormatter:
    R2-SF7, R2-SF10a, R2-SF10b, R3-SF5a, R3-SF5b, R3-Adv8, R3-MF6 and "PR1001 Perf3". TsqlCompletion: "20 ScriptDom +
    IndexLookup completions" and "200 repeated SELECT INTO #r statements stay bounded". StatementScope: "perf bq".
-   IndexEditorLookup: T-3c. GoogleSqlParser: reading `.Span` on an 8k-term chain. IndexDb: "an idle TRUNCATE a reader
-   blocks backs off" and a 20 s wait in `Replacing`. BigQueryJobHistory: its three listing-resumes-from-its-page checks
+   IndexEditorLookup: T-3c. GoogleSqlParser: reading `.Span` on an 8k-term chain. IndexDb: a 20 s
+   wait in `Replacing`. BigQueryJobHistory: its three listing-resumes-from-its-page checks
    and a "Sequence contains no elements" crash in `Status`. BigQuerySession: "a plain close while the tab's job runs
    leaves the job and its session". ActivityAction: "Too many live views". Earlier runs also failed BigQueryIndex's
    "Wave 2 indexes ready starred project before slow sibling finishes listing".
@@ -259,8 +262,8 @@ Considered and rejected (do not re-propose without new numbers):
 
 ## Rules for keeping CI lean
 
-- **Budget per push across all workflows.** A code-changing PR push starts at most 12 validation jobs, 1 of them macOS,
-  plus the two short Linux scope and result jobs, which do not overlap their validation jobs (`tests/ci-workflow.test.ts`),
+- **Budget per push across all workflows.** A code-changing PR push starts at most 12 validation jobs, none of them macOS
+  for now, plus the two short Linux scope and result jobs, which do not overlap their validation jobs (`tests/ci-workflow.test.ts`),
   plus at most 3 packaging jobs, only when it changes packaging (`tests/release-workflow.test.ts`). A PR over 3,000
   changed files may skip Release builds silently: run them by hand (`workflow_dispatch`) when it touches packaging.
 - **Audit gate.** Dependency audits run in their own workflow (`audit.yml`: one job that audits npm's lockfile via

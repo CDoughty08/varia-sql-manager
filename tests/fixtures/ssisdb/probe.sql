@@ -1,13 +1,13 @@
--- The SSIS catalog probe (D-ssis S0). READ ONLY: no DDL, no DML, no catalog procedure calls. For a person to run against a
+-- The SSIS catalog probe. READ ONLY: no DDL, no DML, no catalog procedure calls. For a person to run against a
 -- created catalog, or against the catalog backup restored under another name, with Windows authentication:
 --   sqlcmd -S <server> -E -C -v CatalogDatabase=SSISDB -i tests/fixtures/ssisdb/probe.sql -o probe.out
--- Each section answers one item of D-ssis 14 (docs/integration-services.md, Verified on). Unlike Varia's own SQL it uses
+-- Each section answers a fact in docs/integration-services.md, Verified catalog facts. Unlike Varia's own SQL it uses
 -- metadata built-ins; the .NET drift check (SsisManifest) reads the same facts without them.
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 SET LOCK_TIMEOUT 5000;
 
-PRINT '== 1. Server, host platform, SSISDB state, RCSI, compatibility level (D-ssis 14.1, 14.8)';
+PRINT '== 1. Server, host platform, SSISDB state, RCSI, compatibility level';
 SELECT SERVERPROPERTY('ProductVersion') AS product_version, SERVERPROPERTY('EngineEdition') AS engine_edition;
 SELECT host_platform, host_distribution FROM sys.dm_os_host_info;
 SELECT name, state_desc, compatibility_level, is_read_committed_snapshot_on, snapshot_isolation_state_desc, user_access_desc,
@@ -20,7 +20,7 @@ SELECT description, hash FROM sys.trusted_assemblies;
 
 USE [$(CatalogDatabase)];
 
-PRINT '== 2. Indexes of the internal tables the tails read (D-ssis 14.2)';
+PRINT '== 2. Indexes of the internal tables the tails read';
 SELECT t.name AS table_name, i.name AS index_name, i.type_desc, i.is_primary_key, i.is_unique,
        STRING_AGG(c.name, ', ') WITHIN GROUP (ORDER BY ic.key_ordinal) AS keys
 FROM sys.tables AS t
@@ -99,7 +99,7 @@ FROM sys.tables AS t JOIN sys.schemas AS s ON s.schema_id = t.schema_id AND s.na
 JOIN sys.partitions AS p ON p.object_id = t.object_id AND p.index_id IN (0, 1)
 GROUP BY t.name ORDER BY rows DESC;
 
-PRINT '== 12. Catalog procedures that refuse SQL Server authentication (27123), themselves or through what they call (D-ssis 14.7)';
+PRINT '== 12. Catalog procedures that refuse SQL Server authentication (27123), themselves or through what they call';
 WITH refusing AS (
     SELECT m.object_id, 0 AS depth FROM sys.sql_modules AS m WHERE REPLACE(m.definition, N' ', N'') LIKE N'%RAISERROR(27123,%'
     UNION ALL
@@ -108,10 +108,10 @@ WITH refusing AS (
 SELECT p.name, CASE WHEN EXISTS (SELECT 1 FROM refusing AS r WHERE r.object_id = p.object_id) THEN 'refuses SQL Server authentication' ELSE '' END AS refusal
 FROM sys.procedures AS p WHERE SCHEMA_NAME(p.schema_id) = N'catalog' ORDER BY refusal, p.name;
 
-PRINT '== 13. SSISDB type map and the catalog errors Varia maps (D-ssis 14.8, 5.2)';
+PRINT '== 13. SSISDB type map and the catalog errors Varia maps';
 SELECT ssis_data_type, sql_data_type FROM [internal].[data_type_mapping] ORDER BY ssis_data_type, sql_data_type;
 SELECT message_id, text FROM sys.messages WHERE language_id = 1033 AND message_id BETWEEN 27100 AND 27299 ORDER BY message_id;
 
-PRINT '== 14. Database owner inside and outside, and the dbo user (D-ssis 14.9)';
+PRINT '== 14. Database owner inside and outside, and the dbo user';
 SELECT SUSER_SNAME(owner_sid) AS owner FROM sys.databases WHERE name = N'$(CatalogDatabase)';
 SELECT name, type, sid FROM sys.database_principals WHERE name = N'dbo';

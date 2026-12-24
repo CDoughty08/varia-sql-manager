@@ -55,8 +55,7 @@ SQL Tools Service
 
 Monaco Editor and Dockview
   electron.vite.config.ts patches monaco-editor and dockview at build time and quotes short fragments of their source
-  to do so. Both are MIT licensed and listed in section 4. The design mockup docs/mockups/bigquery-ui.html, which is
-  in the source repository only, embeds their style sheets and the codicon font described above.
+  to do so. Both are MIT licensed and listed in section 4.
 
 
 4. JAVASCRIPT PACKAGES

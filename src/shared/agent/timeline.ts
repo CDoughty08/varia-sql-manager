@@ -1,4 +1,4 @@
-// The Schedules Timeline (AG-14, docs/agent-ui-rethink.md › rx-timeline): when jobs run over the next 24 hours or 7 days, each run drawn
+// The Schedules Timeline (docs/sql-server-agent.md › Schedules Timeline): when jobs run over the next 24 hours or 7 days, each run drawn
 // for the job's usual duration (the median of its last successful runs, AG-6c/AG-6d), with overlaps between jobs flagged and explained, and
 // a job whose usual run outlasts the gap to its next start called out (Agent skips a start while the job still runs). Rows are jobs when
 // the login may read which job uses which schedule (sysadmin); below that, rows are the schedules themselves, each run lasting a minute.
