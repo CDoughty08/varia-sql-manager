@@ -326,11 +326,12 @@ export default function DataFlowView({
     ssisDocuments.columnLineage.requestReveal()
   }, [durableSession, ssisDocuments])
   // A column chosen on the canvas, or found schema changes, bring the pane up by themselves: leaving the Data Flow still
-  // gives its place back.
+  // gives its place back. What finishes after that is shown when the user is back.
+  const lineageTaskActiveRef = useRef(false)
   const raiseLineagePane = useCallback(() => {
     showLineagePrefRef.current = true
     if (durableSession) durableSession.dfShowLineagePanel = true
-    ssisDocuments.columnLineage.show(packageGraph.packageId)
+    if (lineageTaskActiveRef.current) ssisDocuments.columnLineage.show(packageGraph.packageId)
   }, [durableSession, packageGraph.packageId, ssisDocuments])
 
   const closeLineagePane = useCallback(() => {
@@ -356,8 +357,12 @@ export default function DataFlowView({
   const hasActiveLineageTask = active && Boolean(resolvedTaskId)
   useEffect(() => {
     if (!hasActiveLineageTask) return
+    lineageTaskActiveRef.current = true
     if (showLineagePrefRef.current) ssisDocuments.columnLineage.show(packageGraph.packageId)
-    return () => ssisDocuments.columnLineage.leave(packageGraph.packageId)
+    return () => {
+      lineageTaskActiveRef.current = false
+      ssisDocuments.columnLineage.leave(packageGraph.packageId)
+    }
   }, [hasActiveLineageTask, packageGraph.packageId, ssisDocuments])
 
   // Inline on-canvas rename state
@@ -1959,7 +1964,7 @@ export default function DataFlowView({
     ssisStudio,
     commitMutation,
     ofOpenTask,
-    revealLineagePane
+    raiseLineagePane
   ])
 
   const handleApplySchemaPropagation = useCallback(async (selectedChangeIds: readonly string[]) => {

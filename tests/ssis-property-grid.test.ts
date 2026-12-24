@@ -388,6 +388,33 @@ describe('SsisPropertyGrid', () => {
     expect(descBox.textContent).toContain('Property Description')
   })
 
+  it('shows long text whole in a tooltip and in one line at rest, unspelled, and drops a refused value\'s message with its object', () => {
+    const text = (id: string, value: string, over: object = {}): SsisPropertyDescriptor => ({ id, xmlKey: id, label: id, category: 'Task Properties', type: 'string', value, description: '', ...over })
+    const grid = (targetKey: string, more: readonly SsisPropertyDescriptor[] = []) => createElement(SsisPropertyGrid, {
+      descriptors: [text('Expression', '@[User::Tag] = 1', { multiline: true }), text('Message', 'Hello,\r\ndone', { multiline: true }), text('Path', 'C:\\Data'), ...more], targetKey, onChange: vi.fn(), checkValue: () => 'Too long.'
+    })
+    const { host, rerender } = mount(grid('t1'))
+    const field = (label: string) => host.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`)!
+    for (const [label, title] of [['Expression', '@[User::Tag] = 1'], ['Message', 'Hello,\r\ndone'], ['Path', 'C:\\Data']] as const) {
+      expect(field(label).getAttribute('spellcheck'), label).toBe('false')
+      expect(field(label).title, label).toBe(title)
+    }
+    expect([...host.querySelectorAll('.ssis-props-lines')].map(item => [item.textContent, item.nextElementSibling])).toEqual([['Hello,\ndone', field('Message')]])
+
+    act(() => { setFieldValue(field('Path') as HTMLInputElement, 'C:\\Data\\In') })
+    expect(field('Path').title).toBe('')
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Path: Too long.')
+    rerender(grid('t2'))
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+
+    // Only names longer than those of tasks and components widen their column, and not an attribute's own.
+    const widened = () => host.querySelector('.ssis-props-root')!.classList.contains('has-long-names')
+    rerender(grid('t3', [text('IsDestinationPathVariable', ''), text('DTS:SomeVeryLongCustomAttributeName', '', { isCustom: true })]))
+    expect(widened()).toBe(false)
+    rerender(grid('p', [text('SuppressConfigurationWarnings', '')]))
+    expect(widened()).toBe(true)
+  })
+
   it('handles write-only secret inputs and mixed multi-select placeholders', () => {
     const onChange = vi.fn()
     const descriptors: readonly SsisPropertyDescriptor[] = [

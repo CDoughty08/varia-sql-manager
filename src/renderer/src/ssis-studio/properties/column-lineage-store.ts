@@ -37,7 +37,7 @@ export interface ColumnLineageSnapshot {
   readonly closeSeq: number
   /** Bumps when a Data Flow shows the pane by itself, without the user asking: when it becomes active, or a column is chosen in it. */
   readonly showSeq: number
-  /** The active Data Flow views the pane is shown for; empty once the last one is left. */
+  /** The packages whose active Data Flow the pane is shown for; empty once the last one is left. */
   readonly shownFor: readonly string[]
 }
 
@@ -63,9 +63,11 @@ export class ColumnLineageStore extends SnapshotStore<ColumnLineageSnapshot> imp
     if (snap.binding?.ownerKey === ownerKey) this.publish({ ...snap, binding: null })
   }
 
-  clearPackage(packageId: string): void {
+  /** Forgets the packages that are gone, so none of them keeps the pane in front. */
+  prune(packageIds: ReadonlySet<string>): void {
     const snap = this.getSnapshot()
-    if (snap.binding?.packageId === packageId) this.publish({ ...snap, binding: null })
+    const binding = snap.binding && packageIds.has(snap.binding.packageId) ? snap.binding : null, shownFor = snap.shownFor.filter(id => packageIds.has(id))
+    if (binding !== snap.binding || shownFor.length !== snap.shownFor.length) this.publish({ ...snap, binding, shownFor })
   }
 
   requestReveal(): void {
@@ -81,21 +83,21 @@ export class ColumnLineageStore extends SnapshotStore<ColumnLineageSnapshot> imp
   }
 
   /** Shows the pane for the active Data Flow until `leave`. */
-  show(ownerKey: string): void {
+  show(packageId: string): void {
     if (this.disposed) return
     const snap = this.getSnapshot()
-    this.publish({ ...snap, showSeq: snap.showSeq + 1, shownFor: [...snap.shownFor.filter(key => key !== ownerKey), ownerKey] })
+    this.publish({ ...snap, showSeq: snap.showSeq + 1, shownFor: [...snap.shownFor.filter(id => id !== packageId), packageId] })
   }
 
-  leave(ownerKey: string): void {
+  leave(packageId: string): void {
     if (this.disposed) return
     const snap = this.getSnapshot()
-    if (snap.shownFor.includes(ownerKey)) this.publish({ ...snap, shownFor: snap.shownFor.filter(key => key !== ownerKey) })
+    if (snap.shownFor.includes(packageId)) this.publish({ ...snap, shownFor: snap.shownFor.filter(id => id !== packageId) })
   }
 
   disposeAll(): void {
     const snap = this.getSnapshot()
-    if (snap.binding) this.publish({ ...snap, binding: null })
+    if (snap.binding || snap.shownFor.length) this.publish({ ...snap, binding: null, shownFor: [] })
   }
 
   dispose(): void {

@@ -24,6 +24,8 @@ describe('SSIS Studio icons', () => {
       expect(new Set(buttonIcons(bar, 'Rename'))).toEqual(new Set(['']))
     }
     expect(buttonIcons(bars[0]!, 'Edit…')).toEqual([edit])
+    // The header of Properties has one for a connection and one for an item of a diagram.
+    expect([...read('properties/SsisPropertiesPane.tsx').matchAll(/label: 'Edit…',\n\s*icon: '([^']+)'/g)].map(match => match[1])).toEqual([edit, edit])
     expect(buttonIcons(read('ConnectionManagersTray.tsx'), 'Properties')).toEqual([properties])
 
     // Select and Pan have icons of their own, the same on both canvases.

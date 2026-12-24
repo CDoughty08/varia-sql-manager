@@ -76,6 +76,12 @@ const flow = {
   tracesByLineageId: {}, diagnostics: [], hasCycles: false, cycleComponentIds: [], layout: nightly.layout, taskLayout: { nodes: { [`${flowRef}\\a`]: saved(60, 80), [`${flowRef}\\b`]: saved(60, 260) }, annotations: [] },
   fileSha256: 'a'.repeat(64)
 } as SsisDataFlowGraphDto
+const schemaPlan = {
+  changes: [{
+    changeId: 'c', hopOrder: 1, componentId: 'b', componentName: 'b', componentKind: 'Aggregate', componentRole: 'Transform', changeKind: 'typeChanged', severity: 'safe', defaultSelected: true, canApply: true, lineageId: '1',
+    columnName: 'Id', targetCollection: 'inputColumn', summary: 'Id is longer'
+  }], safeCount: 1, warningCount: 0, breakingCount: 0, totalCount: 1, hasCycles: false, cycleComponentIds: [], warnings: []
+}
 const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
 
 async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly sessions?: PackageDesignerSessionStore; readonly view?: object } = {}) {
@@ -120,10 +126,11 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   let mounted = true
   const unmount = () => { if (mounted) { mounted = false; act(() => root.unmount()); host.remove() } }
   cleanups.push(unmount)
-  const view = designer === 'Control Flow' ? createElement(PackageDesignerTab, { packageId, packageName: 'Nightly.dtsx' }) : createElement(DataFlowView, {
-    packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn(), ...more.view
-  })
-  act(() => root.render(createElement(WorkbenchProvider, { workbench, children: view })))
+  let view: object = { packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn(), ...more.view }
+  const render = () => act(() => root.render(createElement(WorkbenchProvider, {
+    workbench, children: designer === 'Control Flow' ? createElement(PackageDesignerTab, { packageId, packageName: 'Nightly.dtsx' }) : createElement(DataFlowView, view as Parameters<typeof DataFlowView>[0])
+  })))
+  render()
   await act(async () => {})
   // The package designer keeps the canvas of its event handlers beside this one.
   const engine = await vi.waitFor(async () => {
@@ -132,6 +139,8 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   })
   return {
     host, engine, properties, columnLineage, menus, unmount,
+    changeView: (change: object) => { view = { ...view, ...change }; render() },
+    press: (name: string) => act(async () => { [...document.querySelectorAll('button')].filter(button => button.textContent?.includes(name)).at(-1)!.click() }),
     changeStudio: (change: object) => act(() => { snapshot = { ...snapshot, ...change }; for (const listener of [...studioListeners]) listener() }),
     resize: (next: number) => act(() => { width = next; for (const callback of [...resized]) callback() }),
     button: (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!,
@@ -163,7 +172,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(added.y + camera.y + added.height).toBeLessThanOrEqual(240)
   })
 
-  it('brings an inserted shared script and an inserted blueprint into view, selected', async () => {
+  it('brings an inserted shared script, blueprint and Script Component into view, selected', async () => {
     const controlFlow = designer === 'Control Flow', prefix = controlFlow ? '' : 'df-', bounds = { ...saved(3_000, 2_000) }
     const script = { name: 'Audit', kind: controlFlow ? 'scriptTask' : 'scriptComponent', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: '', usages: [] }
     const blueprint = { name: 'Standard', kind: controlFlow ? 'controlFlow' : 'dataFlow', version: '1.0', nodeCount: 1, edgeCount: 0, slots: { connections: [], parameters: [], variables: [], inputColumns: [] }, scripts: [] }
@@ -173,7 +182,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
         ? { addedExecutables: [task('print', 'Print', 'SendMail')], addedConstraints: [], addedLayoutNodes: { 'Package\\Print': bounds }, instanceRef: { memberIds: ['print'] } }
         : { dataFlow: { ...flow, components: [...engine.items.map(item => component(item.id, 'Sort')), component('print', 'Sort')] }, addedLayoutNodes: { [`${flowRef}\\print`]: bounds }, instanceRef: { memberIds: ['print'] } }
     }
-    const { host, engine } = await mountDesigner(designer, nightly, 2, { snapshot: { sharedScripts: [script], blueprints: [blueprint] }, studio })
+    const { host, engine, press } = await mountDesigner(designer, nightly, 2, { snapshot: { sharedScripts: [script], blueprints: [blueprint] }, studio })
     const inView = (ids: readonly string[]) => {
       expect([...engine.selected]).toEqual(ids)
       const camera = engine.cameras.at(-1)!, item = engine.items.find(placed => placed.id === ids[0])!
@@ -193,6 +202,14 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     await act(async () => { document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
     expect(engine.items).toHaveLength(4)
     inView(['print'])
+    if (controlFlow) return
+    // A Script Component asks for its type first.
+    const there = new Set(engine.items.map(item => item.id))
+    await insert('kind="ScriptComponent"')
+    expect(engine.items).toHaveLength(4)
+    await press('Insert on Canvas')
+    expect(engine.items).toHaveLength(5)
+    inView([engine.items.find(item => !there.has(item.id))!.id])
   })
 
   const select = (engine: FakeEngine, id: string) => act(() => { if (designer === 'Data Flow') engine.options.dataFlow!.onSelectComponents(new Set([id])); else engine.options.onSelectNodes(new Set([id])) })
@@ -309,9 +326,10 @@ describe('what the designers pass on', () => {
     const planSchemaPropagation = vi.fn(async (_input: { refreshedComponentId: string; components: readonly { refId: string }[] }) => ({ plan: { totalCount: 0 }, dataFlow: onDisk }))
     const instantiateBlueprint = async () => ({ dataFlow: { ...onDisk, components: [...onDisk.components, at(savedRef, 'Print')] }, addedLayoutNodes: { [`${savedRef}\\Print`]: saved(1_400, 80) }, instanceRef: { memberIds: [`${savedRef}\\Print`] } })
     const blueprint = { name: 'Standard', kind: 'dataFlow', version: '1.0', nodeCount: 1, edgeCount: 0, slots: { connections: [], parameters: [], variables: [], inputColumns: [] }, scripts: [] }
+    const applySchemaPropagation = vi.fn(async () => ({ dataFlow: onDisk, appliedCount: 1, remainingPlan: { totalCount: 0 } })), detachSharedScript = vi.fn(async () => ({ newSourcePath: 'scripts/Source' }))
     const onSidecarLayoutUpdated = vi.fn(), sessions = sessionStore()
-    const { engine, host, changeStudio } = await mountDesigner('Data Flow', { ...nightly, layout }, 2, {
-      sessions, snapshot: { blueprints: [blueprint] }, studio: { loadDataFlow: async () => onDisk, refreshMetadata, planSchemaPropagation, instantiateBlueprint }, view: { dataFlowTasks: [open], packageDirty: true, onSidecarLayoutUpdated }
+    const { engine, host, changeStudio, changeView, columnLineage, press } = await mountDesigner('Data Flow', { ...nightly, projectId: 'project', layout }, 2, {
+      sessions, snapshot: { blueprints: [blueprint] }, studio: { loadDataFlow: async () => onDisk, refreshMetadata, planSchemaPropagation, applySchemaPropagation, detachSharedScript, instantiateBlueprint }, view: { dataFlowTasks: [open], packageDirty: true, onSidecarLayoutUpdated }
     })
     const ids = ['Source', 'Derive'].map(name => `${liveRef}\\${name}`)
     const scopeOf = (refId: string) => scopePosition([
@@ -332,11 +350,24 @@ describe('what the designers pass on', () => {
 
     // A metadata refresh reads the saved package too: it is asked by a name that one has, and its answer goes under the task as well.
     act(() => engine.options.dataFlow!.onSelectComponents(new Set([ids[0]!])))
-    const press = (name: string) => act(async () => { [...host.ownerDocument.querySelectorAll('button')].filter(button => button.textContent?.includes(name)).at(-1)!.click() })
     await press('Refresh Metadata')
     await press('Run Metadata Refresh')
     expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Source' }))
     expect(planSchemaPropagation.mock.lastCall![0]).toMatchObject({ refreshedComponentId: ids[0], components: ids.map(refId => ({ refId })) })
+    expectUnderTask()
+
+    // So does what applying the changes it found gives back.
+    planSchemaPropagation.mockResolvedValueOnce({ plan: schemaPlan, dataFlow: onDisk })
+    await press('Refresh Metadata')
+    await press('Run Metadata Refresh')
+    act(() => columnLineage.binding!.onOpenPropagationDrawer!())
+    await press('Apply Selected (1)')
+    expect(applySchemaPropagation).toHaveBeenCalledTimes(1)
+    expectUnderTask()
+
+    // So does what is read again once a shared script is detached.
+    await act(async () => { getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')!.getAttribute('data-ssis-controller-id')!)!.detachScriptToLocalCopy!(ids[0]!) })
+    expect(detachSharedScript).toHaveBeenCalledTimes(1)
     expectUnderTask()
 
     // So does what a blueprint adds.
@@ -348,6 +379,15 @@ describe('what the designers pass on', () => {
     // And so does a reload.
     await act(async () => { changeStudio({ packageReloadSeqByPackage: { [packageId]: 1 } }) })
     expectUnderTask()
+
+    // The refresh form stays on its component when the task gets yet another name meanwhile.
+    act(() => engine.options.dataFlow!.onSelectComponents(new Set([ids[0]!])))
+    await press('Refresh Metadata')
+    await act(async () => changeView({ dataFlowTasks: [{ ...open, refId: 'Package\\Seq\\Again', objectName: 'Again' }] }))
+    expect(engine.items[0]!.id).toBe('Package\\Seq\\Again\\Source')
+    refreshMetadata.mockClear()
+    await press('Run Metadata Refresh')
+    expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Source' }))
   })
 
   it('says in the Event Handlers tab too that a small canvas has no minimap', async () => {
@@ -398,6 +438,40 @@ describe('what the designers pass on', () => {
     expect(columnLineage.getSnapshot()).toMatchObject({ showSeq: 1, shownFor: [packageId] })
     unmount()
     expect(columnLineage.getSnapshot().shownFor).toEqual([])
+  })
+
+  it('brings Column Lineage up for the changes a metadata refresh finds, and not once the Data Flow is left', async () => {
+    let finish = () => {}
+    const planSchemaPropagation = () => new Promise(resolve => { finish = () => resolve({ plan: schemaPlan, dataFlow: flow }) })
+    const refreshMetadata = async () => ({ ok: true, status: 'succeeded', engine: 'none', componentId: 'a', message: 'Refreshed', warnings: [], dataFlow: flow })
+    const { engine, columnLineage, press, changeView } = await mountDesigner('Data Flow', nightly, 2, { studio: { refreshMetadata, planSchemaPropagation } })
+    const { showSeq, revealSeq } = columnLineage.getSnapshot()
+    const refresh = async () => {
+      act(() => engine.options.dataFlow!.onSelectComponents(new Set(['a'])))
+      await press('Refresh Metadata')
+      await press('Run Metadata Refresh')
+    }
+    await refresh()
+    await act(async () => finish())
+    expect(columnLineage.binding!.propagationPlan).toBe(schemaPlan)
+    expect(columnLineage.getSnapshot()).toMatchObject({ showSeq: showSeq + 1, revealSeq, shownFor: [packageId] })
+
+    // Found after the user went on to the Control Flow, they wait for the way back.
+    await refresh()
+    changeView({ active: false })
+    await act(async () => finish())
+    expect(columnLineage.getSnapshot()).toMatchObject({ showSeq: showSeq + 1, revealSeq, shownFor: [] })
+    changeView({ active: true })
+    expect(columnLineage.getSnapshot()).toMatchObject({ showSeq: showSeq + 2, revealSeq, shownFor: [packageId] })
+  })
+
+  it('forgets the packages that are gone in Column Lineage', () => {
+    const store = new ColumnLineageStore()
+    for (const id of ['gone', 'open']) store.show(id)
+    store.prune(new Set(['open']))
+    expect(store.getSnapshot().shownFor).toEqual(['open'])
+    store.disposeAll()
+    expect(store.getSnapshot().shownFor).toEqual([])
   })
 
   it('keeps Column Lineage once the user asks for it, by command or toggle, and follows their tab changes', () => {

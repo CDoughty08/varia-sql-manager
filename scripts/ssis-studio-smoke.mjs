@@ -880,16 +880,11 @@ try {
   await expect(varsGrid).toBeVisible()
   await expect(varsGrid.getByLabel('Variable name BatchDate')).toHaveValue('BatchDate')
   await expect(varsGrid.getByLabel('Variable name RowThreshold')).toHaveValue('RowThreshold')
-  // The whole bar fits and Add Variable, the pane's main action, is always in it. In a narrower pane the bar may scroll,
-  // but never under or over More actions.
+  // The whole bar fits and Add Variable, the pane's main action, is always in it.
   const varsBar = page.getByRole('toolbar', { name: 'Package Variables toolbar' })
   for (const width of [1440, 1200]) {
     await resizeContent(application, page, width, 900)
-    const reach = async () => {
-      const { overflow, covered } = await toolbarReach(varsBar)
-      return width === 1440 ? { width, overflow, covered } : { width, covered: covered.filter(name => name !== 'Saved') }
-    }
-    await expect.poll(reach, { timeout: 15_000 }).toEqual(width === 1440 ? { width, overflow: 0, covered: [] } : { width, covered: [] })
+    await expect.poll(async () => ({ width, ...await toolbarReach(varsBar) }), { timeout: 15_000 }).toEqual({ width, overflow: 0, covered: [] })
     await expect(varsBar.getByRole('button', { name: 'Add Variable', exact: true })).toBeInViewport({ ratio: 1 })
   }
   await resizeContent(application, page, 1600, 1000)
@@ -900,14 +895,18 @@ try {
     await varsPane.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
     await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: title })
     await expect(varsBar.getByText('LoadSales.dtsx', { exact: true }), `package name at ${width} px`).toBeVisible({ visible: name })
-    await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
+    await expect.poll(() => toolbarReach(varsBar), { message: `Variables toolbar at ${width} px` }).toEqual({ overflow: 0, covered: [] })
     return toolbarEdges(varsBar)
   }
   // The narrowest pane with the title, the name and the label of the scope list, where the bar is fullest.
   await varsBarAt(960, { title: true, name: true })
   const overviewVarsBar = [], varsBarWidths = [930, 830, 800, 700, 660, 640]
   for (const width of varsBarWidths) overviewVarsBar.push(await varsBarAt(width, { title: false, name: true }))
-  await varsBarAt(540, { title: false, name: true })
+  // Down to the width of a pane docked at the side, a short name stands there whole.
+  for (const width of [540, 482, 332]) {
+    await varsBarAt(width, { title: false, name: true })
+    if (width !== 482) expect(await varsBar.getByText('LoadSales.dtsx', { exact: true }).evaluate(node => node.scrollWidth - node.clientWidth), `cut from the package name at ${width} px`).toBe(0)
+  }
   await varsPane.evaluate(node => { node.style.width = '830px' })
   // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
   await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
@@ -961,7 +960,7 @@ try {
   }, { timeout: 20_000 }).toBe(true)
 
   for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: true, name: false }), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
-  await varsBarAt(540, { title: false, name: false })
+  for (const width of [540, 332]) await varsBarAt(width, { title: false, name: false })
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
   // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas + interactive Column Lineage trace.

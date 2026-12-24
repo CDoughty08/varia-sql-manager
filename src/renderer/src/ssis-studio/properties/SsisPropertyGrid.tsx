@@ -17,6 +17,9 @@ import Icon from '../../Icon'
 import type { SsisPropertyGridProps } from './grid-types'
 import './ssis-properties.css'
 
+/** A longer name does not fit the usual name column. */
+const longNameChars = 26
+
 export default function SsisPropertyGrid({
   descriptors,
   targetKey,
@@ -80,6 +83,8 @@ export default function SsisPropertyGrid({
     [descriptors, addCustomLabel]
   )
   const customCategoryName = isProjectCustom ? 'Custom Project Properties' : 'Custom Attributes'
+  // Counted over all rows, so filtering moves nothing.
+  const longNames = useMemo(() => descriptors.some(d => !d.isCustom && d.label.length > longNameChars), [descriptors])
   const canAddCustom = Boolean(addCustomLabel && onAddCustom && !readOnly)
   const trimmedQuery = query.trim().toLowerCase()
   const showEmptyCustomCategory = Boolean(addCustomLabel && onAddCustom)
@@ -288,7 +293,7 @@ export default function SsisPropertyGrid({
     </div>
   }
 
-  return <div className={`ssis-props-root is-${variant}`} aria-label={ariaLabel}>
+  return <div className={`ssis-props-root is-${variant}${longNames ? ' has-long-names' : ''}`} aria-label={ariaLabel}>
     <div className="ssis-props-toolbar">
       <div className="ssis-props-sort-group" role="group" aria-label="Sort properties">
         <button
@@ -649,30 +654,38 @@ function PropertyValueEditor({
       event.stopPropagation()
     }
   }
+  // A tooltip over text being typed would cover it.
+  const text = { title: edited ? undefined : committedText || undefined, spellCheck: false }
+  const shown = multiline ? unixLines(draft) : draft
   const invalid = { 'aria-invalid': edited && problemId ? true : undefined, 'aria-describedby': problemId }
 
   // One line high until it has the focus, then it lies over the rows below, so nothing moves.
-  if (multiline) return <textarea
-    className="ssis-props-input ssis-props-textarea"
-    aria-label={descriptor.label}
-    placeholder={descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : undefined}
-    readOnly={locked}
-    rows={1}
-    value={unixLines(draft)}
-    onFocus={event => event.currentTarget.scrollIntoView?.({ block: 'nearest' })}
-    {...invalid}
-    onChange={event => editString(event.target.value)}
-    onBlur={event => {
-      event.currentTarget.scrollTop = 0
-      commitString()
-    }}
-    onKeyDown={event => {
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault()
+  if (multiline) return <>
+    {/* A text area at rest would show its first line alone, as if that were all. */}
+    {shown.includes('\n') && <span className="ssis-props-lines" aria-hidden="true">{shown}</span>}
+    <textarea
+      className="ssis-props-input ssis-props-textarea"
+      aria-label={descriptor.label}
+      placeholder={descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : undefined}
+      readOnly={locked}
+      rows={1}
+      value={shown}
+      onFocus={event => event.currentTarget.scrollIntoView?.({ block: 'nearest' })}
+      {...text}
+      {...invalid}
+      onChange={event => editString(event.target.value)}
+      onBlur={event => {
+        event.currentTarget.scrollTop = 0
         commitString()
-      } else if (event.key === 'Escape') revertOnEscape(event)
-    }}
-  />
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault()
+          commitString()
+        } else if (event.key === 'Escape') revertOnEscape(event)
+      }}
+    />
+  </>
 
   return <input
     type="text"
@@ -680,7 +693,8 @@ function PropertyValueEditor({
     aria-label={descriptor.label}
     placeholder={descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : undefined}
     readOnly={locked}
-    value={draft}
+    value={shown}
+    {...text}
     {...invalid}
     onChange={event => editString(event.target.value)}
     onBlur={commitString}

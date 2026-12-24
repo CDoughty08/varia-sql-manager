@@ -264,44 +264,46 @@ export default function VariablesDock({
         >{packageName}</span>
       </div>
 
-      <label className="ssis-toolbar-field">
-        <span>Scope</span>
-        <select
-          className="ui-field ssis-compact-select"
-          aria-label="Filter variables by scope"
-          value={scopeFilter}
-          onChange={event => activeStore.setScopeFilter(packageId, event.target.value)}
-        >
-          <option value="all">All Scopes ({scopes.length})</option>
-          <option value="kind:package">Package Scope</option>
-          <option value="kind:container">Containers</option>
-          <option value="kind:dataFlow">Data Flow</option>
-          <option value="kind:task">Tasks</option>
-          <option value="kind:eventHandler">Event Handlers</option>
-          {scopes.map(s => <option key={s.id} value={s.id}>{s.path}</option>)}
-        </select>
-      </label>
+      <div className="ssis-vars-filters">
+        <label className="ssis-toolbar-field">
+          <span>Scope</span>
+          <select
+            className="ui-field ssis-compact-select"
+            aria-label="Filter variables by scope"
+            value={scopeFilter}
+            onChange={event => activeStore.setScopeFilter(packageId, event.target.value)}
+          >
+            <option value="all">All Scopes ({scopes.length})</option>
+            <option value="kind:package">Package Scope</option>
+            <option value="kind:container">Containers</option>
+            <option value="kind:dataFlow">Data Flow</option>
+            <option value="kind:task">Tasks</option>
+            <option value="kind:eventHandler">Event Handlers</option>
+            {scopes.map(s => <option key={s.id} value={s.id}>{s.path}</option>)}
+          </select>
+        </label>
 
-      <div className="ssis-search-box ssis-dock-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={filter}
-          aria-label="Filter package variables"
-          placeholder="Filter variables…"
-          onChange={event => activeStore.setFilter(packageId, event.target.value)}
-        />
+        <div className="ssis-search-box ssis-dock-search">
+          <Icon name="search" />
+          <input
+            type="search"
+            value={filter}
+            aria-label="Filter package variables"
+            placeholder="Filter variables…"
+            onChange={event => activeStore.setFilter(packageId, event.target.value)}
+          />
+        </div>
+
+        <label {...overflowItem} className="ssis-sys-toggle">
+          <input
+            type="checkbox"
+            aria-label="Show System variables"
+            checked={showSystem}
+            onChange={event => activeStore.setShowSystem(packageId, event.target.checked)}
+          />
+          <span>System:: vars</span>
+        </label>
       </div>
-
-      <label {...overflowItem} className="ssis-sys-toggle">
-        <input
-          type="checkbox"
-          aria-label="Show System variables"
-          checked={showSystem}
-          onChange={event => activeStore.setShowSystem(packageId, event.target.checked)}
-        />
-        <span>System:: vars</span>
-      </label>
 
       <div className="ssis-toolbar-grow" />
 
@@ -314,6 +316,7 @@ export default function VariablesDock({
         className={`ui-button${dirty ? ' primary' : ''}`}
         data-control-variant={dirty ? undefined : 'secondary'}
         disabled={loading || saving || !dirty}
+        title={dirty ? 'Save variables' : 'The variables are saved'}
         onClick={() => { void handleSave() }}
       >
         <Icon name="save" />

@@ -255,10 +255,15 @@
 
 .ssis-props-row-main {
   display: grid;
-  /* Wide enough at the default pane width for all but the longest names, also in bold. */
+  /* Wide enough at the default pane width for the names of tasks and components, also in bold. */
   grid-template-columns: max(120px, 44%, min(164px, 50%)) minmax(0, 1fr);
   align-items: center;
   min-height: var(--varia-control);
+}
+
+/* The names of a package are longer: they fit here too, and its values are short. */
+.ssis-props-root.has-long-names .ssis-props-row-main {
+  grid-template-columns: max(120px, 44%, min(196px, 60%)) minmax(0, 1fr);
 }
 
 .ssis-props-key {
@@ -417,13 +422,41 @@
   padding-inline-start: 0;
 }
 
-/* Text of several lines: its first line at rest, all of it over the rows below while it is edited. */
+/* Text of several lines: one line at rest, all of it over the rows below while it is edited. */
 .ssis-props-textarea {
   display: block;
   padding-block: 1px;
   resize: none;
   overflow: hidden;
   white-space: pre;
+  text-overflow: ellipsis;
+}
+
+/* The lines run together in the place of a text area at rest, whose own text gives way to them. */
+.ssis-props-lines {
+  position: absolute;
+  z-index: 1;
+  inset-inline: calc(var(--varia-space-1) + 1px);
+  padding: 0 var(--varia-space-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--varia-input-foreground);
+  font-size: var(--varia-size-sm);
+  line-height: var(--varia-line-sm);
+  pointer-events: none;
+}
+
+.ssis-props-lines:has(+ [readonly]) {
+  color: var(--varia-disabledForeground);
+}
+
+.ssis-props-lines:has(+ :focus) {
+  display: none;
+}
+
+.ssis-props-lines + .ssis-props-textarea:not(:focus) {
+  -webkit-text-fill-color: transparent;
 }
 
 .ssis-props-textarea:focus {
@@ -526,6 +559,7 @@
   pointer-events: auto;
 }
 
+.ssis-props-row:is(:hover, :focus-within, .is-focused) .ssis-props-lines:not(:nth-last-child(2)),
 .ssis-props-row:is(:hover, :focus-within, .is-focused) .ssis-props-input:not(:last-child) {
   padding-inline-end: 24px;
 }

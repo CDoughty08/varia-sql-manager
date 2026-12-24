@@ -353,6 +353,8 @@ describe('designer layout rules', () => {
     expect(block('.ssis-props-fx-btn:not(.has-expr):disabled')).toContain('display: none;')
     // Half of a 332 px pane, and never less than the names had.
     expect(block('.ssis-props-row-main')).toContain('grid-template-columns: max(120px, 44%, min(164px, 50%)) minmax(0, 1fr);')
+    // A package has the longest one, which needs about 190 px in bold.
+    expect(block('.ssis-props-root.has-long-names .ssis-props-row-main')).toContain('grid-template-columns: max(120px, 44%, min(196px, 60%)) minmax(0, 1fr);')
     // Neither the mark of a changed value nor the button for an expression takes room from the name.
     expect(block('.ssis-props-key')).toContain('position: relative;')
     for (const selector of ['.ssis-props-mod-dot', '.ssis-props-fx-btn:not(.has-expr)']) expect(block(selector), selector).toContain('position: absolute;')
@@ -360,7 +362,9 @@ describe('designer layout rules', () => {
     expect(block('.ssis-props-val')).toContain('position: relative;')
     expect(block('.ssis-props-action-btn')).toMatch(/position: absolute;[\s\S]*opacity: 0;\n {2}pointer-events: none;/)
     expect(block('.ssis-props-select + .ssis-props-action-btn')).toContain('inset-inline-end: 24px;')
-    // Text of several lines grows over the rows below it.
+    // Text of several lines grows over the rows below it; at rest it ends in an ellipsis where it is cut.
+    for (const selector of ['.ssis-props-textarea', '.ssis-props-lines']) expect(block(selector), selector).toMatch(/overflow: hidden;[\s\S]*text-overflow: ellipsis;/)
+    expect(block('.ssis-props-lines:has(+ :focus)')).toContain('display: none;')
     expect(block('.ssis-props-textarea:focus')).toContain('position: absolute;')
     const share = (column: string) => Number(/width: ([\d.]+)%/.exec(rule(`.ssis-col-var-${column}`))![1])
     expect(share('scope')).toBeGreaterThanOrEqual(18.5)

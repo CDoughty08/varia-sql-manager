@@ -386,4 +386,9 @@ it('gives up a project card\'s version and the Variables filters before a name o
   const placed = rules.filter(rule => rule.at[0] === '@container ssis-variables (630px <= width < 960px)')
   expect(placed.find(rule => rule.selector === name)?.declarations).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'width', value: '0' }), expect.objectContaining({ property: 'min-width', value: '100%' })]))
   expect(placed.find(rule => rule.selector.endsWith(':is([data-icon], .ssis-dock-title)'))?.selector).toContain('.ssis-dock-pkg-name:not(.is-front)')
+  // Then Save is an icon, and in a pane docked at the side the filters have their own row, reached after the buttons above it.
+  expect(rules.find(rule => rule.at[0] === '@container ssis-variables (width < 630px)' && rule.selector.endsWith('.reserved-label'))?.declarations).toContainEqual({ property: 'position', value: 'absolute' })
+  const narrow = rules.filter(rule => rule.at[0] === '@container ssis-variables (width < 480px)')
+  expect(narrow.find(rule => rule.selector.startsWith('.ssis-dock-bar'))?.declarations).toEqual(expect.arrayContaining([{ property: 'flex-wrap', value: 'wrap' }, { property: 'reading-flow', value: 'flex-visual' }]))
+  expect(narrow.find(rule => rule.selector === '.ssis-vars-filters')?.declarations).toEqual(expect.arrayContaining([{ property: 'order', value: '1' }, { property: 'flex', value: '1 0 100%' }]))
 })

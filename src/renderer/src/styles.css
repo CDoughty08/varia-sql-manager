@@ -7731,11 +7731,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-dock-bar:not(:has([data-overflow-item]:not([data-overflowed]))) .ssis-dock-title-group > .ssis-dock-pkg-name { flex-shrink: 1; }
 .ssis-toolbar-sep { width: 1px; height: 18px; background: var(--varia-toolbar-separatorBackground); flex: none; }
 .ssis-toolbar-grow { flex: 1; min-width: 6px; }
+.ssis-vars-filters { display: contents; }
 .ssis-toolbar-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; flex: none; }
 .ssis-compact-select { height: 24px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); max-width: 175px; }
 /* The scope list says what it is for by its choices, so its label gives way before the package name is cut or Save has to scroll out of view. */
 @container ssis-variables (width < 960px) {
-  .ssis-dock-bar > .ssis-toolbar-field > span { display: none; }
+  .ssis-vars-filters > .ssis-toolbar-field > span { display: none; }
   .ssis-dock-bar .ssis-compact-select { max-width: 120px; }
   /* While its tab is in front, that names the package. */
   .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name.is-front { display: none; }
@@ -7773,15 +7774,30 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-dock-search { flex: 0 1 150px; min-width: 110px; max-width: 165px; }
 /* The two filters give way before the title does, and the title before Save has to. With no package open it always fits. */
 @container ssis-variables (width < 800px) {
-  .ssis-dock-bar > .ssis-toolbar-field { flex: 0 1 auto; min-width: 72px; }
-  .ssis-dock-bar .ssis-compact-select { min-width: 0; }
-  .ssis-dock-bar > .ssis-dock-search { min-width: 72px; }
+  .ssis-vars-filters > .ssis-toolbar-field { flex: 0 1 auto; min-width: 72px; }
+  .ssis-dock-bar .ssis-compact-select { min-width: 0; text-overflow: ellipsis; }
+  .ssis-vars-filters > .ssis-dock-search { min-width: 72px; }
 }
 @container ssis-variables (width < 700px) { .ssis-vars-add-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 @container ssis-variables (width < 630px) {
+  .ssis-variables-dock > .ssis-dock-bar, .ssis-variables-dock .ssis-dock-window-buttons { gap: var(--varia-space-1); }
+  .ssis-variables-dock .ssis-dock-title-group > * + * { margin-left: 0; }
+  /* The filters take what the name leaves instead of shrinking with it, so it is cut only when they are at their narrowest. */
+  .ssis-vars-filters > .ssis-toolbar-field { flex: 1000 1 72px; max-width: 120px; }
+  .ssis-vars-filters > .ssis-dock-search { flex: 1000 1 72px; }
+  .ssis-dock-bar .ssis-compact-select { flex: 1; }
+  .ssis-dock-bar > .ui-button > .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-dock-title-group:has(> .ssis-dock-pkg-name) > .ssis-dock-title { display: none; }
   /* The name needs the room of the icon and the count. */
   .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > :is([data-icon], .ssis-pill.neutral) { display: none; }
+}
+/* Below that the filters take a row of their own, as wide as the pane, and the name what the buttons leave. */
+@container ssis-variables (width < 480px) {
+  .ssis-dock-bar:has(> .ssis-vars-filters) { flex-wrap: wrap; row-gap: var(--varia-space-1); reading-flow: flex-visual; }
+  .ssis-vars-filters { display: flex; align-items: center; gap: var(--varia-space-2); order: 1; flex: 1 0 100%; min-width: min-content; }
+  .ssis-vars-filters > :is(.ssis-toolbar-field, .ssis-dock-search) { width: 0; max-width: none; }
+  .ssis-dock-bar .ssis-compact-select { max-width: none; }
+  .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name { flex: 1000 1 48px; max-width: max-content; }
 }
 .ssis-sys-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); cursor: pointer; white-space: nowrap; }
 .ssis-pill.error { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
