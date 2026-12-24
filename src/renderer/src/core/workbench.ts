@@ -825,7 +825,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const scriptingOptions = { getSnapshot: () => ({ options: scriptingOptionsFrom(settings.getSnapshot().values) }), subscribe: settings.subscribe }
   // A document focuses itself once drawn, unless a dialog, the palette or a menu has focus by then (focusWhenDrawn).
   const focusLater = (focus: () => void) => focusWhenDrawn(nextFrame, focus)
-  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, focusEditor: () => focusLater(() => documents.focusActive()),
+  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, warn: (key, message) => { notifications.notify({ severity: 'warning', key, message, autoHide: false }) }, focusEditor: () => focusLater(() => documents.focusActive()),
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal) })
   // The column profile's Ctrl+hover peek at the selected columns; the key dispatcher below feeds it held keys.
   const profilePeek = new ProfilePeekService({ gestures: gesturesFor(platform) })

@@ -21,6 +21,7 @@ import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { ExplorerMenuNode, ObjectMenuNode } from '../menus/targets'
+import { serverNameParts, type ServerNameParts } from '../../../shared/server-name.ts'
 import type { LiveConnection } from '../services/connections'
 import { ExplorerLoader, type ExplorerLimitValues, type LoaderLimits, type LoadOutcome, type LoadPriority, type LoadTask } from './loader'
 import { emptyRows, flatten, rowIndex, rowKindOf, rowOwner, RowKind, siblingPlan, type NodeError, type NodeNote, type NodeTable, type TreeNode, type VisibleRows } from './tree-model'
@@ -323,13 +324,17 @@ export function serverSublabel(connection: Pick<LiveConnection, 'serverVersion' 
   return connection.productVersion ? `(SQL Server ${connection.productVersion}${connection.login ? ' - ' + connection.login : ''})` : connection.serverVersion ? `(SQL Server ${connection.serverVersion})` : '(SQL Server)'
 }
 const connectionAvailable = (connection: LiveConnection): boolean => !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected')
+/** The name of a server without a custom name, in the parts its row shows apart; undefined for a custom name, which shows as given. */
+const ownServerName = (connection: { readonly displayName?: string; readonly server?: string; readonly options?: { readonly provider?: string } }): ServerNameParts | undefined =>
+  !connection.server || (connection.displayName && connection.displayName !== connection.server) ? undefined
+    : connection.options?.provider === 'bigquery' ? { name: connection.server } : serverNameParts(connection.server)
 /**
- * What the server band's second line shows: host (when an alias is set), major.minor version, and login ("prod-sql-01 · 16.0 · sa"
- * or "16.0 · sa"). A Windows login loses its domain or machine ("CONTOSO\dba" shows as "dba"), which would otherwise fill
+ * What the server band's second line shows: host (when an alias is set, else the domain the first line leaves out), major.minor
+ * version, and login ("prod-sql-01 · 16.0 · sa", "corp.contoso.com · 16.0 · sa" or "16.0 · sa"). A Windows login loses its domain or machine ("CONTOSO\dba" shows as "dba"), which would otherwise fill
  * the narrow pane and look the same on every server; the name and tooltip keep it.
  */
 export function serverBrief(connection: Pick<LiveConnection, 'serverVersion' | 'productVersion' | 'login'> & { readonly displayName?: string; readonly server?: string; readonly options?: { readonly provider?: string } }): string {
-  const host = connection.displayName && connection.server && connection.displayName !== connection.server ? connection.server : undefined
+  const own = ownServerName(connection), host = own ? own.domain : connection.server
   if (connection.options?.provider === 'bigquery') return [host, 'BigQuery', connection.login].filter(Boolean).join(' · ')
   // "16.0.4135.4" from the profile, or "16.00.4135" as SqlClient reports it.
   const [major, minor] = (connection.productVersion || connection.serverVersion).split('.').map(part => /^\d+$/.test(part) ? String(Number(part)) : part)
@@ -2069,6 +2074,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     node.lower = label.toLocaleLowerCase()
     node.sublabel = serverSublabel(connection)
     node.brief = serverBrief(connection)
+    node.serverName = ownServerName(connection)
     const facts = [connection.displayName ? connection.server : '', connection.engineEdition !== undefined && (cloudEngineEditions as readonly number[]).includes(connection.engineEdition) ? 'Only databases can be browsed on this edition.' : '']
     node.detail = facts.filter(Boolean).join(' · ') || undefined
     node.rev++

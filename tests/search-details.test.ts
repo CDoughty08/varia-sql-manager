@@ -9,7 +9,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { peekSpecs } from '../src/shared/explorer/peek'
 import { googleSqlLanguage } from '../src/renderer/src/languages/googlesql'
-import { Columns, sqlScopeOf, colouredEnd, shownChars, shownText, hitKindSpec, hitProperties, matchedLine, Properties, scrollKey } from '../src/renderer/src/search/SearchDetails'
+import { Columns, sqlScopeOf, colouredEnd, shownChars, shownText, hitKindSpec, hitNameEnds, hitProperties, matchedLine, Properties, scrollKey } from '../src/renderer/src/search/SearchDetails'
 import { agentJobStepFacts, agentJobStepsTable, agentOperatorDetails, sensitiveMask, ssisModelFacts, ssisParametersTable, ssisReferencesTable, ssisRunsTable, ssisVariablesTable } from '../src/renderer/src/search/agent-ssis-details'
 
 const ok = <T>(value: T): ApiResult<T> => ({ ok: true, value })
@@ -271,6 +271,10 @@ describe('Search Objects details pane', () => {
   })
 
   it('lists a hit\'s type and place before anything is read', () => {
+    // In the header a long parent gives way, so the column that was searched for stays; a table has nothing to give way for.
+    expect(hitNameEnds(column)).toEqual({ start: 'dbo.Orders.', end: 'Id' })
+    expect(hitNameEnds(trigger)).toEqual({ start: 'dbo.Orders.', end: 'trg_Audit' })
+    expect(hitNameEnds(table)).toEqual({ start: 'dbo.Orders', end: '' })
     expect(hitProperties(table)).toEqual([{ label: 'Type', value: 'Table' }, { label: 'Database', value: 'Sales' }, { label: 'Schema', value: 'dbo' }])
     expect(hitProperties(trigger)).toEqual([{ label: 'Type', value: 'Trigger' }, { label: 'Database', value: 'Sales' }, { label: 'Schema', value: 'dbo' }, { label: 'Table', value: 'Orders' }])
     expect(hitProperties({ object: { kind: 'login', name: 'app_reader' }, folder: 'logins', label: 'app_reader' })).toEqual([{ label: 'Type', value: 'Login' }])

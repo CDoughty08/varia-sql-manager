@@ -11,6 +11,7 @@ import { stylesheetRules } from './fixtures/css-rules'
 import { selectorParts } from './fixtures/css-cascade'
 import { colorKeys, cssVariable } from '../src/shared/theme/registry'
 import { contrastPairs } from '../src/shared/theme/contrast-pairs'
+import { serverNameParts } from '../src/shared/server-name'
 import { serverConnectionStatus } from '../src/renderer/src/explorer/connection-state'
 
 // A server row draws its connection colour through the theme, which server rendering has no store for.
@@ -301,7 +302,7 @@ describe('Object Explorer row visuals', () => {
     const chips = serverChips(2, [{ name: 'AG‮1', health: 1, role: 1 }])
     const status: RowStatus = { chips, live: true, words: chips.map(chip => chip.words).join(', ') }
     const markup = render(server(), { status })
-    expect(markup).toContain('<span class="status-pill-value">2</span><span class="status-pill-label"> Agent jobs running</span>')
+    expect(markup).toContain('<span class="status-pill-value">2</span><span class="status-pill-label"> Agent jobs</span>')
     // Group names are the server's text: markers for hidden characters, in the chip and its tooltip.
     expect(markup).toContain('<span class="status-pill-label">AG⟨U+202E⟩1 partially healthy</span>')
     expect(markup).toContain('title="Availability groups\nAG⟨U+202E⟩1: partially healthy, primary"')
@@ -323,7 +324,22 @@ describe('Object Explorer row visuals', () => {
     expect(markup).toContain('<span class="status-pill-label">PROD</span>')
     expect(markup).toContain('<span class="oe-sublabel">prod-sql-01 · 16.0 · sa</span>')
     expect(markup).toContain('<span class="oe-active" title="Server of the active query"')
-    expect(markup).toContain('Agent jobs running')
+    expect(markup).toContain('Agent jobs</span>')
+  })
+  it('shortens a server\'s own name in its middle, with its domain on the second line, and leaves a custom name as given', () => {
+    const own = server({ label: 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local', brief: 'corp.contoso.local · 16.0', serverName: serverNameParts('PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local') })
+    const markup = render(own)
+    expect(markup).toContain('<bdi class="oe-label" data-name="PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local"><span class="middle-ellipsis"><span>PROD-SQLCLUSTER-EU</span><span>-WEST-01</span></span></bdi>')
+    expect(markup).toContain('<span class="oe-sublabel">corp.contoso.local · 16.0</span>')
+    expect(markup).toMatch(/aria-label="PROD-SQLCLUSTER-EU-WEST-01\.corp\.contoso\.local \(SQL Server/)
+    expect(markup).toMatch(/title="PROD-SQLCLUSTER-EU-WEST-01\.corp\.contoso\.local /)
+    expect(render(server({ label: 'Reporting for everyone in the west' }))).toContain('<bdi class="oe-label">Reporting for everyone in the west</bdi>')
+  })
+  it('puts the check box in the icon\'s place while servers are picked, so names stay where they are', () => {
+    const icons = (markup: string) => (markup.match(/class="oe-icon[ "]/g) ?? []).length
+    expect([icons(render(server())), render(server()).includes('oe-server-check')]).toEqual([1, false])
+    const picking = render(server(), { inMultiSelect: true })
+    expect([icons(picking), picking.includes('oe-server-check')]).toEqual([0, true])
   })
   it('renders a compact PK badge on primary-key columns and marks column rows and static system folders', () => {
     const pkCol = node({ kind: 'column', label: 'OrderId', icon: 'key', sublabel: '(PK, int, not null)', level: 6, hasChildren: false })
@@ -347,6 +363,27 @@ describe('Object Explorer row styles', () => {
   /** The top-level declarations of `property` on rules that list `selector` (one part of a selector list, exactly). */
   const declared = (selector: string, property: string) => rules.filter(rule => selectorParts(rule.selector).includes(selector))
     .flatMap(rule => rule.declarations.filter(declaration => declaration.property === property).map(declaration => declaration.value))
+  it('let a server\'s chips give way before its address, and keep room for a word of them', () => {
+    const shrink = (selector: string) => Number(declared(selector, 'flex')[0].split(' ')[1])
+    expect(shrink('.oe-chips')).toBeGreaterThanOrEqual(1000 * shrink('.oe-server-sub .oe-sublabel'))
+    expect(declared('.oe-server-sub .oe-chips', 'min-width')).toEqual(['4em'])
+    // The end's parts share the line with the address; as one box they would hold their whole width.
+    expect(declared('.oe-server-sub-end', 'display')).toEqual(['contents'])
+  })
+  it('leave out a pinned row\'s chip glyphs in a narrow pane, where its pin button takes that room from the name', () => {
+    const narrow = stylesheetRules().filter(rule => rule.at.length === 1 && /^@container \(max-width:/.test(rule.at[0]) && rule.selector.startsWith('.oe-pinned-item .oe-chips'))
+    expect(narrow.flatMap(rule => rule.declarations)).toEqual([{ property: 'display', value: 'none' }])
+  })
+  it('give the picking check box the icon\'s width, so nothing beside it moves', () => {
+    expect([...declared('.oe-server-check', 'width'), ...declared('.oe-server-check', 'margin'), ...declared('.oe-icon', 'width')]).toEqual(['14px', '0 1px', '16px'])
+    expect(rules.filter(rule => rule.selector.includes('data-has-check'))).toEqual([])
+  })
+  it('fill a pinned server only when it is selected: the section above the rows is marked by its lines alone', () => {
+    const current = '.explorer-pin-band > .explorer-pinned-server[data-current-section]'
+    expect([declared(current, 'background'), declared(current, 'color'), declared(current, 'box-shadow').length]).toEqual([[], [], 1])
+    expect(declared('.explorer-pinned-server.explorer-row[data-selected]', 'background')).toEqual(['var(--varia-list-inactiveSelectionBackground)'])
+    expect(declared('.explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]', 'background')).toEqual(['var(--varia-list-activeSelectionBackground)'])
+  })
   it('colour each status badge by its state, a denied login and a database the login cannot open in amber', () => {
     const colours = Object.fromEntries(['disabled', 'error', 'unavailable', 'lost', 'noAccess', 'loading'].map(badge => [badge, declared(`.oe-badge[data-badge="${badge}"]`, 'color')]))
     expect(colours).toEqual({

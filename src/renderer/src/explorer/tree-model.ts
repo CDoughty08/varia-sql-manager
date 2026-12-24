@@ -2,6 +2,7 @@
 // functions over the node table, so they run (and are measured) in Node.
 import type { ExplorerErrorCode } from '../../../shared/contracts'
 import type { ConnectionLifecycle } from '../../../shared/connection-targets'
+import type { ServerNameParts } from '../../../shared/server-name.ts'
 import { explorerLimits, folderSpecs, kindSpecs, type ExplorerIcon, type FolderId, type NodeKind, type NodeStatus, type NodeSubtype } from '../../../shared/explorer/catalog.ts'
 import type { ExplorerNodeRef } from '../../../shared/explorer/refs.ts'
 import type { DatabaseRuntime } from '../../../shared/explorer/status.ts'
@@ -77,6 +78,8 @@ export interface TreeNode {
   descendants: number
   /** What a server row shows after its name ("16.0 · sa"); `sublabel` keeps SSMS's full text for its name and tooltip. */
   brief?: string
+  /** A server's own name in the parts its row shows apart; undefined where the label is a custom name. */
+  serverName?: ServerNameParts
   /** When the first page of the children shown now arrived (epoch ms). */
   updatedAt?: number
   /** When a refresh that kept the old children failed (epoch ms); cleared by the next first page. */

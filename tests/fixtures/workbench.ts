@@ -558,7 +558,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   settings.setReporter((message, kind) => kind === 'warning' ? commands.reportWarning(message) : commands.reportError(message))
   const scriptingOptions = { getSnapshot: () => ({ options: scriptingOptionsFrom(settings.getSnapshot().values) }), subscribe: settings.subscribe }
   const focusEditor = vi.fn()
-  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, focusEditor, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}) })
+  const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, warn: (key, message) => { notifications.notify({ severity: 'warning', key, message, autoHide: false }) }, focusEditor, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}) })
   // As the workbench wires it: Database Properties documents follow a database a dialog took offline or brought online, or deleted.
   const dialogs = new ObjectDialogService({
     api, get starts() { return starts }, connections, explorer, documents, files, focusEditor,

@@ -419,6 +419,19 @@ enforced, and list it while another session holds an uncommitted `ALTER LOGIN �
 | `disabled` | DISABLED | neutral | Disabled | The login is disabled: new connections are refused; open sessions continue. |
 | `noAccess` | CONNECT DENIED | warning | Permission to connect denied | CONNECT SQL is denied: the login cannot connect. |
 
+## Server rows
+
+A server row has two lines. The first is its name: a connection's custom name as given, otherwise the server's own name
+with its instance and port but without its domain. Short of room, a server's own name is cut in its middle, so the end,
+where the nodes of a cluster differ, stays ("PROD-SQLCLUST… -WEST-01"). The second line starts with what the first leaves
+out, the address of a named connection or the domain, then the version and login; the tooltip and the accessible name have
+the full name. Connect's list of connections cuts names the same way.
+
+Servers scrolled out of view stay as bands at the top and bottom edge. A band is filled only when its server is selected;
+the server whose objects are at the top of the view is the one the bands' lines set apart from the rows. While several servers
+are picked for a multi-server query, a check box takes the place of each server's icon and the selection bar lies over
+the footer, so no row moves ([Multi-server queries](multi-server-query.md)).
+
 ## Live status
 
 While Object Explorer shows (and Environment › Live Data › Show live status in Object Explorer is on), each connected
@@ -439,7 +452,8 @@ Object Explorer's views read slower than asked, and **Live status waiting** whil
 tooltip saying why and what helps. While waiting, job chips stay as last read, faded, and their tooltips and the row's
 accessible name say as of when; they come back by themselves once a slot frees. The chips are the only part of a row's
 end that gives way: the environment tag, item count and connection dot keep their size, and the label gives up the
-row's empty space first.
+row's empty space first. A pinned row leaves out its chips' glyphs in a narrow pane. On a server's second line the chips
+give way before its address, and never below a few letters.
 
 A connected BigQuery connection has its own background view, of the `bigquery.explorer` source, under the same rules: its
 node's chip counts the principal's own pending and running jobs in the billing project, from jobs.list (a free API call,
@@ -463,7 +477,7 @@ never a query). Its datasets have no runtime state, so they show no chips ([docs
 | database | COPYING | running | state 7: The database is being copied (Azure SQL Database copy). |
 | database | READ-ONLY / STANDBY | warning | is_read_only, or is_in_standby (a log-shipping standby) |
 | database | SINGLE USER / RESTRICTED USER | warning | user_access 1 or 2 |
-| server | n Agent jobs running | running | SQL Server Agent jobs of its current session that started and have not stopped (none while none runs) |
+| server | n Agent jobs | running | running SQL Server Agent jobs: those of its current session that started and have not stopped (none while none runs) |
 | server | n SSIS running | running | active SSIS Catalog executions (running, pending or stopping; none while none runs) |
 | server | <group> healthy / partially healthy / not healthy | success, warning, critical | the least healthy availability group (several: "n AGs …"); its tooltip names each group with its health and this replica's role |
 | agent | STOPPED | warning | the Agent service's state 1: SQL Server Agent is stopped: jobs, alerts and schedules do not run. |
@@ -472,10 +486,10 @@ never a query). Its datasets have no runtime state, so they show no chips ([docs
 | agent | RESUMING | running | the Agent service's state 5: SQL Server Agent is resuming. |
 | agent | PAUSING | running | the Agent service's state 6: SQL Server Agent is pausing. |
 | agent | PAUSED | warning | the Agent service's state 7: SQL Server Agent is paused. |
-| agent | n jobs running | running | as the server's chip; the node's sublabel says "Agent XPs disabled" while that option is 0, and an unknown service state shows no chip |
+| agent | n jobs | running | as the server's chip; the node's sublabel says "Agent XPs disabled" while that option is 0, and an unknown service state shows no chip |
 | agentJob | Running · step n/m | running | the job is executing, waiting for a worker thread or performing completion actions (Job Activity Monitor's agent.jobs read, while its Jobs folder is open); the step count where msdb gives it |
 | agentJob | Between retries / Suspended | warning | that is the job's execution status |
-| BigQuery server | n jobs running | running | the connection principal's own pending and running jobs in the billing project (jobs.list, a free API call; other principals' jobs are not counted, and "n+" once the count reaches its cap); none while none runs |
+| BigQuery server | n jobs | running | the connection principal's own pending and running jobs in the billing project (jobs.list, a free API call; other principals' jobs are not counted, and "n+" once the count reaches its cap); none while none runs |
 | agentJob | Failed | critical | the job is not running and its last run failed. While SQL Server Agent cannot run jobs (stopped, Agent XPs off, or neither readable) only this chip shows. A job the read finds disabled, or enabled, is dimmed with the disabled badge, or not, unless the row was listed after that read (a Disable or Enable lists it again at once), until the next read |
 | ssisCatalog | n running / n stopping | running / warning | active SSIS Catalog executions (ssis.explorer.status); quiet when none are active |
 | ssisFolder | n running / Stopping | running / warning | roll-up of active packages inside the folder; quiet when idle |

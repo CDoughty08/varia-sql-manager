@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { dialogLifecycle, longRunRefusals, rendererWatchdog } from './fixtures/dialog-lifecycle.mjs'
 import { sessionPrompts } from './fixtures/session-prompts.mjs'
-import { activeDocumentName, activeMenuItem, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, activeMenuItem, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerName, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -1486,7 +1486,7 @@ try {
     await submitConnect(liveConnectWin, connect, { timeout: 30000 })
     const liveServer = serverRows(page).first()
     await expect(liveServer).toBeVisible({ timeout: 30000 })
-    const liveName = await explorerLabel(liveServer).textContent(), wait = { timeout: 30000 }
+    const liveName = await explorerName(liveServer), wait = { timeout: 30000 }
     await expandExplorerPath(page, liveName, 'Databases', 'System Databases', wait)
     const master = await explorerRow(page, liveName, 'Databases', 'System Databases', 'master', wait), masterRow = await master.getAttribute('id')
     const liveTabs = await tabs().count()

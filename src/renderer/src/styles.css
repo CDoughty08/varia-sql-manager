@@ -361,7 +361,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-search-pane .object-search-query { gap: 0; padding: 0; }
 .object-search-pane .object-search-bar { height: var(--varia-bar); flex-shrink: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-tools-bar { height: var(--varia-bar); flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
-.oe-multi-bar { height: 26px; flex-shrink: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); background: var(--varia-list-inactiveSelectionBackground); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); color: var(--varia-list-inactiveSelectionForeground); }
+/* The selection bar lies over the footer, whose height it takes, so no row moves under the pointer while servers are picked. */
+.oe-multi-bar { position: absolute; inset: 0; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2) 0 var(--varia-space-3); background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)) var(--varia-sideBar-background); color: var(--varia-list-inactiveSelectionForeground); }
 .oe-multi-bar-label { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); font-weight: 600; }
 .oe-multi-bar-action { height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); line-height: 1; }
 .oe-multi-bar-clear { width: 20px; height: 20px; padding: 0; }
@@ -380,7 +381,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  * disappears on long listing names while the freshness scope ellipsizes. Height stays fixed to the stale badge's 20 px
  * pill so a failed refresh never moves the tree's bottom edge.
  */
-.explorer-footer { flex-shrink: 0; display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
+.explorer-footer { position: relative; flex-shrink: 0; display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--varia-space-2); height: calc(20px + 2 * var(--varia-space-1) + 1px); min-width: 0; overflow: hidden; padding: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: nowrap; border-top: 1px solid var(--varia-sideBarSectionHeader-border); }
 .explorer-freshness { display: flex; align-items: center; gap: var(--varia-space-1); flex: 1 1 0; height: 20px; min-width: 0; overflow: hidden; }
 .explorer-freshness-scope { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
 .explorer-freshness .stale-badge { flex-shrink: 0; }
@@ -406,14 +407,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 :root[data-theme-type="light"] .explorer-row.server[data-accent]::after { opacity: 0.32; }
 .oe-server-top { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-line-md); min-width: 0; }
 .oe-server-sub { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-line-xs); padding-left: 44px; min-width: 0; }
-.explorer-row.server[data-has-check] .oe-server-sub { padding-left: 62px; }
-.oe-server-check { width: 14px; height: 14px; flex: none; display: inline-grid; place-items: center; box-sizing: border-box; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); cursor: pointer; }
+/* As wide as the icon it stands in for, with its margins. */
+.oe-server-check { width: 14px; height: 14px; margin: 0 1px; flex: none; display: inline-grid; place-items: center; box-sizing: border-box; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); cursor: pointer; }
 .oe-server-check[data-checked] { background: var(--varia-button-background); border-color: var(--varia-button-background); color: var(--varia-button-foreground); }
 .oe-server-check .codicon { font-size: var(--varia-glyph-sm); line-height: 1; }
 .oe-icon-muted { opacity: 0.55; display: inline-flex; flex: none; }
-.oe-server-sub .oe-sublabel { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.oe-server-sub-end { display: flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; margin-left: auto; }
-.oe-server-sub-end:empty { display: none; }
+/* The address keeps its text and the chips give way beside it, down to a glyph, a count and a few letters; only then is the
+   address cut. The end's parts are laid out with the address (display: contents), so the glyph and the buttons never shrink. */
+.oe-server-sub .oe-sublabel { flex: 0 1 auto; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.oe-server-sub-end { display: contents; }
+.oe-server-sub-end > :first-child { margin-left: auto; }
+.oe-server-sub .oe-chips { min-width: 4em; }
 /* The active query's server (untinted by default; its glyph, .oe-active, marks it): hover and selection still show on it. */
 .explorer-row.active-connection { background: var(--varia-objectExplorer-activeConnectionBackground); transition: none; }
 .explorer-row:hover { background: var(--varia-list-hoverBackground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
@@ -433,11 +437,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-pin-band[data-edge="bottom"] > .explorer-pin-overflow > .explorer-pin-more { position: absolute; bottom: 0; }
 .explorer-pin-band > .explorer-pinned-server, .explorer-pin-more { box-shadow: inset 0 -1px var(--varia-sideBarSectionHeader-border); }
 .explorer-pin-band[data-edge="bottom"] > .explorer-pinned-server, .explorer-pin-band[data-edge="bottom"] .explorer-pin-more { box-shadow: inset 0 1px var(--varia-sideBarSectionHeader-border); }
-.explorer-pin-band > .explorer-pinned-server[data-current-section] { background: var(--varia-list-inactiveSelectionBackground); box-shadow: inset 0 1px 0 var(--varia-sideBarSectionHeader-border), inset 0 -1px 0 var(--varia-sideBarSectionHeader-border); transition: none; }
+/* The server whose rows are in view: ruled above and below. A fill would say it is the selected one. */
+.explorer-pin-band > .explorer-pinned-server[data-current-section] { box-shadow: inset 0 1px 0 var(--varia-sideBarSectionHeader-border), inset 0 -1px 0 var(--varia-sideBarSectionHeader-border); transition: none; }
 .explorer-pin-more { display: flex; align-items: center; justify-content: space-between; height: var(--varia-row); padding-inline-start: var(--varia-space-2); color: var(--varia-descriptionForeground); }
 .explorer-pinned-server.explorer-row:hover, .explorer-pin-more:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: inherit; }
-.explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected]:hover { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
-.explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected]:hover { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+.explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected]:hover { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
+.explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]:hover { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .explorer-pinned-server:focus-visible, .explorer-pin-more:focus-visible { outline-offset: -2px; }
 .explorer-pin-menu { position: fixed; inset: auto; margin: 0; width: anchor-size(width); max-height: var(--explorer-tree-height); padding: 2px 0; overflow: auto; overscroll-behavior: contain; color: var(--varia-menu-foreground); background: var(--varia-menu-background); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .explorer-pin-band[data-edge="top"] .explorer-pin-menu { position-anchor: --explorer-pins-top; position-area: bottom; }
@@ -455,8 +460,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    the active server's, a hovered or a selected row. The order and states follow the row's own rules above. */
 .explorer-row.active-connection .oe-badge { background: linear-gradient(var(--varia-objectExplorer-activeConnectionBackground), var(--varia-objectExplorer-activeConnectionBackground)) var(--varia-sideBar-background); }
 .explorer-row:hover .oe-badge { background: linear-gradient(var(--varia-list-hoverBackground), var(--varia-list-hoverBackground)) var(--varia-sideBar-background); }
-.explorer-row[aria-selected="true"] .oe-badge, .explorer-pinned-server[data-multi-selected] .oe-badge { background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)) var(--varia-sideBar-background); }
-.explorer-tree:focus .explorer-row[aria-selected="true"] .oe-badge, .explorer-tree-frame:focus-within .explorer-pinned-server[data-multi-selected] .oe-badge { background: linear-gradient(var(--varia-list-activeSelectionBackground), var(--varia-list-activeSelectionBackground)) var(--varia-sideBar-background); }
+.explorer-row[aria-selected="true"] .oe-badge, .explorer-pinned-server[data-selected] .oe-badge { background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)) var(--varia-sideBar-background); }
+.explorer-tree:focus .explorer-row[aria-selected="true"] .oe-badge, .explorer-tree-frame:focus-within .explorer-pinned-server[data-selected] .oe-badge { background: linear-gradient(var(--varia-list-activeSelectionBackground), var(--varia-list-activeSelectionBackground)) var(--varia-sideBar-background); }
 .oe-badge[data-badge="loading"] { animation: oe-spin var(--varia-motion-spin) steps(30) infinite; }
 @keyframes oe-spin { to { transform: rotate(360deg); } }
 :root.varia-reduced-motion .oe-badge[data-badge="loading"] { animation: none; }
@@ -509,6 +514,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
    jobs) shows; the row's name and tooltip still say them all. */
 @container (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
+/* A pinned row also holds its pin button, so in a narrow pane its chips keep their words and leave out the glyph. */
+@container (max-width: 24em) { .oe-pinned-item .oe-chips > .status-pill > :is(.codicon, .icon) { display: none; } }
 /* Chips whose view waits for a live slot are its last read's: faded and outlined, so a stale Running never reads as current. */
 .oe-chips.waiting > .status-pill { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
 .oe-actions { display: flex; gap: 2px; flex: none; }
@@ -1092,19 +1099,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-row.dimmed:not([aria-selected="true"]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"]) .oe-sublabel { color: GrayText; }
   .oe-icon-muted { opacity: 1; }
   .oe-icon-muted .oe-icon { color: GrayText; }
-  .oe-multi-bar { background: Canvas; color: CanvasText; border-bottom-color: CanvasText; }
+  .oe-multi-bar { background: Canvas; color: CanvasText; }
   .oe-multi-bar-action { border-color: ButtonText; }
   .oe-multi-bar-action:disabled { border-color: GrayText; color: GrayText; opacity: 1; }
   .oe-server-check { forced-color-adjust: none; background: Canvas; border-color: CanvasText; color: CanvasText; }
   .oe-server-check[data-checked] { background: Highlight; border-color: HighlightText; color: HighlightText; }
-  .explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-pinned-server.explorer-row[data-multi-selected]:hover,
-  .explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-multi-selected]:hover { background: Highlight; color: HighlightText; forced-color-adjust: none; }
-  .explorer-pinned-server[data-multi-selected]:focus-visible { outline: 2px solid HighlightText; outline-offset: -2px; }
-  .explorer-pinned-server[data-multi-selected] .status-pill { color: inherit; border-color: currentColor; background: transparent; }
-  .explorer-pinned-server[data-multi-selected] .oe-sublabel, .explorer-pinned-server[data-multi-selected] .oe-icon, .explorer-pinned-server[data-multi-selected] .oe-twistie, .explorer-pinned-server[data-multi-selected] .oe-active { color: HighlightText; }
-  .explorer-pinned-server[data-multi-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
-  .explorer-pinned-server[data-multi-selected] .oe-dot { border-color: HighlightText; background: HighlightText; }
-  .explorer-pinned-server[data-multi-selected] .oe-dot[data-state="error"], .explorer-pinned-server[data-multi-selected] .oe-dot[data-state="lost"] { border-color: HighlightText; background: Highlight; }
+  .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected]:hover,
+  .explorer-tree-frame:focus-within .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected], .explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]:hover { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .explorer-pinned-server[data-selected]:focus-visible { outline: 2px solid HighlightText; outline-offset: -2px; }
+  .explorer-pinned-server[data-selected] .status-pill { color: inherit; border-color: currentColor; background: transparent; }
+  .explorer-pinned-server[data-selected] .oe-sublabel, .explorer-pinned-server[data-selected] .oe-icon, .explorer-pinned-server[data-selected] .oe-twistie, .explorer-pinned-server[data-selected] .oe-active { color: HighlightText; }
+  .explorer-pinned-server[data-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
+  .explorer-pinned-server[data-selected] .oe-dot { border-color: HighlightText; background: HighlightText; }
+  .explorer-pinned-server[data-selected] .oe-dot[data-state="error"], .explorer-pinned-server[data-selected] .oe-dot[data-state="lost"] { border-color: HighlightText; background: Highlight; }
   /* The theme's outline can vanish on the system's selection colour; the focused row gets a 2 px outline in CanvasText, or HighlightText when selected. */
   .explorer-tree:focus .explorer-row[data-focused] { outline: 2px solid CanvasText; outline-offset: -2px; }
   .explorer-tree:focus .explorer-row[data-focused][aria-selected="true"] { outline: 2px solid HighlightText; outline-offset: -2px; }
@@ -1709,6 +1716,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .rg-cs.busy > .codicon { background: Highlight; forced-color-adjust: none; }
   .rg[data-held] .rg-cs, .rg[data-held] .rg-cf { color: GrayText; opacity: 1; }
 }
+/* Text cut in its middle (MiddleEllipsis): the start gives way, the end stays and is itself cut only when it cannot fit beside
+   an ellipsis. */
+.middle-ellipsis { display: flex; min-width: 0; white-space: pre; }
+.middle-ellipsis > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.middle-ellipsis > span:first-child { flex: 0 1 auto; }
+.middle-ellipsis > span:last-child { flex: none; max-width: calc(100% - 1.25em); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A window's query-prompt live region (promptStatusOf) is the body's last child: placed at its static position, below the
    app, it would make the page 1px taller than the window and scroll it. */
@@ -2895,8 +2908,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-scripting-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-scripting-more { flex-shrink: 0; white-space: nowrap; }
 .status-scripting button { flex-shrink: 0; color: inherit; border-color: currentColor; padding: 0 6px; font-size: var(--varia-size-xs); line-height: 14px; }
-.status-scripting button.status-scripting-notice { flex-shrink: 1; min-width: 0; border-color: transparent; padding: 0; text-align: start; cursor: pointer; }
-.status-scripting button.status-scripting-notice:hover { text-decoration: underline; }
 .global-error { display: flex; align-items: center; justify-content: space-between; background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); padding: 6px 12px; font-size: var(--varia-size-sm); }
 .global-error.warning { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 /* Tier 2 zero-shift state chip triggers & anchored floating popovers (StateChipPopover.tsx). */
@@ -4651,6 +4662,10 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .object-search-chosen-types > button { flex: none; padding: 0 var(--varia-space-1); color: var(--varia-chip-activeForeground); font-size: inherit; }
 .object-search-pane-status { display: flex; align-items: center; gap: var(--varia-space-1); }
 .object-search-pane-status > .object-search-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* With the searched server's name: the name gives way before the counts wrap. */
+.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server) { display: flex; white-space: pre; }
+.object-search-scope-server { flex: 0 1000 auto; min-width: 5em; overflow: hidden; text-overflow: ellipsis; }
+.object-search-scope-summary { flex: 0 1 auto; min-width: 0; white-space: pre-wrap; }
 .object-search-pane-status:has(> .object-search-summary:empty):not(:has(button)) { display: none; }
 .object-search-popover-button { flex: none; color: var(--varia-objectExplorer-actionForeground); }
 .object-search-popover-button[data-active], .object-search-type-button[data-active], .object-search-type-button[aria-expanded="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }
@@ -4756,7 +4771,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
   .object-search-details-sash { display: none; }
   .object-search-details { border-left: 0; border-top: 1px solid var(--varia-editorGroup-border); }
 }
-.search-details { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.search-details { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); }
 .search-details-head { height: auto; min-height: var(--varia-bar); flex-wrap: wrap; row-gap: var(--varia-space-1); padding-block: var(--varia-space-1); }
 .search-details-head > .peek-title { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 120px; flex: 1 1 140px; }
 @media (forced-colors: active) { .object-search-kind { border: 1px solid CanvasText; } }

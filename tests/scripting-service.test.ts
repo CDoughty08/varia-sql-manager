@@ -38,13 +38,13 @@ function setup(billedGate?: ConstructorParameters<typeof ScriptingService>[0]['b
   connections.add(connectionInfo('server-a'), connectionOptions)
   let options = { options: defaultScriptingOptions }
   const store = { getSnapshot: () => options, subscribe: () => () => {} }
-  const focusEditor = vi.fn()
+  const focusEditor = vi.fn(), warn = vi.fn()
   let ids = 0
-  const scripting = new ScriptingService({ api, documents, files, connections, options: store, focusEditor, timers, schedule: callback => { scheduled.push(callback) }, newId: () => `id-${++ids}`, ...billedGate ? { billedGate } : {} })
+  const scripting = new ScriptingService({ api, documents, files, connections, options: store, warn, focusEditor, timers, schedule: callback => { scheduled.push(callback) }, newId: () => `id-${++ids}`, ...billedGate ? { billedGate } : {} })
   cleanups.push(() => scripting.dispose())
   const tick = () => scheduled.splice(0).forEach(callback => callback())
   const setOptions = (next: typeof defaultScriptingOptions) => { options = { options: next } }
-  return { scripting, api, documents, files, connections, focusEditor, requests, advance, tick, setOptions }
+  return { scripting, warn, api, documents, files, connections, focusEditor, requests, advance, tick, setOptions }
 }
 
 describe('ScriptingService', () => {
@@ -71,7 +71,7 @@ describe('ScriptingService', () => {
       requests.at(-1)!.settle(ok('DROP …'))
       await running
       expect(files.saveCopy.mock.calls.at(-1)).toEqual([name, 'DROP …'])
-      expect(scripting.getSnapshot().notice).toMatchObject({ text: `Saved ${name}.`, kind: 'info' })
+      expect(scripting.getSnapshot().notice).toMatchObject({ text: `Saved ${name}.` })
     }
     files.saveCopy.mockResolvedValueOnce(undefined)
     scripting.dismissNotice()
@@ -87,7 +87,7 @@ describe('ScriptingService', () => {
     requests[0].settle(ok('SELECT [Id] FROM [dbo].[Orders]'))
     await running
     expect(api.writeClipboardText.mock.calls).toEqual([['SELECT [Id] FROM [dbo].[Orders]']])
-    expect(scripting.getSnapshot().notice).toMatchObject({ text: scriptingMessages.clipboard, kind: 'info' })
+    expect(scripting.getSnapshot().notice).toMatchObject({ text: scriptingMessages.clipboard })
     advance(3999)
     expect(scripting.getSnapshot().notice).toBeDefined()
     advance(1)
@@ -134,7 +134,7 @@ describe('ScriptingService', () => {
     expect(scripting.getSnapshot().jobs).toHaveLength(2)
     scripting.cancel(['id-1'])
     scripting.cancelAll()
-    expect(scripting.getSnapshot()).toMatchObject({ jobs: [], notice: { text: scriptingMessages.cancelled, kind: 'info' } })
+    expect(scripting.getSnapshot()).toMatchObject({ jobs: [], notice: { text: scriptingMessages.cancelled } })
     expect(scripting.running.getSnapshot()).toBe(false)
     expect(api.cancelScripting).not.toHaveBeenCalled()
     tick()
@@ -172,8 +172,8 @@ describe('ScriptingService', () => {
     connections.remove('server-a')
     expect(documents.newQuery).not.toHaveBeenCalled()
   })
-  it('turns error values and failed requests into messages, and notes warnings for 8 seconds', async () => {
-    const { scripting, requests, advance } = setup()
+  it('turns error values and failed requests into messages, and shows a script\'s warnings whole beside its notice', async () => {
+    const { scripting, warn, requests } = setup()
     const failed = scripting.run('create', 'newQuery', orders)
     requests[0].settle({ ok: true, value: { database: 'AppData', warnings: [], commands: 1, elapsedMs: 1, error: { code: 'ENCRYPTED', message: 'dbo.Orders is encrypted.', retryable: false } } })
     await expect(failed).rejects.toThrow('dbo.Orders is encrypted.')
@@ -183,11 +183,14 @@ describe('ScriptingService', () => {
     const warned = scripting.run('create', 'clipboard', orders)
     requests[2].settle(ok('CREATE …', 'AppData', ['Descriptive headers were left out.', 'A second warning.']))
     await warned
-    expect(scripting.getSnapshot().notice).toMatchObject({ kind: 'warning', text: 'Scripted dbo.Orders with a warning: Descriptive headers were left out.', title: 'Descriptive headers were left out.\nA second warning.' })
-    advance(7999)
-    expect(scripting.getSnapshot().notice?.kind).toBe('warning')
-    advance(1)
-    expect(scripting.getSnapshot().notice).toBeUndefined()
+    // The outcome stays in the status bar; what the script lacks is a warning that waits to be read, not a status text cut short.
+    expect(scripting.getSnapshot().notice?.text).toMatch(/clipboard/i)
+    expect(warn.mock.calls).toEqual([[expect.stringMatching(/^scripting:/), 'Scripted dbo.Orders with 2 warnings: Descriptive headers were left out. A second warning.']])
+    const again = scripting.run('create', 'clipboard', orders)
+    requests[3].settle(ok('CREATE …', 'AppData', ['Descriptive headers were left out.']))
+    await again
+    // Scripting the object again replaces its warning.
+    expect(warn.mock.calls[1]).toEqual([warn.mock.calls[0][0], 'Scripted dbo.Orders with a warning: Descriptive headers were left out.'])
   })
   it('refuses what it cannot script before sending anything', async () => {
     const { scripting, api, connections } = setup()

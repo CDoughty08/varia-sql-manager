@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
+import { nameEnds, serverNameParts } from '../../../shared/server-name.ts'
 import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexLeftOutCause, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectIndexStoreState, type ObjectSearchHit, type ObjectSearchOnDiskKind } from '../../../shared/explorer/search.ts'
 import { pagePath, settingDef } from '../../../shared/settings/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
@@ -8,6 +9,7 @@ import { observeResize } from '../core/windows'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
+import MiddleEllipsis from '../kit/MiddleEllipsis'
 import { formatAge } from '../kit/format'
 import SearchField from '../kit/SearchField'
 import { indexKeyResetText } from '../results/memory-details'
@@ -1219,6 +1221,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const paneSummary = result && asked && !state.requestId && !state.error && !result.problem && !result.partial
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
   const showHits = !pane || !!state.text.trim()
+  // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be.
+  const searched = pane && connectionList.filter(isLiveConnection).length > 1 ? workbench.connections.get(state.connectionId) : undefined
+  const searchedName = searched && (searched.displayName ? { name: searched.displayName } : serverNameParts(searched.server)).name
+  const searchedTitle = searched && [...new Set([searched.displayName || searched.server, searched.server])].map(displayText).join('\n')
   // Object Explorer's band: a splitter under the hits sizes it; until it moves the band sizes by its content.
   const sized = pane && showHits && paneSize !== undefined
   const share = () => {
@@ -1399,7 +1405,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
         {!pane && diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}
       </>}
       {pane ? <div className="object-search-pane-status">
-        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">{showHits ? paneSummary : ''}</p>
+        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">{showHits && paneSummary ? searchedName === undefined ? paneSummary : <>
+          <span className="object-search-scope-server" title={searchedTitle}><MiddleEllipsis {...nameEnds(displayText(searchedName))} spoken /></span>
+          <span className="object-search-scope-summary"> · {paneSummary}</span>
+        </> : ''}</p>
         {showHits && <SearchPopover label="Search and index details" title="Search details" icon="info" compact>
           <p className="object-search-index" title={freshnessTitle(index)}>{indexText}</p>{memoryNote && <p className="object-search-index">{memoryNote}</p>}{diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}{summary && <p className="object-search-index">{summary}</p>}
         </SearchPopover>}

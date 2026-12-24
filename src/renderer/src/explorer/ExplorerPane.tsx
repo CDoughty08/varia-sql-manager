@@ -122,9 +122,9 @@ function ExplorerSearch({ connectionId, inlineTools }: { readonly connectionId: 
 
 /**
  * The footer: how fresh the listing that shows the selected row is ("Tables · Updated 4 s ago", or "Stale since …" after
- * a refresh failed and kept the old rows), and how many servers are connected.
+ * a refresh failed and kept the old rows), and how many servers are connected. `children` lies over it: the selection bar.
  */
-function ExplorerFooter({ servers, live }: { readonly servers: number; readonly live: number }) {
+function ExplorerFooter({ servers, live, children }: { readonly servers: number; readonly live: number; readonly children?: ReactNode }) {
   const { explorer, live: liveData } = useWorkbench()
   const selected = useServiceSelector(explorer, snapshot => snapshot.selected)
   useServiceSelector(explorer, snapshot => {
@@ -155,6 +155,7 @@ function ExplorerFooter({ servers, live }: { readonly servers: number; readonly 
         {health?.state === 'waiting' ? <span className="stale-badge" data-stale=""><Icon name="warning" /><span>{words.label}</span></span> : <><span className="live-dot" aria-hidden="true" /><span>{words.label}</span></>}
       </span>
       : <span className="explorer-servers">{live ? `${live} connected server${live === 1 ? '' : 's'}` : servers ? 'No connected servers' : 'Windows & SQL authentication'}</span>}
+    {children}
   </div>
 }
 
@@ -230,31 +231,32 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
   return <>
     <div className="explorer-header pane-header" ref={header}><span className="pane-title">Object Explorer</span><ExplorerToolbar tools={headerTools} /><ExplorerMenuButton /></div>
     {searchable ? <ExplorerSearch connectionId={selectedServer} inlineTools={inlineToolbar} /> : <div className="explorer-tools-bar">{inlineToolbar}</div>}
-    {inMultiBar && <div className="oe-multi-bar" role="region" aria-label="Multi-server selection"
-      onKeyDown={event => {
-        if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-          event.preventDefault()
-          explorer.clearMultiSelect()
-          focusTree(header.current)
-        }
-      }}>
-      <span className="oe-multi-bar-label" title={multiSelectionLabel}>{multiSelectionLabel}</span>
-      <button type="button" className="primary oe-multi-bar-action"
-        disabled={!onNewMultiServerQuery && !canNewMultiQuery}
-        onClick={() => { if (onNewMultiServerQuery) onNewMultiServerQuery(); else void commands.execute('explorer.newMultiServerQuery', undefined, 'toolbar') }}>
-        New Query
-      </button>
-      <button type="button" className="icon-button oe-multi-bar-clear" aria-label="Clear selection" title="Clear selection (Escape)"
-        onClick={() => { explorer.clearMultiSelect(); focusTree(header.current) }}>
-        <Icon name="close" />
-      </button>
-    </div>}
     <div className="explorer-body" ref={background}>
       {serverCount ? <ExplorerErrorBoundary onReload={() => explorer.reset()} onReloaded={() => focusTree(header.current)}>
         <FaultProbe /><ExplorerTree activeConnectionId={activeConnectionId} activeQueryId={activeQueryId} /><PeekCard /></ExplorerErrorBoundary>
         : <EmptyState className="explorer-empty" icon="server" detail="Connect to SQL Server to browse databases and objects." actions={[{ label: 'Connect to server', run: () => void commands.execute('connection.connect', undefined, 'toolbar'), disabled: !connect, buttonRef: connectButton, primary: true }]} />}
       {error && <p className="explorer-error" role="alert">{error}</p>}
     </div>
-    <ExplorerFooter servers={serverCount} live={live} />
+    <ExplorerFooter servers={serverCount} live={live}>
+      {inMultiBar && <div className="oe-multi-bar" role="region" aria-label="Multi-server selection"
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+            event.preventDefault()
+            explorer.clearMultiSelect()
+            focusTree(header.current)
+          }
+        }}>
+        <span className="oe-multi-bar-label" title={multiSelectionLabel}>{multiSelectionLabel}</span>
+        <button type="button" className="primary oe-multi-bar-action"
+          disabled={!onNewMultiServerQuery && !canNewMultiQuery}
+          onClick={() => { if (onNewMultiServerQuery) onNewMultiServerQuery(); else void commands.execute('explorer.newMultiServerQuery', undefined, 'toolbar') }}>
+          New Query
+        </button>
+        <button type="button" className="icon-button oe-multi-bar-clear" aria-label="Clear selection" title="Clear selection (Escape)"
+          onClick={() => { explorer.clearMultiSelect(); focusTree(header.current) }}>
+          <Icon name="close" />
+        </button>
+      </div>}
+    </ExplorerFooter>
   </>
 }

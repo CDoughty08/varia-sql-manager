@@ -108,9 +108,10 @@ export function serverChips(runningJobs: number | null | undefined, groups: read
   const chips: StatusChip[] = []
   if (runningJobs !== null && runningJobs !== undefined && runningJobs > 0) {
     const count = Math.trunc(runningJobs), number = count.toLocaleString('en-US'), text = `${number} ${count === 1 ? 'job' : 'jobs'} running`
-    // The label names the Agent, so it does not read as SSIS executions; the words already say "SQL Server Agent".
+    // The label names the Agent, so it does not read as SSIS executions, and leaves "running" to the tooltip and the words:
+    // the server's address needs the room beside it.
     // A still glyph: replication and change data capture agents run as jobs that never end, and a spinner would never stop.
-    chips.push({ id: 'jobs', tone: 'running', label: `${number} Agent ${count === 1 ? 'job' : 'jobs'} running`, value: number, words: `SQL Server Agent: ${text}`, title: `SQL Server Agent: ${text}.`, icon: 'agent-job' })
+    chips.push({ id: 'jobs', tone: 'running', label: `${number} Agent ${count === 1 ? 'job' : 'jobs'}`, value: number, words: `SQL Server Agent: ${text}`, title: `SQL Server Agent: ${text}.`, icon: 'agent-job' })
   }
   if (runningSsis !== null && runningSsis !== undefined && runningSsis > 0) {
     const count = Math.trunc(runningSsis), number = count.toLocaleString('en-US'), text = `${number} SSIS ${count === 1 ? 'execution' : 'executions'} running`
@@ -156,7 +157,7 @@ export function agentChips(service: AgentServiceState | undefined, runningJobs: 
   if (state) chips.push({ id: 'service', tone: state.tone, label: state.label, words: state.words, title: state.title })
   if (runningJobs !== null && runningJobs !== undefined && runningJobs > 0) {
     const count = Math.trunc(runningJobs), number = count.toLocaleString('en-US'), text = `${number} ${count === 1 ? 'job' : 'jobs'} running`
-    chips.push({ id: 'jobs', tone: 'running', label: text, value: number, words: text, title: `SQL Server Agent: ${text}.`, icon: 'agent-job' })
+    chips.push({ id: 'jobs', tone: 'running', label: `${number} ${count === 1 ? 'job' : 'jobs'}`, value: number, words: text, title: `SQL Server Agent: ${text}.`, icon: 'agent-job' })
   }
   return service?.xps === 0 ? { chips, sublabel: agentXpsSublabel } : { chips }
 }
@@ -200,8 +201,8 @@ export function agentJobChips(row: AgentJobStatusRow, live: boolean): { readonly
  *  none runs. `more`: the count stopped at its cap, so it reads "10,000+". */
 export function bigQueryChips(runningJobs: number | null | undefined, more = false): StatusChip[] {
   if (runningJobs === null || runningJobs === undefined || runningJobs <= 0) return []
-  const count = Math.trunc(runningJobs), number = count.toLocaleString('en-US') + (more ? '+' : ''), text = `${number} ${count === 1 && !more ? 'job' : 'jobs'} running`
-  return [{ id: 'jobs', tone: 'running', label: text, value: number, words: `BigQuery: ${text}`, title: `BigQuery: ${text} in the billing project, started by this account.`, icon: 'agent-job' }]
+  const count = Math.trunc(runningJobs), number = count.toLocaleString('en-US') + (more ? '+' : ''), label = `${number} ${count === 1 && !more ? 'job' : 'jobs'}`, text = `${label} running`
+  return [{ id: 'jobs', tone: 'running', label, value: number, words: `BigQuery: ${text}`, title: `BigQuery: ${text} in the billing project, started by this account.`, icon: 'agent-job' }]
 }
 
 /** Live execution state for one SSIS package from `ssis.explorer.status`. */
@@ -273,14 +274,14 @@ export const statusChipDocs: readonly { readonly kind: 'server' | 'database' | '
   ...Object.entries(states).filter(([state]) => state !== '10').map(([state, value]) => ({ kind: 'database' as const, chip: value.label + (value.tone === 'running' && state !== '7' ? ' n %' : ''), tone: value.tone, when: `state ${state}${state === '6' ? ' or 10' : ''}: ${value.title}` })),
   { kind: 'database', chip: 'READ-ONLY / STANDBY', tone: 'warning', when: 'is_read_only, or is_in_standby (a log-shipping standby)' },
   { kind: 'database', chip: 'SINGLE USER / RESTRICTED USER', tone: 'warning', when: 'user_access 1 or 2' },
-  { kind: 'server', chip: 'n Agent jobs running', tone: 'running', when: 'SQL Server Agent jobs of its current session that started and have not stopped (none while none runs)' },
+  { kind: 'server', chip: 'n Agent jobs', tone: 'running', when: 'running SQL Server Agent jobs: those of its current session that started and have not stopped (none while none runs)' },
   { kind: 'server', chip: 'n SSIS running', tone: 'running', when: 'active SSIS Catalog executions (running, pending or stopping; none while none runs)' },
   { kind: 'server', chip: '<group> healthy / partially healthy / not healthy', tone: 'success, warning, critical', when: 'the least healthy availability group (several: "n AGs …"); its tooltip names each group with its health and this replica\'s role' },
   ...Object.entries(agentStates).map(([state, value]) => ({ kind: 'agent' as const, chip: value.label, tone: value.tone, when: `the Agent service's state ${state}: ${value.title}` })),
-  { kind: 'agent', chip: 'n jobs running', tone: 'running', when: 'as the server\'s chip; the node\'s sublabel says "Agent XPs disabled" while that option is 0, and an unknown service state shows no chip' },
+  { kind: 'agent', chip: 'n jobs', tone: 'running', when: 'as the server\'s chip; the node\'s sublabel says "Agent XPs disabled" while that option is 0, and an unknown service state shows no chip' },
   { kind: 'agentJob', chip: 'Running · step n/m', tone: 'running', when: 'the job is executing, waiting for a worker thread or performing completion actions (Job Activity Monitor\'s agent.jobs read, while its Jobs folder is open); the step count where msdb gives it' },
   { kind: 'agentJob', chip: 'Between retries / Suspended', tone: 'warning', when: 'that is the job\'s execution status' },
-  { kind: 'BigQuery server', chip: 'n jobs running', tone: 'running', when: 'the connection principal\'s own pending and running jobs in the billing project (jobs.list, a free API call; other principals\' jobs are not counted, and "n+" once the count reaches its cap); none while none runs' },
+  { kind: 'BigQuery server', chip: 'n jobs', tone: 'running', when: 'the connection principal\'s own pending and running jobs in the billing project (jobs.list, a free API call; other principals\' jobs are not counted, and "n+" once the count reaches its cap); none while none runs' },
   { kind: 'agentJob', chip: 'Failed', tone: 'critical', when: 'the job is not running and its last run failed. While SQL Server Agent cannot run jobs (stopped, Agent XPs off, or neither readable) only this chip shows. A job the read finds disabled, or enabled, is dimmed with the disabled badge, or not, unless the row was listed after that read (a Disable or Enable lists it again at once), until the next read' },
   { kind: 'ssisCatalog', chip: 'n running / n stopping', tone: 'running / warning', when: 'active SSIS Catalog executions (ssis.explorer.status); quiet when none are active' },
   { kind: 'ssisFolder', chip: 'n running / Stopping', tone: 'running / warning', when: 'roll-up of active packages inside the folder; quiet when idle' },

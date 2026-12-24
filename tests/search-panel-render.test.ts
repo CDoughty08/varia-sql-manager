@@ -608,5 +608,17 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     await act(async () => { objectSearch.setQuery('s1', { scope: 'names' }) })
     expect(checkbox?.disabled).toBe(true)
     expect(host.querySelector<HTMLButtonElement>('button[aria-label^="Search options"]')?.getAttribute('aria-label')).toBe('Search options')
+
+    // 3. The pane searches the server of the tree's selection: with a second server connected, its summary says which.
+    await act(async () => { objectSearch.setQuery('s1', { asked: { text: 'Sales' } }) })
+    const summary = () => host.querySelector('.object-search-pane-status .object-search-summary')!
+    expect(summary().textContent).toBe('0 results · 1 database')
+    const [first] = connections.getSnapshot(), connect = (servers: ReturnType<typeof connections.getSnapshot>) => (connections as unknown as { publish(servers: unknown): void }).publish(servers)
+    await act(async () => { connect([{ ...first, server: 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local', displayName: '' }, { ...first, id: 'c2', server: 'srv-2', displayName: 'srv-2' }]) })
+    const server = summary().querySelector('.object-search-scope-server')!
+    expect([server.getAttribute('title'), server.querySelector('.visually-hidden')!.textContent, server.querySelector('.middle-ellipsis')!.getAttribute('aria-hidden')]).toEqual(['PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local', 'PROD-SQLCLUSTER-EU-WEST-01', 'true'])
+    expect(summary().querySelector('.object-search-scope-summary')!.textContent).toBe(' · 0 results · 1 database')
+    await act(async () => { connect([{ ...first, displayName: 'ERP' }, { ...first, id: 'c2', server: 'srv-2', displayName: 'srv-2' }]) })
+    expect([summary().textContent, summary().querySelector('.object-search-scope-server')!.getAttribute('title')]).toEqual(['ERP · 0 results · 1 database', 'ERP\nsrv-1'])
   })
 })

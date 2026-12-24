@@ -19,6 +19,8 @@ import { ConnectionFolderBadge, PinnedItemActions } from './ExplorerPins'
 import type { RowStatus } from './ExplorerStatusService'
 import { RowKind, type TreeAction, type TreeNode } from './tree-model'
 import { serverConnectionStatus } from './connection-state'
+import MiddleEllipsis from '../kit/MiddleEllipsis'
+import { nameEnds } from '../../../shared/server-name.ts'
 
 const numbers = new Intl.NumberFormat('en-US')
 
@@ -288,6 +290,14 @@ export function Label({ text }: { text: string }) {
   return <bdi className="oe-label">{displayText(text)}</bdi>
 }
 
+/** A server's name: its own name keeps its end when cut and leaves its domain to the second line; a custom name shows as given. */
+function ServerLabel({ node }: { readonly node: TreeNode }) {
+  const own = node.serverName && displayText(node.serverName.name)
+  if (own === undefined || !node.serverName?.domain && !nameEnds(own).end) return <Label text={node.label} />
+  // `data-name` is the whole name, for what looks a row up by it.
+  return <bdi className="oe-label" data-name={displayText(node.label)}><MiddleEllipsis {...nameEnds(own)} /></bdi>
+}
+
 /** The text after a node's label: a server's version and login in brief (its name keeps SSMS's full text), or a lost one's state. */
 export const shownSublabel = (node: Pick<TreeNode, 'lost' | 'brief' | 'sublabel' | 'connectionLifecycle'>): string | undefined => {
   const status = serverConnectionStatus(node)
@@ -323,20 +333,22 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
     ? 'Multi-server selection is locked to BigQuery connections. Use New Cross-Engine SELECT… to query SQL Server and BigQuery together.'
     : 'Multi-server selection is locked to SQL Server connections. Use New Cross-Engine SELECT… to query SQL Server and BigQuery together.'
   const showCheck = !!inMultiSelect && !node.lost && !incompatible
+  // A state in the brief's place ("(Disconnected)") says nothing of the domain the label leaves out.
+  const domain = serverConnectionStatus(node) ? node.serverName?.domain : undefined
   return <>
     <span className="oe-server-top">
       {twistie}
-      {showCheck && <span className={`oe-server-check${multiSelected ? ' checked' : ''}`} data-checked={multiSelected ? '' : undefined} aria-hidden="true">
+      {/* The check box takes the icon's place, so names stay where they are when picking servers starts. */}
+      {showCheck ? <span className={`oe-server-check${multiSelected ? ' checked' : ''}`} data-checked={multiSelected ? '' : undefined} aria-hidden="true">
         {multiSelected && <Icon name="check" />}
-      </span>}
-      {incompatible ? <span className="oe-icon-muted">{icon}</span> : icon}
-      <Label text={node.label} />
+      </span> : incompatible ? <span className="oe-icon-muted">{icon}</span> : icon}
+      <ServerLabel node={node} />
       <RowEnd connection={connectionState(node)}>
         {tag && <EnvironmentTag environment={environment} place="explorer" />}
       </RowEnd>
     </span>
     <span className="oe-server-sub">
-      {sublabel && <span className="oe-sublabel">{displayText(sublabel)}</span>}
+      {sublabel && <span className="oe-sublabel">{displayText(domain ? `${sublabel} · ${domain}` : sublabel)}</span>}
       {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}
       <span className="oe-server-sub-end">
         {incompatible && lockedProvider && <span className="oe-lock-tag" aria-hidden="true">
@@ -351,8 +363,8 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
 }
 
 /** A shortcut to the server's real tree row, with the same 44 px 2-line band and connection indicators. */
-export function PinnedServerRow({ node, edge, current, active, color, environment, status, menu, top, jump, multiSelected, inMultiSelect, incompatible, lockedProvider, onServerMouseDown }: {
-  node: TreeNode; edge: 'top' | 'bottom'; current: boolean; active: boolean; color: string | undefined; environment?: string; status?: RowStatus; menu: boolean; top?: number; jump(): void
+export function PinnedServerRow({ node, edge, current, active, color, environment, status, menu, top, jump, selected, multiSelected, inMultiSelect, incompatible, lockedProvider, onServerMouseDown }: {
+  node: TreeNode; edge: 'top' | 'bottom'; current: boolean; /** The tree's selected row, or one of the picked servers. */ selected: boolean; active: boolean; color: string | undefined; environment?: string; status?: RowStatus; menu: boolean; top?: number; jump(): void
   multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId; onServerMouseDown?: (event: RowMouseEvent) => void
 }) {
   const { explorer, gestures, notifications } = useWorkbench()
@@ -431,13 +443,12 @@ export function PinnedServerRow({ node, edge, current, active, color, environmen
     : undefined
   const lockDescription = lockDescriptionOf(incompatible, lockedProvider)
   const tooltipFacts = [status?.words && displayText(status.words), tag?.description, lockDescription]
-  const nameFacts = [status?.words && displayText(status.words), tag?.description, multiSelected && 'selected', lockWords]
+  const nameFacts = [status?.words && displayText(status.words), tag?.description, selected && 'selected', lockWords]
   const name = [`Jump to ${rowName(node)}`, ...nameFacts, active && 'server of the active query', current && 'current section'].filter(Boolean).join(', ')
-  const hasCheck = !!inMultiSelect && !node.lost && !incompatible
   return <button ref={menuTarget} type="button"
-    className={`explorer-row server explorer-pinned-server${active ? ' active-connection' : ''}${node.lost ? ' lost dimmed' : ''}${multiSelected ? ' multi-selected' : ''}${incompatible ? ' dimmed engine-incompatible' : ''}`}
+    className={`explorer-row server explorer-pinned-server${active ? ' active-connection' : ''}${node.lost ? ' lost dimmed' : ''}${incompatible ? ' dimmed engine-incompatible' : ''}`}
     style={accentStyle(accent, top === undefined ? undefined : { top })} data-accent={accent ? '' : undefined} data-current-section={current || undefined}
-    data-multi-selected={multiSelected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined} data-has-check={hasCheck ? '' : undefined}
+    data-selected={selected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     role={menu ? 'menuitem' : undefined} tabIndex={menu ? -1 : undefined}
     aria-label={name} title={clip([rowTooltip(node), ...tooltipFacts].filter(Boolean).join('\n'))} onMouseDown={handleMouseDown} onClick={handleClick} onKeyDown={handleKeyDown}>
     <ServerBandContent node={node} twistie={<span className="oe-twistie"><Icon name={edge === 'top' ? 'chevron-up' : 'chevron-down'} /></span>}
@@ -464,7 +475,6 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, f
   const gestures = useOptionalWorkbench()?.gestures
   const accent = useConnectionAccent(color)
   const style = accentStyle(accent, { transform: `translateY(${top}px)` })
-  const hasCheck = !!inMultiSelect && !node.lost && !incompatible
   const lastToggleAt = useRef(-Infinity)
   const lockDescription = lockDescriptionOf(incompatible, lockedProvider)
   const description = [rowDescription(node, note), lockDescription].filter(Boolean).join(' ') || undefined
@@ -474,7 +484,7 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, f
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
     aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={description} title={clip(fullTooltip)} style={style} draggable={draggable || undefined}
     data-accent={accent ? '' : undefined} data-peekable={peekable || undefined} data-drop={drop}
-    data-focused={focused ? '' : undefined} data-multi-selected={multiSelected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined} data-has-check={hasCheck ? '' : undefined}
+    data-focused={focused ? '' : undefined} data-multi-selected={multiSelected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     onMouseDown={event => {
       const target = event.target as Element | null
       if (event.button === 0 && !target?.closest?.('.oe-twistie') && !target?.closest?.('.oe-star-button') && !target?.closest?.('.oe-actions')

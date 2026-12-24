@@ -1214,10 +1214,12 @@ export const explorerDropLine = page => explorerTree(page).locator('[role="treei
 /** Offline roots may name a concise recovery reason and their environment after Disconnected. */
 export const lostServerRows = page => serverRows(page).and(explorerTree(page).getByRole('treeitem', { name: /\(Disconnected(?: · [^)\r\n]{1,80})?\)(?:, [^\r\n]{1,256})?$/ }))
 export const explorerLabel = row => row.locator(part.explorerLabel)
+/** A row's whole name, which a server's label may show without its domain. */
+export const explorerName = row => explorerLabel(row).evaluate(label => label.dataset.name ?? label.textContent)
 export const explorerSublabel = row => row.locator(part.explorerSublabel)
 export const itemCount = row => row.locator(part.explorerCount)
 export const connectionDot = row => row.locator(part.explorerDot)
-/** A row's live status chips, in order; each one's text is its whole label ("RESTORING 42 %", "2 Agent jobs running"). */
+/** A row's live status chips, in order; each one's text is its whole label ("RESTORING 42 %", "2 Agent jobs"). */
 export const statusChips = row => row.locator(`${part.explorerChips} ${part.statusPill}`)
 /** The server rows marked as the active query's server (at most one). */
 export const activeServerRows = page => serverRows(page).filter({ has: page.locator(part.explorerActive) })

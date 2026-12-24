@@ -84,7 +84,12 @@
 
 #### Object Explorer
 
-<!-- ui-fixes:explorer -->
+- **Steadier Object Explorer:** Picking a second server for a multi-server query no longer moves the tree. The selection bar takes the place of the footer, and each check box the place of the server's icon.
+- **Clearer server rows:** A long server name keeps its end, so the nodes of a cluster can be told apart, and its domain moves to the second line; Connect's list of connections does the same. A connection with a custom name shows its address first. The running jobs badge is shorter ("3 Agent jobs"), so the address and SQL Server Agent's name stay readable in a narrow pane.
+- **Selection you can trust:** Of the servers held at the edges of Object Explorer, only the selected one is filled. The server you have scrolled into no longer looks selected too.
+- **Search says where it looked:** With more than one server connected, Object Explorer's search names the server its results come from.
+- **Search details in the right size:** The details beside Search Objects use the app's normal text size, and a column's name stays visible when its table's name is long.
+- **Script warnings you can read:** When a script may be missing parts, for example because of permissions, the whole warning shows in a notification that stays until you dismiss it.
 
 #### Object dialogs and designers
 

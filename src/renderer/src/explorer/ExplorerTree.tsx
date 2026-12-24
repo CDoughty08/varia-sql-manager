@@ -697,6 +697,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
       return <PinnedServerRow key={node.id} node={node} edge={edge} current={edge === 'top' && bands.current === index} menu={menu} top={top}
         active={node.connectionId === activeConnectionId} color={accents.get(node.connectionId)} environment={environments.get(node.connectionId)}
         status={rowStatus(statuses.get(node.connectionId), node, undefined, ssisExplorer)}
+        selected={multiSelected.length > 0 ? !node.lost && multiSelectedSet.has(node.id) : node.id === selected}
         multiSelected={!node.lost && multiSelectedSet.has(node.id)} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider}
         onServerMouseDown={event => handleServerMouseDown(node.id, event, !menu, false)}
         jump={() => {

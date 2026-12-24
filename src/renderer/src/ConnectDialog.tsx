@@ -23,6 +23,7 @@ import DialogFooter from './kit/DialogFooter'
 import InlineError, { type ErrorAction } from './kit/InlineError'
 import { SplitSash } from './kit/ResizableSplit'
 import SearchField from './kit/SearchField'
+import MiddleEllipsis from './kit/MiddleEllipsis'
 import Segmented from './kit/Segmented'
 import TabLabel from './kit/TabLabel'
 import Summary from './kit/Summary'
@@ -32,6 +33,7 @@ export type { ConnectIncomingRequest }
 import { EnvironmentField } from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
 import { environmentTag } from '../../shared/environments'
+import { nameEnds, serverNameParts } from '../../shared/server-name'
 import { entryKey, parseEnvironment, savedEntry } from './services/environments'
 import { trapFocus } from './trap-focus'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
@@ -1846,7 +1848,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         <span className="connection-swatch" style={{ backgroundColor: theme.accent(profile.options.color) ?? 'var(--varia-connection-default)' }} />
         <Icon name="bigquery" />
         <span>
-          <span className="connection-choice-title">{connectedLive && <span className="connect-live-dot" title="Connected in Object Explorer" aria-hidden="true" />}<strong>{name}</strong><EnvironmentTag environment={profile.options.environment} place="list" /></span>
+          <span className="connection-choice-title">{connectedLive && <span className="connect-live-dot" title="Connected in Object Explorer" aria-hidden="true" />}<strong>{profile.options.displayName ? name : <MiddleEllipsis {...nameEnds(name)} spoken />}</strong><EnvironmentTag environment={profile.options.environment} place="list" /></span>
           <small>{profile.options.displayName ? profile.options.project + ' · ' : ''}{bigQueryRowDetail(profile)}</small>
         </span>
       </button>
@@ -1861,14 +1863,16 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const memberKey = connectionFolderMemberKey({ options: profile.options })
     const connectedLive = liveTargets.profileIds.has(profile.id) || (!!k && liveTargets.sqlKeys.has(k))
     const name = profile.options.displayName || profile.options.server
-    const detail = [profile.options.displayName ? profile.options.server : '', profile.options.database || '', showsIdentity(profile.options.authentication) ? identityOf(profile.options.authentication) : profile.options.username ?? ''].filter(Boolean).join(' · ')
+    // As Object Explorer's server rows: a server without a custom name keeps the end of its own name, and its domain leads the second line.
+    const own = profile.options.displayName ? undefined : serverNameParts(profile.options.server)
+    const detail = [own ? own.domain : profile.options.server, profile.options.database || '', showsIdentity(profile.options.authentication) ? identityOf(profile.options.authentication) : profile.options.username ?? ''].filter(Boolean).join(' · ')
     const drag = rowDragHandlers(memberKey, folderContext, index)
     return <div key={profile.id} className={'connection-list-row' + (selectedId === profile.id && !isBigQuery ? ' selected' : '') + rowDropClass(folderContext, index)} {...drag}>
       <button type="button" className="connection-choice" disabled={locked} onClick={() => choose(profile)} onKeyDown={event => keyDown(event, { sql: profile })} onDoubleClick={event => { if (gestures.matches('connections.connect', event)) connectButton.current?.click() }} title={rowTitle(profile.options)}>
         <span className="connection-swatch" style={{ backgroundColor: theme.accent(profile.options.color) ?? 'var(--varia-connection-default)' }} />
         <Icon name="server" />
         <span>
-          <span className="connection-choice-title">{connectedLive && <span className="connect-live-dot" title="Connected in Object Explorer" aria-hidden="true" />}<strong>{name}</strong><EnvironmentTag environment={profile.options.environment} place="list" /></span>
+          <span className="connection-choice-title">{connectedLive && <span className="connect-live-dot" title="Connected in Object Explorer" aria-hidden="true" />}<strong>{own ? <MiddleEllipsis {...nameEnds(own.name)} spoken /> : name}</strong><EnvironmentTag environment={profile.options.environment} place="list" /></span>
           <small>{detail}</small>
         </span>
       </button>

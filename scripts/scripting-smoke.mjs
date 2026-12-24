@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { encryptedMessage, installScriptingStub, scriptingStubData, viewDefinitionWarning } from './fixtures/scripting-stub.mjs'
-import { activeDocument, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, errorBanner, objectDiffEditor, objectDiffSide, objectDiffToolbar, explorerLabel, menuItemNames, openMenus as openMenusOf, optionsDescription, optionsHeading, part, queryDatabase, quickInput as quickInputOf, quickInputActive, serverRows, statusSegment, submitConnect, toolbarButton, unsavedMark, warningBanner as warningBannerOf, expectEditorShown, dialogClosed, dialogWindow, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocument, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, errorBanner, objectDiffEditor, objectDiffSide, objectDiffToolbar, explorerLabel, explorerName, seeToast, menuItemNames, openMenus as openMenusOf, optionsDescription, optionsHeading, part, queryDatabase, quickInput as quickInputOf, quickInputActive, serverRows, statusSegment, submitConnect, toolbarButton, unsavedMark, warningBanner as warningBannerOf, expectEditorShown, dialogClosed, dialogWindow, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 
 // Same rules as the backend live checks: SQL authentication when a test login is supplied, otherwise Windows authentication.
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -413,19 +413,14 @@ try {
     // A window already at that size (a screen that clamps it) has no resize event to wait for.
     return size[0] === 1024 && (size[0] === sizeBefore[0] && size[1] === sizeBefore[1] || resized?.[0] === size[0] && resized[1] === size[1])
   }).toBe(true)
-  // A long warning is cut in the middle of the status bar; the other segments keep their one line, and the page never
-  // scrolls. Enter on the notice shows the whole warning in the banner. (Before any new query opens here: its editor
-  // takes focus on a later frame, which would close a context menu.)
+  // A script's warning shows whole in a toast that waits to be dismissed, beside the status bar's notice, and the page never
+  // scrolls. (Before any new query opens here: its editor takes focus on a later frame, which would close a context menu.)
   await scriptFrom(['server-a', 'Databases', 'AppData', 'Tables', 'dbo.Warned'], 'Script Table as', 'CREATE To', 'Clipboard')
-  await expect(scriptStatus()).toHaveText('Scripted dbo.Warned with a warning: ' + viewDefinitionWarning('dbo.Warned'))
-  expect(await statusLayout()).toEqual({ fits: true, overflow: false, cut: true })
-  await scriptStatus().getByRole('button').focus()
-  await page.keyboard.press('Enter')
-  // A warning, not a failure: the banner's polite variant, with no alert.
-  await expect(warningBanner()).toHaveText(viewDefinitionWarning('dbo.Warned'))
+  await expect(scriptStatus()).toHaveText('Script copied to the clipboard.')
+  expect(await statusLayout()).toEqual({ fits: true, overflow: false, cut: false })
+  // A warning, not a failure.
   await expect(commandBanner()).toHaveCount(0)
-  await warningBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
-  await expect(warningBanner()).toHaveCount(0)
+  await seeToast(page, 'Scripted dbo.Warned with a warning: ' + viewDefinitionWarning('dbo.Warned'))
   // A script's new query opens past the end of a full tab strip, which scrolls to show its tab.
   // From the editor, so New Query does not defer focus to a frame that a hidden window only renders for the screenshot.
   await textbox().focus()
@@ -514,7 +509,7 @@ try {
     await connect(process.env.VARIA_TEST_SQL_SERVER)
     const live = serverRows(page).first()
     await expect(live).toBeVisible(wait)
-    const server = await explorerLabel(live).textContent()
+    const server = await explorerName(live)
     // Each database is marked in the batch that creates it, so ScratchDatabase's sweep can drop it if this run cannot.
     const created = []
     try {

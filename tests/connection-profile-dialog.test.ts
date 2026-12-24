@@ -1041,6 +1041,16 @@ describe('closing with a new, unsaved connection', () => {
 })
 
 describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
+  it('keeps the end of a server\'s own name in the lists and leads the second line with its domain', async () => {
+    const own = (value: number, server: string, displayName = ''): ConnectionProfile => ({ ...profile('', value, 'inherit'), options: { ...connectionDefaults('win32'), server, displayName, authentication: 'sql', username: 'reader' } })
+    const view = await mount(undefined, { profiles: [own(20, 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local'), own(21, 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local', 'Reporting'), own(22, 'sql-07')] })
+    const rows = [...view.host.querySelectorAll('.connection-choice')].map(row => ({ parts: [...row.querySelectorAll('strong .middle-ellipsis > span')].map(part => part.textContent), spoken: row.querySelector('strong .visually-hidden')?.textContent, detail: row.querySelector('small')!.textContent }))
+    expect(rows).toEqual(expect.arrayContaining([
+      { parts: ['PROD-SQLCLUSTER-EU', '-WEST-01'], spoken: 'PROD-SQLCLUSTER-EU-WEST-01', detail: 'corp.contoso.local · reader' },
+      { parts: [], spoken: undefined, detail: 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local · reader' },
+      { parts: [], spoken: undefined, detail: 'reader' }
+    ]))
+  })
   it('deduplicates Favorites out of Recent Connections, clears filter via the clear button, and restores removed recent profiles with recency and password notice on Undo', async () => {
     const fav = { ...profile('Primary Prod', 10, 'inherit'), lastConnected: '2026-11-12T10:00:00.000Z' }
     const recentOnly: ConnectionProfile = {

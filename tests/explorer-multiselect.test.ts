@@ -12,6 +12,7 @@ import ExplorerPane from '../src/renderer/src/explorer/ExplorerPane'
 import ExplorerTree from '../src/renderer/src/explorer/ExplorerTree'
 import { ExplorerService } from '../src/renderer/src/explorer/ExplorerService'
 import { PinnedServerRow } from '../src/renderer/src/explorer/ExplorerRow'
+import { stylesheetRules } from './fixtures/css-rules'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -324,10 +325,12 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     // Immediate live region announcement (0 ms delay, no timer advance needed).
     expect(host.querySelector('.explorer-tree-frame > [role="status"]')?.textContent).toContain('2 SQL Servers selected')
 
-    // 26 px selection bar, checkboxes, incompatible dimming + SQL only pill.
+    // The selection bar, which lies over the footer so that nothing above it moves, checkboxes, incompatible dimming + SQL only pill.
     const bar = host.querySelector<HTMLDivElement>('.oe-multi-bar')!
     expect(bar).toBeTruthy()
     expect(bar.textContent).toContain('2 SQL Servers selected')
+    expect(bar.parentElement!.classList.contains('explorer-footer')).toBe(true)
+    expect(stylesheetRules().find(rule => rule.selector === '.oe-multi-bar' && !rule.at.length)?.declarations).toEqual(expect.arrayContaining([{ property: 'position', value: 'absolute' }, { property: 'inset', value: '0' }]))
     expect(rowEl(sql1).querySelector('.oe-server-check')?.hasAttribute('data-checked')).toBe(true)
     expect(rowEl(bq1).classList.contains('dimmed')).toBe(true)
     expect(rowEl(bq1).classList.contains('engine-incompatible')).toBe(true)
@@ -452,6 +455,31 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     expect(document.activeElement).toBe(tree())
   })
 
+  it('says a disconnected server\'s domain after its state, since its first line leaves the domain out', async () => {
+    const harness = createExplorerHarness('win32'), { workbench } = harness
+    const { targetId } = connectSql(workbench, 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local')
+    workbench.connectionTargets.completeDisconnect(workbench.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())!)
+    workbench.explorer.settle()
+    const { host } = await mountExplorerPane(harness)
+    const row = host.querySelector<HTMLElement>('.explorer-row.server')!
+    expect(row.querySelector<HTMLElement>('.oe-label')!.dataset.name).toBe('PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local')
+    expect(row.querySelector('.oe-label')!.textContent).toBe('PROD-SQLCLUSTER-EU-WEST-01')
+    expect(row.querySelector('.oe-server-sub .oe-sublabel')!.textContent).toBe('(Disconnected) · corp.contoso.local')
+  })
+
+  it('marks a pinned server selected, in its look and its name, apart from the section above the rows', async () => {
+    const harness = createExplorerHarness('win32'), { workbench, renderer } = harness
+    connectSql(workbench, 'pin-sql-1')
+    connectSql(workbench, 'pin-sql-2')
+    workbench.explorer.settle()
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); workbench.dispose() })
+    const band = (server: string, current: boolean, selected: boolean) => createElement(PinnedServerRow, { node: workbench.explorer.node(serverRowId(workbench, server))!, edge: 'top', current, selected, active: false, color: undefined, menu: false, jump: () => {} })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement('div', null, band('pin-sql-1', false, true), band('pin-sql-2', true, false)) })) })
+    const facts = [...host.querySelectorAll('button')].map(button => [button.hasAttribute('data-selected'), button.hasAttribute('data-current-section'), /, (selected|current section)$/.exec(button.getAttribute('aria-label')!)?.[1]])
+    expect(facts).toEqual([[true, false, 'selected'], [false, true, 'current section']])
+  })
+
   it('forwards mod+click and macOS grid.secondaryClick on PinnedServerRow without jumping or clearing multiSelected', async () => {
     const harness = createExplorerHarness('darwin')
     const { workbench, renderer } = harness
@@ -474,8 +502,8 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       root.render(createElement(WorkbenchProvider, {
         workbench: renderer,
         children: createElement('div', null,
-          createElement(PinnedServerRow, { node: node2, edge: 'top', current: false, active: false, color: undefined, menu: false, jump: jump2 }),
-          createElement(PinnedServerRow, { node: node3, edge: 'top', current: false, active: false, color: undefined, menu: false, jump: jump3 })
+          createElement(PinnedServerRow, { node: node2, edge: 'top', current: false, selected: false, active: false, color: undefined, menu: false, jump: jump2 }),
+          createElement(PinnedServerRow, { node: node3, edge: 'top', current: false, active: false, color: undefined, menu: false, jump: jump3, selected: false })
         )
       }))
     })
@@ -647,7 +675,7 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       root.render(createElement(WorkbenchProvider, {
         workbench: renderer,
         children: createElement(PinnedServerRow, {
-          node: node2, edge: 'top', current: false, active: false, color: undefined, menu: false, jump: jump2,
+          node: node2, edge: 'top', current: false, selected: true, active: false, color: undefined, menu: false, jump: jump2,
           multiSelected: true, inMultiSelect: true, incompatible: false
         })
       }))
@@ -830,7 +858,7 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       root.render(createElement(WorkbenchProvider, {
         workbench: renderer,
         children: createElement(PinnedServerRow, {
-          node: workbench.explorer.node(s2)!, edge: 'top', current: false, active: false, color: undefined, menu: false, jump,
+          node: workbench.explorer.node(s2)!, edge: 'top', current: false, selected: true, active: false, color: undefined, menu: false, jump,
           multiSelected: true, inMultiSelect: true, incompatible: false, onServerMouseDown
         })
       }))

@@ -6,7 +6,7 @@ import { expandExplorerPath, explorerLines, explorerRow, explorerTree, revealExp
 import { explorerStubData, installExplorerStub } from './fixtures/explorer-stub.mjs'
 import {
   anyResultGrid, closeDocumentButton, connectDialogWindow, dialogWindow, documentFrame, documentTab, gridCell, activeDocumentName, activeServerRows, backendReady, connectionDot, copyOutcome, documentTabs, editorText as editorTextOf, editorTextIn, emptyState, emptyStateDetail, emptyStateIcon, explorerEmpty, explorerFault,
-  explorerFooter, explorerFreshness, explorerFreshnessScope, explorerLabel, explorerSearchCheck, explorerSearchField, explorerSearchCurrent, explorerSearchHits, explorerSearchOptions, explorerSearchPopover, explorerSearchSplitter, explorerSearchToggle, explorerSearchTypeSummary, explorerSearchTypes, explorerServerCount, explorerDropLine, pressToClose, searchHitApproximate, explorerSublabel, explorerToolbar, explorerFilterToolbar, itemCount,
+  explorerFooter, explorerFreshness, explorerFreshnessScope, explorerLabel, explorerName, explorerSearchCheck, explorerSearchField, explorerSearchCurrent, explorerSearchHits, explorerSearchOptions, explorerSearchPopover, explorerSearchSplitter, explorerSearchToggle, explorerSearchTypeSummary, explorerSearchTypes, explorerServerCount, explorerDropLine, pressToClose, searchHitApproximate, explorerSublabel, explorerToolbar, explorerFilterToolbar, itemCount,
   dependenciesDialog, dependenciesTree, dependencyNode, inspectorTab, localGrid, menuItemNames, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed, editorTextbox } from './fixtures/ui.mjs'
 import { runScratchBatch } from './fixtures/live-rows.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -2633,7 +2633,7 @@ try {
     await connect(process.env.VARIA_TEST_SQL_SERVER)
     const live = serverRows(page).first()
     await expect(live).toBeVisible(wait)
-    const server = await explorerLabel(live).textContent()
+    const server = await explorerName(live)
     // Set before the batch runs, and the database is marked in the batch that creates it: a failure after CREATE still
     // drops it here, or leaves it marked for ScratchDatabase's sweep, which drops only marked online databases.
     let created = false
@@ -2777,7 +2777,7 @@ try {
       await launch()
       await connect(process.env.VARIA_TEST_SQL_SERVER)
       await expect(serverRows(page).first()).toBeVisible(wait)
-      await select(await explorerLabel(serverRows(page).first()).textContent())
+      await select(await explorerName(serverRows(page).first()))
       await palette('Rebuild Search Index')
       await palette('Search Objects…')
       await expect(objectSearchBox(page)).toBeFocused()

@@ -15,7 +15,7 @@ import { clipboardNotice, deliverScript } from './deliver'
 /** A running request; `visible` once it has run long enough to show in the status bar. */
 export interface ScriptingJob { readonly id: string; readonly label: string; readonly visible: boolean }
 /** `id` changes with every notice, so the status bar announces a repeated one again. */
-export interface ScriptingNotice { readonly id: number; readonly text: string; readonly title?: string; readonly kind: 'info' | 'warning' }
+export interface ScriptingNotice { readonly id: number; readonly text: string }
 export interface ScriptingSnapshot { readonly jobs: readonly ScriptingJob[]; readonly notice?: ScriptingNotice }
 export interface ScriptingServiceOptions {
   readonly api: Pick<VariaApi, 'scriptObjects' | 'cancelScripting' | 'writeClipboardText'>
@@ -24,6 +24,9 @@ export interface ScriptingServiceOptions {
   readonly connections: ExternalStore<readonly LiveConnection[]>
   /** The options every request carries: Tools › Options › Scripting. */
   readonly options: ExternalStore<{ readonly options: ScriptingOptions }>
+  /** Shows a warning that stays until it is dismissed: a script that lacks parts is as visible as one that failed. One with the
+   *  same key replaces the one shown. */
+  readonly warn: (key: string, message: string) => void
   /** Puts the caret at the start of a new script's editor and focuses it (on the next frame in the app). */
   readonly focusEditor?: () => void
   readonly timers?: Timers
@@ -64,7 +67,7 @@ const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error
 /**
  * Script As in the renderer: one request per verb and destination for an Object Explorer object, at most four at once,
  * each shown in the status bar after 300 ms with a Cancel button, and its script delivered to a new query window, a
- * file, or the clipboard. A failure throws its message, which the command banner shows. Cancelling, or disconnecting
+ * file, or the clipboard. A failure throws its message, which the command banner shows, and a script's warnings show as a toast. Cancelling, or disconnecting
  * the server, drops the request's result; cancels go to main in one batch per tick.
  */
 export class ScriptingService extends SnapshotStore<ScriptingSnapshot> implements Disposable {
@@ -141,19 +144,19 @@ export class ScriptingService extends SnapshotStore<ScriptingSnapshot> implement
     if (value.error) throw new Error(value.error.message)
     if (value.text === undefined) throw new Error(`${object.project === undefined ? 'SQL Server Management Objects' : 'BigQuery'} produced no script for ${job.label}.`)
     const notice = await deliverScript({ destination, text: value.text, database: value.database, connectionId, fileName: scriptFileName(object) }, this.options)
-    if (notice) this.notify({ text: notice, kind: 'info' }, scriptLimits.noticeMs)
-    if (value.warnings.length) this.notify({ text: `Scripted ${job.label} with a warning: ${value.warnings[0]}`, title: value.warnings.join('\n'), kind: 'warning' }, scriptLimits.warningNoticeMs)
+    if (notice) this.notify(notice)
+    if (value.warnings.length) this.options.warn(`scripting:${key}`, `Scripted ${job.label} with ${value.warnings.length === 1 ? 'a warning' : `${value.warnings.length} warnings`}: ${value.warnings.join(' ')}`)
   }
 
   /** Shows a quiet status-bar notice that is not a script's: Go to Definition's "no definition found". */
-  inform(text: string): void { this.notify({ text, kind: 'info' }, scriptLimits.noticeMs) }
+  inform(text: string): void { this.notify(text) }
 
   /** Cancels running requests by id: their results are dropped and main cancels them on the backend. */
   cancel(ids: readonly string[]): void {
     const wanted = new Set(ids), cancelled = this.jobs.filter(job => wanted.has(job.id))
     if (!cancelled.length) return
     for (const job of cancelled) { job.cancelled = true; job.prompt?.abort(); this.remove(job, false); this.queueCancel(job.id) }
-    this.notify({ text: scriptingMessages.cancelled, kind: 'info' }, scriptLimits.noticeMs)
+    this.notify(scriptingMessages.cancelled)
   }
   cancelAll(): void { this.cancel(this.jobs.map(job => job.id)) }
   dismissNotice(): void {
@@ -197,11 +200,11 @@ export class ScriptingService extends SnapshotStore<ScriptingSnapshot> implement
     this.publish({ jobs: this.jobs.map(job => ({ id: job.id, label: job.label, visible: job.visible })), ...(notice ? { notice } : {}) })
     this.runningStore.set(this.jobs.length > 0)
   }
-  private notify(notice: Omit<ScriptingNotice, 'id'>, ms: number): void {
+  private notify(text: string): void {
     if (this.disposed) return
     if (this.noticeTimer !== undefined) this.timers.clearTimeout(this.noticeTimer)
-    const shown: ScriptingNotice = { ...notice, id: ++this.notices }
-    this.noticeTimer = this.timers.setTimeout(() => { if (this.getSnapshot().notice === shown) this.dismissNotice() }, ms)
+    const shown: ScriptingNotice = { text, id: ++this.notices }
+    this.noticeTimer = this.timers.setTimeout(() => { if (this.getSnapshot().notice === shown) this.dismissNotice() }, scriptLimits.noticeMs)
     this.publish({ jobs: this.jobs.map(job => ({ id: job.id, label: job.label, visible: job.visible })), notice: shown })
     this.runningStore.set(this.jobs.length > 0)
   }

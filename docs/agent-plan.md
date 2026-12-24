@@ -80,7 +80,7 @@ updates the mock in the same PR when the design changes.
 - Object Explorer lists `SQL Server Agent` only as a planned folder (`laterFolders`, order 9, in
   `src/shared/explorer/catalog.ts`).
 - The live `explorer.agent` probe (`Live/LiveSql.cs`, around line 218) counts running jobs from `msdb.dbo.sysjobactivity`
-  for the Agent's newest session, and the server row shows "n Agent jobs running" (`src/shared/explorer/status.ts`). Only
+  for the Agent's newest session, and the server row shows "n Agent jobs" (`src/shared/explorer/status.ts`). Only
   sysadmin can read `sysjobactivity`; others get `PERMISSION_DENIED`, which `ExplorerStatusLiveChecks` asserts. The
   catalogue comment says the chip lives on the server row only until the Agent node is served; the owner chose to keep it
   there as well, so that comment changes, not the chip.
