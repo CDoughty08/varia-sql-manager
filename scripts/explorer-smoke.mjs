@@ -1898,7 +1898,7 @@ try {
   const narrow = await tagFit('PRODUCTION EU WEST')
   // A preset's word is never cut, and a database's chip has its whole word there where that fits, or its glyph, or is gone, never a slice.
   expect(await tagFit('STAGING')).toMatchObject({ whole: true, dotInside: true })
-  const chipFit = await (await explorerRow(page, 'server-a', 'Databases', 'AppData')).evaluate((row, part) => [['RO', ''], ['OFFLINE', '180px'], ['OFFLINE', '90px']].map(([word, width]) => {
+  const chipFit = await (await explorerRow(page, 'server-a', 'Databases', 'AppData')).evaluate((row, part) => [['RO', '215px'], ['OFFLINE', '180px'], ['OFFLINE', '90px']].map(([word, width]) => {
     const end = row.querySelector(part.explorerEnd), chips = document.createElement('span'), pill = document.createElement('span'), glyph = document.createElement('span'), label = document.createElement('span'), space = document.createElement('span')
     space.className = part.explorerChipsRoom.slice(1)
     row.classList.add(part.explorerChipsRow.slice(1))

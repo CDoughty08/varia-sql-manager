@@ -192,7 +192,8 @@ try {
     const outer = element => { const box = getComputedStyle(element); return width(element) + parseFloat(box.marginLeft) + parseFloat(box.marginRight) }
     const unconstrained = (element, parent) => {
       Object.assign(element.style, { position: 'absolute', left: '0', top: '0', width: 'auto', maxWidth: 'none', visibility: 'hidden' })
-      parent.append(element)
+      // First, as a narrow row shows no chip after the first.
+      parent.prepend(element)
       const size = width(element)
       element.remove()
       return size
