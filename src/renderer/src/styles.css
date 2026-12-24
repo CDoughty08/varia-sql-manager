@@ -6558,6 +6558,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* Job Document Vitals rail (272px default via workbench.inspector.vitals.full). */
 .agent-job-vitals-ok { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; }
 .agent-job-vitals-problems { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0; padding: 0; list-style: none; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.agent-job-vitals-problems + .field-note { margin-top: var(--varia-space-1); }
 .agent-job-vitals-problems li { margin: 0; }
 .agent-job-vitals-problem { display: flex; align-items: flex-start; gap: var(--varia-space-1); width: 100%; padding: var(--varia-space-0) var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-warningForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .agent-job-vitals-problems li[data-severity="error"] .agent-job-vitals-problem { color: var(--varia-errorForeground); }
@@ -6643,6 +6644,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-schedules-fill .agent-job-schedules-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--varia-space-2) calc(var(--varia-space-1) - 1px); display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .agent-job-schedules-fill .agent-job-schedules-scroll ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1px; }
 .agent-job-schedules-fill .agent-job-schedules-scroll > :not(ul) { margin-inline: calc(var(--varia-space-2) + 1px); }
+.agent-job-schedules-fill .agent-schedule-item-text { flex: 1; }
+.agent-job-schedules-fill .agent-schedule-item-text > span { display: flex; min-width: 0; white-space: pre; }
+.agent-job-schedules-fill .agent-schedule-item-text > span > span { flex: none; }
+.agent-job-schedules-fill .agent-schedule-item-text > span > :first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.agent-job-schedules-fill .agent-job-schedules-errors { flex: none; padding: var(--varia-space-1) var(--varia-space-3) var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
 .agent-job-schedules-fill .agent-job-schedules-add-head { margin-top: var(--varia-space-2); }
 .agent-job-schedules-fill .agent-schedule-item[aria-current] { transition: none; }
 .agent-job-schedules-fill .agent-schedule-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }

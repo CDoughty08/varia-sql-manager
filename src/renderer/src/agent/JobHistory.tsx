@@ -51,9 +51,9 @@ export const jobHistoryCopy = {
   stepsCut: (rows: number) => `Showing this run's first ${rows} rows.`
 } as const
 
-const noLiveStore: ExternalStore<LiveSnapshot | undefined> = { subscribe: () => () => {}, getSnapshot: () => undefined }
+export const noLiveStore: ExternalStore<LiveSnapshot | undefined> = { subscribe: () => () => {}, getSnapshot: () => undefined }
 /** Primitive key of the live handle fields `JobHistory` renders (stream failure/end only), so routine ticks do not re-render it. */
-function liveEndKey(snapshot: LiveSnapshot | undefined): string {
+export function liveEndKey(snapshot: LiveSnapshot | undefined): string {
   if (!snapshot) return ''
   const probe = snapshot.probes[agentHistoryProbe]?.error
   const code = snapshot.status === 'ended' ? snapshot.ended?.code ?? snapshot.error?.code : probe?.code

@@ -25,6 +25,11 @@ export function leaveFields(seen: RequiredSeen | undefined, problems: readonly P
 export function forgetFields(seen: RequiredSeen | undefined, fields: readonly string[]): RequiredSeen | undefined {
   return seen?.left?.some(field => fields.includes(field)) ? { ...seen, left: seen.left.filter(field => !fields.includes(field)) } : seen
 }
+/** What stops Save among the problems that are not shown yet, which a page has to say wherever it lists the shown ones. */
+export function notShownYet<P extends Problem>(problems: readonly P[], seen?: RequiredSeen): string | undefined {
+  const shown = shownProblems(problems, seen)
+  return stillMissing(problems.filter(problem => !shown.includes(problem)))
+}
 /** What stops Save, in the problems' own words, for its tooltip. */
 export function stillMissing(problems: readonly Problem[]): string | undefined {
   const errors = [...new Set(problems.filter(problem => problem.severity === 'error').map(problem => problem.message))]

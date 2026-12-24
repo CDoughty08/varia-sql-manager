@@ -165,8 +165,9 @@ function Rows({ state, service, several, context, checks }: TableProps) {
     const observer = observeResize(cell, keepClear)
     return () => observer.dispose()
   }, [])
-  // The browser leaves a field where it is while a little of it shows. A pressed one stays under the pointer.
-  const reveal = (event: FocusEvent<HTMLElement>) => { if (!event.target.matches(':active')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }
+  // The browser leaves a field where it is while a little of it shows. Nothing scrolls while the pointer is down: what it presses would move from
+  // under it, also when the press closes a panel, whose focus goes to the selected row first.
+  const reveal = (event: FocusEvent<HTMLElement>) => { if (!event.target.ownerDocument.documentElement.matches(':active')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }
   return <div className="agent-several-scroll" ref={scroll} onFocus={reveal}>
     <table className="agent-several-table" aria-label="Jobs to create">
       <thead><tr><th scope="col"><span className="visually-hidden">Row</span></th>{visible.map(column => <th key={column.id} scope="col">{column.label}</th>)}<th scope="col">{createSeveralText.otherChanges}</th><th scope="col" className="agent-several-check" ref={corner}>{createSeveralText.check}</th></tr></thead>

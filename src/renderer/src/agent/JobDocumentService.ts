@@ -55,7 +55,7 @@ import { withRecentSsisPackage, type SsisPackageEntry } from '../../../shared/ag
 import { decodeKeptState, encodeKeptState, keptAgentText, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
-import { leaveFields, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
+import { leaveFields, notShownYet, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 import { disposeStepModels } from './step-models'
@@ -970,6 +970,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   }
   /** Why Save cannot run while a field is missing or wrong, for its tooltip. */
   saveBlocked(id: string): string | undefined { return this.canEdit(id) ? stillMissing(this.problems(id)) : undefined }
+  /** The part of `saveBlocked` that `shownProblems` leaves out for now. */
+  missing(id: string): string | undefined { return this.canEdit(id) && !this.get(id)?.row ? notShownYet(this.problems(id), this.get(id)?.seen) : undefined }
   /** Whether a new schedule's Name is said to be empty yet. */
   nameSeen(id: string, key: string): boolean { const state = this.get(id); return !!state && (!!state.row || !!state.seen?.saveTried || !!state.seen?.left?.includes(scheduleNameField(key))) }
   /** The steps' problems by step and field, as the Steps section shows them (the header counts them through problems()). */

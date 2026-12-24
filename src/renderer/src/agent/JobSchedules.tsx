@@ -93,14 +93,18 @@ function freeSlot(state: JobDocumentState, model: AgentJobDocumentModel, entry: 
   return freeSlotText(freeSlotCheck(entry.fields, now, mine, others, 5, savedAnchor(state, model, entry)))
 }
 
-function EntryRow({ entry, selected, shared, invalid, onSelect }: { readonly entry: JobScheduleEntry; readonly selected: boolean; readonly shared: number; readonly invalid: boolean; readonly onSelect: () => void }) {
+/** A schedule in the rail: two lines of one height each, cut where they do not fit (the tooltip has them whole), so that what changes in a row
+ *  moves nothing under it. What follows the first part is never cut. An entry that blocks the job's Save says why in place of when it runs. */
+function EntryRow({ entry, selected, shared, error, onSelect }: { readonly entry: JobScheduleEntry; readonly selected: boolean; readonly shared: number; readonly error?: string; readonly onSelect: () => void }) {
   const tag = entry.remove ? jobScheduleText.removed : entry.id === undefined ? 'new' : entry.attached ? 'attached on save' : undefined
+  const name = entry.fields.name || '(no name)', when = scheduleWhen(entry.fields), off = entry.fields.enabled ? '' : ' · disabled', users = shared > 0 ? `shared with ${shared} ${shared === 1 ? 'job' : 'jobs'}` : 'this job only'
   return <li>
-    <button type="button" className="agent-schedule-item" aria-current={selected || undefined} data-removed={entry.remove ? true : undefined} data-invalid={invalid || undefined} onClick={onSelect}>
-      <Icon name={invalid ? 'error' : 'agent-schedule'} />
+    <button type="button" className="agent-schedule-item" aria-current={selected || undefined} data-removed={entry.remove ? true : undefined} data-invalid={error ? true : undefined} title={`${name}\n${error ?? `${when}${off} · ${users}`}`} onClick={onSelect}>
+      <Icon name={error ? 'error' : 'agent-schedule'} />
       <span className="agent-schedule-item-text">
-        <span className="agent-schedule-item-name">{entry.fields.name || '(no name)'}{tag && <span className="agent-schedule-tag"> · {tag}</span>}{invalid && <span className="agent-schedule-tag"> · {jobScheduleText.needsFix}</span>}</span>
-        <span className="field-note">{scheduleWhen(entry.fields)}{entry.fields.enabled ? '' : ' · disabled'} · {shared > 0 ? <span className="agent-schedule-shared-note">shared with {shared} {shared === 1 ? 'job' : 'jobs'}</span> : 'this job only'}</span>
+        <span className="agent-schedule-item-name"><span>{name}</span>{tag && <span className="agent-schedule-tag"> · {tag}</span>}</span>
+        <span className="field-note">{error ? <><span>{error}</span><span className="visually-hidden"> {jobScheduleText.needsFix}</span></>
+          : <><span>{when}</span><span>{off} · {shared > 0 ? <span className="agent-schedule-shared-note">{users}</span> : users}</span></>}</span>
       </span>
     </button>
   </li>
@@ -227,8 +231,8 @@ export default function JobSchedules(props: Props) {
   const picked = selected?.startsWith('pick:') ? usable.find(item => item.id === Number(selected.slice(5))) ?? sharedState?.model?.schedules.find(item => item.id === Number(selected.slice(5))) : undefined
   const allProblems = jobScheduleProblems(draft.schedules, undefined, model.schedules, { platform: model.platform })
     .filter(({ key, problem }) => !problem.required || !key || draft.schedules.find(item => item.key === key)?.id !== undefined || service.nameSeen(state.id, key))
-  const listProblems = allProblems.filter(item => !item.key)
-  // Each entry's first error, which blocks the job's Save: marked on its row and named under the list, selected or not.
+  const listErrors = [...new Set([...state.error?.field === 'schedules' ? [state.error.message] : [], ...allProblems.filter(item => !item.key).map(item => item.problem.message)])]
+  // Each entry's first error, which blocks the job's Save: said on its row, selected or not.
   const entryErrors = new Map<string, string>()
   for (const item of allProblems) if (item.key && item.problem.severity === 'error' && !entryErrors.has(item.key)) entryErrors.set(item.key, item.problem.message)
   const searchId = `agent-schedule-search-${state.id}`
@@ -251,27 +255,26 @@ export default function JobSchedules(props: Props) {
       </div>
       <div className="agent-job-schedules-scroll" ref={list}>
         {draft.schedules.length ? <ul aria-labelledby={`${searchId}-on`}>
-          {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} shared={otherCountOf(state, model, item, service.scheduleRecord(state.id, item))} invalid={entryErrors.has(item.key)} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
+          {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} shared={otherCountOf(state, model, item, service.scheduleRecord(state.id, item))} {...entryErrors.has(item.key) ? { error: entryErrors.get(item.key)! } : {}} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
         </ul> : <p className="field-note">{jobScheduleText.listNone}</p>}
-        {state.error?.field === 'schedules' && <p className="property-field-error" role="alert"><Icon name="error" />{state.error.message}</p>}
-        {listProblems.map(item => <p key={item.problem.message} className="property-field-error" role="alert"><Icon name="error" />{item.problem.message}</p>)}
-        {draft.schedules.filter(item => entryErrors.has(item.key)).map(item => <p key={item.key} className="property-field-error"><Icon name="error" />{item.fields.name || '(no name)'}: {entryErrors.get(item.key)}</p>)}
         <div className="agent-eyebrow agent-job-schedules-add-head">Add shared schedule</div>
         <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
           disabled={!editable} onChange={text => service.setScheduleSearch(state.id, text)} />
         <p className="field-note">{sharedState?.state === 'failed' ? jobScheduleText.listFailed : sharedState?.state === 'loading' && search ? 'Reading the shared schedules…' : search ? jobScheduleText.pickHint : jobScheduleText.searchHint}</p>
         {search.trim() && sharedState?.state === 'ready' && (matches.length ? <ul aria-label="Shared schedules">
           {matches.slice(0, pickRows).map(item => <li key={item.id}>
-            <button type="button" className="agent-schedule-item" aria-current={selected === `pick:${item.id}` || undefined} onClick={() => service.selectSchedule(state.id, `pick:${item.id}`)}>
+            <button type="button" className="agent-schedule-item" aria-current={selected === `pick:${item.id}` || undefined} title={`${item.name}\n${scheduleWhen(item)}`} onClick={() => service.selectSchedule(state.id, `pick:${item.id}`)}>
               <Icon name="agent-schedule" />
               <span className="agent-schedule-item-text">
-                <span className="agent-schedule-item-name">{item.name}{item.freqType === freq.idle && sharedState.model?.idleDefined === false && <span className="agent-schedule-tag"> · never runs</span>}</span>
-                <span className="field-note">{scheduleWhen(item)} · {item.jobCount} {item.jobCount === 1 ? 'job' : 'jobs'}</span>
+                <span className="agent-schedule-item-name"><span>{item.name}</span>{item.freqType === freq.idle && sharedState.model?.idleDefined === false && <span className="agent-schedule-tag"> · never runs</span>}</span>
+                <span className="field-note"><span>{scheduleWhen(item)}</span><span> · {item.jobCount} {item.jobCount === 1 ? 'job' : 'jobs'}</span></span>
               </span>
             </button>
           </li>)}
         </ul> : <p className="field-note">{jobScheduleText.noMatch}</p>)}
       </div>
+      {/* Under the scrolling part, so that they push neither the search nor its results. */}
+      {listErrors.length > 0 && <div className="agent-job-schedules-errors">{listErrors.map(message => <p key={message} className="property-field-error" role="alert"><Icon name="error" />{message}</p>)}</div>}
     </>}
   >
     <div className="agent-schedule-detail">

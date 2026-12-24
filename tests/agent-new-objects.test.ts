@@ -11,8 +11,9 @@ import { agentProxyText, credentialText } from '../src/shared/actions/agent-prox
 import { jobScheduleText, scheduleFieldsOf, scheduleNameField, type AgentScheduleRecord, type AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import { createSeveralText } from '../src/shared/agent/create-several'
+import { agentLimits } from '../src/shared/agent/catalog'
 import { mailCheck } from '../src/shared/agent/overview'
-import { leaveFields, markedProblems, shownProblems, stillMissing } from '../src/shared/agent/required'
+import { leaveFields, markedProblems, notShownYet, shownProblems, stillMissing } from '../src/shared/agent/required'
 import { defaultSchedule, scheduleText } from '../src/shared/agent/schedule'
 import AgentOverview from '../src/renderer/src/agent/AgentOverview'
 import AlertDocument from '../src/renderer/src/agent/AlertDocument'
@@ -99,6 +100,7 @@ describe('required fields of something new', () => {
     expect(shownProblems([name], { saveTried: true })).toEqual([name])
     expect(stillMissing([name, wrong, name, { severity: 'warning', message: 'Careful.' }])).toBe('It needs a name.\nThat is taken.')
     expect(stillMissing([])).toBeUndefined()
+    expect([notShownYet([name, wrong]), notShownYet([name, wrong], seen), notShownYet([wrong])]).toEqual([name.message, undefined, undefined])
     const careful = { severity: 'warning' as const, message: 'Careful.' }
     expect([markedProblems([wrong, careful], true), markedProblems([wrong, careful], false)]).toEqual([[wrong], [wrong, careful]])
   })
@@ -121,6 +123,11 @@ const cases: readonly Case[] = [
   { title: 'New Credential', document: CredentialDocument, open: f => f.credentialDocuments.newCredential('c1'), save: (f, id) => f.credentialDocuments.save(id), change: (f, id) => f.credentialDocuments.updateDraft(id, { identity: 'CONTOSO\\svc' }), name: credentialText.nameRequired, missing: [credentialText.nameRequired, credentialText.identityRequired, credentialText.secretRequired] },
   { title: 'New Job', document: JobDocument, open: f => f.jobDocuments.newJob('c1'), save: (f, id) => f.jobDocuments.save(id), change: (f, id) => f.jobDocuments.updateDraft(id, { description: 'Loads' }), name: agentJobText.nameRequired, missing: [agentJobText.nameRequired] }
 ]
+
+const nightly = {
+  jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+  netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
+}
 
 describe('a new object\'s document', () => {
   it.each(cases)('$title opens without an error, an unsaved mark or its title twice, and says each as it comes', async ({ title, document, open, save, change, name, missing }) => {
@@ -220,6 +227,30 @@ describe('a new object\'s document', () => {
     fixture.jobDocuments.selectSchedule(job, 'pick:1')
     expect(required(fixture.jobDocuments.shownProblems(job))).toContain(scheduleNameField(key))
   })
+  it('a job with a warning still says in Vitals that its new schedule needs a name, once, and on the schedule\'s row', async () => {
+    // The last step goes to a next one that is not there: a warning, which does not stop Save.
+    const fixture = workbench({ agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true, steps: [{ id: 1, name: 'Load', subsystem: 'TSQL', onSuccessAction: 3, onFailAction: 2 }] } as unknown as AgentJobDocumentModel }), service = fixture.jobDocuments
+    const id = service.openJob('c1', 'Nightly')
+    const host = await mount(fixture, JobDocument, id)
+    const vitals = () => [...host.querySelectorAll<HTMLElement>('.vitals-block')].find(block => block.querySelector('h4')!.textContent!.startsWith('Problems'))!
+    const listed = () => [...vitals().querySelectorAll('li')].map(item => item.dataset.severity)
+    expect([listed(), vitals().querySelector('.field-note')]).toEqual([['warning'], null])
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-inspector-tab="schedules"]')!.click(); await settled() })
+    await act(async () => { service.newSchedule(id); await settled() })
+    expect(service.canSave(id)).toBe(false)
+    expect([listed(), vitals().querySelector('.field-note')?.textContent]).toEqual([['warning'], scheduleText.nameRequired])
+    // The rail says it in the row's own second line and adds none over the search.
+    const scroll = host.querySelector<HTMLElement>('.agent-job-schedules-scroll')!, parts = scroll.children.length
+    await leave(host, 'Name')
+    expect([listed(), vitals().querySelector('.field-note')]).toEqual([['warning', 'error'], null])
+    const row = scroll.querySelector<HTMLElement>('.agent-schedule-item')!
+    expect([row.title, row.textContent]).toEqual([`(no name)\n${scheduleText.nameRequired}`, `(no name) · new${scheduleText.nameRequired} ${jobScheduleText.needsFix}`])
+    expect(scroll.children).toHaveLength(parts)
+    // What is wrong with the list as a whole goes under the part that scrolls.
+    await act(async () => { for (let at = 0; at < agentLimits.schedulesPerJob; at++) service.newSchedule(id); await settled() })
+    expect(scroll.querySelector('.property-field-error')).toBeNull()
+    expect(scroll.nextElementSibling?.textContent).toBe(jobScheduleText.tooMany)
+  })
   it('Save with nothing to save does nothing, so a password asked for later is not an error yet', async () => {
     const credential = { id: 9, name: 'Cred', identity: 'CONTOSO\\svc', created: '2025-03-02T10:20:00', modified: '2026-11-08T16:02:11.123' }
     const fixture = workbench({ credentialDocument: { credential, platform: 'box', providers: [], usedBy: [], usedByTruncated: false } }), service = fixture.credentialDocuments
@@ -294,10 +325,6 @@ const answers = (fixture: Fixture, patch: Partial<ActionDescribeResult>) => fixt
 const buttonOf = (root: ParentNode, words: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === words)!
 
 describe('the keyboard focus after a save or a read', () => {
-  const nightly = {
-    jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
-    netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
-  }
   it('goes from New Job\'s first choice to the new job\'s Name, blank or copied, and stays with someone who has gone elsewhere', async () => {
     for (const way of ['blank', 'copy', 'elsewhere'] as const) {
       const fixture = workbench()
@@ -497,7 +524,7 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
     const host = await mount(fixture, JobDocument, id)
     const fact = (label: string) => [...host.querySelectorAll<HTMLElement>('.inspector-vitals-body .fact-grid-row')].find(row => row.querySelector('dt')!.textContent === label)!.querySelector('dd')!
     expect(fixture.jobDocuments.history.get(id)?.loaded).toBeFalsy()
-    expect(fact('Usual time').textContent).toBe('—')
+    expect([fact('Usual time').textContent, fact('Usual time').title]).toEqual(['—', 'Known once the job has succeeded in the runs msdb keeps.'])
     expect(fact('State').textContent).toBe('Failed')
     expect(fact('State').querySelector('[title]')!.getAttribute('title')).toBe('Idle · Last run failed')
     const headerFact = (label: string) => [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === label)!

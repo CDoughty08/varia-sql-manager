@@ -487,12 +487,17 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(document.activeElement).toBe(document.body)
   })
 
-  it('keeps Save focusable while it saves, also when another window takes the focus meanwhile', () => {
-    const view = (disabled: boolean) => createElement(VerbButton, { className: 'document-verb', verb: { label: 'Save', title: 'Save', disabled, run: () => {} } })
-    const el = mount(view(false)), save = el.querySelector('button')!
+  it('keeps Save focusable while it saves, without running it again, also when another window takes the focus meanwhile', () => {
+    const view = (disabled: boolean) => createElement(VerbButton, { className: 'document-verb', verb: { label: 'Save', title: 'Save', disabled, run } })
+    const run = vi.fn(), el = mount(view(false)), save = el.querySelector('button')!
     act(() => { save.focus() })
+    act(() => { save.click() })
+    expect(run).toHaveBeenCalledTimes(1)
     act(() => { root!.render(view(true)) })
     expect([save.disabled, save.getAttribute('aria-disabled')]).toEqual([false, 'true'])
+    // Held, it can be pressed, which must not run it a second time.
+    act(() => { save.click() })
+    expect(run).toHaveBeenCalledTimes(1)
     act(() => { save.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null })) })
     expect([save.disabled, save.getAttribute('aria-disabled')]).toEqual([false, 'true'])
     act(() => { save.blur() })

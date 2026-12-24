@@ -10,8 +10,10 @@ import {
   type JobHistoryRun, type JobHistoryStep
 } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
+import type { StepsFlow } from '../src/shared/agent/flow'
+import { LiveRunPanel, type FlowRun } from '../src/renderer/src/agent/FlowRunPanel'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
-import JobHistory, { AgentHistoryChart, AgentHistoryLegend, AgentHistoryTiles, outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
+import JobHistory, { AgentHistoryChart, AgentHistoryLegend, AgentHistoryTiles, jobHistoryCopy, outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { ChartView } from '../src/renderer/src/live/ChartView'
@@ -105,6 +107,10 @@ const sampleModel: AgentJobDocumentModel = {
   ],
   alerts: [], alertsEditable: true, mail: { checked: false, sysadmin: true }
 }
+/** The same job after a run whose row History may list. */
+const ranModel: AgentJobDocumentModel = { ...sampleModel, job: { ...sampleModel.job!, lastRun: '2026-11-25T02:30:00', lastOutcome: 1 } }
+/** One fact of the job's header strip. */
+const kpi = (host: HTMLElement, label: string) => [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].find(item => item.querySelector('dt')!.textContent === label)!
 
 describe('QOL-20 Agent Run History analytics math & edge cases', () => {
   it('handles 0 runs cleanly with undefined stats and 0 streak', () => {
@@ -378,7 +384,7 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
-    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: sampleModel, elapsedMs: 1 } })
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: ranModel, elapsedMs: 1 } })
 
     const docId = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load', 'history')
     await settled()
@@ -451,6 +457,9 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     expect(host.querySelector(`[title="${usualTimeHint}"]`)?.textContent).toBe(' · usual 00:01:30')
     const jobHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: docId }))
     expect([...jobHost.querySelectorAll('.inspector-kpi-sub')].map(sub => sub.textContent)).toContain('usual 00:01:30')
+    // And says what it is wherever it shows.
+    expect(kpi(jobHost, 'Duration').title).toBe('Usual: median duration of the last 10 successful runs')
+    expect([...jobHost.querySelectorAll<HTMLElement>('.inspector-vitals-body dd')].find(value => value.textContent!.startsWith('00:01:30'))!.title).toBe(usualTimeHint)
     const historyCount = () => jobHost.querySelector('[data-inspector-tab="history"] .inspector-tab-count')!.textContent
     expect(historyCount()).toBe('25')
 
@@ -508,6 +517,41 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       await settled()
     })
     expect(host.querySelector('[role="tooltip"]')).toBeNull()
+  })
+
+  it('says why the last run has no duration or steps: not listed, not readable, or waiting for the connection', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: ranModel, elapsedMs: 1 } })
+    const service = fixture.jobDocuments, docId = service.openJob('c1', 'Nightly Warehouse Load', 'history')
+    await settled()
+    const host = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: docId }))
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(h => h.spec.source === 'agent.history')!
+    const row = (instance: number) => ({ runDate: `2026-11-${instance} 02:30:00`, runJob: 'Nightly Warehouse Load', runOutcome: 'Succeeded', runDuration: '00:00:40', runSteps: '2', runMessage: 'x', runKey: `${jobId}:${instance}`, runJobId: jobId, runTone: '' })
+    handle.tables.set('agent.history.list:0', makeTable(0, [row(20), row(19)]))
+    handle.tables.set('agent.history.list:1', makeTable(1, []))
+    handle.tables.set('agent.history.list:3', makeTable(3, []))
+    for (const seq of [1, 2, 3]) await act(async () => {
+      handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    const duration = () => [kpi(host, 'Duration').querySelector('dd')!.textContent, kpi(host, 'Duration').title]
+    expect(duration()).toEqual(['—', 'History does not list this run.'])
+    await act(async () => { service.history.selectRun(docId, { job: jobId, instance: 19 }); await settled() })
+    const steps = () => host.querySelector('.agent-job-history-detail-top')!
+    expect(steps().textContent).toContain("Reading the run's steps")
+    await act(async () => { handle.set({ status: 'ended', ended: { ended: 'failed', code: 'SQL_ERROR', message: 'Timed out.' } as never }); await settled() })
+    expect(duration()).toEqual(['—', 'The run history could not be read. Timed out.'])
+    await act(async () => { handle.set({ status: 'live', ended: undefined }); fixture.connections.disconnected('c1'); await settled() })
+    expect(steps().textContent).not.toContain('Reading')
+    expect(steps().textContent).toContain(jobHistoryCopy.disconnected)
+    // Flow's panel of a run in progress waits in the same words.
+    const run = { overlay: 'live', rows: [], passes: [], drawing: {}, reading: true, known: true } as unknown as FlowRun
+    const live = await mount(fixture as unknown as Workbench, createElement(LiveRunPanel, { state: service.get(docId)!, model: ranModel, run, flow: {} as StepsFlow, service }))
+    expect(live.textContent).toContain(jobHistoryCopy.disconnected)
+    expect(live.textContent).not.toContain('Reading')
   })
 
   it("says a retried step's comparison is of all its passes, once, and the chart which step failed", async () => {

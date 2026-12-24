@@ -14,7 +14,7 @@ import { durationText, usualTimeHint } from '../../../shared/agent/job-history.t
 import { stampText } from '../../../shared/agent/jobs.ts'
 import { removedDestinationSteps } from '../../../shared/agent/job-promote.ts'
 import { formatRun, freq, momentSeconds, nextRuns, type AgentMoment } from '../../../shared/agent/schedule.ts'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SubDialog from '../dialogs/SubDialog'
 import DocumentFrame, { type Verb } from '../kit/DocumentFrame'
@@ -32,7 +32,7 @@ import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import CreateSeveral, { SeveralBanner, SeveralState } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
 import { jobCopySection, jobLastRun, jobLastRunDuration, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
-import JobHistory, { jobHistoryCopy } from './JobHistory'
+import JobHistory, { jobHistoryCopy, liveEndKey, noLiveStore } from './JobHistory'
 import JobSchedules from './JobSchedules'
 import JobSteps from './JobSteps'
 
@@ -383,7 +383,7 @@ function JobVitals({ state, model, draft, problems, missing, nextRun, usualSecon
   readonly model: AgentJobDocumentModel
   readonly draft: AgentJobDraft
   readonly problems: readonly AgentJobProblem[]
-  /** What a new job still needs, before its fields say it. */
+  /** What a new job or schedule still needs, before its fields say it. */
   readonly missing?: string
   readonly nextRun: { readonly value: string; readonly title?: string }
   readonly usualSeconds?: number
@@ -435,7 +435,7 @@ function JobVitals({ state, model, draft, problems, missing, nextRun, usualSecon
     <div className="vitals-block">
       <h4 className="vitals-block-title">{problems.length ? `Problems (${problems.length})` : 'Problems'}</h4>
       {problems.length === 0
-        ? missing ? <p className="field-note">{missing}</p> : <p className="field-note agent-job-vitals-ok"><Icon name="pass" />No problems found.</p>
+        ? !missing && <p className="field-note agent-job-vitals-ok"><Icon name="pass" />No problems found.</p>
         : <ul className="agent-job-vitals-problems" aria-label="Problems">
           {problems.map((problem, index) => {
             const targetTab = jobInspectorTab(agentJobFieldSection[problem.field], !!state.source, !!model.job)
@@ -447,6 +447,8 @@ function JobVitals({ state, model, draft, problems, missing, nextRun, usualSecon
             </li>
           })}
         </ul>}
+      {/* With other problems too: a warning alone would seem to be what stops Save. */}
+      {missing && <p className="field-note">{missing}</p>}
     </div>
   </>
 }
@@ -461,10 +463,12 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   // What needs the server follows it at once, as a lost connection changes nothing of the document's own.
   useServiceSnapshot(connections)
   const { documents: historyDocs } = useServiceSnapshot(jobDocuments.history)
+  // A read that fails changes nothing of what History holds, yet the header says so in place of "Reading".
+  useServiceSelector(jobDocuments.history.handle(documentId) ?? noLiveStore, liveEndKey)
   const state = documents[documentId]
   if (!state) return <div className="agent-job-document" />
   const { model, draft } = state
-  const editable = jobDocuments.canEdit(state.id), problems = jobDocuments.shownProblems(state.id), blocked = jobDocuments.saveBlocked(state.id), problemSections = jobDocuments.problemSections(state.id)
+  const editable = jobDocuments.canEdit(state.id), problems = jobDocuments.shownProblems(state.id), blocked = jobDocuments.saveBlocked(state.id), missing = jobDocuments.missing(state.id), problemSections = jobDocuments.problemSections(state.id)
   const args = { tabId: state.id }
   const verbs: Verb[] = state.phase === 'choosing' ? [] : [{ command: 'agentJob.reload', args, label: 'Reload' }, { command: 'agentJob.save', args, ...saveVerbLabel(!!model?.job || createdUnread(state), state.changes), reason: blocked, emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the job…' : state.phase === 'saving' ? 'Saving the job…' : state.verb === 'starting' ? 'Starting the job…' : state.verb === 'stopping' ? 'Stopping the job…' : undefined
@@ -633,7 +637,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       tabs={tabs}
       activeTab={activeTab}
       onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))}
-      vitals={model && draft ? <JobVitals state={state} model={model} draft={draft} problems={problems} {...problems.length || !blocked ? {} : { missing: blocked }} nextRun={nextRun} usualSeconds={usualSeconds} onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))} /> : undefined}
+      vitals={model && draft ? <JobVitals state={state} model={model} draft={draft} problems={problems} {...missing ? { missing } : {}} nextRun={nextRun} usualSeconds={usualSeconds} onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))} /> : undefined}
       vitalsTitle="Vitals"
       attributes={{ 'data-agent-job': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void jobDocuments.deliver(state.id, destination) }}
