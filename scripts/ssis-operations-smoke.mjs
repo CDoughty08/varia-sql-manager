@@ -529,8 +529,10 @@ try {
   // second press comes, and it opens the run.
   await expect(page.getByRole('region', { name: 'Execution preview', exact: true })).toContainText('No execution selected')
   const pressed = grid().locator(gridPart.cell, { hasText: /^102$/ })
-  await expect(pressed).toBeVisible()
-  const target = await pressed.boundingBox()
+  // The list is the executions' own once its first read is in, and a cell is drawn again as rows come and go.
+  await expect.poll(async () => { const shown = await rows(); return shown.length > 0 && shown.every(row => row.type === 'Create and start execution') }).toBe(true)
+  let target
+  await expect.poll(async () => { const last = target; target = await pressed.boundingBox(); return !!target && JSON.stringify(target) === JSON.stringify(last) }).toBe(true)
   const at = [target.x + target.width / 2, target.y + target.height / 2]
   await page.mouse.click(...at)
   await expect(page.getByRole('region', { name: 'Preview of execution 102', exact: true })).toContainText('Load facts')
