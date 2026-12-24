@@ -43,7 +43,7 @@ internal sealed partial class SqlService
         catch (Exception error) when (cancellation.IsCancellationRequested && error is OperationCanceledException or Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
         {
             var cancelled = running.UserCancelled || context?.Reason is CancelReason.User or CancelReason.ConsumerGone or CancelReason.Shutdown;
-            throw new RequestException(cancelled ? "CANCELLED" : "TIMEOUT", (cancelled ? "Estimated plan acquisition was cancelled. No submitted SQL was executed."
+            throw new RequestException(cancelled ? "CANCELLED" : "TIMEOUT", (cancelled ? "Estimated plan acquisition was canceled. No submitted SQL was executed."
                 : "Estimated plan acquisition exceeded its 30-second limit. No submitted SQL was executed.")
                 + (args.Mode != "session" ? "" : sessions.TryGetValue(args.SessionId, out var retained) && retained.HasOpened
                     ? " The query session remains open. @@ROWCOUNT and @@ERROR may have changed. SQL Server may have rolled back its transaction (for example with XACT_ABORT ON); check @@TRANCOUNT before continuing."

@@ -10,9 +10,10 @@ import {
   type JobHistoryRun, type JobHistoryStep
 } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
-import JobHistory, { AgentHistoryLegend, AgentHistoryTiles } from '../src/renderer/src/agent/JobHistory'
+import JobHistory, { AgentHistoryChart, AgentHistoryLegend, AgentHistoryTiles, outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { ChartView } from '../src/renderer/src/live/ChartView'
 import { formatClock } from '../src/renderer/src/live/chart-format'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -349,6 +350,21 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       expect(button.disabled).toBe(!finished)
       expect(button.title).toBe(finished ? '' : 'A recorded outcome or a run in progress is required.')
     }
+  })
+
+  it('draws each run in its outcome\'s color and pattern, and only an unknown one hollow', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const setBars = vi.spyOn(ChartView.prototype, 'setBars')
+    cleanups.push(() => setBars.mockRestore())
+    const analytics = computeJobHistoryAnalytics(['Unknown', 'In Progress', 'Canceled', 'Retry', 'Failed', 'Succeeded'].map((outcome, index) => makeRun(10 - index, { outcome, tone: '' })), 50)
+    await mount(fixture as unknown as Workbench, createElement(AgentHistoryChart, { analytics, label: 'Runs', onSelect: () => {} }))
+    const outcomes = analytics.bars.map(({ outcome }) => outcome), bars = setBars.mock.lastCall![0]!
+    expect(outcomes).toEqual(['succeeded', 'failed', 'retry', 'canceled', 'running', 'unknown'])
+    expect(outcomes.filter((_, index) => bars.hollowAt?.(index))).toEqual(['unknown'])
+    expect(outcomes.filter((_, index) => bars.stripedAt?.(index))).toEqual(['running'])
+    expect(outcomes.map((_, index) => bars.patternAt?.(index))).toEqual(outcomes.map(outcome => outcomePattern[outcome]))
+    expect(outcomes.map((_, index) => bars.colorAt(index))).toEqual(outcomes.map(outcome => outcomeChartColor[outcome]))
   })
 
   it('renders KPI tiles, interactive duration bars, window switcher (20/50/100/All), click-to-select, and step breakdown', async () => {

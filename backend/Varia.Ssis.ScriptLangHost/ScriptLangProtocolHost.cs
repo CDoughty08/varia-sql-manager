@@ -371,7 +371,7 @@ internal sealed class ScriptLangProtocolHost
         {
             var payload = expired
                 ? EncodeError(ScriptLangErrorCodes.Timeout, "The script language operation exceeded its time limit.")
-                : EncodeError(ScriptLangErrorCodes.Cancelled, "The script language operation was cancelled.");
+                : EncodeError(ScriptLangErrorCodes.Cancelled, "The script language operation was canceled.");
             Respond(req.Id, payload);
         }
     }
@@ -382,7 +382,7 @@ internal sealed class ScriptLangProtocolHost
         {
             return req.Expired
                 ? EncodeError(ScriptLangErrorCodes.Timeout, "The script language operation exceeded its time limit.")
-                : EncodeError(ScriptLangErrorCodes.Cancelled, "The script language operation was cancelled.");
+                : EncodeError(ScriptLangErrorCodes.Cancelled, "The script language operation was canceled.");
         }
         return error switch
         {

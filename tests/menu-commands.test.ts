@@ -987,7 +987,7 @@ describe('Query Output commands', () => {
     expect(await commands.execute('output.copy', on('grid'), 'menu')).toBe(true)
     expect(commands.getSnapshot().error).toBe('The selection is too large to copy (70 MB; the limit is 64 MB). Use Save Results As instead.')
     commands.clearError()
-    api.copyResults.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
+    api.copyResults.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'The operation was canceled.' })
     expect(await commands.execute('output.copy', on('grid'), 'menu')).toBe(true)
     expect(commands.getSnapshot().error).toBe('')
     api.copyResults.mockResolvedValueOnce({ ok: false, code: 'RESULT_UNAVAILABLE', error: 'These results are no longer available.' })

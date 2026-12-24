@@ -152,11 +152,11 @@ export default function PackageNameModal({
       </div>
       <div className="connection-footer dialog-footer">
         <span />
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>
-          Cancel
-        </button>
         <button type="submit" className="ui-button primary" disabled={busy}>
           {mode === 'create' ? 'Create Package' : 'Rename Package'}
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>
+          Cancel
         </button>
       </div>
     </form>

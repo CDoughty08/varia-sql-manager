@@ -38,15 +38,15 @@ export type StatusKind = 'running' | QueryStatus | 'lost' | 'closed'
  *  'failed' one an error stopped. The output pane's status line and the query status bar start with it. */
 export const statusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, string>> = {
   running: 'Executing query…', completed: 'Query executed successfully.', completedWithErrors: 'Query completed with errors.', failed: 'Query failed.',
-  cancelled: 'Query was cancelled.', timedOut: 'Query timed out.', closed: 'Query executed successfully.',
+  cancelled: 'Query was canceled.', timedOut: 'Query timed out.', closed: 'Query executed successfully.',
   // BigQuery (docs/bigquery.md, Re-attaching to jobs): Leave it running, and a later re-attach taking the job over.
   detached: 'Query left running in BigQuery.', superseded: 'Query was re-attached elsewhere.'
 }
 /** Parse-only wording (`query.parse`, SET PARSEONLY ON): never claims SQL was executed. */
 export const parseStatusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, string>> = {
   running: 'Parsing query…', completed: 'Query parsed successfully.', completedWithErrors: 'Parse completed with errors.', failed: 'Parse failed.',
-  cancelled: 'Parse was cancelled.', timedOut: 'Parse timed out.', closed: 'Query parsed successfully.',
-  detached: 'Parse was cancelled.', superseded: 'Parse was cancelled.'
+  cancelled: 'Parse was canceled.', timedOut: 'Parse timed out.', closed: 'Query parsed successfully.',
+  detached: 'Parse was canceled.', superseded: 'Parse was canceled.'
 }
 /** The status line: "Executing query… · 00:00:03 · 1,234 rows", with " · 2/3 batches" when the script has several. */
 export function statusSentence(o: { status: StatusKind; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; parseOnly?: boolean }): string {
@@ -81,10 +81,14 @@ export function timeOfDay(completedAt: string | undefined): string {
 }
 
 const outcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
-  running: 'Executing', completed: 'Completed', completedWithErrors: 'Completed with errors', failed: 'Failed', cancelled: 'Cancelled', timedOut: 'Timed out', detached: 'Left running', superseded: 'Re-attached elsewhere'
+  running: 'Executing', completed: 'Completed', completedWithErrors: 'Completed with errors', failed: 'Failed', cancelled: 'Canceled', timedOut: 'Timed out', detached: 'Left running', superseded: 'Re-attached elsewhere'
 }
 const parseOutcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
-  running: 'Parsing', completed: 'Parsed', completedWithErrors: 'Parsed with errors', failed: 'Parse failed', cancelled: 'Cancelled', timedOut: 'Timed out', detached: 'Cancelled', superseded: 'Cancelled'
+  running: 'Parsing', completed: 'Parsed', completedWithErrors: 'Parsed with errors', failed: 'Parse failed', cancelled: 'Canceled', timedOut: 'Timed out', detached: 'Canceled', superseded: 'Canceled'
+}
+/** A run's status as words inside a line of facts ("Run 3: completed with errors"). The status itself is a code. */
+export const runStatusWords: Readonly<Record<QueryStatus | 'lost', string>> = {
+  completed: 'completed', completedWithErrors: 'completed with errors', failed: 'failed', cancelled: 'canceled', timedOut: 'timed out', detached: 'left running', superseded: 're-attached elsewhere', lost: 'connection lost'
 }
 export type RunTone = 'running' | 'success' | 'warning' | 'error'
 export type RunIcon = 'loading' | 'pass' | 'warning' | 'error' | 'debug-stop' | 'watch'

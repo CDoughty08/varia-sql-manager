@@ -350,7 +350,7 @@ GO
   function loginState({ action, target, requestId }) {
     const login = loginOf(target), title = action === 'disable' ? 'Disable the login' : 'Enable the login'
     if (target.name === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title }], messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server cancelled that statement.`, retryable: true } }))))
+      error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server canceled that statement.`, retryable: true } }))))
     if (login) login.disabled = action === 'disable'
     return ok({ steps: [{ status: 'done', title }], messages: [], elapsedMs: 1, sessions: login?.sessions ?? 0 })
   }
@@ -423,7 +423,7 @@ GO
     }
     const title = params.dropConnections ? 'Close connections and take database offline' : 'Take database offline'
     if (!params.dropConnections && stub.holding) return new Promise(resolve => stub.blocked.set(params.requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title }], messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server cancelled that statement.`, retryable: true } }))))
+      error: { code: 'CANCELLED', message: `The action was stopped at "${title}"; SQL Server canceled that statement.`, retryable: true } }))))
     stub.offline = true
     stub.sessions = []
     return ok({ steps: [{ status: 'done', title }], messages: [], elapsedMs: 1 })
@@ -481,7 +481,7 @@ GO
     const titles = ['Create the table', ...design.primaryKey.length ? ['Add the primary key'] : [], 'Set lock escalation', 'Commit']
     if (design.name === 'Taken') return ok({ steps: [], messages: [], elapsedMs: 1, error: { code: 'NAME_IN_USE', message: 'An object named Taken already exists in schema dbo.', retryable: false } })
     if (design.name === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: titles.map((title, index) => ({ status: index === 0 ? 'cancelled' : 'skipped', title })), messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the table"; SQL Server cancelled that statement. SQL Server rolled back the transaction; the table was not created.', retryable: true } }))))
+      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the table"; SQL Server canceled that statement. SQL Server rolled back the transaction; the table was not created.', retryable: true } }))))
     if (design.schema === 'dbo') stub.tables = [...stub.tables, design.name]
     return ok({ steps: titles.map(title => ({ status: 'done', title })), messages: [], elapsedMs: 1 })
   }
@@ -527,7 +527,7 @@ GO
   function createCatalog({ action, requestId }) {
     const titles = ['Enable CLR integration', 'Restore the catalog database', 'Create the master key', 'Register the Integration Services assembly and startup procedure', 'Create the maintenance job']
     if (action.password === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title: titles[0] }], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: 'Create Catalog was stopped at "Enable CLR integration"; SQL Server cancelled that statement, so CLR integration may or may not be enabled. Nothing else changed.', retryable: true } }))))
+      error: { code: 'CANCELLED', message: 'Create Catalog was stopped at "Enable CLR integration"; SQL Server canceled that statement, so CLR integration may or may not be enabled. Nothing else changed.', retryable: true } }))))
     if (action.password === 'Weak') {
       const message = 'Msg 15118: Password validation failed. The password does not meet the operating system policy requirements because it is not complex enough.'
       return ok({ steps: [{ status: 'done', title: titles[0] }, { status: 'done', title: titles[1] }, { status: 'failed', title: titles[2], message }, { status: 'skipped', title: titles[3] }, { status: 'skipped', title: titles[4] },
@@ -549,12 +549,12 @@ GO
     if (!sender.isDestroyed()) sender.send('varia:actions-progress', { requestId, step: first, percent: 40 })
     return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ messages: [], elapsedMs: 1, restored: { state: 1, userAccess: 1 },
       steps: steps.map((title, index) => ({ status: index < first ? 'done' : index === first ? 'cancelled' : 'skipped', title, ...index === first ? { progress: 40 } : {} })),
-      error: { code: 'CANCELLED', message: `The action was stopped at "${steps[first]}"; SQL Server cancelled that statement. Completed before Stop: ${steps.slice(0, first).join(', ')}.`, retryable: true } }))))
+      error: { code: 'CANCELLED', message: `The action was stopped at "${steps[first]}"; SQL Server canceled that statement. Completed before Stop: ${steps.slice(0, first).join(', ')}.`, retryable: true } }))))
   }
   /** New Database's OK: a wait until Stop for "Held" (SQL Server cancelled CREATE DATABASE), otherwise the database under Databases. */
   function createDatabase({ target, requestId }) {
     if (target.name === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title: 'Create the database' }], messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the database"; SQL Server cancelled that statement.', retryable: true } }))))
+      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the database"; SQL Server canceled that statement.', retryable: true } }))))
     stub.databases = [...stub.databases, target.name]
     return ok({ steps: [{ status: 'done', title: 'Create the database' }], messages: [], elapsedMs: 1 })
   }
@@ -570,7 +570,7 @@ GO
     if (secrets?.password === 'Weak') return ok({ steps: [{ status: 'failed', ...steps[0], message: passwordPolicyMessage }, ...after], messages: [], elapsedMs: 1,
       error: { code: 'PASSWORD_POLICY', message: passwordPolicyMessage, retryable: true } })
     if (secrets?.password === 'Held') return new Promise(resolve => stub.blocked.set(requestId, () => resolve(ok({ steps: [{ status: 'cancelled', ...steps[0] }, ...after], messages: [], elapsedMs: 1,
-      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the login"; SQL Server cancelled that statement.', retryable: true } }))))
+      error: { code: 'CANCELLED', message: 'The action was stopped at "Create the login"; SQL Server canceled that statement.', retryable: true } }))))
     const kinds = { sql: ['S', 'sql'], windows: ['U', 'windowsUser'], entra: ['E', 'externalUser'], certificate: ['C', 'certificateMapped'], asymmetricKey: ['K', 'asymmetricKeyMapped'] }
     const [type, subtype] = kinds[login.auth]
     stub.logins = [...stub.logins, { name: login.name, type, subtype,
@@ -653,7 +653,7 @@ GO
     if (params.action === 'rename') {
       if (params.newName === 'Taken') return ok({ steps: [], messages: [], elapsedMs: 1, error: { code: 'NAME_IN_USE', message: 'The name Taken is already in use in this schema.', retryable: false } })
       if (params.newName === 'Blocked') return new Promise(resolve => stub.blocked.set(params.requestId, () => resolve(ok({ steps: [{ status: 'cancelled', title: 'Rename' }], messages: [], elapsedMs: 1,
-        error: { code: 'CANCELLED', message: 'The action was stopped at "Rename"; SQL Server cancelled that statement.', retryable: true } }))))
+        error: { code: 'CANCELLED', message: 'The action was stopped at "Rename"; SQL Server canceled that statement.', retryable: true } }))))
       stub.tables = stub.tables.map(name => name === target.name ? params.newName : name)
       return ok({ steps: [{ status: 'done', title: 'Rename' }], messages: [caution], elapsedMs: 1 })
     }
@@ -687,7 +687,7 @@ GO
     if (!folder.toLowerCase().endsWith('\\slow\\')) return answer
     return new Promise(resolve => {
       const timer = setTimeout(() => { stub.blocked.delete(requestId); resolve(answer) }, 1500)
-      stub.blocked.set(requestId, () => { clearTimeout(timer); resolve(ok({ elapsedMs: 1, error: { code: 'CANCELLED', message: 'Cancelled.', retryable: true } })) })
+      stub.blocked.set(requestId, () => { clearTimeout(timer); resolve(ok({ elapsedMs: 1, error: { code: 'CANCELLED', message: 'Canceled.', retryable: true } })) })
     })
   }
   // This UI fixture replaces the request owner, so its verified receipts are acknowledged within the same fixture.

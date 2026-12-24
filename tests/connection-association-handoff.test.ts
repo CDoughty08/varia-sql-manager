@@ -198,7 +198,7 @@ describe('connection association checkpoints', () => {
       const hidden = vi.fn()
       const unregister = yieldReviewToClose(opened, hidden)
       // A close stopped after its first look (a prompt cancelled, here the cleanup refusing) leaves the review open.
-      await value.files.closeWindow(async () => { throw new Error('The user cancelled.') })
+      await value.files.closeWindow(async () => { throw new Error('The user canceled.') })
       expect(hidden).not.toHaveBeenCalled()
       expect(value.files.getSnapshot().error).not.toContain('Wait for query tabs to finish connecting')
       expect(() => value.connections.assertCheckpointReady(false)).not.toThrow()

@@ -1052,7 +1052,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 else
                 {
                     status = "cancelled";
-                    targetError = new("CANCELLED", "Query execution was cancelled.");
+                    targetError = new("CANCELLED", "Query execution was canceled.");
                     target.Messages.Add(targetError.Message, MessageKind.Error, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
                 }
             }

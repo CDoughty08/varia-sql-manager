@@ -1006,7 +1006,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     } else if (singleStatus === 'completedWithErrors') {
       facts.push({ text: 'completed with errors', tone: 'warning' })
     } else if (singleStatus === 'cancelled' || singleStatus === 'rolledBack' || singleStatus === 'detached') {
-      facts.push({ text: singleStatus === 'detached' ? 'left running' : singleStatus === 'rolledBack' ? 'rolled back' : 'cancelled', tone: 'warning' })
+      facts.push({ text: singleStatus === 'detached' ? 'left running' : singleStatus === 'rolledBack' ? 'rolled back' : 'canceled', tone: 'warning' })
     }
     if (totalChildTables > 0) facts.push({ text: `${formatCount(totalChildTables)} script ${plural(totalChildTables, 'table')}` })
     if (singleJob?.bytesProcessed !== undefined) facts.push({ text: `${formatBytes(singleJob.bytesProcessed)} processed` })

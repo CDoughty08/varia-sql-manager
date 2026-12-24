@@ -256,7 +256,7 @@ export function jobHistoryActionState(action: JobHistoryAction, row: JobHistoryR
       if (row.parentJobId && action === 'rerun') return { enabled: false, reason: 'Re-run the script, not one of its statements.' }
       return { enabled: true }
     case 'cancel':
-      if (!open) return { enabled: false, reason: 'Only a running or pending job can be cancelled.' }
+      if (!open) return { enabled: false, reason: 'Only a running or pending job can be canceled.' }
       if (!row.mine && refused.cancel) return { enabled: false, reason: refused.cancel }
       return { enabled: true }
     default:

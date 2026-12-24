@@ -562,7 +562,7 @@ describe('the stacked results', () => {
     // the focus; the status line, mounted all along, says what happens.
     const view = results.sortOf('t1', results.getSnapshot().t1.sets[0].key)!.view!
     let signal: AbortSignal | undefined
-    vi.mocked(view.pivot as ReturnType<typeof vi.fn>).mockImplementationOnce((_spec: unknown, o?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => { signal = o?.signal; o?.signal?.addEventListener('abort', () => reject(new Error('Cancelled.'))) }))
+    vi.mocked(view.pivot as ReturnType<typeof vi.fn>).mockImplementationOnce((_spec: unknown, o?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => { signal = o?.signal; o?.signal?.addEventListener('abort', () => reject(new Error('Canceled.'))) }))
     const status = container!.querySelector('.rs-caption-state')!
     expect(status.textContent).toBe('')
     const button = update()!

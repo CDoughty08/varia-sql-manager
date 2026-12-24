@@ -10,8 +10,8 @@ export interface TypeStep { readonly size: number; readonly line: number; readon
 /** `--varia-size-<step>` and `--varia-line-<step>`, in px. */
 export const typeScale = {
   xs: { size: 11, line: 16, use: 'Status bars, counts, captions, keys, grid headers, side-bar section titles.' },
-  sm: { size: 12, line: 16, use: 'Secondary text, chips, buttons, menus, result cells.' },
-  md: { size: 13, line: 20, use: 'Body text, tree rows, tabs, dialog fields; the default.' },
+  sm: { size: 12, line: 16, use: 'Secondary text, chips, buttons, menus, result cells; what an element without a size of its own inherits.' },
+  md: { size: 13, line: 20, use: 'Body text, tree rows, tabs, dialog fields.' },
   lg: { size: 15, line: 20, use: 'Document and dialog titles.' },
   xl: { size: 20, line: 26, use: 'Headline numbers in live tiles; full-page headings.' }
 } as const satisfies Record<string, TypeStep>
@@ -24,7 +24,7 @@ export interface PendingTypeStep { readonly what: string; readonly selectors: re
  * its planned step means removing its entry here.
  */
 export const typeScalePending: readonly PendingTypeStep[] = [
-  { what: 'Document tabs (buttons) and dialog fields', selectors: ['button', 'select, input'], now: 'sm', planned: 'md' },
+  { what: 'Document tabs (buttons) and dialog fields', selectors: ['button', 'select, input, textarea.property-input'], now: 'sm', planned: 'md' },
   { what: 'Results grid column headers', selectors: ['.rg-ch, .rg-corner'], now: 'sm', planned: 'xs' }
 ]
 
@@ -95,7 +95,7 @@ export const glyphUse: Readonly<Record<GlyphSizeName, readonly string[]>> = {
   sm: [
     '.tab-close .codicon', '.tab-pin .codicon', '.tab-select .tab-readonly', '.tab-select .tab-running', '.connect-header-actions .codicon', '.query-status-state .codicon', '.output-status .codicon', '.query-bar-action .codicon', '.memory-indicator .codicon', '.discard-status-button .codicon', '.memory-nerd-toggle > .codicon', '.memory-group-aside > .codicon', '.update-status .codicon', '.oe-active > .codicon',
     '.editor-status .codicon', '.intellisense-popover .codicon', '.index-status .codicon', '.status-pill > .codicon', '.status-pill > .icon', '.chip > .codicon', '.chip > .icon', '.live-pill > .codicon', '.stale-badge > .codicon', '.shortcuts-source > .codicon', '.agent-job-status .codicon, .agent-stopped-status .codicon', '.agent-job-status .icon',
-    '.tile-caption > .codicon', '.inspector-tab-nav > .codicon, .inspector-tab-more > .codicon', '.fact-grid-copy > .codicon', '.ssis-crumb-separator > .codicon', '.agent-job-steps-fill .agent-step-flow .codicon', '.oe-multi-bar-clear .codicon', '.oe-server-check .codicon', '.results-search-clear .codicon', '.workspace-switch-btn > .icon', '.ssis-start-card-foot > .codicon', '.ssis-pill > .codicon', '.notification-bell .codicon', '.state-chip-trigger .codicon', '.toast-clear-all .codicon'
+    '.tile-caption > .codicon', '.inspector-tab-nav > .codicon, .inspector-tab-more > .codicon', '.fact-grid-copy > .codicon', '.ssis-crumb-separator > .codicon', '.agent-job-steps-fill .agent-step-flow .codicon', '.oe-multi-bar-clear .codicon', '.oe-server-check .codicon', '.results-search-clear .codicon', '.workspace-switch-btn > .icon', '.ssis-start-card-foot > .codicon', '.ssis-pill > .codicon', '.notification-bell .codicon', '.state-chip-trigger .codicon', '.toast-clear-all .codicon', '.connect-swatch-btn > .codicon'
   ],
   md: ['.icon'],
   lg: ['.about-brand > .icon', '.ssis-start-hero-icon > .icon']
@@ -147,7 +147,7 @@ export const densityUse: Readonly<Record<keyof DensityMetrics, readonly string[]
   bar: ['.editor-empty > .editor-group-actions', '.object-search-pane .object-search-bar', '.explorer-tools-bar', '.peek-head', '.query-bar', '.output-toolbar', '.document-script-head', '.activity-pane-tabs [role="tab"]', '.inspector-vitals-head', '.object-diff-toolbar', '.agent-job-diff-subbar', '.qh-header', '.qh-detail-meta', '.deadlock-toolbar', '.deadlock-inspector-tabs > [role="tab"]', '.deadlock-recent-list-head'],
   documentTab: ['.explorer-header', '.query-shelf-more', '.tab-studio-tabs-row'],
   control: ['.icon-button', '.object-search-field', '.object-search-filter-button', '.query-connection', '.document-verb', '.property-input', '.property-field-control > .property-input-action > .property-input', '.property-value.restore-to', '.activity-select', '.activity-tile-toggle', '.activity-tile-deadlocks', '.activity-tool', '.activity-filter-box input', '.compare-side', '.compare-match-search input', '.pin-baseline-input', '.agent-proxy-chip', '.bigquery-params-chip', '.bigquery-params-type', '.bigquery-params-input', '.bigquery-params-set-empty', '.bigquery-params-array-remove', '.inspector-pane-flow .property-field-control > select, .inspector-pane-flow select.property-input', '.ssis-env-status', '.ssis-exec-table td > button', '.ssis-interval-select', '.ssis-nav-button', '.ssis-view-switch > button', '.agent-job-start-split > button', '.inspector-pane-flow .agent-job-notify > select', '.agent-job-schedules-main .property-field-control > select, .agent-job-schedules-main select.property-input', '.ov-check-fix > button', '.intellisense-popover-primary, .intellisense-popover-secondary', '.time-field', '.time-picker-option', '.tab-studio-query-bar', '.qh-filter-select', '.qh-search-box', '.qs-btn', '.qs-control select, .qs-compare-picker select', '.qs-search-input', '.deadlock-tool-btn, .graph-zoom', '.deadlock-list-picker select'],
-  row: ['.explorer-row', '.agent-timeline-head', '.column-filter-action', '.dependencies-row', '.explorer-pin-more', '.skeleton-row', '.document-nav-item', '.server-files-head', '.server-files-row', '.new-database-cell', '.attach-database-grid .attach-database-cell', '.user-mapping-head', '.new-login-credentials-grid th', '.new-login-credentials-grid td', '.shortcuts-table td', '.shortcuts-group th', '.rt-picker-row', '.compare-match-item', '.agent-table thead th', '.agent-table tbody td, .agent-table tbody th', '.ssis-references-option', '.bigquery-hygiene-badge', '.bigquery-spend-chip'],
+  row: ['.explorer-row', '.agent-timeline-head', '.column-filter-action', '.dependencies-row', '.explorer-pin-more', '.list-box [role="option"], .list-box-group', '.skeleton-row', '.document-nav-item', '.server-files-head', '.server-files-row', '.new-database-cell', '.attach-database-grid .attach-database-cell', '.user-mapping-head', '.new-login-credentials-grid th', '.new-login-credentials-grid td', '.shortcuts-table td', '.shortcuts-group th', '.rt-picker-row', '.compare-match-item', '.agent-table thead th', '.agent-table tbody td, .agent-table tbody th', '.ssis-references-option', '.bigquery-hygiene-badge', '.bigquery-spend-chip'],
   status: ['.status-bar', '.query-status-bar', '.activity-pane-status', '.rg-selection-bar']
 }
 /** Bar and row heights in px. Compact is the default and the only one :root sets; Comfortable is the planned option. */

@@ -666,7 +666,7 @@ describe('Close Results while a BigQuery job runs', () => {
     f.confirmRunningJob.mockResolvedValueOnce({ ok: true, value: 'proceed' })
     f.queryApi.cancel.mockResolvedValueOnce({ ok: false, error: 'No answer.', code: 'TIMEOUT' })
     await expect(f.queries.closeRunningJob(f.tab.id)).resolves.toBe(false)
-    expect(notify).toHaveBeenCalledWith('Close Results: the job could not be cancelled. No answer.')
+    expect(notify).toHaveBeenCalledWith('Close Results: the job could not be canceled. No answer.')
   })
   it('does not mistake a negative cancellation acknowledgement for a successful Close Results', async () => {
     const f = await running(), notify = vi.fn()
@@ -705,7 +705,7 @@ describe('restored jobs cancelled from their records', () => {
     expect(order).toEqual(['cancel'])
     expect(f.queries.getSnapshot()[f.tab.id].jobs).toBeUndefined()
     // job_4 has no record in main (a deleted connection's): not cancelled either.
-    expect(notifyJobs).toHaveBeenCalledWith("orders.sql: BigQuery jobs job_3, job_2, job_4 could not be cancelled. Cancel them in BigQuery's job history.", ['job_3', 'job_2', 'job_4'])
+    expect(notifyJobs).toHaveBeenCalledWith("orders.sql: BigQuery jobs job_3, job_2, job_4 could not be canceled. Cancel them in BigQuery's job history.", ['job_3', 'job_2', 'job_4'])
   })
   it('leaves a running query to the backend: Cancel the job on its session cancels it there', async () => {
     const f = fixture(), cancelRestoredJobs = vi.fn<VariaApi['cancelRestoredJobs']>()
@@ -1025,7 +1025,7 @@ describe('jobs without a tab', () => {
     await f.queries.reviewJobsWithoutTab({ reviewJobsWithoutTab }, undefined, () => ['varia-alpha'])
     // Main offers Show in Job History for the projects the page is connected to.
     expect(reviewJobsWithoutTab).toHaveBeenCalledWith({ keys: [key], liveProjects: ['varia-alpha'] })
-    expect(notifyJobs).toHaveBeenCalledWith("BigQuery job job_8 could not be cancelled. Cancel it in BigQuery's job history.", ['job_8'])
+    expect(notifyJobs).toHaveBeenCalledWith("BigQuery job job_8 could not be canceled. Cancel it in BigQuery's job history.", ['job_8'])
     reviewJobsWithoutTab.mockResolvedValueOnce({ ok: true, value: { answer: 'keep', jobIds: ['job_7'] } })
     await f.queries.reviewJobsWithoutTab({ reviewJobsWithoutTab })
     expect(notifyJobs).toHaveBeenCalledTimes(1)

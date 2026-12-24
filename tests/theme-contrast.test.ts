@@ -74,6 +74,23 @@ describe('built-in theme contrast', () => {
     expect(contrastPairs).toContainEqual({ foreground: 'list.inactiveSelectionForeground', background: ['editorWidget.background'], minimum: 4.5 })
     for (const surface of ['editorWidget.background', 'editor.background', 'panel.background']) expect(contrastPairs).toContainEqual({ foreground: 'focusBorder', background: [surface, 'badge.background'], minimum: 3 })
   })
+  it('keeps every color of a text comparison readable on the added and removed tints, comments first', () => {
+    for (const kind of ['inserted', 'removed'] as const) {
+      const line = `diffEditor.${kind}LineBackground` as const
+      for (const background of [['editor.background', line], ['editor.background', line, `diffEditor.${kind}TextBackground`]]) {
+        for (const scope of sqlScopes) expect(contrastPairs).toContainEqual({ foreground: `syntax:${scope}`, background, minimum: 4.5 })
+      }
+      expect(contrastPairs).toContainEqual({ foreground: 'editorLineNumber.foreground', background: ['editor.background', line], minimum: 4.5 })
+    }
+    // The results comparison's green and red, only fainter.
+    for (const type of types) {
+      const { colors } = resolveBuiltin(type)
+      for (const part of ['Line', 'Text'] as const) {
+        expect(colors[`diffEditor.inserted${part}Background`].slice(0, 7)).toBe(colors['resultsGrid.diffAddedBackground'].slice(0, 7))
+        expect(colors[`diffEditor.removed${part}Background`].slice(0, 7)).toBe(colors['resultsGrid.diffRemovedBackground'].slice(0, 7))
+      }
+    }
+  })
   it('checks every foreground key and every SQL scope, or exempts it with a reason', () => {
     const checked = new Set<string>(contrastPairs.map(pair => pair.foreground))
     // Indicators (status dots and rings) are glyphs: they need a pair as text colors do.

@@ -652,7 +652,7 @@ internal sealed partial class ActionService : IDisposable
             try { return await job.WaitAsync(source.Token); }
             catch (OperationCanceledException) when (source.IsCancellationRequested && !token.IsCancellationRequested)
             {
-                if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+                if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
                 return failed(ActionErrors.Create(catalog, "TIMEOUT", reading + " took longer than " + (int)budget!.Value.TotalSeconds + " seconds. Try again."));
             }
             catch (OperationCanceledException) when (!read && token.IsCancellationRequested && !entry.Forgotten)

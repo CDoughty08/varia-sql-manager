@@ -853,7 +853,7 @@ export function buildLocalPerfSnapshot(input: {
     warnings.push(`Local execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${input.totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown while per-node aggregates remain exact.`)
   }
 
-  const statusLabel = input.status === 'succeeded' ? 'Succeeded' : input.status === 'cancelled' ? 'Cancelled' : 'Failed'
+  const statusLabel = input.status === 'succeeded' ? 'Succeeded' : input.status === 'cancelled' ? 'Canceled' : 'Failed'
   return {
     source: 'local',
     isLive: false,

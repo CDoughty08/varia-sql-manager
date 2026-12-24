@@ -257,7 +257,7 @@ describe('Restore Database\'s run and Stop', () => {
     expect(state().run).toMatchObject({ stopping: true })
     pending.resolve(reply({
       steps: [{ status: 'done', title: restoreStepTitles.full }, { status: 'cancelled', title: restoreStepTitles.differential, progress: 40 }, { status: 'done', title: restoreStepTitles.remove, compensates: true }],
-      error: { code: 'CANCELLED', message: `The action was stopped at "${restoreStepTitles.differential}"; SQL Server cancelled that statement.`, retryable: true }
+      error: { code: 'CANCELLED', message: `The action was stopped at "${restoreStepTitles.differential}"; SQL Server canceled that statement.`, retryable: true }
     }))
     await settled()
     expect(state().run).toMatchObject({ phase: 'stopped', error: { code: 'CANCELLED' } })

@@ -1,0 +1,382 @@
+import { globSync, readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
+import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
+import { deltaEOK, hexColor } from '../src/shared/theme/color'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
+import { compare, selectorAlternatives, selectorParts, specificity } from './fixtures/css-cascade'
+import { cssRules, stylesheetRules } from './fixtures/css-rules'
+
+const rules = [...stylesheetRules(), ...cssRules(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8'))]
+const base = rules.filter(({ at }) => !at.length)
+const allRules = globSync('src/renderer/src/**/*.css').flatMap(file => cssRules(readFileSync(file, 'utf8')))
+/** The value a selector's own rules give a property outside at-rules, the last one winning. */
+const value = (selector: string, property: string) => base.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+/** The class names the source gives a <button>. */
+const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
+
+describe('shared control styles', () => {
+  it('sets the base text size on the document and gives text areas the font and box of the other inputs', () => {
+    expect(value('body', 'font-size')).toBe('var(--varia-size-sm)')
+    // Prose for reading is a step larger than the controls.
+    expect(value('.help-home, .help-prose', 'font-size')).toBe('var(--varia-size-md)')
+    // Activity Monitor's filter keeps its width, whatever the text size.
+    expect(['flex', 'min-width', 'max-width'].map(property => value('.activity-filter-box', property))).toEqual(['1 1 160px', '160px', '320px'])
+    expect(value('button, input, select, textarea', 'font')).toBe('inherit')
+    expect(value('select, input, textarea.property-input', 'background')).toBe('var(--varia-input-background)')
+    // A second rule would bring back a text area that differs from the fields beside it.
+    const own = base.filter(({ selector }) => /textarea\.property-input|\.agent-(?:job|proxy)-description/.test(selector) && !selector.startsWith('select'))
+    expect(own.flatMap(({ selector, declarations }) => declarations.filter(({ property }) => /^(?:font|background|border|color)/.test(property)).map(({ property }) => `${selector} ${property}`))).toEqual([])
+    // A text area's rows set its height, which the height of the other inputs would cut to a single line.
+    expect([value('textarea.property-input', 'height'), value('textarea.property-input', 'resize')]).toEqual(['auto', 'vertical'])
+    expect(own.filter(({ selector, declarations }) => selector !== 'textarea.property-input' && declarations.some(({ property }) => property === 'height')).map(({ selector }) => selector)).toEqual([])
+  })
+
+  it('draws one focus ring in the accent, inside every control but those with no room for it or an accent fill', () => {
+    const ring = '2px solid var(--varia-focusBorder)', controls = 'button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible'
+    // The zero-weight rule replaces the browser's ring wherever no rule of ours applies, and hides none that is set.
+    for (const selector of [':where(:focus-visible)', controls]) expect([value(selector, 'outline'), value(selector, 'outline-offset')], selector).toEqual([ring, '-2px'])
+    const offsets = allRules.filter(({ at, selector }) => !at.length && /:focus-(?:visible|within)/.test(selector)).flatMap(({ selector, declarations }) => declarations.filter(({ property }) => property === 'outline-offset').map(({ value }) => ({ selector, inside: /^(?:-|calc\(-)/.test(value) })))
+    const [shared, ...others] = offsets.filter(({ inside }) => !inside).map(({ selector }) => selector)
+    expect(shared).toMatch(/^input:where\(\[type="checkbox"\], \[type="radio"\], \[type="range"\]\):focus-visible, summary:focus-visible,/)
+    expect(others.map(selector => selector.replace(':focus-visible', ''))).toEqual(['.ui-button.primary', '.bq-job-btn-primary', '.quick-input-message-link', '.live-chart-canvas', '.property-value',
+      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.qh-item-select', '.agent-job-history-canvas'])
+    // An offset on the control itself would move the ring without naming it.
+    const unnamed = base.filter(({ selector, declarations }) => !selector.includes(':focus') && declarations.some(({ property }) => property === 'outline-offset') && !declarations.some(({ property }) => property === 'outline'))
+    expect(unnamed.map(({ selector }) => selector).filter(selector => !selector.endsWith('[data-menu-target]'))).toEqual([])
+    // A rule of its own may move the ring, not thin it. The current row or cell of a focused grid is no focused control.
+    const thin = allRules.filter(({ selector, declarations }) => /:focus-(?:visible|within)\)?(?:::after)?(?:,|$)/.test(selector) && declarations.some(({ property, value }) => property === 'outline' && value === '1px solid var(--varia-focusBorder)'))
+    expect(thin.map(({ selector }) => selector)).toEqual([])
+    // The breadcrumb cuts long names off, but not the ring outside its links.
+    expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
+  })
+
+  it('draws the ring outside every button that its accent fill would hide it in, or whose bare text it would touch', () => {
+    const plain = allRules.filter(({ at }) => !at.length).map(({ selector, declarations }) => ({ parts: selectorAlternatives(selector).filter(part => !/:hover|::/.test(part)), get: (name: string) => declarations.find(({ property }) => property === name)?.value }))
+    const isButton = (part: string) => /(?:^|\s)button\S*$/.test(part) || (/\.[\w-]+(?:\.is-\w+)?$/.test(part) && buttons.has(/\.([\w-]+?)(?:\.is-\w+)?$/.exec(part)![1]!))
+    const filled = plain.filter(({ get }) => get('background') === 'var(--varia-button-background)').flatMap(({ parts }) => parts).filter(isButton)
+    const text = plain.filter(({ get }) => /^0(?:$| .* 0$)/.test(get('padding') ?? '') && !get('height') && !['width', 'min-width'].some(name => /^[1-9].*(?:px|em)$|-control\)$/.test(get(name) ?? ''))).flatMap(({ parts }) => parts).filter(isButton)
+      // What fills these is a tile or a bar with padding of its own.
+      .filter(part => !['.ssis-tile', '.agent-tile', '.ratio-bar.flat'].includes(part))
+    const outside = base.find(({ selector }) => selector.startsWith('input:where(') && selector.includes('summary:focus-visible'))!.selector
+    // One with an offset of its own has been placed on purpose.
+    const moved = base.filter(({ declarations }) => declarations.some(({ property }) => property === 'outline-offset')).map(({ selector }) => selector)
+    expect([filled.length > 8, text.length > 15]).toEqual([true, true])
+    const placed = (part: string) => { const name = /button(?:\[aria-pressed.*)?$/.test(part) ? part.split(' ')[0]! : /((?:\.[\w-]+)+)$/.exec(part)?.[1] ?? part; return outside.includes(name) || moved.some(selector => selector.includes(`${name}:focus-visible`)) }
+    expect([...filled, ...text].filter(part => !placed(part))).toEqual([])
+  })
+
+  it('keeps the prompt of a list of check boxes on their left edge', () => {
+    expect([value('.securables-types > legend', 'padding'), value('.securables-types > legend', 'margin-bottom')]).toEqual(['0', 'var(--varia-space-1)'])
+  })
+
+  it('puts the buttons that clear history at the end of their row, away from the one that asks at its start', () => {
+    expect(value('.agent-purge-actions, .qh-options-confirm-actions', 'margin-left')).toBe('auto')
+    expect(value('.qh-options-storage > .options-note', 'margin')).toBe('0')
+    // Both ask in the same warning box, the question before the buttons.
+    expect(value('.agent-purge-confirm, .qh-options-confirm', 'background')).toBe('var(--varia-banner-warningBackground)')
+    expect(value('.agent-purge-question, .qh-options-question', 'flex')).toBe('1 1 320px')
+  })
+
+  it('keeps Compare in place while Close beside it turns into Cancel', () => {
+    expect(value('.compare-foot > button:last-child', 'min-inline-size')).toBe('64px')
+  })
+
+  it('colors a succeeded run the same in SQL Server Agent and SSIS history', () => {
+    expect(outcomeChartColor.succeeded).toBe('charts.succeeded')
+    const succeeded = base.filter(({ selector }) => /history|agent-step-track/.test(selector) && selector.includes('[data-outcome="succeeded"]'))
+    expect(succeeded.map(({ selector }) => selector.split(' ')[0])).toEqual(['.ssis-history-legend', '.agent-job-history-legend'])
+    for (const { declarations } of succeeded) expect(declarations).toEqual([{ property: 'background', value: 'var(--varia-charts-succeeded)' }])
+    // The usual range of a succeeded run, and its key.
+    expect([value('.ssis-history-band', 'background'), value('.ssis-history-legend .ssis-history-key-band', 'background')]).toEqual(Array(2).fill('var(--varia-charts-succeeded)'))
+  })
+
+  it('keeps the outcomes of a run history apart in both themes, and draws the unknown one hollow', () => {
+    // An unknown run shares Canceled's gray, as an outline.
+    const outcomes = (Object.keys(outcomeChartColor) as (keyof typeof outcomeChartColor)[]).filter(outcome => outcome !== 'unknown')
+    for (const type of ['dark', 'light'] as const) {
+      const { colors } = resolveBuiltin(type)
+      for (const outcome of outcomes) for (const other of [...outcomes, 'unknown' as const].filter(item => item !== outcome && !(outcome === 'canceled' && item === 'unknown')))
+        expect(deltaEOK(hexColor(colors[outcomeChartColor[outcome]]), hexColor(colors[outcomeChartColor[other]])), `${type} ${outcome} and ${other}`).toBeGreaterThanOrEqual(0.09)
+    }
+    const unknown = base.find(({ selector }) => selector.startsWith('.agent-job-history-legend') && selector.includes('"unknown"'))!
+    expect(unknown.selector).toContain('.agent-step-track > i[data-outcome="unknown"]')
+    expect(unknown.declarations).toEqual([{ property: 'background', value: 'none' }, { property: 'box-shadow', value: 'inset 0 0 0 1px var(--varia-descriptionForeground)' }])
+  })
+
+  it('centers a check box on the text of its label wherever the label has no rule of its own', () => {
+    const label = ':where(label:has(> input:is([type="checkbox"], [type="radio"]):first-child))'
+    expect(['display', 'align-items', 'gap'].map(property => value(label, property))).toEqual(['inline-flex', 'center', 'var(--varia-space-1)'])
+    // A label that lines its texts up by their baselines centers the box alone.
+    expect(value('.agent-copy-preview li label > input', 'align-self')).toBe('center')
+  })
+
+  it('fills every check box, option button and slider with one accent', () => {
+    expect(value('body', 'accent-color')).toBe('var(--varia-button-background)')
+    // It inherits: a copy could only differ.
+    expect(allRules.filter(({ selector, declarations }) => selector !== 'body' && declarations.some(({ property }) => property === 'accent-color')).map(({ selector }) => selector)).toEqual([])
+  })
+
+  it('styles links once: a link keeps its color and stays unfilled while hovered', () => {
+    const hover = '.link-button:hover:not(:disabled)'
+    expect(value(hover, 'background')).toBe('none')
+    expect(value(hover, 'color')).toBe(value('.link-button', 'color'))
+    expect(compare(specificity(hover), specificity('button:hover:not(:disabled)'))).toBeGreaterThan(0)
+    // A copy for one area would lack the hover rule's reach or drift from it.
+    const copies = allRules.filter(({ at, selector, declarations }) => !at.length && /\S.*\.link-button/.test(selector) && declarations.some(({ property }) => /^(?:background|font|padding|border)$/.test(property)))
+    expect(copies.map(({ selector }) => selector)).toEqual([])
+  })
+
+  it('shows a search match in SSIS Studio in the accent alone, without a fill that would read as a warning', () => {
+    const match = allRules.filter(({ selector }) => selector.includes('.ssis-search-highlight')).flatMap(({ declarations }) => declarations)
+    expect(match.filter(({ property }) => /^(?:background|color)/.test(property))).toEqual([{ property: 'background', value: 'transparent' }, { property: 'color', value: 'var(--varia-list-highlightForeground)' }])
+  })
+
+  it('leaves the hovered border of a shared field to the field, whose list has transparent sides', () => {
+    const hovered = base.filter(({ selector, declarations }) => /(?:^|, )(?:select|input)\S*:hover/.test(selector) && declarations.some(({ property }) => property === 'border-color'))
+    expect(hovered.length).toBeGreaterThan(0)
+    for (const { selector } of hovered) for (const part of selector.split(/, (?=select|input|textarea)/)) expect(part).toContain(':not(.ui-field')
+  })
+
+  it('gives every dialog the width its own rule asks for', () => {
+    const width = (rule: typeof base[number]) => rule.declarations.some(({ property }) => property === 'width')
+    const modal = base.findIndex(rule => rule.selector === '.connection-modal' && width(rule))
+    const dialogs = new Set(globSync('src/renderer/src/**/*.tsx').flatMap(file => [...readFileSync(file, 'utf8').matchAll(/className=["'`{]*connection-modal ([\w -]+)/g)].flatMap(match => match[1]!.trim().split(' '))))
+    expect(dialogs.size).toBeGreaterThan(20)
+    expect(base.slice(0, modal).filter(rule => width(rule) && dialogs.has(rule.selector.slice(1))).map(({ selector }) => selector)).toEqual([])
+    for (const name of ['filter', 'dependencies', 'recovery']) expect(value(`.connection-modal.${name}-dialog`, 'width'), name).toMatch(/^min\(/)
+    // The shared section's line and gap come later in the sheet; the dialog's own first section has neither.
+    expect(value('.property-section.dependencies-choice', 'margin')).toBe('0')
+  })
+
+  it('starts a dialog\'s title, text and buttons at one left edge', () => {
+    const start = (selector: string) => { const sides = (value(selector, 'padding') ?? value(selector, 'margin'))?.split(' ') ?? []; return sides[3] ?? sides[1] }
+    const starts = ['.connection-heading', '.connection-scroll', '.connection-footer', '.sub-dialog-body', '.dialog-titlebar',
+      '.object-dialog-caption', '.object-dialog-pages > button', '.object-dialog-box dl', '.object-dialog-progress', '.object-dialog-toolbar', '.object-dialog-page', '.object-dialog-steps', '.create-catalog-outcome',
+      '.options-heading', '.options-filter-bar', '.options-form', '.options-dialog .options-list', '.options-description', '.options-nav-top', '.options-empty', '.options-note', '.options-dialog .options-error', '.tab-studio', '.connect-sources-pane']
+    expect(starts.filter(selector => start(selector) !== 'var(--varia-space-4)')).toEqual([])
+    // The footer holds its first item at that edge, so neither a status nor what leads the footer adds a start of its own.
+    const footers = globSync('src/renderer/src/**/*.tsx').flatMap(file => readFileSync(file, 'utf8').split(/<DialogFooter\b/).slice(1).map(text => text.split(/\btrailing=/)[0]!))
+    const first = new Set(footers.flatMap(text => [...text.matchAll(/\b(?:leading|status)=\{[^<]*<(?:span|div)\b[^>]*?className=\{?["'`]([\w-]+)/g)].map(match => match[1]!)))
+    expect(first.size).toBeGreaterThan(5)
+    // Forms share the note's class and may indent their own, so only its shared rule counts.
+    const leads = (selector: string) => ['dialog-footer-message', ...first].some(name => name === 'field-note' ? selector === '.field-note' : new RegExp(`\\.${name}(?![\\w-])[^\\s>+~]*$`).test(selector))
+    expect(base.filter(rule => rule.selector.split(/,\s*/).some(leads)).flatMap(rule => rule.declarations.filter(({ property, value }) => /^(?:padding|margin)(?:$|-left|-inline)/.test(property) && value !== '0').map(({ property }) => `${rule.selector} ${property}`))).toEqual([])
+    // A message is a box of its own, so its margin holds the edge.
+    expect(value('.object-dialog-message', 'margin')?.split(' ')[1]).toBe('var(--varia-space-4)')
+    // Their right edge meets the footer's last button.
+    for (const selector of ['.object-dialog-toolbar', '.object-dialog-page']) expect(value(selector, 'padding')?.split(' ')[1], selector).toBe('var(--varia-space-4)')
+  })
+
+  it('starts the statements a production confirmation lists at one x', () => {
+    expect([value('.safety-guard-list', 'display'), value('.safety-guard-list', 'grid-template-columns')]).toEqual(['grid', 'max-content max-content minmax(0, 1fr)'])
+    expect([value('.safety-guard-item', 'display'), value('.safety-guard-item', 'grid-template-columns')]).toEqual(['grid', 'subgrid'])
+    // A badge keeps its own width in a column as wide as the longest.
+    expect(value('.safety-guard-badge', 'justify-self')).toBe('start')
+  })
+
+  it('leaves room for the buttons beside the list of backup devices', () => {
+    // A list is as wide as its container and does not shrink by itself.
+    expect([value('.list-box', 'width'), value('.list-box', 'flex-shrink')]).toEqual(['100%', '0'])
+    expect([value('.restore-media > .list-box', 'flex'), value('.restore-media > .list-box', 'min-width')]).toEqual(['1', '0'])
+  })
+
+  it('shows a choice in SSIS Properties at once, without the fade of a hover', () => {
+    for (const selector of ['.ssis-props-sort-btn.is-active', '.ssis-props-chip.is-active', '.ssis-props-row.is-focused']) expect(value(selector, 'transition'), selector).toBe('none')
+  })
+
+  it('writes the headings of groups in one style, in sentence case', () => {
+    const heading = base.find(({ selector }) => selector.split(/,\s*/).includes('.properties-group-title') && selector.includes('.table-inspector-heading'))!
+    expect(heading.declarations).toEqual([{ property: 'color', value: 'var(--varia-descriptionForeground)' }, { property: 'font-size', value: 'var(--varia-size-xs)' }, { property: 'line-height', value: 'var(--varia-line-xs)' }, { property: 'font-weight', value: '600' }])
+    // A heading's own rule sets its box alone, so none can drift from the others.
+    const names = new Set(heading.selector.split(/,\s*/))
+    expect(names.size).toBeGreaterThan(25)
+    expect(base.filter(rule => names.has(rule.selector) && rule.declarations.some(({ property }) => /^(?:color|font|line-height|letter-spacing|text-transform)/.test(property))).map(({ selector }) => selector)).toEqual([])
+    // Capitals are for the headers of menus and pickers, for tags and for pills.
+    const capitals = allRules.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'text-transform' && value === 'uppercase')).map(({ selector }) => selector)
+    expect(capitals.filter(selector => /\b(?:h[1-6]|legend)$|-(?:title|heading|eyebrow|subhead|cat|label)$/.test(selector))).toEqual([])
+    expect(capitals.filter(selector => /-(?:head|header|hdr)$/.test(selector))).toEqual(['.plan-menu-header', '.results-choice-head', '.intellisense-popover-section-head', '.compare-group-head', '.multi-target-section-head', '.ssis-port-target-menu-hdr'])
+    // Buttons and notes on a heading's line do not take its weight.
+    for (const selector of ['.agent-steps-view', '.agent-flow-head button', '.agent-flow-sec-right']) expect(value(selector, 'font-weight'), selector).toBe('normal')
+  })
+
+  it('dims a page once: a dialog over another adds a third of the scrim, on a layer of its own', () => {
+    const stacked = base.filter(({ selector }) => selector.includes('.modal-backdrop ~ .modal-backdrop'))
+    expect(stacked.map(({ declarations }) => declarations.find(({ property }) => property === 'background')?.value)).toEqual(['none', 'var(--varia-dialog-backdropBackground)'])
+    expect(stacked[1].declarations).toContainEqual({ property: 'opacity', value: '0.33' })
+    expect(stacked.every(({ selector }) => selector.includes('body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop'))).toBe(true)
+  })
+
+  it('turns a disclosure\'s chevron down while it is open, in place of the browser\'s triangle', () => {
+    expect(value('.ui-summary', 'list-style')).toBe('none')
+    expect(value('details[open] > .ui-summary > .ui-summary-twisty', 'transform')).toBe('rotate(90deg)')
+    // The text beside the chevron lays itself out: a folder's count at the far end, a long plan name cut with an ellipsis.
+    expect([value('.connect-folder-summary > .ui-summary-text', 'display'), value('.connect-folder-summary > .ui-summary-text', 'justify-content')]).toEqual(['flex', 'space-between'])
+    expect(allRules.find(({ selector }) => selector === '.comparison-provenance .ui-summary-text')?.declarations).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
+  })
+
+  it('tells a chosen color from the focused one: a check mark or a neutral ring, never the accent', () => {
+    expect(value('.connect-swatch-btn > .codicon', 'color')).toBe('var(--varia-editorWidget-background)')
+    expect(['display', 'align-items', 'justify-content'].map(property => value('.connect-swatch-btn', property))).toEqual(['inline-flex', 'center', 'center'])
+    const chosen = allRules.filter(({ selector }) => /swatch[\w-]*\.is-(?:active|selected)/.test(selector))
+    expect(chosen.length).toBeGreaterThan(0)
+    expect(chosen.flatMap(({ declarations }) => declarations).filter(({ value }) => /focusBorder|Highlight/.test(value))).toEqual([])
+  })
+
+  it('draws the chosen card of Options and SSIS Studio in one style, also while hovered', () => {
+    const cards = ['.options-theme-card[aria-checked="true"]', '.tab-style-card.is-active', '.ssis-rhost-mode-card.is-selected']
+    const styled = base.filter(({ selector }) => cards.some(card => selector.includes(card)) && !/tab-style-card-(?:top|sub)/.test(selector))
+    expect(styled.map(({ selector }) => selector)).toEqual([cards.join(', '), `button:is(${cards.join(', ')}):hover:not(:disabled)`])
+    expect(value(cards.join(', '), 'box-shadow')).toBe('inset 0 0 0 1px var(--varia-chip-activeBorder)')
+    for (const { declarations } of styled) expect(declarations).toContainEqual({ property: 'background', value: 'var(--varia-chip-activeBackground)' })
+  })
+
+  it('lets no current-line highlight add to the tint of an added or removed line', () => {
+    expect(value('.monaco-diff-editor .view-overlays > div:has(> .line-insert, > .line-delete) > .current-line', 'background')).toBe('none')
+  })
+
+  it('leaves the Messages text to the editor\'s high-contrast colors in forced colors', () => {
+    const colored = rules.filter(({ selector, declarations }) => selector.includes('.messages-monaco .monaco-editor') && declarations.some(({ property }) => /^(?:background-)?color$/.test(property)))
+    expect(colored.length).toBeGreaterThan(0)
+    expect(colored.filter(({ at }) => !at.includes('@media (forced-colors: none)')).map(({ selector }) => selector)).toEqual([])
+  })
+})
+
+describe('forced colors', () => {
+  const forced = rules.filter(({ at }) => at.includes('@media (forced-colors: active)'))
+  const having = (selector: string, property: string, expected: string) => forced.some(rule => rule.selector.includes(selector) && rule.declarations.some(item => item.property === property && item.value === expected))
+
+  /** The state a selector's last element is in and the class that names the element, its own or its nearest ancestor's. */
+  const stateOf = (selector: string) => {
+    const elements = selector.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').replaceAll("'", '"').split(/[\s>+~]+/).filter(Boolean)
+    const state = /\.(?:is-(?:selected|active|pressed|current|open|on|following)|active|selected|current)(?![\w-])|\[(?:aria-(?:selected|pressed|checked)="true"|aria-current(?:="\w+")?|data-selected)\]/.exec(elements.at(-1) ?? '')?.[0]
+    if (!state) return []
+    const classes = (element: string) => element.replace(state, '').match(/\.[\w-]+/g) ?? []
+    const own = classes(elements.at(-1)!), names = own.length ? own : elements.slice(0, -1).flatMap(classes).slice(-1)
+    return names.map(name => `${name}${own.length ? '' : ' *'}${state}`)
+  }
+
+  it('marks every state that a theme fill or border shows, since forced colors repaint both', () => {
+    const marked = new Set(allRules.filter(({ at, declarations }) => at.includes('@media (forced-colors: active)') && declarations.some(({ value }) => /Highlight|CanvasText/.test(value)))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).flatMap(stateOf))
+    const shownOtherwise = new Set([
+      '.plan-menu-item[aria-checked="true"]', // a check mark
+      '.monaco-preview-indent.is-active', // a picture of the editor's indentation guide
+      '.ssis-port-badge-btn.is-pressed', // also an .ssis-run-btn.is-pressed
+      '.title-bar-menus *.active' // marked by its aria-expanded
+    ])
+    const drawn = allRules.filter(({ at, declarations }) => !at.includes('@media (forced-colors: active)')
+      && declarations.some(({ property, value }) => /^(?:background|border|box-shadow|outline)/.test(property) && value.includes('var(--varia-')))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => stateOf(selector).length)
+    expect(drawn.length).toBeGreaterThan(150)
+    expect([...new Set(drawn.filter(selector => !stateOf(selector).some(state => marked.has(state) || shownOtherwise.has(state))))]).toEqual([])
+  })
+
+  it('marks what is selected or switched on with the system selection colors', () => {
+    const selected = ['button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]', '.plan-document-tools button[aria-pressed="true"]',
+      '.deadlock-recent-item[aria-selected="true"]', '.deadlock-node-chip[aria-selected="true"]', '.deadlock-matrix tbody tr[data-selected]', '.qs-plan-legend-pill.is-selected',
+      '.ssis-tree-row.is-selected', '.ssis-sub-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active', '.ssis-props-chip.is-active',
+      '.ssis-dv-tab.is-active', '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']
+    // SSIS Studio lists its pressed buttons once, for their hover; each needs the system colors too.
+    const studio = base.filter(({ selector }) => selector.includes('button.ssis-sub-tab.is-active:hover') || selector.includes('button.ssis-tier-btn.is-active:hover'))
+      .flatMap(({ selector }) => [...selector.matchAll(/button(\.ssis-[\w-]+\.is-\w+):hover/g)].map(match => match[1]))
+    expect(studio.length).toBeGreaterThan(10)
+    expect([...selected, ...studio].filter(selector => !having(selector, 'background', 'Highlight') || !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
+    // The row's buttons lie over the end of its name and cover it with the row's fill, which they take from this property.
+    expect(having('.ssis-tree-row.is-selected', '--ssis-row-background', 'Highlight')).toBe(true)
+  })
+
+  it('leaves the focus ring of a selected SSIS tree row and those of the buttons over it whole', () => {
+    const ring = forced.find(({ selector }) => selector.includes('.ssis-tree-row.is-selected') && selector.includes(':focus-visible'))?.declarations
+    const px = (property: string) => Number(/-?\d+/.exec(ring?.find(item => item.property === property)?.value ?? '')?.[0])
+    const inner = `${-px('outline-offset')}px`
+    expect([px('outline'), inner]).toEqual([2, '3px'])
+    for (const side of ['top', 'bottom']) expect(having('.ssis-tree-row.is-selected .ssis-tree-acts', side, inner), side).toBe(true)
+    // The minimum height every button shares would win over the height, and the button would stick out of its row.
+    const height = Number.parseInt(value('.ssis-tree-row', 'height')!)
+    expect(Number.parseInt(value('.ssis-tree-badges .icon-button', 'height')!)).toBeLessThanOrEqual(height)
+    expect(value('.ssis-tree-badges .icon-button', 'min-height')).toBe('0')
+  })
+
+  it('draws the focus ring of a control filled with the selection color in the color of its text', () => {
+    const rings = ['.explorer-toolbar .icon-button[aria-pressed="true"]', '.chip.options-monaco-preview-toggle[aria-expanded="true"]', '.chip[aria-pressed="true"]', '.document-verb[aria-pressed="true"]',
+      '.segmented-option[aria-checked="true"]', '.tab-style-card.is-active', '.query-bar-action.query-lock-button', '.plan-tools .plan-missing-index-chip']
+    const ring = (selector: string) => forced.filter(rule => rule.selector === `${selector}:focus-visible`).flatMap(({ declarations }) => declarations).filter(({ property }) => property.startsWith('outline') && property !== 'outline-offset').at(-1)?.value
+    expect(rings.filter(selector => !/^(?:HighlightText|currentColor)$/.test(ring(selector) ?? ''))).toEqual([])
+    // A disabled one of the buttons that stay in the tab order is gray, as the system's.
+    expect(having('.qh-options-actions > .ui-button[aria-disabled="true"]', 'color', 'GrayText')).toBe(true)
+  })
+
+  it('fills the chosen page and cards of Options with the selection color, also right after a click', () => {
+    // The rules that apply to a focused, selected page; the list's own weight only adds to what is counted here.
+    const row = ['[role="treeitem"]', '[aria-selected="true"]', ':focus']
+    const applies = (selector: string) => selector.startsWith('.options-pages ') && (selector.slice(15).match(/\[[^\]]*\]|:[\w-]+(?:\([^)]*\))?/g) ?? []).join('') === selector.slice(15) && (selector.slice(15).match(/\[[^\]]*\]|:[\w-]+/g) ?? []).every(part => row.includes(part))
+    const winner = (property: string) => rules.filter(({ at }) => !at.length || at.includes('@media (forced-colors: active)')).flatMap(({ selector, declarations }) => selectorAlternatives(selector).map(part => part.trim()).filter(applies)
+      .flatMap(part => declarations.filter(item => item.property === property).map(item => ({ value: item.value, weight: specificity(part) })))).reduce<{ value: string; weight: [number, number, number] } | undefined>((best, item) => best && compare(item.weight, best.weight) < 0 ? best : item, undefined)?.value
+    expect(['background', 'color', 'forced-color-adjust'].map(winner)).toEqual(['Highlight', 'HighlightText', 'none'])
+    for (const card of ['.options-theme-card[aria-checked="true"]', '.tab-style-card.is-active', '.ssis-rhost-mode-card.is-selected']) expect([having(card, 'background', 'Highlight'), having(card, 'color', 'HighlightText')], card).toEqual([true, true])
+    // The small pictures of the themes are what is chosen from, and keep their colors.
+    expect(having('.options-theme-preview', 'forced-color-adjust', 'none')).toBe(true)
+  })
+
+  it('underlines only the open tab of every strip whose closed tabs hide a transparent border', () => {
+    const strips = base.filter(({ selector, declarations }) => /(?:tab|tabs > button|\[role="tab"\])$/.test(selector) && declarations.some(({ property, value }) => property === 'border-bottom' && value === '2px solid transparent')).map(({ selector }) => selector)
+    expect(strips).toEqual(expect.arrayContaining(['.connection-tabs > button', '.inspector-tab', '.deadlock-inspector-tabs > [role="tab"]', '.ssis-ed-tab']))
+    expect(strips.filter(selector => !having(selector, 'border-bottom-color', 'Canvas') || !having(selector, 'border-bottom-color', 'Highlight'))).toEqual([])
+  })
+
+  it('keeps the keys and swatches that carry a color, and tells run outcomes apart by the pattern the chart draws', () => {
+    expect(['.status-dot', '.connect-live-dot', '.connection-swatch', '.connect-swatch-btn', '.tab-studio-swatch', '.deadlock-legend-line', '.agent-job-history-legend'].filter(selector => !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
+    // Wherever a connection's color shows, not in the query bar alone.
+    expect(forced.some(({ selector, declarations }) => selectorParts(selector).includes('.connection-swatch') && declarations.some(({ property }) => property === 'forced-color-adjust'))).toBe(true)
+    const outcomes = Object.keys(outcomePattern).map(outcome => JSON.stringify(forced.find(({ selector }) => selector.startsWith(':is(.agent-job-history-legend') && selector.includes(`"${outcome}"`))?.declarations.filter(({ property }) => property !== 'box-shadow')))
+    expect(new Set(outcomes).size).toBe(outcomes.length)
+    expect(outcomes).not.toContain(undefined)
+    expect(new Set(Object.values(outcomePattern)).size).toBe(outcomes.length)
+    // The SSIS key and its bars: each outcome's own rule, which the theme's rule for that outcome would otherwise outrank.
+    const background = (selector: string) => forced.filter(rule => selectorParts(rule.selector).includes(selector)).flatMap(rule => rule.declarations).filter(({ property }) => property === 'background').at(-1)?.value
+    const bar = '.ssis-history-plot > .ssis-history-bar[data-outcome'
+    for (const outcome of ['succeeded', 'failed', 'canceled', 'running']) {
+      const key = background(`.ssis-history-legend i[data-outcome="${outcome}"]`)
+      expect(key, outcome).toBeDefined()
+      expect(key, outcome).toBe(background(`${bar}="${outcome}"]`) ?? background(`${bar}]`))
+    }
+    expect(background('.ssis-history-legend .ssis-history-key-warnings')).toBe(background('.ssis-history-bar[data-warnings]::after'))
+  })
+
+  it('keeps the bars and color dots inside a selected row, in colors that show on its fill', () => {
+    const cleared = forced.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'background-color' && value === 'transparent !important'))
+    expect(cleared).toHaveLength(1)
+    expect(/:not\(([^()]*)\)$/.exec(cleared[0].selector)?.[1].split(', ')).toEqual(expect.arrayContaining(['.connection-swatch', '.ssis-sol-color-dot', '.agent-step-track > i']))
+    const marks = (selector: string) => forced.find(rule => rule.selector === selector)?.declarations.map(({ value }) => value)
+    expect(marks('.agent-job-history-legend, .agent-step-track')).toEqual(['CanvasText', 'Canvas'])
+    expect(marks('.agent-job-history-steps tr[aria-selected="true"] .agent-step-track')).toEqual(['HighlightText', 'Highlight'])
+  })
+
+  it('never takes the ring of a button that keeps its own colors from the theme', () => {
+    const own = forced.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'forced-color-adjust' && value === 'none') && !declarations.some(({ property }) => property === 'color'))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).map(selector => /\.([\w-]+)(?:\[[^\]]*\])*$/.exec(selector)?.[1]).filter(name => name !== undefined && buttons.has(name))
+    expect(own).toEqual(expect.arrayContaining(['connect-swatch-btn', 'tab-studio-swatch']))
+    const system = /(?:^| )(?:CanvasText|Highlight|HighlightText|ButtonText)$/
+    expect(own.filter(name => !forced.some(({ selector, declarations }) => selector.includes(`.${name}:focus-visible`) && declarations.some(({ property, value }) => /^outline(?:-color)?$/.test(property) && system.test(value))))).toEqual([])
+  })
+
+  it('marks only the open one of the document and panel tabs', () => {
+    const top = (selector: string) => forced.find(rule => rule.selector === selector)?.declarations.find(({ property }) => property === 'border-top-color')?.value
+    expect([top('.editor-groups:not([data-tab-style]) .query-tab'), top('.editor-groups:not([data-tab-style]) .query-tab.active')]).toEqual(['Canvas', 'Highlight'])
+    // Forced colors paint a transparent border too.
+    expect(forced.filter(({ selector, declarations }) => selector.includes('.query-tab') && declarations.some(({ property, value }) => property.startsWith('border-top') && value.includes('transparent'))).map(({ selector }) => selector)).toEqual([])
+    expect(having('.varia-dock .dv-tab.dv-active-tab .pane-tab::before', 'background', 'Highlight')).toBe(true)
+    // An opt-out would leave the open tab's icon and close button in the theme's colors.
+    expect(having('.query-tab.active', 'forced-color-adjust', 'none')).toBe(false)
+  })
+
+  it('draws the deadlock graph in the system colors alone', () => {
+    // The canvas reads its system colors from this element.
+    expect(having('.live-chart-system', 'outline-color', 'Highlight')).toBe(true)
+    const colors = deadlockSystemColors({ text: 'rgb(1, 1, 1)', canvas: 'rgb(2, 2, 2)', gray: 'rgb(3, 3, 3)', highlight: 'rgb(4, 4, 4)' })
+    expect([...new Set(Object.values(colors))].sort()).toEqual(['rgb(1, 1, 1)', 'rgb(2, 2, 2)', 'rgb(3, 3, 3)', 'rgb(4, 4, 4)'])
+    for (const [text, fill] of [[colors.text, colors.card], [colors.victimFg, colors.victimBg], [colors.victimPillFg, colors.victimPillBg], [colors.ownerBadgeFg, colors.ownerBadgeBg], [colors.waiterBadgeFg, colors.waiterBadgeBg]]) expect(text).not.toBe(fill)
+    expect(colors.accent).not.toBe(colors.border)
+  })
+})

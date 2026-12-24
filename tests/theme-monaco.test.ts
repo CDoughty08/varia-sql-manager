@@ -89,7 +89,7 @@ describe('Monaco theme', () => {
       const data: Monaco.editor.IStandaloneThemeData = toMonacoTheme(theme)
       expect(data.base).toBe(type === 'dark' ? 'vs-dark' : 'vs')
       expect(data.inherit).toBe(true)
-      expect(Object.keys(data.colors)).toHaveLength(360)
+      expect(Object.keys(data.colors)).toHaveLength(367)
       expect(Object.keys(data.colors)).toEqual([...colorKeys])
       for (const value of Object.values(data.colors)) expect(value).toMatch(/^#[0-9a-f]{6}([0-9a-f]{2})?$/)
       expect(data.rules[0]).toEqual({ token: '', foreground: theme.colors['editor.foreground'].slice(1), background: theme.colors['editor.background'].slice(1) })
@@ -100,6 +100,20 @@ describe('Monaco theme', () => {
       }
     }
     expect(toMonacoTheme(resolveBuiltin('dark')).rules.find(rule => rule.token === 'string.sql')).toEqual({ token: 'string.sql', foreground: '9fd4a9', fontStyle: '' })
+  })
+  it('names the text comparison colors and parts as the installed Monaco does', () => {
+    const monaco = (...path: string[]) => readFileSync(join('node_modules', 'monaco-editor', 'esm', 'vs', ...path), 'utf8')
+    const registered = monaco('platform', 'theme', 'common', 'colors', 'editorColors.js')
+    const keys = colorKeys.filter(key => key.startsWith('diffEditor'))
+    expect(keys).toHaveLength(6)
+    expect(keys.filter(key => !registered.includes(`registerColor('${key}'`))).toEqual([])
+    // styles.css marks added and removed lines by these classes, and lets a tinted line drop the current line's highlight.
+    const widget = monaco('editor', 'browser', 'widget', 'diffEditor', 'style.css'), styles = readFileSync('src/renderer/src/styles.css', 'utf8')
+    for (const name of ['line-insert', 'line-delete', 'gutter-insert', 'gutter-delete', 'insert-sign', 'delete-sign', 'side-by-side', 'diff-range-empty']) {
+      expect(widget, name).toContain('.' + name)
+      expect(styles, name).toContain('.' + name)
+    }
+    expect(monaco('editor', 'browser', 'viewParts', 'currentLineHighlight', 'currentLineHighlight.js')).toContain('current-line')
   })
   it('makes a translucent editor foreground opaque and passes font styles through', () => {
     const parsed = parseThemeFile({ kind: 'varia-color-theme', version: 1, name: 'x', type: 'dark', colors: { 'editor.foreground': '#ffffff80' },

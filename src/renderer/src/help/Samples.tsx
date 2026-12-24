@@ -113,7 +113,7 @@ export const multiServerSampleScenarios = [
     label: 'Cross-Engine blocked write',
     provider: 'sqlserver' as const,
     crossEngine: true,
-    sql: "DELETE FROM dbo.Orders WHERE Status = 'Cancelled';"
+    sql: "DELETE FROM dbo.Orders WHERE Status = 'Canceled';"
   }
 ] as const
 export type MultiServerSampleId = (typeof multiServerSampleScenarios)[number]['id']

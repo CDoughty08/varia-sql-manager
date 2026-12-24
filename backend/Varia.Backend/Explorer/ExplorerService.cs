@@ -122,7 +122,7 @@ internal sealed partial class ExplorerService : IDisposable
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
             return new([], watch.ElapsedMilliseconds, Error: ExplorerErrors.Create("TIMEOUT", Subject(request), request.Database));
         }
         finally { running.Unregister(request.RequestId, entry); }
@@ -268,7 +268,7 @@ internal sealed partial class ExplorerService : IDisposable
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
             return timed(failed(new("TIMEOUT", "Reading " + what + " took longer than "
                 + Math.Ceiling(budget.TotalSeconds).ToString(CultureInfo.InvariantCulture) + " seconds. Retry.", true)), watch.ElapsedMilliseconds);
         }
@@ -636,7 +636,7 @@ internal sealed partial class ExplorerService : IDisposable
         // instead of OperationCanceledException when cancellation races with flushing the RPC packet (seen on Windows LPC).
         catch (InvalidOperationException error) when (token.IsCancellationRequested)
         {
-            throw new OperationCanceledException("The operation was cancelled.", error, token);
+            throw new OperationCanceledException("The operation was canceled.", error, token);
         }
         catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
         {

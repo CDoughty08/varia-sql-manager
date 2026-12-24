@@ -382,7 +382,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
         // A change cancelled because an input closed says so on the comparison, which stays readable (D10).
         if (item.replaces !== undefined && closed !== undefined && tab && entryOf(tab.sets, item.replaces)) {
           const name = slotOf(tab, item.replaces)?.sources.find(source => source.key === closed)?.name
-          if (name) this.say(item.replaces, `${name} was closed, so the change was cancelled.`)
+          if (name) this.say(item.replaces, `${name} was closed, so the change was canceled.`)
         }
       }
     }
@@ -1010,7 +1010,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       if ((item.id !== away && (item.old !== old || item.neu !== neu)) || item.abort.signal.aborted) continue
       item.cancelled = true
       item.abort.abort()
-      if (item.replaces !== undefined) this.say(item.replaces, 'The change was cancelled.')
+      if (item.replaces !== undefined) this.say(item.replaces, 'The change was canceled.')
       if (this.shows(tabId, undefined, old, neu, item.options.exact)) this.update(tabId, { cancelled: true })
     }
     this.publishRunning()
@@ -1787,7 +1787,7 @@ export function comparisonNotices(info: CompareInfo): readonly ComparisonNotice[
   }
   if (info.possible > 0) {
     const n = info.possible, rows = `${formatCount(n)} removed and ${formatCount(n)} added ${n === 1 ? 'row' : 'rows'}`
-    const text = keyed ? `${rows} look like the same ${n === 1 ? 'row' : 'rows'} with a changed key (${info.match.columns.join(', ')}). Counts and colours are unchanged.`
+    const text = keyed ? `${rows} look like the same ${n === 1 ? 'row' : 'rows'} with a changed key (${info.match.columns.join(', ')}). Counts and colors are unchanged.`
       : `${rows} look like ${n === 1 ? 'one row' : 'the same rows'} with changed values.`
     // Nothing paired already offers the buttons.
     notices.push({ kind: 'possible', tone: 'info', text, ...info.nothingPaired ? {} : { actions } })

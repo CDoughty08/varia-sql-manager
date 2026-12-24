@@ -308,7 +308,7 @@ internal sealed partial class BigQueryService
         catch (Exception error)
         {
             if (token.IsCancellationRequested && HasNestedCancellation(error))
-                throw new OperationCanceledException("The push-down profile query was cancelled.", error, token);
+                throw new OperationCanceledException("The push-down profile query was canceled.", error, token);
             if (timeoutCts is { IsCancellationRequested: true } && HasNestedCancellation(error))
                 throw new RequestException("TIMEOUT", $"The push-down profile query exceeded its time limit of {args.TimeoutSeconds} seconds.");
             var wasInserted = Volatile.Read(ref insertedOk);

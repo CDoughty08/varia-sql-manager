@@ -1485,7 +1485,7 @@ internal static class MultiQuerySqlChecks
             var postPreCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = postPreRunner });
             var postPreRes = await postPreCoord.ExecuteAsync(new QueryMultiArgs(postPreQid, Guid.NewGuid().ToString(), "fireAndForget",
                 [T("pp1", c1, "S1")], 1000, 30, Sql: "SELECT 1;", Sequential: true), context: null);
-            check(postPreRes.Status == "cancelled" && postPreRes.Messages.Any(m => m.Kind == "error" && m.Text.Contains("cancelled", StringComparison.OrdinalIgnoreCase)),
+            check(postPreRes.Status == "cancelled" && postPreRes.Messages.Any(m => m.Kind == "error" && m.Text.Contains("canceled", StringComparison.OrdinalIgnoreCase)),
                 $"Post-preflight sequential cancel logs error to Messages (status={postPreRes.Status}, msgs={postPreRes.Messages.Count})");
         }
 

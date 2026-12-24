@@ -286,8 +286,8 @@ describe('BigQuery Preview Rows outcome', () => {
   it('points at the Columns tab only for a failed read, not a cancel, a lost connection or an unavailable object', () => {
     expect(bigQueryPreviewReadFailure({ status: 'error', message: deniedPreview.message, code: 'PERMISSION_DENIED' })).toBe(true)
     expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Timed out.', code: 'TIMEOUT' })).toBe(true)
-    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Preview cancelled.' })).toBe(false)
-    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Cancelled.', code: 'CANCELLED' })).toBe(false)
+    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Preview canceled.' })).toBe(false)
+    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Canceled.', code: 'CANCELLED' })).toBe(false)
     expect(bigQueryPreviewReadFailure({ status: 'error', message: 'The connection is no longer open.', code: 'NOT_CONNECTED' })).toBe(false)
     expect(bigQueryPreviewReadFailure({ status: 'loading' })).toBe(false)
   })
@@ -492,7 +492,7 @@ describe('BigQueryPropertiesService', () => {
     service.selectTab(id, 'preview')
     expect(service.view(id)?.preview).toEqual({ status: 'loading' })
     service.cancelPreview(id)
-    expect(service.view(id)?.preview).toEqual({ status: 'error', message: 'Preview cancelled.' })
+    expect(service.view(id)?.preview).toEqual({ status: 'error', message: 'Preview canceled.' })
     executeReplies[0].resolve({ ok: false, error: 'cancelled' })
     await new Promise(resolve => setImmediate(resolve))
 
@@ -708,7 +708,7 @@ describe('BigQueryPropertiesTab UI', () => {
       const el = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryPropertiesTab, { documentId: docId }) }))
       await act(async () => { bigQueryProperties.selectTab(docId, 'preview'); await Promise.resolve() })
       act(() => { bigQueryProperties.cancelPreview(docId) })
-      expect(el.textContent).toContain('Preview cancelled.')
+      expect(el.textContent).toContain('Preview canceled.')
       expect([...el.querySelectorAll('button')].some(btn => btn.textContent === 'Show Columns')).toBe(false)
       expect(el.textContent).not.toContain('listed on the Columns tab')
     } finally {

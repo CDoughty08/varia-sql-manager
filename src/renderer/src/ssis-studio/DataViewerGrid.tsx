@@ -665,7 +665,7 @@ function DataViewerGridBody({
   findQuery = '',
   findMatchIndex = 0,
   findCaseSensitive = false,
-  emptyMessage = 'Waiting for Data Flow buffers...',
+  emptyMessage = 'Waiting for Data Flow buffers…',
   stripText,
   onFindMatchCountChange,
   onOrderChange,

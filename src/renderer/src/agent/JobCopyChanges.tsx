@@ -19,6 +19,7 @@ import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import Summary from '../kit/Summary'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 
 interface Props {
@@ -397,8 +398,8 @@ export default function JobCopyChanges(props: Props) {
     <JobFields {...props} />
     {draft.steps.steps.length === 0 ? <p className="field-note">{createFromText.noSteps}</p> : draft.steps.steps.map((step, at) => <StepKeys key={step.key} {...props} step={step} at={at} />)}
     <Schedules {...props} />
-    <details className="agent-copy-more"><summary>{createFromText.alsoCopied}</summary><p>{alsoCopiedText(source, { update: isUpdate }) || createFromText.none}</p></details>
-    <details className="agent-copy-more"><summary>{isUpdate ? 'Kept on destination' : createFromText.notCopied}</summary><p>{isUpdate ? `owner, enabled state, schedules, notifications · ${createFromText.notCopiedText(alerts)}` : createFromText.notCopiedText(alerts)}</p></details>
+    <details className="agent-copy-more"><Summary>{createFromText.alsoCopied}</Summary><p>{alsoCopiedText(source, { update: isUpdate }) || createFromText.none}</p></details>
+    <details className="agent-copy-more"><Summary>{isUpdate ? 'Kept on destination' : createFromText.notCopied}</Summary><p>{isUpdate ? `owner, enabled state, schedules, notifications · ${createFromText.notCopiedText(alerts)}` : createFromText.notCopiedText(alerts)}</p></details>
     {source.model.stepsTruncated && <p className="property-field-error" role="alert"><Icon name="error" />{createFromText.stepsTruncated}</p>}
     <p className="field-note">{isUpdate ? 'Nothing changes on the destination server until you save.' : agentJobText.newHint}</p>
     {!state.row && !state.promote && <p className="agent-copy-inline agent-copy-several">

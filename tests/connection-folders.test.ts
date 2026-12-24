@@ -1154,7 +1154,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
         const srv = options.provider === 'bigquery' ? options.project : options.server
         if (srv === 'slow-srv-1') {
           await slowGate
-          return { ok: false, error: 'Cancelled.', code: 'CANCELLED' }
+          return { ok: false, error: 'Canceled.', code: 'CANCELLED' }
         }
         return { ok: false, error: `Cannot reach ${srv}.` }
       })

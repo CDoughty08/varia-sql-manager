@@ -980,7 +980,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     flight.abort.abort()
     if (flight.mode === 'refresh' && view.status === 'ready') {
       this.setView(id, { ...view, refreshing: false })
-      this.o.notifications?.notify({ severity: 'info', message: 'Refresh cancelled — no BigQuery bytes were billed.' })
+      this.o.notifications?.notify({ severity: 'info', message: 'Refresh canceled — no BigQuery bytes were billed.' })
       return
     }
     const leftCandidate = flight.swapped ? initialRight : initialLeft

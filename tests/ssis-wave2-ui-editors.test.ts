@@ -1740,7 +1740,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const footers = host.querySelectorAll<HTMLElement>('.dialog-footer')
     expect(footers).toHaveLength(1)
     expect(footers[0]!.matches('.is-confirming[role="alert"]')).toBe(true)
-    expect([...footers[0]!.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Keep Editing', 'Discard & Close'])
+    expect([...footers[0]!.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Discard & Close', 'Keep Editing'])
     expect(document.activeElement?.textContent).toBe('Keep Editing')
   })
 
