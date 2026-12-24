@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode, type RefCallback, type RefObject } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { liveProbes } from '../../../shared/live/catalog'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
@@ -102,8 +102,8 @@ const preventBlur = (event: { preventDefault(): void }) => event.preventDefault(
 
 /** The filter bar: kinds and statuses as chips (statuses in the tiles' order, open ones first), the names, the window
  *  and Clear filters. `disabled` while there is no server to read under them. */
-function Filters({ state, disabled, drafts, onDraft, onChange, onChangeWithDrafts, onClear }: {
-  readonly state: SsisOperationsState; readonly disabled: boolean; readonly drafts: Record<TextFilter, string>
+function Filters({ state, disabled, drafts, root, onDraft, onChange, onChangeWithDrafts, onClear }: {
+  readonly state: SsisOperationsState; readonly disabled: boolean; readonly drafts: Record<TextFilter, string>; readonly root: RefCallback<HTMLDivElement>
   readonly onDraft: (field: TextFilter, text: string) => void
   readonly onChange: (change: (filters: SsisOperationsFilters) => SsisOperationsFilters) => void
   readonly onChangeWithDrafts: (change: (filters: SsisOperationsFilters) => SsisOperationsFilters) => void
@@ -114,7 +114,7 @@ function Filters({ state, disabled, drafts, onDraft, onChange, onChangeWithDraft
   const nothing = !filtered(filters) && !hasDraft
   const windowId = windowFieldId(id)
   const windows = operationsWindows.some(choice => choice.hours === filters.windowHours) ? operationsWindows : [...operationsWindows, { hours: filters.windowHours, label: windowLabel(filters.windowHours) }].sort((a, b) => a.hours - b.hours)
-  return <div className="ssis-filters" role="group" aria-label="Filters">
+  return <div ref={root} className="ssis-filters" role="group" aria-label="Filters">
     <ChipRow label="Kind" onMouseDown={preventBlur}>
       {operationKinds.map(kind => <Chip key={kind} label={operationKindSpecs[kind].label} disabled={disabled} pressed={!!filters.kinds?.includes(kind)} onToggle={() => onChangeWithDrafts(current => toggleKind(current, kind))} />)}
     </ChipRow>
@@ -161,10 +161,9 @@ function StopPopover({ state, confirm, root }: { readonly state: SsisOperationsS
   const { operations } = useWorkbench()
   const { id } = state
   // However the question ends (answered, or withdrawn when a refresh takes its operation away), a focus in it goes to the
-  // page, which stays as it was scrolled: Stop Operation is off while it is asked. A press elsewhere takes the focus itself.
-  const pressed = useRef(false)
+  // page, which stays as it was scrolled: Stop Operation is off while it is asked. What a press elsewhere is on takes it next.
   useLayoutEffect(() => () => {
-    if (!pressed.current && windows.activeElement()?.closest('.ssis-stop-popover')) operations.focus(id, { preventScroll: true })
+    if (windows.activeElement()?.closest('.ssis-stop-popover')) operations.focus(id, { preventScroll: true })
   }, [operations, id])
   const textId = `${id}-stop-question`
   const answer = (stop: boolean) => operations.answerStop(id, stop, confirm)
@@ -175,7 +174,7 @@ function StopPopover({ state, confirm, root }: { readonly state: SsisOperationsS
     return buttons.find(button => !!button.closest('.ssis-monitor-detail') === previewed) ?? buttons[0]
       ?? [...root.querySelectorAll<HTMLElement>('.document-header')].find(drawn) ?? root
   }
-  return <StateChipPopover open anchor={anchor} tone="warning" placement="below" onOpenChange={(open, outside) => { if (open) return; pressed.current = !!outside; answer(false) }}
+  return <StateChipPopover open anchor={anchor} tone="warning" placement="below" onOpenChange={open => { if (!open) answer(false) }}
     dismissOnModal={false} autoFocusPopover popoverClassName="ssis-stop-popover" popoverRole="alertdialog" popoverAriaLabel="Stop Operation" popoverAriaDescribedBy={textId}>
     <div className="ssis-stop-question">
       <Icon name="warning" className="state-chip-popover-icon" />
@@ -266,13 +265,24 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
     // A name still being typed applies as it does when its field is left, but waits when the popover went with the connection.
     if (!open && connected && textFields.some(({ field }) => drafts[field] !== (state.filters[field] ?? ''))) updateWithDrafts(current => current)
   }
-  // A tab made wide shows its filters in place: the popover does not come back when the tab is narrow again, and the focus
-  // it held goes to the list.
+  // The other width draws the filters, or their button, anew: whether what goes has the focus is known only as it goes.
+  const shownCompact = useRef(compact), heldFocus = useRef(false)
+  const going = useCallback((node: HTMLElement | null) => () => {
+    if (node && (node.closest('.ssis-filters-popover') ?? node).contains(node.ownerDocument.activeElement)) heldFocus.current = true
+  }, [])
+  // A tab made wide shows its filters in place: the popover does not come back when the tab is narrow again. A name being
+  // typed applies, as when its field is left, and the focus goes to the list, or in a tab made narrow to the Filters button.
   useLayoutEffect(() => {
-    if (compact || !unfolded) return
-    unfold(false)
-    const active = windows.activeElement()
-    if (!active || active === active.ownerDocument.body) service.focus(documentId)
+    const held = heldFocus.current, turned = shownCompact.current !== compact
+    heldFocus.current = false
+    shownCompact.current = compact
+    if (!turned) return
+    if (unfolded || held) unfold(false)
+    if (!held) return
+    const button = compact ? page.current?.querySelector<HTMLElement>('.ssis-filter-fold button') : undefined
+    button?.focus({ preventScroll: true })
+    // The button is out of reach when the run previewed takes the list's place.
+    if (!button || button.ownerDocument.activeElement !== button) service.focus(documentId)
   }, [compact, unfolded])
   const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'ssisOperations', tabId: documentId }))
   if (!handle) return <EmptyState className="workspace-empty" icon="pulse" title={operationsTitle} detail="This document has closed." />
@@ -298,7 +308,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
   // Without the server the counts are of the last read, so they say when that was instead of Now.
   const readAt = !connected && probe?.lastSampleAt !== undefined ? formatClock(probe.lastSampleAt) : undefined
   const isFiltered = filtered(state.filters), filtersOn = filterCount(state.filters)
-  const filters = <Filters state={state} disabled={!connected} drafts={drafts} onDraft={(field, text) => setDrafts(prev => prev[field] === text ? prev : { ...prev, [field]: text })}
+  const filters = <Filters root={going} state={state} disabled={!connected} drafts={drafts} onDraft={(field, text) => setDrafts(prev => prev[field] === text ? prev : { ...prev, [field]: text })}
     onChange={change => service.update(documentId, change)} onChangeWithDrafts={updateWithDrafts} onClear={clearAll} />
   return <DocumentFrame id={`ssis-operations-${documentId}`} title={operationsTitle} subtitle={operationsPresetSpecs[state.preset].title}
     state={<span className="ssis-run-state-pills">
@@ -327,7 +337,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
             </button>
           })}
         </div>
-        {compact ? <div className="ssis-filter-fold">
+        {compact ? <div ref={going} className="ssis-filter-fold">
           <StateChipPopover open={!!unfolded} onOpenChange={unfold} tone="info" placement="below" autoFocusOnKeyboard tabCloses triggerButton={{ variant: 'secondary' }} triggerDisabled={!connected}
             triggerAriaLabel={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'}
             triggerContent={<><Icon name="filter" />Filters<span className="chip-count">{filtersOn || ''}</span><Icon name="chevron-down" /></>}

@@ -534,6 +534,9 @@ try {
   step = 'independent execution tabs'
   await selectOperation('103')
   await verb('Open in tab').click()
+  // The run takes the focus once it is read, wherever its tab is placed.
+  const runMessages = localGrid(page, 'Messages')
+  await expect(runMessages).toBeFocused()
   const runTab = documentTab(page, 'Daily.dtsx #103 - server-a')
   await expect(runTab).toHaveAttribute('aria-selected', 'true')
   await expect(documentFrame(page, 'Execution 103')).toContainText('Failed at Load facts')
@@ -542,6 +545,7 @@ try {
   await verb('Open beside').click()
   await expect(documentFrame(page, 'Execution 103')).toBeVisible()
   await expect(frame()).toBeVisible()
+  await expect(runMessages).toBeFocused()
   await expect(runTab).toHaveCount(1)
   await page.getByRole('button', { name: 'Close Daily.dtsx #103 - server-a', exact: true }).click()
   await expect(runTab).toHaveCount(0)

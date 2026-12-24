@@ -977,6 +977,7 @@ export class GridView {
     this.fitting = undefined
     this.cancelMeasure()
     this.measureShort = 0
+    this.unmeasured = undefined
     this.stopHandle()
     this.pendingMatch = undefined
     this.data.dispose()
@@ -2067,7 +2068,7 @@ export class GridView {
   /** The first frame after rows arrive sizes columns the user has not sized, or one shared width when transposed. */
   private measureColumns(rows: number, revision: number | undefined): void {
     const state = this.o.state, kept = this.rotated ? state.transposed! : state
-    if (kept.sized || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
+    if (kept.sized || this.unmeasured === kept || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
     const abort = new AbortController()
     this.measuring = abort
     const current = () => {
@@ -2107,12 +2108,15 @@ export class GridView {
       if (!current()) return
       // A full results port has room again shortly.
       if (portBusy(error)) { this.measureShortly(); return }
-      // The type hints stay; a released or lost result is shown as such by its shell.
-      kept.sized = true
+      // The type hints stay until another result swaps in (a live view that had stopped starts again), whose rows size the
+      // columns; a released or lost result is shown as such by its shell.
+      this.unmeasured = kept
       if ((error as Error)?.name !== 'AbortError') this.schedule()
     })
   }
 
+  /** The state whose first measure the shown result refused: it is not asked again. */
+  private unmeasured: object | undefined
   /** First measures that read no rows so far (bounded by g.measureRetries). */
   private measureShort = 0
   /** Measures again shortly: the results port was full, or a windowed result's rows were not read yet (the measure

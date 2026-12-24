@@ -16,24 +16,31 @@ afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); document.
 
 /** The width a column gets when the first rows' values are `chars` long. */
 async function firstWidth(chars: number, widest?: readonly (string | undefined)[], startMost?: readonly (StartMost | undefined)[]): Promise<number> {
+  const { state } = grid(chars, widest, startMost)
+  await vi.waitFor(() => expect(state.sized).toBe(true))
+  return state.widths![0]!
+}
+/** A grid whose first rows' values are `chars` long, or cannot be measured. */
+function grid(chars: number | Error, widest?: readonly (string | undefined)[], startMost?: readonly (StartMost | undefined)[]) {
   const root = document.body.appendChild(document.createElement('div')), scroller = root.appendChild(document.createElement('div'))
   for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300], ['offsetHeight', 300]] as const) Object.defineProperty(scroller, name, { configurable: true, value })
   const columns: ResultColumn[] = [{ name: 'Status', dataType: 'nvarchar' }, { name: 'End', dataType: 'datetimeoffset' }] as ResultColumn[]
   const snapshot = { state: 'complete' as const, rowsRead: 1, rowsStored: 1, rowsAvailable: 1, bytesStored: 0, truncatedCells: 0, incomplete: false }
   const window = { first: 0, count: 1, colStart: 0, colEnd: 2, text: ['Running', ''], flags: new Uint8Array(2) }
-  const handle: GridSource = {
-    getSnapshot: () => snapshot, subscribe: () => () => {}, getWindow: async () => window, peekWindow: () => window, prefetch: () => {},
-    measure: async () => ({ rows: 1, widths: new Uint16Array([chars, 0]) })
+  const source = (longest: number | Error) => {
+    const measure = vi.fn(async () => { if (longest instanceof Error) throw longest; return { rows: 1, widths: new Uint16Array([longest, 0]) } })
+    return { getSnapshot: () => snapshot, subscribe: () => () => {}, getWindow: async () => window, peekWindow: () => window, prefetch: () => {}, measure } satisfies GridSource
   }
+  const handle = source(chars)
+  const descriptor = { generation: 1, resultId: 1, batchNumber: 1, iteration: 1, index: 0, columns, kind: 'rows', ...snapshot } as ResultDescriptor
   const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
   const view = new GridView({
     root, scroller, handle, state, entry: 'e', resultNumber: 1, resultCount: 1, platform: 'win32', ...widest ? { widest } : {}, ...startMost ? { startMost } : {},
-    descriptor: { generation: 1, resultId: 1, batchNumber: 1, iteration: 1, index: 0, columns, kind: 'rows', ...snapshot } as ResultDescriptor,
+    descriptor,
     onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
   })
   cleanups.push(() => view.dispose())
-  await vi.waitFor(() => expect(state.sized).toBe(true))
-  return state.widths![0]!
+  return { state, view, handle, next: (longest: number) => view.swap(source(longest), { ...descriptor, resultId: 2 }, row => row) }
 }
 
 it('gives a column room for the owner\'s widest text when its first rows are short, and for longer rows as before', async () => {
@@ -55,6 +62,20 @@ it('starts a column no wider than its owner allows, so a long name leaves the ne
   expect(less).toBeGreaterThan(200)
   expect(less).toBeLessThan(300)
   expect(await firstWidth(120, undefined, [{ most: 200, least: 96, leave: 880 }])).toBe(96)
+})
+
+it('sizes the columns from the first rows it can read when a live view that had stopped starts again', async () => {
+  const { state, view, handle, next } = grid(new Error('The result was released.'), ['Ended unexpectedly'])
+  const hinted = state.widths![0]!
+  await vi.waitFor(() => expect(handle.measure).toHaveBeenCalled())
+  // Refused, it is not asked again, however often the grid is drawn.
+  for (let frame = 0; frame < 3; frame++) { view.panesChanged(); await new Promise(resolve => requestAnimationFrame(resolve)) }
+  expect(handle.measure).toHaveBeenCalledOnce()
+  expect(state.widths![0]).toBe(hinted)
+  next(7)
+  await vi.waitFor(() => expect(state.sized).toBe(true))
+  expect(state.widths![0]).toBe(await firstWidth(7, ['Ended unexpectedly']))
+  expect(state.widths![0]).toBeLessThan(hinted)
 })
 
 it('measures a list again when a second read holds a longer value than its columns were sized for', async () => {

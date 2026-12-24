@@ -509,9 +509,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       target = selected.executionId
     }
     if (!target) return
-    const run = this.openRunTab(state.connectionId, target, beside ? id : undefined)
-    // Beside, the document stays in view with its focus.
-    if (!beside) this.lead(id, run, 'rows')
+    this.lead(id, this.openRunTab(state.connectionId, target, beside ? id : undefined), 'rows')
   }
 
   /** One transient tab per execution on an authenticated connection. Never repurpose another run's tab. */

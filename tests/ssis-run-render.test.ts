@@ -638,9 +638,20 @@ it('takes the focus along from a run\'s own tab: to the same arrow or bar of the
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
   await act(async () => documents.activate(list))
   await show()
-  // From Operations to a run that has its own tab.
+  // From Operations to a run's own tab, in front of it or beside it: the run is the tab the user is in either way.
   await act(async () => { operations.go(list, { kind: 'execution', executionId: 105 }) })
   await settle()
+  for (const verb of ['Open in tab', 'Open beside']) {
+    await press(button(host, verb))
+    const own = documents.active!.id
+    expect(own).not.toBe(list)
+    expect(title()).toBe('Execution 105')
+    expect(document.activeElement).toBe(host.querySelector('.ssis-run-messages [role="grid"]'))
+    await act(async () => { await documents.close(own) })
+    await act(async () => documents.activate(list))
+    await show()
+  }
+  // To a run that has its own tab already.
   await press(button(host, 'Older run'))
   expect(documents.active!.id).toBe(first)
   expect(document.activeElement).toBe(button(host, 'Older run'))
@@ -718,16 +729,16 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
   expect(document.activeElement!.textContent).toBe('Keep running')
   expect(document.getElementById(question()!.getAttribute('aria-describedby')!)!.textContent).toContain('Daily.dtsx')
   expect(flow()).toEqual(before)
-  // A press elsewhere leaves the run alone, as Escape does, and the focus to what was pressed.
+  // A press elsewhere leaves the run alone, as Escape does. What takes no focus from it (a count, a chip) leaves it on the page.
   const focused: unknown[] = []
   Object.assign((operations as unknown as { readonly options: object }).options, { focus: (...to: unknown[]) => { focused.push(to) } })
   await act(async () => { host.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
   expect(question()).toBeNull()
   expect(operations.get(id)!.confirm).toBeUndefined()
-  expect(focused).toEqual([])
+  const page = [id, { preventScroll: true }]
+  expect(focused).toEqual([page])
   // Its own button is off while it is asked, so the page has the focus next, where it was scrolled to: also from the
   // question's words, once pressed, and when the run it asks about goes from under it.
-  const page = [id, { preventScroll: true }]
   const escape = () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) }
   const other = run(105, 2)
   other.value.model.overview.package = 'Other.dtsx'
@@ -865,7 +876,7 @@ it('keeps a run whose refresh fails on the page, with the reason and Retry behin
 })
 
 it('keeps the preview\'s place in All Executions, and opens the run a double-click chose wherever its second press lands', async () => {
-  const { operations, api, host, mount } = setup()
+  const { operations, api, live, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
@@ -902,6 +913,10 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   await settle()
   expect(operations.place(id)?.kind).toBe('list')
   row = rowIn('.ssis-monitor-list')
+  // Beside the preview the list stays where it is: its row's own double-click opens it, not the run previewed before.
+  await act(async () => { press(row, 1); press(row, 2) })
+  await settle()
+  expect(operations.place(id)?.kind).toBe('list')
   const reads = api.executionSsis.mock.calls.length
   await act(async () => { press(row, 1); press(refresh(), 2) })
   await settle()
@@ -929,7 +944,15 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   await act(async () => { row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })); close().dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 2 })) })
   await act(async () => { released() })
   expect(operations.get(id)!.preview).toBeUndefined()
-  // Other lists have no preview to keep a place for.
+  // A list that stopped has none to offer, and other lists have no preview to keep a place for.
+  await resize(1400)
+  expect(monitor().dataset.preview).toBe('true')
+  const handle = live.handles.findLast(({ source }) => source === 'ssis.operations') as FakeLiveHandle
+  await act(async () => handle.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'No access.', ticks: 0, elapsedMs: 1 } } as never))
+  expect(monitor().dataset.preview).toBe('false')
+  expect(host.textContent).not.toContain('No preview open')
+  await act(async () => handle.set({ status: 'live', ended: undefined } as never))
+  expect(monitor().dataset.preview).toBe('true')
   await act(async () => operations.open('source', 'operations'))
   expect(monitor().dataset.preview).toBe('false')
 })
@@ -979,6 +1002,13 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
   expect(detail().textContent).not.toContain('Preview')
   expect(detail().querySelector('.document-heading')!.lastElementChild!.getAttribute('aria-label')).toBe('Close preview')
   expect(verbs()).toEqual(['Open', 'Open in tab', 'Open beside', 'Refresh'])
+  // Where the run stands against the list is in the heading too, before Close.
+  const note = () => detail().querySelector('.document-heading .ssis-preview-note')?.textContent
+  expect(note()).toBeUndefined()
+  await act(async () => operations.update(id, filters => ({ ...filters, statuses: [4] })))
+  expect(note()).toBe('Outside current filters')
+  await act(async () => operations.clearFilters(id))
+  expect(note()).toBeUndefined()
   // Nothing is selected in the list, so the list's own verb could not run; the preview's acts on its run.
   const executed: string[] = []
   const execute = commands.execute.bind(commands)
@@ -1103,7 +1133,30 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   expect(popover()).toBeNull()
   expect(operations.get(id)!.filters).toMatchObject({ folder: 'Sales' })
   expect(focused).toEqual([id, id])
+  // Made narrow, the tab folds away the field typed in: the name applies, and the focus is on the button that has it now.
+  const inline = host.querySelector<HTMLInputElement>('.ssis-filter-field input')!
+  inline.focus()
+  await type(inline, 'Finance')
   await resize(700)
+  expect(document.activeElement).toBe(button(host, 'Filters, 1 on'))
+  expect(operations.get(id)!.filters).toMatchObject({ folder: 'Finance' })
+  // Made wide, it has no such button: the focus on it goes to the list. One elsewhere is left there.
+  await resize(1400)
+  expect(focused).toEqual([id, id, id])
+  const elsewhere = document.body.appendChild(document.createElement('button'))
+  cleanups.push(() => elsewhere.remove())
+  elsewhere.focus()
+  for (const width of [700, 1400]) await resize(width)
+  expect(document.activeElement).toBe(elsewhere)
+  expect(focused).toEqual([id, id, id])
+  await resize(700)
+  // A count takes no focus when pressed: one in the popover, which the press closes, goes to the button.
+  await act(async () => button(host, 'Filters, 1 on').click())
+  popover()!.querySelector<HTMLInputElement>('.ssis-filter-field input')!.focus()
+  const tile = host.querySelector<HTMLElement>('.ssis-tile')!
+  await act(async () => { tile.dispatchEvent(new Event('pointerdown', { bubbles: true })); if (tile.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))) tile.focus() })
+  expect(popover()).toBeNull()
+  expect(document.activeElement).toBe(button(host, 'Filters, 1 on'))
   expect(button(host, 'Filters, 1 on')).toBeDefined()
   expect(popover()).toBeNull()
   // Cleared where the rows would be, which takes that button away, the focus goes to the rows.
@@ -1286,7 +1339,12 @@ it('makes room in a package\'s runs for a status and a caller a refresh brings, 
   await act(async () => operations.go(id, { kind: 'execution', executionId: 103 }))
   await settle()
   expect(host.querySelector('.skeleton')).not.toBeNull()
-  expect([...host.querySelectorAll('.ssis-crumb')].map(crumb => crumb.textContent).slice(1)).toEqual(['SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Execution 103'])
+  const path = () => [...host.querySelectorAll('.ssis-crumb')].map(crumb => crumb.textContent).slice(1)
+  expect(path()).toEqual(['SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Execution 103'])
+  // A run that is not among the package's says no package until it is read.
+  await act(async () => operations.go(id, { kind: 'execution', executionId: 999 }))
+  await settle()
+  expect(path()).toEqual(['SSISDB', 'Execution 999'])
 })
 
 it('makes room among a run\'s messages and data flows for longer names a refresh brings, never for a filter', async () => {

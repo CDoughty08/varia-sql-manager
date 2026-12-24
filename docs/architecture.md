@@ -587,7 +587,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - A transposed grid copies and saves as drawn, storing nothing: the request says `transposed` (and the header column),
     parts stay in result coordinates (`transposedCopyPlan`), and `ResultTextWriter`'s column-major mode writes a line per
     column for the rows drawn, counting the rest in `capped` (docs/ipc.md, Copy and Save Results As).
-  - A grid sizes its columns once, from its first rows. A list whose later rows are longer declares its longest texts
+  - A grid sizes its columns once, from the first rows it can read (a stopped view's are gone, so the next result's). A list whose later rows are longer declares its longest texts
     (`widest`, by column, for `LiveGridPane` and `LocalGrid`), and a catalog list read again under one kept state is a `GrownGrid` (`grid/LocalGrid.tsx`),
     which a filter, in memory or by reading again (`part`), never widens or narrows.
     A column of long names before the one that matters declares the most its first width takes (`startMost`),
@@ -1451,7 +1451,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
-    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A small question about one verb (Operations' Stop Operation) is the same
+    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A focus inside goes to the trigger, also on a
+    press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
     popover on the verb's own button (`anchor`), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
     document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.

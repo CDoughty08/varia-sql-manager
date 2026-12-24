@@ -125,7 +125,7 @@ under Configure Catalog in the reference below.
 
 Each connection has one **Operations** document. Select an execution and choose **Open in tab** to keep that run open
 while investigating others. **Open beside** puts it next to the source. If that would hide an investigation in another
-group, Varia asks before moving the tab. Each execution has its own filters, task selection and live updates. A second
+group, Varia asks before moving the tab. Either way the keyboard focus goes to the execution's messages. Each execution has its own filters, task selection and live updates. A second
 open of the same execution on the same connection focuses its tab. Closing the tab leaves the package running.
 
 **Open** drills down in Operations. If you return to a history entry whose execution is already open separately,

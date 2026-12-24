@@ -636,7 +636,7 @@ describe('Integration Services Operations documents', () => {
     api.executionSsis.mockResolvedValueOnce({ ok: true, value: { model: run(82), elapsedMs: 1 } })
     service.refreshPlace(id)
     await vi.waitFor(() => expect(service.get(id)?.confirm).toBeUndefined())
-    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain(operationsText.stopSkipped(81))
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toBe(`${service.get(id)!.label} · ${operationsText.stopSkipped(81)}`)
     expect(service.get(id)?.selected?.id).toBe(42)
     expect(service.stoppable(id)).toBe(false)
     service.answerStop(id, true, previewQuestion)
@@ -878,7 +878,7 @@ describe('Integration Services Operations documents', () => {
     expect(grid.copy).toHaveBeenCalledWith(true)
     grid.copy.mockResolvedValueOnce({ ok: false, error: 'This live view stopped; its rows are no longer available.', code: 'RESULT_RELEASED' } as never)
     await commands.execute('ssis.copyOperations', undefined, 'api')
-    expect(notifications.getSnapshot().visible.at(-1)).toMatchObject({ severity: 'error', message: expect.stringContaining('Could not copy the rows: This live view stopped; its rows are no longer available.') })
+    expect(notifications.getSnapshot().visible.at(-1)).toMatchObject({ severity: 'error', message: `${service.get(id)!.label} · Could not copy the rows: This live view stopped; its rows are no longer available.` })
   })
   it('copies with a header row when the copy column headers setting is on', async () => {
     const { operations: service, handle, commands, settings } = operations()

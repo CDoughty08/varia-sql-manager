@@ -245,6 +245,26 @@ describe('StateChipPopover', () => {
     expect(document.activeElement).toBe(host.querySelector('button'))
   })
 
+  it('hands its focus to its chip when a press outside closes it, for what is pressed to take or leave', () => {
+    const Harness = () => {
+      const [open, setOpen] = useState(true)
+      return createElement('div', null, createElement(StateChipPopover, { open, onOpenChange: setOpen, tone: 'info', dismissOnModal: false, triggerContent: 'Filters', children: createElement('input') }), createElement('button', { className: 'tool' }))
+    }
+    const { host } = mountIn(document, createElement(Harness))
+    const [trigger, tool] = host.querySelectorAll('button')
+    const press = () => act(() => { tool!.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+    act(() => document.querySelector('input')!.focus())
+    press()
+    expect(document.querySelector('input')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    // A focus that is not in it stays.
+    act(() => trigger!.click())
+    tool!.focus()
+    press()
+    expect(document.querySelector('input')).toBeNull()
+    expect(document.activeElement).toBe(tool)
+  })
+
   it('respects pinned vs transient outside-click, partial-mock menus.controller, modalOpen, and focus-safe Escape', () => {
     const menuListeners = new Set<() => void>()
     const menuState = { levels: [] as unknown[], menubar: { open: null as string | null } }
