@@ -246,8 +246,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `QueryState.provenance`. Custom providers bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget`
   identity, reject replies from replaced handles, and keep drafts with dependent operations disabled. A failed native
   disconnect restores the prior resume preference. New work needs a connected lifecycle; a disconnecting handle may be
-  inspected for transaction teardown, and cached database lists stay for rollback without new metadata reads.  ## Query
-  editor and language services
+  inspected for transaction teardown, and cached database lists stay for rollback without new metadata reads.
+
+## Query editor and language services
+
 - Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are cancelled before their text models are released.
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
