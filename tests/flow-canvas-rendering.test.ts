@@ -451,6 +451,41 @@ it('places the graph again when its pane changes size: as it opened, or fitted a
   } finally { canvas.dispose(); frames.mockRestore() }
 })
 
+it('brings the selected step into view as an untouched graph grows, and leaves a view the user moved alone', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  // A 51st step that loops back to the first adds a lane, so the graph is wider.
+  const base = model(Array.from({ length: 51 }, (_, at) => `Step ${at + 1}`))
+  const steps = Array.from({ length: 51 }, (_, at) => ({ ...newStepDraft([]), key: `s${at + 1}`, from: at + 1, name: `Step ${at + 1}`, onSuccess: at === 50 ? 4 as const : 3 as const, onFail: 2 as const, ...at === 50 ? { onSuccessTarget: 's1' } : {} }))
+  const flow = stepsFlow({ startKey: 's1', steps }), grown: FlowCanvasModel = { ...base, flow, layout: flowLayout(flow, flowMetrics) }
+  const untouched = await resizable(900, 600, fifty()), moved = await resizable(900, 600, fifty())
+  try {
+    expect(grown.layout.width).toBeGreaterThan(fifty().layout.width)
+    untouched.canvas.update(grown, 50, false, true)
+    const node = grown.layout.nodes[50]!, { x, y, scale } = untouched.placed.camera
+    expect([x + node.x * scale >= 0, x + (node.x + node.width) * scale <= 900, y + node.y * scale >= 0, y + (node.y + node.height) * scale <= 600]).toEqual([true, true, true, true])
+    moved.root.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }))
+    const at = { ...moved.placed.camera }
+    moved.canvas.update(grown, 50, false, true)
+    expect(moved.placed.camera).toEqual(at)
+  } finally { untouched.canvas.dispose(); moved.canvas.dispose(); frames.mockRestore() }
+})
+
+it('still fits a graph again after a zoom that was already at its limit', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const { canvas, placed, resize } = await resizable(900, 600, fifty())
+  try {
+    canvas.fit()
+    const fitted = { ...placed.camera }
+    // Fit draws all 50 steps at the smallest scale there is.
+    canvas.zoom(0.5)
+    expect(placed.camera).toEqual(fitted)
+    resize(900, 400)
+    expect(placed.camera.scale).toBeLessThan(fitted.scale)
+    resize(900, 600)
+    expect(placed.camera).toEqual(fitted)
+  } finally { canvas.dispose(); frames.mockRestore() }
+})
+
 it('leaves a view the user moved where it is when its pane changes size, but for the selected step it was showing', async () => {
   const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
   const { root, canvas, placed, resize, inView } = await resizable(1100, 600, fifty(), 1)

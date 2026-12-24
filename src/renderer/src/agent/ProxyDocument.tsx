@@ -82,7 +82,7 @@ function NewCredential({ state, model, draft, editable, problems, service, onUse
 
 function ProxySection(props: SectionProps) {
   const { state, model, draft, editable, service } = props
-  const proxy = model.proxy
+  const proxy = model.proxy, roomy = !proxy || state.created
   const ids = { name: fieldId(state.id, 'name'), credential: fieldId(state.id, 'credential'), description: fieldId(state.id, 'description'), enabled: fieldId(state.id, 'enabled') }
   const name = { description: 'The proxy\'s name, unique on this server.', ...fieldText('name', props) }
   const credential = { description: 'The credential whose Windows account job steps run as.', ...fieldText('credential', props) }
@@ -100,11 +100,11 @@ function ProxySection(props: SectionProps) {
     service.setCredentialMode(state.id, mode)
   }
   return <div className="properties-fields agent-proxy-general">
-    <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...proxy ? {} : { reserve: agentProxyText.nameRequired }}>
+    <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...roomy ? { reserve: agentProxyText.nameRequired } : {}}>
       <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-proxy-focus={!proxy || undefined}
         data-changed={changed('name') || undefined} {...fieldAria(ids.name, { ...name, changed: changed('name') })} onChange={event => service.updateDraft(state.id, { name: event.target.value })} />
     </PropertyField>
-    <PropertyField id={ids.credential} label="Credential" changed={credentialChanged} {...credential} onLeave={() => service.leaveField(state.id, 'credential')} {...proxy || draft.credentialMode === 'new' ? {} : { reserve: agentProxyText.credentialRequired }}>
+    <PropertyField id={ids.credential} label="Credential" changed={credentialChanged} {...credential} onLeave={() => service.leaveField(state.id, 'credential')} {...roomy && draft.credentialMode === 'existing' ? { reserve: agentProxyText.credentialRequired } : {}}>
       {draft.credentialMode === 'existing'
         ? <span className="agent-proxy-credential">
           <select id={ids.credential} className="property-input" value={draft.credential} disabled={!editable} data-changed={credentialChanged || undefined} {...fieldAria(ids.credential, { ...credential, changed: credentialChanged })}

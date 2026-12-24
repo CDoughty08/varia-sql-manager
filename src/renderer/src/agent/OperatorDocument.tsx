@@ -65,7 +65,7 @@ function GeneralSection({ state, model, draft, editable, problems, changed, serv
   return <div className="agent-object-flow agent-operator-flow">
     <h2 className="agent-eyebrow">Identity &amp; Addresses</h2>
     <div className="properties-fields agent-operator-general">
-      <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...model.operator ? {} : { reserve: agentOperatorText.nameRequired }}>
+      <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...!model.operator || state.created ? { reserve: agentOperatorText.nameRequired } : {}}>
         <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-object-focus={!model.operator || undefined}
           data-changed={isChanged('name') || undefined} {...fieldAria(ids.name, { ...name, changed: isChanged('name') })} onChange={event => update({ name: event.target.value })} />
       </PropertyField>

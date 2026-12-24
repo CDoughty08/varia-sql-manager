@@ -99,6 +99,8 @@ export interface JobDocumentState {
   readonly changes: number
   /** Which required fields a new object's user has come to, and whether Save was tried: what is still missing is said from then on. */
   readonly seen?: RequiredSeen
+  /** Created in this tab: its form keeps the room it had for the required fields' errors, so Create moves no row. */
+  readonly created?: true
   readonly error?: ActionError
   readonly stale?: JobStale
   readonly live?: JobLive
@@ -1450,7 +1452,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const created = !state.model.job
       // The name as msdb keeps it: the save trims it, as sp_add_job and sp_update_job do.
       const target: ObjectRef = { kind: 'agentJob', name: built.agentJob.name ?? state.model.job?.name ?? state.draft.name.trim() }
-      this.patch(id, { phase: 'loading', restored: undefined, unread: true, target, changes: 0, deletion: undefined })
+      this.patch(id, { phase: 'loading', restored: undefined, unread: true, target, changes: 0, deletion: undefined, ...created ? { created } : {} })
       this.options.documents.setDirty(id, false)
       this.options.documents.update(id, { name: agentJobTabName(target.name) })
       await this.describe(id, created ? jobDocumentText.created : jobDocumentText.saved)
@@ -2373,10 +2375,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       }
     })
   }
-  /** The job's name: as read, or as just saved while that is not read yet. */
+  /** The job's name: as read, or as it was opened or just saved while that is not read yet. */
   jobName(id: string): string | undefined {
-    const state = this.get(id)
-    return (state?.unread && state.target.kind === 'agentJob' ? state.target.name : state?.model?.job?.name) ?? (state?.draft?.name || undefined)
+    const state = this.get(id), saved = state?.target.kind === 'agentJob' ? state.target.name : undefined
+    return (state?.unread ? saved : state?.model?.job?.name) ?? saved ?? (state?.draft?.name || undefined)
   }
   /** What the document's notifications are named for: its job, or the table or New Job and the server it is on. */
   private noticeName(id: string): string {

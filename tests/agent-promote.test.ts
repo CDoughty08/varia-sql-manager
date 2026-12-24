@@ -364,6 +364,14 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     // The header of every Agent document: where the job is, its name once, and one row of verbs.
     expect([...diffHost.querySelectorAll('.document-crumb')].map(crumb => crumb.textContent)).toEqual(['DEV-SQL and PROD-SQL', 'SQL Server Agent', 'Jobs'])
     expect([diffHost.querySelector('.document-title')?.textContent, diffHost.querySelector('.document-subtitle')?.textContent]).toEqual(['Nightly ETL', 'Job Comparison'])
+    // The writing verb keeps the room of its longer words, so the verbs before it stay put whichever it says.
+    expect(headerVerb(diffHost, 'Update Right Job…').dataset.reserve).toBe('Copy Job to Right Server…')
+    // Two jobs with different names are both in the title.
+    const pairId = fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-prod', jobName: 'Weekly ETL' })
+    await settled()
+    const pairHost = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: pairId }))
+    expect(pairHost.querySelector('.document-title')?.textContent).toBe('Nightly ETL and Weekly ETL')
+    expect(headerVerb(pairHost, 'Copy Job to Right Server…').dataset.reserve).toBe('Copy Job to Right Server…')
 
     // Copy Diff Summary writes structured diff text to clipboard
     await act(async () => {

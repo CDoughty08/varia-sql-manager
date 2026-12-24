@@ -181,7 +181,8 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
     <p className="agent-schedule-sentence" aria-live="polite"><strong>{scheduleSentence(fields)}</strong>
       {[...presets.map(preset => scheduleSentence(preset.apply(fields, now.date))), ...longestSentences(fields, now.date)].map((sentence, index) => <span key={index} data-reserve={sentence} aria-hidden="true" />)}</p>
     <div className="properties-fields">
-      <PropertyField id={id('name')} label="Name" changed={changed('name')} {...name} {...onLeaveName ? { onLeave: onLeaveName, reserve: scheduleText.nameRequired } : {}}>
+      {/* Every schedule keeps the room for the error, so creating one and going between a new one and a saved one move no field. */}
+      <PropertyField id={id('name')} label="Name" changed={changed('name')} {...name} {...onLeaveName ? { onLeave: onLeaveName } : {}} reserve={scheduleText.nameRequired}>
         <input id={id('name')} data-schedule-name className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={fields.name} disabled={disabled}
           data-changed={changed('name') || undefined} {...fieldAria(id('name'), { ...name, changed: changed('name') })} onChange={event => set({ name: event.target.value })} />
       </PropertyField>

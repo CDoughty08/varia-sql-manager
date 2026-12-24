@@ -48,7 +48,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
   const update = (patch: Partial<AgentAlertDraft>) => service.updateDraft(state.id, current => ({ ...current, ...patch }))
   const ids = { name: fieldId(state.id, 'name'), kind: fieldId(state.id, 'kind'), when: fieldId(state.id, 'when'), database: fieldId(state.id, 'database'), keyword: fieldId(state.id, 'keyword'), enabled: fieldId(state.id, 'enabled') }
   const kinds: AgentAlertKind[] = model.alert ? [model.alert.kind] : alertKindsOffered(model.platform)
-  const wmi = draft.kind === 'wmi'
+  const wmi = draft.kind === 'wmi', roomy = !model.alert || state.created
   const isChanged = (field: AgentAlertField) => changed.has(field)
   const name = { description: 'The alert\'s name, unique on this server.', ...fieldText('name', problems) }
   const database = { description: 'Only events in this database; all databases when empty.', ...fieldText('database', problems) }
@@ -58,7 +58,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
   const counters = (model.counters ?? []).filter(counter => counter.object === draft.object).map(counter => counter.counter)
   const reading = state.counters?.key === `${draft.object}|${draft.counter}` ? state.counters : undefined
   return <div className="properties-fields agent-alert-when">
-    <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...model.alert ? {} : { reserve: agentAlertText.nameRequired }}>
+    <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...roomy ? { reserve: agentAlertText.nameRequired } : {}}>
       <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-object-focus={!model.alert || undefined}
         data-changed={isChanged('name') || undefined} {...fieldAria(ids.name, { ...name, changed: isChanged('name') })} onChange={event => update({ name: event.target.value })} />
     </PropertyField>
@@ -71,7 +71,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
       </select>
     </PropertyField>
     {draft.kind === 'event' && <>
-      <PropertyField id={ids.when} label="Raise on" labelFor={false} changed={isChanged('when')} {...when} onLeave={() => service.leaveField(state.id, 'errorNumber')} {...!model.alert && draft.raiseOn === 'message' ? { reserve: agentAlertText.messageRequired } : {}}>
+      <PropertyField id={ids.when} label="Raise on" labelFor={false} changed={isChanged('when')} {...when} onLeave={() => service.leaveField(state.id, 'errorNumber')} {...roomy && draft.raiseOn === 'message' ? { reserve: agentAlertText.messageRequired } : {}}>
         <div className="agent-field-stack">
           <span className="agent-alert-raise">
             <Segmented id={ids.when} labelledBy={`${ids.when}-label`} segments={[{ value: 'severity', label: 'Severity' }, { value: 'message', label: 'Error number' }]} value={draft.raiseOn} disabled={!editable}
@@ -96,7 +96,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
       </PropertyField>
     </>}
     {draft.kind === 'performance' && <PropertyField id={ids.when} label="Condition" changed={isChanged('when')} {...when} {...!model.counters ? { note: agentAlertText.countersTyped } : {}}
-      onLeave={() => service.leaveField(state.id, 'condition')} {...model.alert ? {} : { reserve: agentAlertText.objectRequired }}>
+      onLeave={() => service.leaveField(state.id, 'condition')} {...roomy ? { reserve: agentAlertText.objectRequired } : {}}>
       <div className="agent-field-stack">
         <span className="agent-alert-condition">
           <input id={ids.when} className="property-input" type="text" list={`${ids.when}-objects`} data-changed={isChanged('when') || undefined} {...fieldAria(ids.when, { ...when, changed: isChanged('when') })} aria-label="Object" placeholder="Object" maxLength={128} value={draft.object} disabled={!editable} onChange={event => update({ object: event.target.value, counter: '' })} />

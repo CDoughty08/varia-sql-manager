@@ -443,6 +443,24 @@ describe("the job document's watched state and History", () => {
     jobDocuments.history.closed(id)
     expect(all().every(view => view.disposed)).toBe(true)
   })
+  it('ends the second view with the document, and with the service', async () => {
+    for (const end of ['close', 'closed', 'dispose'] as const) {
+      const { jobDocuments, live, deliver, documents } = opened()
+      const id = jobDocuments.openJob('c1', 'Nightly load')
+      await settled()
+      await deliver({ 0: table(0, [runRow(20, { runDate: '2026-11-20 02:00:00' })]), 1: table(1, []), 3: table(3, []) })
+      jobDocuments.history.setFailedOnly(id, true)
+      watchedTicks(live)({ status: 4, lastOutcome: 1, lastRun: 20261121023000 })
+      const views = () => (live.handles as FakeLiveHandle[]).filter(handle => handle.spec.source === 'agent.history').map(handle => handle.disposed)
+      expect(views(), end).toEqual([false, false])
+      // Closing the tab ends it by the lost connection already; the service's own end does not depend on that.
+      if (end === 'close') documents.close(id)
+      else if (end === 'closed') jobDocuments.history.closed(id)
+      else jobDocuments.history.dispose()
+      await settled()
+      expect(views(), end).toEqual([true, true])
+    }
+  })
 })
 
 describe("the History section's service on its own", () => {

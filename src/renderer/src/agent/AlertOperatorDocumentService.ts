@@ -81,6 +81,8 @@ export interface AgentObjectState<M = unknown, D = unknown> {
   readonly changes: number
   /** Which required fields a new object's user has come to, and whether Save was tried: what is still missing is said from then on. */
   readonly seen?: RequiredSeen
+  /** Created in this tab: its form keeps the room it had for the required fields' errors, so Create moves no row. */
+  readonly created?: true
   readonly error?: ActionError
   /** A side action on its way (Send test e-mail, Delete operator, Add recommended alerts). */
   readonly busy?: string
@@ -419,7 +421,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     }
     const created = !this.spec.exists(state.model)
     const target = this.spec.saved(state.model, state.draft, state.target)
-    this.patch(id, { phase: 'loading', target, changes: 0, unread: true, preset: undefined })
+    this.patch(id, { phase: 'loading', target, changes: 0, unread: true, preset: undefined, ...created ? { created } : {} })
     this.options.documents.setDirty(id, false)
     this.options.documents.update(id, { name: this.spec.tabName(target) })
     await this.describe(id, created ? agentObjectText.created(this.spec.noun) : agentObjectText.saved(this.spec.noun))

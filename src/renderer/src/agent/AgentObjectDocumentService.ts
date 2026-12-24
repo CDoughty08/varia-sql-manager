@@ -52,6 +52,8 @@ export interface AgentObjectDocumentState<Model, Draft> {
   readonly changes: number
   /** Which required fields a new object's user has come to, and whether Save was tried: what is still missing is said from then on. */
   readonly seen?: RequiredSeen
+  /** Created in this tab: its form keeps the room it had for the required fields' errors, so Create moves no row. */
+  readonly created?: true
   readonly error?: ActionError
   /** A save went through but the object has not been read since (the re-read failed or was dropped): the model is older than the server,
    *  so nothing can change until a read succeeds (a New document would otherwise create the object again). */
@@ -334,12 +336,11 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     if (this.requests.get(id)?.id === requestId) this.requests.delete(id)
     if (this.disposed || !this.get(id) || request?.dropped) return false
     if (this.connectionOf(id) !== connectionId || !this.live(id)) { this.patch(id, { phase: 'ready', error: fallback('CONNECTION_LOST', this.text.lost) }); return false }
-    const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined
+    const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined, created = !this.hasObject(state.model)
     if (value && !value.error) {
-      const created = !this.hasObject(state.model)
       const target = this.savedTarget(state, built)
       this.emptySlot(id)
-      this.patch(id, { phase: 'loading', target, changes: 0, unread: true })
+      this.patch(id, { phase: 'loading', target, changes: 0, unread: true, ...created ? { created } : {} })
       this.options.documents.setDirty(id, false)
       this.options.documents.update(id, { name: this.tabName(target) })
       await this.describe(id, this.savedNotice(created, built.secret))
@@ -351,7 +352,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     if (value?.error && this.partlySaved(value)) {
       const target = this.savedTarget(state, built)
       this.emptySlot(id)
-      this.patch(id, { phase: 'loading', target, changes: 0, unread: true })
+      this.patch(id, { phase: 'loading', target, changes: 0, unread: true, ...created ? { created } : {} })
       this.options.documents.setDirty(id, false)
       this.options.documents.update(id, { name: this.tabName(target) })
       this.feedback.hold(id)

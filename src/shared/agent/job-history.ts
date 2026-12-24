@@ -38,7 +38,7 @@ export function durationText(seconds: number): string {
 }
 /** What "usual" means wherever a job's usual time is said; the run history's Median tile is of the runs shown instead. */
 export const usualTimeHint = 'Median duration of the last 10 successful runs'
-/** A duration in words for "usual 18 min": seconds under a minute, minutes under an hour, else hours and minutes. */
+/** A duration in words, for how far a step was from its usual time ("+14 s", "−5 min"): seconds under a minute, minutes under an hour, else hours and minutes. */
 export function durationWords(seconds: number): string {
   const whole = Math.max(0, Math.round(seconds))
   if (whole < 60) return `${whole} s`

@@ -40,7 +40,7 @@ function CredentialSection(props: SectionProps) {
   const { state, model, draft, editable, service } = props
   const credential = model.credential
   const ids = { name: fieldId(state.id, 'name'), identity: fieldId(state.id, 'identity'), change: fieldId(state.id, 'change'), secret: fieldId(state.id, 'secret'), confirm: fieldId(state.id, 'confirm'), provider: fieldId(state.id, 'provider') }
-  const open = !credential || draft.change
+  const open = !credential || draft.change, roomy = !credential || state.created
   const name = { description: credential ? 'A credential\'s name cannot change.' : 'The credential\'s name, unique on this server.', ...fieldText('name', props) }
   const identity = { description: 'The account the credential holds: a Windows account (DOMAIN\\user) for proxies, or what the provider expects.', ...fieldText('identity', props) }
   const secret = { description: 'Sent once when you save, never read back.', ...fieldText('secret', props) }
@@ -52,14 +52,14 @@ function CredentialSection(props: SectionProps) {
   return <div className="agent-object-flow credential-flow">
     <h2 className="agent-eyebrow">Credential</h2>
     <div className="properties-fields credential-general">
-      <PropertyField id={ids.name} label="Name" {...name} onLeave={leave('name')} {...credential ? {} : { reserve: credentialText.nameRequired }}>
+      <PropertyField id={ids.name} label="Name" {...name} onLeave={leave('name')} {...roomy ? { reserve: credentialText.nameRequired } : {}}>
         <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} readOnly={!!credential} data-fixed={credential ? '' : undefined}
           data-credential-focus={!credential || undefined} {...fieldAria(ids.name, name)} onChange={event => service.updateDraft(state.id, { name: event.target.value })} />
       </PropertyField>
       {credential && <PropertyField id={ids.change} label={credentialText.changeBoth} changed={draft.change} description={credentialText.neverRead}>
         <Switch id={ids.change} checked={draft.change} disabled={!editable} changed={draft.change} data-credential-focus onChange={checked => service.setChange(state.id, checked)} />
       </PropertyField>}
-      <PropertyField id={ids.identity} label="Identity" changed={identityChanged} {...identity} onLeave={leave('identity')} {...credential ? {} : { reserve: credentialText.identityRequired }}>
+      <PropertyField id={ids.identity} label="Identity" changed={identityChanged} {...identity} onLeave={leave('identity')} {...roomy ? { reserve: credentialText.identityRequired } : {}}>
         <input id={ids.identity} className="property-input" type="text" maxLength={agentLimits.credentialIdentityChars + 1} spellCheck={false} value={draft.identity} disabled={!editable || !open}
           data-changed={identityChanged || undefined} {...fieldAria(ids.identity, { ...identity, changed: identityChanged })} onChange={event => service.updateDraft(state.id, { identity: event.target.value })} />
       </PropertyField>

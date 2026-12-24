@@ -519,6 +519,31 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     expect(host.querySelector('[role="tooltip"]')).toBeNull()
   })
 
+  it("says In progress for the duration while the job runs, never the last run's time beside Running", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: ranModel, elapsedMs: 1 } })
+    const docId = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load')
+    await settled()
+    const host = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: docId }))
+    const view = (source: string) => (fixture.live.handles as FakeLiveHandle[]).find(handle => handle.spec.source === source)!
+    const history = view('agent.history')
+    history.tables.set('agent.history.list:0', makeTable(0, [{ runDate: '2026-11-25 02:30:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Succeeded', runDuration: '00:00:40', runSteps: '2', runMessage: 'x', runKey: `${jobId}:25`, runJobId: jobId, runTone: '' }]))
+    history.tables.set('agent.history.list:1', makeTable(1, []))
+    history.tables.set('agent.history.list:3', makeTable(3, []))
+    await act(async () => { history.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000 }] }); await settled() })
+    const shown = () => ['Last Run', 'Duration'].map(label => kpi(host, label).querySelector('dd')!.textContent)
+    expect(shown()).toEqual([expect.stringContaining('Succeeded'), '00:00:40'])
+    // Status, step, steps and start of the run in progress; the last outcome and run are still the earlier one's.
+    const metrics: (number | null)[] = Array.from({ length: 19 }, () => null)
+    metrics.splice(0, 4, 1, 1, 2, 20261126023000)
+    metrics[18] = 20261126023010
+    await act(async () => { view('agent.jobs').deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: metrics as number[] }] }); await settled() })
+    expect(shown()).toEqual([expect.stringMatching(/^Running.*Step 1 of 2$/), 'In progress'])
+  })
+
   it('says why the last run has no duration or steps: not listed, not readable, or waiting for the connection', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())

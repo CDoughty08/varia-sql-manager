@@ -176,11 +176,61 @@ describe('a new object\'s document', () => {
     expect(row.querySelector('input')!.getAttribute('aria-invalid')).toBe('true')
     expect(row.querySelector('.property-field-reserve')).toBeNull()
     expect(fixture.documents.get(id)?.dirty).toBe(false)
-    // Save says the rest.
+    // Save says the rest, and all of it where no field was left.
     await act(async () => { expect(await save(fixture, id)).toBe(false); await settled() })
     expect(errors(host)).toEqual(expect.arrayContaining([...missing]))
+    const untouched = open(fixture)
+    await settled()
+    if (title === 'New Job') fixture.jobDocuments.startBlank(untouched)
+    const fresh = await mount(fixture, document, untouched)
+    expect(errors(fresh)).toEqual([])
+    await act(async () => { expect(await save(fixture, untouched)).toBe(false); await settled() })
+    expect(errors(fresh)).toEqual(missing)
     await act(async () => { change(fixture, id); await settled() })
     expect(fixture.documents.get(id)?.dirty).toBe(true)
+  })
+  it('keeps the room for the required errors through Create, so no row under them moves', async () => {
+    const stamps = { created: '2025-03-02T10:20:00', modified: '2026-11-08T16:02:11.123' }
+    const alert = { id: 7, name: 'Disk', enabled: true, kind: 'event', messageId: 823, severity: 0, database: '', keyword: '', condition: '', wmiNamespace: '', wmiQuery: '', jobId: '', jobName: '', delay: 60, includeIn: 0, message: '', occurrences: 0 }
+    const created: Readonly<Record<string, { readonly rows: readonly string[]; readonly fill: (fixture: Fixture, id: string) => void; readonly read: object }>> = {
+      'New Alert': { rows: ['Name', 'Raise on'], fill: (f, id) => f.alertDocuments.updateDraft(id, draft => ({ ...draft, name: 'Disk', raiseOn: 'message', messageId: '823' })), read: { agentAlertDocument: { ...described.agentAlertDocument, alert } } },
+      'New Operator': { rows: ['Name'], fill: (f, id) => f.operatorDocuments.updateDraft(id, draft => ({ ...draft, name: 'DBA Team' })), read: { agentOperatorDocument: { ...described.agentOperatorDocument, operator } } },
+      'New Proxy': { rows: ['Name', 'Credential'], fill: (f, id) => f.proxyDocuments.updateDraft(id, { name: 'Writer', credential: 'Cred' }),
+        read: { agentProxyDocument: { ...described.agentProxyDocument, proxy: { id: 5, name: 'Writer', enabled: true, description: '', credential: 'Cred', credentialIdentity: 'CONTOSO\\svc', subsystems: [], principals: [] }, references: [], referencesTruncated: false } } },
+      'New Credential': { rows: ['Name', 'Identity'], fill: (f, id) => { f.credentialDocuments.updateDraft(id, { name: 'Cred', identity: 'CONTOSO\\svc' }); f.credentialDocuments.setSecret(id, 'secret', 'a'); f.credentialDocuments.setSecret(id, 'confirm', 'a') },
+        read: { credentialDocument: { ...described.credentialDocument, credential: { id: 9, name: 'Cred', identity: 'CONTOSO\\svc', ...stamps } } } },
+      'New Job': { rows: ['Name'], fill: (f, id) => f.jobDocuments.updateDraft(id, { name: 'Nightly' }), read: { agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true } } }
+    }
+    for (const { title, document, open, save } of cases) {
+      const fixture = workbench(), id = open(fixture), { rows, fill, read } = created[title]!
+      await settled()
+      if (title === 'New Job') fixture.jobDocuments.startBlank(id)
+      const host = await mount(fixture, document, id)
+      const room = () => rows.map(row => rowOf(host, row).querySelector<HTMLElement>('.property-field-reserve')?.dataset.reserve)
+      await act(async () => { fill(fixture, id); await settled() })
+      const before = room()
+      expect(before.every(Boolean), title).toBe(true)
+      answers(fixture, read as Partial<ActionDescribeResult>)
+      await act(async () => { expect(await save(fixture, id), title).toBe(true); await settled() })
+      expect(host.querySelector('.document-subtitle')!.textContent, title).toContain('Properties')
+      expect(room(), title).toEqual(before)
+    }
+    // Nor does what comes above the form with the created object: a job's own tools in the header, a schedule's owner under its name.
+    const above = (selector: string, property: string) => stylesheetRules().find(rule => !rule.at.length && rule.selector.split(/,\s*/).includes(selector) && rule.declarations.some(declaration => declaration.property === property))?.declarations.find(declaration => declaration.property === property)?.value
+    expect(['.agent-job-tool', '.agent-job-start-split > button', '.document-verb'].map(selector => above(selector, 'height'))).toEqual(Array(3).fill('var(--varia-control)'))
+    expect([above('.agent-schedules-detail-title', 'min-height'), above('.agent-schedules-detail-title > .field-note', 'height')]).toEqual(['calc(var(--varia-line-md) + 2px + var(--varia-line-xs))', 'var(--varia-line-xs)'])
+    // A job's notification, whose operator was required too.
+    const fixture = workbench({ agentJobDocument: { ...jobModel, operators: [operator] } as unknown as AgentJobDocumentModel }), service = fixture.jobDocuments, id = service.newJob('c1')
+    await settled()
+    service.startBlank(id)
+    service.updateDraft(id, { name: 'Nightly', emailLevel: 2, emailOperator: 'DBA Team' })
+    service.setFrame(id, { ...service.get(id)!.frame, section: 'notifications' })
+    const host = await mount(fixture, JobDocument, id)
+    const room = () => rowOf(host, 'E-mail').querySelector<HTMLElement>('.property-field-reserve')?.dataset.reserve
+    expect(room()).toBe(agentJobText.operatorRequired)
+    answers(fixture, { agentJobDocument: { ...jobModel, operators: [operator], job: { ...nightly, emailLevel: 2, emailOperator: 'DBA Team' }, alerts: [], alertsEditable: true } as unknown as AgentJobDocumentModel })
+    await act(async () => { expect(await service.save(id)).toBe(true); await settled() })
+    expect(room()).toBe(agentJobText.operatorRequired)
   })
   it('New Schedule in Schedules, and a new schedule on a job, say an empty name the same way', async () => {
     const fixture = workbench()
@@ -449,6 +499,8 @@ describe('the keyboard focus after a save or a read', () => {
     const id = fixture.schedules.open('c1', true)
     const host = await mount(fixture, SchedulesDocument as ComponentType<{ documentId: string }>, id)
     await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, name: 'Hourly' }); await settled() })
+    const room = () => rowOf(host, 'Name').querySelector<HTMLElement>('.property-field-reserve')?.dataset.reserve
+    expect(room()).toBe(scheduleText.nameRequired)
     const create = buttonOf(host, 'Create')
     create.focus()
     answers(fixture, { agentSchedules: { ...schedulesModel, schedules: [record] } })
@@ -456,6 +508,8 @@ describe('the keyboard focus after a save or a read', () => {
     const row = host.querySelector<HTMLElement>('.agent-schedules-row[aria-current]')!
     expect(row.textContent).toBe('Hourly')
     expect(document.activeElement).toBe(row)
+    // As every schedule does, the created one keeps the room, so its fields stay where they were.
+    expect(room()).toBe(scheduleText.nameRequired)
     // Ctrl+S from Name.
     const field = host.querySelector<HTMLInputElement>('[data-schedule-name]')!
     await act(async () => { fixture.schedules.update(id, { ...scheduleFieldsOf(record), name: 'Every hour' }); field.focus(); await settled() })
@@ -595,16 +649,20 @@ describe('an Agent document\'s header, tabs and Vitals', () => {
       expect(host.querySelector('.document-heading')!.textContent!.split('SQL Server Agent')).toHaveLength(2)
     }
   })
-  it('titles a saved alert or credential by its name before it is read', async () => {
+  it('titles a saved object by its name before it is read', async () => {
     const fixture = workbench()
     fixture.api.describeObject.mockImplementation(() => new Promise(() => {}))
-    const title = async (document: ComponentType<{ documentId: string }>, id: string) => (await mount(fixture, document, id)).querySelector('.document-heading')!.textContent
-    const alert = await title(AlertDocument, fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' }))
-    expect(alert).toContain('Severity 017')
-    expect(alert).not.toContain('New Alert')
-    const credential = await title(CredentialDocument, fixture.credentialDocuments.openCredential('c1', 'Cred'))
-    expect(credential).toContain('Cred')
-    expect(credential).not.toContain('New Credential')
+    const opened: readonly (readonly [ComponentType<{ documentId: string }>, string, string, string])[] = [
+      [AlertDocument, fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' }), 'Severity 017', 'Alert Properties'],
+      [OperatorDocument, fixture.operatorDocuments.open('c1', { kind: 'agentOperator', name: 'DBA Team' }), 'DBA Team', 'Operator Properties'],
+      [ProxyDocument, fixture.proxyDocuments.openProxy('c1', 'Writer'), 'Writer', 'Proxy Account Properties'],
+      [CredentialDocument, fixture.credentialDocuments.openCredential('c1', 'Cred'), 'Cred', 'Credential Properties'],
+      [JobDocument, fixture.jobDocuments.openJob('c1', 'Nightly'), 'Nightly', 'Job Properties']
+    ]
+    for (const [document, id, name, subtitle] of opened) {
+      const host = await mount(fixture, document, id)
+      expect(['.document-title', '.document-subtitle'].map(part => host.querySelector(part)!.textContent)).toEqual([name, subtitle])
+    }
   })
   it('has no notes about what Varia does not do yet', () => {
     const facts = { reads: { mail: { state: 'ok' }, jobs: { state: 'ok' }, alerts: { state: 'ok' }, agent: { state: 'ok' } }, mailXps: 0, jobs: [], alerts: [] } as unknown as Parameters<typeof mailCheck>[0]

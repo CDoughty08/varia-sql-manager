@@ -108,11 +108,11 @@ function GeneralSection(props: SectionProps) {
   return <div className="agent-job-pane-section">
     <div className="agent-eyebrow">Identity &amp; Configuration</div>
     <div className="properties-fields agent-job-general">
-      <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...job ? {} : { reserve: agentJobText.nameRequired }}>
+      <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...!job || state.created ? { reserve: agentJobText.nameRequired } : {}}>
         <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-job-focus={!job || undefined}
           data-changed={changed('name') || undefined} {...fieldAria(ids.name, { ...name, changed: changed('name') })} onChange={event => service.updateDraft(state.id, { name: event.target.value })} />
       </PropertyField>
-      <PropertyField id={ids.owner} label="Owner" changed={changed('owner')} {...owner} onLeave={() => service.leaveField(state.id, 'owner')} {...job || draft.owner.trim() ? {} : { reserve: agentJobText.ownerRequired }}>
+      <PropertyField id={ids.owner} label="Owner" changed={changed('owner')} {...owner} onLeave={() => service.leaveField(state.id, 'owner')} {...(!job || state.created) && !draft.owner.trim() ? { reserve: agentJobText.ownerRequired } : {}}>
         <input id={ids.owner} className="property-input" type="text" list={`${ids.owner}-logins`} maxLength={agentLimits.nameChars} spellCheck={false} value={draft.owner} disabled={!editable || !model.sysadmin}
           data-changed={changed('owner') || undefined} {...fieldAria(ids.owner, { ...owner, changed: changed('owner') })} onChange={event => service.updateDraft(state.id, { owner: event.target.value })} />
         {model.owners && <datalist id={`${ids.owner}-logins`}>{model.owners.map(login => <option key={login} value={login} />)}</datalist>}
@@ -149,7 +149,7 @@ function NotificationRow(props: SectionProps & { readonly field: 'email' | 'page
   const text = { description, ...fieldText(field, props), ...!open ? { note: gateClosedText(title) } : {} }
   const operators = model.operators ?? []
   const names = operator && !operators.some(item => item.name === operator) ? [operator, ...operators.map(item => item.name)] : operators.map(item => item.name)
-  return <PropertyField id={id} label={title} changed={changed} {...text} onLeave={() => service.leaveField(state.id, field)} {...job || level === 0 ? {} : { reserve: agentJobText.operatorRequired }}>
+  return <PropertyField id={id} label={title} changed={changed} {...text} onLeave={() => service.leaveField(state.id, field)} {...(!job || state.created) && level !== 0 ? { reserve: agentJobText.operatorRequired } : {}}>
     <span className="agent-job-notify">
       <select id={id} className="property-input" value={level} disabled={!editable || (!open && level === 0)} data-changed={changed || undefined} {...fieldAria(id, { ...text, changed })}
         onChange={event => { const next = Number(event.target.value) as AgentNotifyLevel; service.updateDraft(state.id, { [levelKey]: next, ...next === 0 ? { [operatorKey]: '' } : {} } as Partial<AgentJobDraft>) }}>
