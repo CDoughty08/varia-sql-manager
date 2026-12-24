@@ -146,6 +146,8 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   timeout you can still stop a running execution using the last known package path. The catalog check verifies
   the path before sending the request. When you disconnect the server and keep the tab, the header says **Disconnected**, the
   tiles keep their last counts, dimmed, with the time they were read, and the filters turn grey until you connect again.
+  Back and Forward still walk the pages already read; a page that was not read says **Disconnected**, and Older run, Newer run,
+  Last execution and the bars of the run history lead nowhere until then.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
   a row goes to that run, and the grid's selected run is outlined in the chart. Failed runs are tinted as in Operations, and

@@ -66,7 +66,7 @@ export function shouldPlaceRunCardBelow(
 /** One run's card: what its bar stands for, over the bar, kept inside the plot near its edges, and under the plot when the
  *  page has no room for it above (a short page, or the chart near the top of a scrolled one). Keyed by run, so each card
  *  measures itself afresh. */
-function RunCard({ bar, at, id, canOpen, canCompare, compareMode }: { readonly bar: RunBar; readonly at: CardAt; readonly id: string; readonly canOpen: boolean; readonly canCompare?: boolean; readonly compareMode?: boolean }) {
+function RunCard({ bar, at, id, canOpen, unavailable, canCompare, compareMode }: { readonly bar: RunBar; readonly at: CardAt; readonly id: string; readonly canOpen: boolean; readonly unavailable?: string; readonly canCompare?: boolean; readonly compareMode?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const [below, setBelow] = useState(false)
   useLayoutEffect(() => {
@@ -108,6 +108,7 @@ function RunCard({ bar, at, id, canOpen, canCompare, compareMode }: { readonly b
     <div className="ssis-history-card-head">Execution {bar.id}{bar.current && ' (this run)'}<span className="ssis-history-card-status" data-outcome={bar.outcome}>{statusLabel(bar.status)}</span></div>
     <dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {!bar.current && canOpen && <p>{compareMode ? 'Click to select for comparison.' : canCompare ? 'Click or press Enter to open this run (Shift+Click to select for comparison).' : 'Click or press Enter to open this run.'}</p>}
+    {!bar.current && !canOpen && unavailable && <p>{unavailable}</p>}
   </div>
 }
 
@@ -139,9 +140,11 @@ const Bar = memo(function Bar({ bar, stop, selected, canCompare, compareMode, co
 })
 
 /** The chart: the value axis, the bars over the band and the median, and the start days under them. */
-export function RunHistoryChart({ history, height, label, selected, compareSelection, compareMode, onToggleCompare, onOpen }: {
+export function RunHistoryChart({ history, height, label, selected, compareSelection, compareMode, onToggleCompare, onOpen, unavailable }: {
   readonly history: RunHistoryModel; readonly height: number; readonly label: string; readonly selected?: number
   readonly compareSelection?: readonly number[]; readonly compareMode?: boolean; readonly onToggleCompare?: (id: number) => void; readonly onOpen?: (id: number) => void
+  /** Why no run can be opened, while `onOpen` is left out. */
+  readonly unavailable?: string
 }) {
   const { bars, top, median, band, axis } = history
   const cardId = `ssis-run-card-${useId()}`
@@ -227,7 +230,7 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
         const compareSlot = slotIndex === 0 ? 'left' : slotIndex === 1 ? 'right' : undefined
         return <Bar key={bar.id} bar={bar} stop={index === stop} selected={bar.id === selected} canCompare={Boolean(onToggleCompare)} compareMode={compareMode} compareSlot={compareSlot} describedBy={card?.id === bar.id ? cardId : undefined} onActivate={onOpen ? activate : undefined} onShow={show} onFocusRun={setFocus} />
       })}
-      {card && <RunCard key={card.id} bar={card} at={shown!} id={cardId} canOpen={Boolean(onOpen)} canCompare={Boolean(onToggleCompare)} compareMode={compareMode} />}
+      {card && <RunCard key={card.id} bar={card} at={shown!} id={cardId} canOpen={Boolean(onOpen)} unavailable={unavailable} canCompare={Boolean(onToggleCompare)} compareMode={compareMode} />}
     </div>
     {/* The day labels sit in slots laid out as the bars are, so each is under its bar whatever width the bars take. */}
     <div className="ssis-history-x" aria-hidden="true" data-dense={dense}>{bars.map((bar, index) => <span key={bar.id}>{labels.has(index) && <span>{labels.get(index)}</span>}</span>)}</div>
@@ -252,9 +255,9 @@ export function runVerdict(history: RunHistoryModel): string {
 }
 
 /** The package page's run history: the title, the Runs control, the tiles and the chart. */
-export function PackageRunHistory({ runs, now, packageName, selected, onOpen, onCompare, countControl }: {
+export function PackageRunHistory({ runs, now, packageName, selected, onOpen, unavailable, onCompare, countControl }: {
   readonly runs: readonly SsisPackageRun[]; readonly now?: string; readonly packageName: string; readonly selected?: number
-  readonly onOpen: (id: number) => void; readonly onCompare?: (leftId: number, rightId: number) => void; readonly countControl: ReactNode
+  readonly onOpen?: (id: number) => void; readonly unavailable?: string; readonly onCompare?: (leftId: number, rightId: number) => void; readonly countControl: ReactNode
 }) {
   const count = runs.length
   const canCompare = Boolean(onCompare && runs.length >= 2)
@@ -361,6 +364,7 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, on
       compareMode={activeCompareMode}
       onToggleCompare={canCompare ? toggleCompareRun : undefined}
       onOpen={onOpen}
+      unavailable={unavailable}
     />
   </section>
 }

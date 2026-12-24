@@ -54,6 +54,12 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   }
   /** A revision whose active row's key the grid has yet to read. */
   unread(key: string) { this.snapshot(key, undefined, undefined, false) }
+  /** Another row of the same revision becomes the active one, its key yet to be read. */
+  move(key: string) {
+    const { table } = this.getSnapshot()
+    Object.assign(table!.handle, { getWindow: async () => ({ count: 1, text: [key, 'Create and start execution', 'Running', 'F', 'P', 'Load.dtsx', ''] }) })
+    this.publish({ ...this.getSnapshot(), activeKey: undefined, selection: { active: { row: 2 } } } as unknown as LiveGridSnapshot)
+  }
   /** With `read`, the cells arrive only when the test resolves it, as a worker round trip would. */
   select(key: string | undefined, cells: string[] = [], read?: Promise<void>) {
     this.cells = cells
@@ -523,6 +529,32 @@ describe('Integration Services Operations documents', () => {
       await vi.advanceTimersByTimeAsync(30)
       expect(displaced()).toBeUndefined()
       expect(service.executionSelected(id)).toBe(false)
+      // Open was asked for on 102, still being read, when another row was chosen: it never opens that one.
+      let read = () => {}
+      grid.snapshot('102', undefined, new Promise(resolve => { read = resolve }))
+      service.choosePreview(id, 'click')
+      const asked = open()
+      service.choosePreview(id, 'click')
+      grid.move('103')
+      await vi.advanceTimersByTimeAsync(10)
+      read()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(asked()).toBe('waiting')
+      grid.setKey('103')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(service.get(id)?.selected?.id).toBe(103)
+      expect(asked()).toBeUndefined()
+      // A press more on the same row, as a third click is, still opens it.
+      let again = () => {}
+      grid.snapshot('102', undefined, new Promise(resolve => { again = resolve }))
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(10)
+      const same = open()
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(10)
+      again()
+      await vi.advanceTimersByTimeAsync(30)
+      expect(same()).toBe(102)
       // One that is never read opens nothing late.
       grid.snapshot('104')
       service.choosePreview(id, 'click')

@@ -159,7 +159,7 @@ import { DatabasePropertiesService } from '../properties/DatabasePropertiesServi
 import { TablePropertiesService } from '../properties/TablePropertiesService'
 import { NewDatabaseService } from '../new-database/NewDatabaseService'
 import { RestoreService } from '../restore/RestoreService'
-import { SsisOperationsService } from '../ssis/SsisOperationsService'
+import { focusOperations, SsisOperationsService } from '../ssis/SsisOperationsService'
 import { SsisPlacesService } from '../ssis/SsisPlacesService'
 import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
@@ -948,11 +948,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const operations = new SsisOperationsService({
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
     notify: toast => { notifications.notify(toast) },
-    focus: (id, options) => focusLater(() => {
-      const grid = findInWindows(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)
-      if (grid?.getClientRects().length) grid.focus(options)
-      else findInWindows(`.ssis-monitor:has([data-ssis-operations="${CSS.escape(id)}"]) .ssis-preview-picker`)?.focus()
-    })
+    focus: (id, options) => focusLater(() => focusOperations(id, options))
   })
   const ssisWatched = new SsisWatchedService({ launchCapacity, api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
   const ssisExecute = new SsisExecutePackageService({

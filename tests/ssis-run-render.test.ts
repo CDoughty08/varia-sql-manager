@@ -7,6 +7,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { registerGridTarget } from '../src/renderer/src/grid/anchor'
 import type { GridViewOptions } from '../src/renderer/src/grid/GridView'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
+import { focusOperations } from '../src/renderer/src/ssis/SsisOperationsService'
 import { liveProbes } from '../src/shared/live/catalog'
 import { executionText } from '../src/shared/ssis/execution'
 import { startMostWidth } from '../src/renderer/src/grid/measure'
@@ -217,6 +218,54 @@ it('keeps the run, its path and the focus on the page while the run stepped to i
   expect(document.activeElement).toBe(older)
 })
 
+it('keeps the path, the arrows and the focus without the server, offering no run it cannot read and saying so for one never read', async () => {
+  const { operations, ssisPlaces, connections, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const daily = { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
+  api.packageRunsSsis.mockImplementation((async () => ({ ok: true, value: { elapsedMs: 1, model: { ...daily, runs: run(105).value.model.runs, truncated: false, now: '2026-05-01T10:00:05Z' } } })) as never)
+  const id = operations.openPackage('source', daily.folder, daily.project, daily.package)
+  await mount([id])
+  await settle()
+  await act(async () => { operations.openExecution('source', 104) })
+  await settle()
+  await act(async () => { operations.openExecution('source', 105) })
+  await settle()
+  const shown = () => [host.querySelector('.document-title')!.textContent, host.querySelector('.document-heading .status-pill, .document-heading .ssis-state-chip')!.textContent]
+  const older = button(host, 'Older run')
+  older.focus()
+  await act(async () => connections.remove('source'))
+  await settle()
+  expect(document.activeElement).toBe(older)
+  expect([older.getAttribute('aria-disabled'), older.title]).toEqual(['true', executionText.runsOffline(operations.get(id)!.label)])
+  const bar = host.querySelector<HTMLButtonElement>('.ssis-history-bar[data-run="103"]')!
+  expect(bar.getAttribute('aria-disabled')).toBe('true')
+  await act(async () => { older.click(); bar.click() })
+  expect(shown()).toEqual(['Execution 105', 'Disconnected'])
+  await act(async () => bar.focus())
+  expect(host.querySelector('.ssis-history-card')!.textContent).toContain(older.title)
+  // Back walks the history all the same, here to a run whose read was let go.
+  ssisPlaces.keepOnly(new Set(), [operations.get(id)!.trail.places.at(-2)!.key])
+  await act(async () => operations.step(id, -1))
+  await settle()
+  expect(shown()).toEqual(['Execution 104', 'Disconnected'])
+  expect(host.querySelector('.skeleton')).toBeNull()
+  expect(host.querySelector('.ssis-page')!.textContent).toContain('is not connected')
+  expect(host.querySelector('.ssis-crumbs')!.textContent).toContain('Daily.dtsx')
+  expect(button(host, 'Older run').getAttribute('aria-disabled')).toBe('true')
+  expect(host.querySelector('.ssis-document')!.contains(document.activeElement)).toBe(true)
+  // The package's runs lead to none either, and a package never read is not on its way.
+  await act(async () => operations.step(id, -1))
+  await settle()
+  expect(shown()).toEqual(['Daily.dtsx', 'Disconnected'])
+  expect(button(host, 'Last execution').disabled).toBe(true)
+  expect([...host.querySelectorAll('.ssis-history-bar')].filter(item => item.getAttribute('aria-disabled') !== 'true')).toEqual([])
+  await act(async () => { operations.go(id, { kind: 'package', ...daily, package: 'Other.dtsx' }) })
+  expect(shown()).toEqual(['Other.dtsx', 'Disconnected'])
+  expect(host.querySelector('.skeleton')).toBeNull()
+})
+
 it('never keeps a run read before a reconnect while the next one is read', async () => {
   const { operations, connections, api, host, mount } = setup()
   document.body.append(host)
@@ -225,7 +274,9 @@ it('never keeps a run read before a reconnect while the next one is read', async
   const id = operations.openExecution('source', 105)
   await mount([id])
   await settle()
-  api.executionSsis.mockImplementation((() => new Promise(() => {})) as never)
+  let answer = () => {}
+  api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId)) })) as never)
+  button(host, 'Older run').focus()
   await act(async () => button(host, 'Older run').click())
   expect(host.querySelector('.ssis-run')!.getAttribute('aria-busy')).toBe('true')
   await act(async () => { connections.replace('source', connectionInfo('source', 2), connectionOptions) })
@@ -235,6 +286,11 @@ it('never keeps a run read before a reconnect while the next one is read', async
   expect(host.querySelector('.ssis-run')).toBeNull()
   expect(host.querySelector('.skeleton')).not.toBeNull()
   expect(button(host, 'Re-run…')).toBeUndefined()
+  // The arrow goes with that run, and has its focus again once this one is read.
+  expect(document.activeElement).toBe(host.querySelector('.ssis-document'))
+  await act(async () => answer())
+  await settle()
+  expect(document.activeElement).toBe(button(host, 'Older run'))
 })
 
 /** A running execution's page, read before it logged anything, over a live view that has sampled once. */
@@ -268,9 +324,13 @@ it('says why a running execution no longer updates and reads it again, with the 
   expect(isLive()).toBe(true)
   expect(chip()).toBeNull()
   expect(host.querySelector('.document-heading .live-pill')).not.toBeNull()
+  const interval = () => host.querySelector<HTMLSelectElement>('[aria-label="Live update interval"]')!
+  expect(interval().disabled).toBe(false)
   await act(async () => messages().focus())
   await end()
   expect(isLive()).toBe(false)
+  // There is nothing left to set the pace of; it stays where it is.
+  expect(interval().disabled).toBe(true)
   expect(document.activeElement).toBe(messages())
   expect(chip()!.textContent).toBe('Live updates stopped')
   // Said aloud as well: the chip itself is no announcement.
@@ -358,10 +418,18 @@ it('lets a running execution\'s live view go at once when the page left it for n
   await settle()
   expect(views()).toHaveLength(2)
   // Nor does one stay when the next run cannot be read.
-  api.executionSsis.mockImplementation((async () => ({ ok: false, code: 'TIMEOUT', error: 'Timed out' })) as never)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => executionId === 105 ? run(105, 2) : { ok: false, code: 'TIMEOUT', error: 'Timed out' }) as never)
   await act(async () => { operations.openExecution('source', 104) })
   await settle()
   expect(views()[1]!.disposed).toBe(true)
+  // Nor when the next run is shown in a tab of its own, so is never read here.
+  await act(async () => operations.step(id, -1))
+  await settle()
+  expect(views()).toHaveLength(3)
+  await act(async () => { operations.openRunTab('source', 104) })
+  await act(async () => operations.step(id, 1))
+  expect(operations.shadowed(id)).toBe(true)
+  expect(views()[2]!.disposed).toBe(true)
 })
 
 it('leads on from a run that cannot be read, and moves the focus to the bar of the run opened from the run history', async () => {
@@ -622,19 +690,38 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
   expect(document.getElementById(question()!.getAttribute('aria-describedby')!)!.textContent).toContain('Daily.dtsx')
   expect(flow()).toEqual(before)
   // A press elsewhere leaves the run alone, as Escape does, and the focus to what was pressed.
-  const focused: string[] = []
-  Object.assign((operations as unknown as { readonly options: object }).options, { focus: (target: string) => { focused.push(target) } })
+  const focused: unknown[] = []
+  Object.assign((operations as unknown as { readonly options: object }).options, { focus: (...to: unknown[]) => { focused.push(to) } })
   await act(async () => { host.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
   expect(question()).toBeNull()
   expect(operations.get(id)!.confirm).toBeUndefined()
   expect(focused).toEqual([])
-  await act(async () => operations.requestStop(id))
-  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
-  expect(question()).toBeNull()
-  expect(focused).toEqual([id])
+  // Its own button is off while it is asked, so the page has the focus next, where it was scrolled to: also from the
+  // question's words, once pressed, and when the run it asks about goes from under it.
+  const page = [id, { preventScroll: true }]
+  const escape = () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) }
+  const other = run(105, 2)
+  other.value.model.overview.package = 'Other.dtsx'
+  const replaced = async () => {
+    api.executionSsis.mockImplementationOnce((async () => other) as never)
+    operations.refreshPlace(id)
+    await settled(6)
+  }
+  for (const [end, from] of [[escape], [escape, () => question()!], [replaced], [() => button(question()!, 'Keep running').click()]] as const) {
+    await act(async () => { operations.refreshPlace(id); await settled(6) })
+    await act(async () => operations.requestStop(id))
+    expect(button(host, 'Stop Operation').disabled).toBe(true)
+    if (from) from().focus()
+    focused.length = 0
+    await act(async () => { await end() })
+    expect(question()).toBeNull()
+    expect(focused).toEqual([page])
+  }
   expect(api.executeSsis).not.toHaveBeenCalled()
   await act(async () => operations.requestStop(id))
+  focused.length = 0
   await act(async () => button(question()!, 'Stop Operation').click())
+  expect(focused).toEqual([page])
   await settle()
   const chip = [...host.querySelectorAll<HTMLButtonElement>('.document-heading button')].find(item => item.textContent === 'Stopping operation 105…')!
   expect(chip).toBeDefined()
@@ -791,6 +878,28 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   await settle()
   expect(operations.place(id)).toMatchObject({ kind: 'execution', executionId: 103 })
   expect(api.executionSsis).toHaveBeenCalledTimes(reads)
+  // With the run in a tab of its own the list stays: only that press's own click is not the preview's.
+  const resize = monitorWidth(1400)
+  await act(async () => operations.step(id, -1))
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  await act(async () => { operations.openRunTab('source', 103) })
+  await resize(1000)
+  row = rowIn('.ssis-monitor-list')
+  const close = () => button(host, 'Close preview')
+  await act(async () => { press(row, 1); press(close(), 2) })
+  expect(operations.place(id)?.kind).toBe('list')
+  expect(operations.get(id)!.preview?.executionId).toBe(103)
+  // A click with no press before it, as assistive technology and Enter on a button make, is the button's own.
+  const released = (detail = 0) => close().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail }))
+  await act(async () => { released(1) })
+  expect(operations.get(id)!.preview).toBeUndefined()
+  await resize(1400)
+  await act(async () => operations.preview(id, 103))
+  await resize(1000)
+  await act(async () => { row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })); close().dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 2 })) })
+  await act(async () => { released() })
+  expect(operations.get(id)!.preview).toBeUndefined()
   // Other lists have no preview to keep a place for.
   await act(async () => operations.open('source', 'operations'))
   expect(monitor().dataset.preview).toBe('false')
@@ -1015,7 +1124,9 @@ it('says as of when its counts are once the server is disconnected, and turns th
   await mount([id])
   const handle = live.handles.at(-1) as FakeLiveHandle, probe = 'ssis.operations.list' as const
   const lastSampleAt = new Date(2026, 11, 23, 9, 41, 7).getTime()
+  handle.tables.set('ssis.operations.list:0', liveTable(probe, []))
   await act(async () => handle.set({ status: 'live', probes: { [probe]: { state: 'ok', intervalMs: 2000, effectiveIntervalMs: 2000, lastSampleAt, series: [] } } } as never))
+  expect(host.querySelector('.ssis-operations-grid')!.textContent).toContain('No operations in the last 24 hours')
   const contexts = () => [...host.querySelectorAll('.ssis-tile')].map(tile => tile.textContent!.split('—').at(-1))
   const controls = () => [...host.querySelectorAll<HTMLButtonElement>('.ssis-tile, .ssis-filters button, .ssis-filters input, .ssis-filters select')]
   expect(contexts()).toEqual(['Now', 'Now', 'Last 24 hours', 'Last 24 hours', 'Last 24 hours'])
@@ -1030,6 +1141,8 @@ it('says as of when its counts are once the server is disconnected, and turns th
   expect(host.querySelector<HTMLElement>('.document-header .status-pill')!.dataset.tone).toBe('warning')
   expect(host.querySelector('.ssis-operations-grid')!.textContent).toContain('is not connected. Connect to it again to refresh these operations.')
   expect(host.querySelector('.ssis-operations-grid')!.textContent).not.toContain('This live view stopped')
+  // Nor does it say what the last hours held, which it no longer knows.
+  expect(host.querySelector('.ssis-operations-grid')!.textContent).not.toContain('No operations')
   // The same controls, off; the focus on one goes to the list.
   expect(controls()).toEqual(shown)
   expect(controls().filter(control => !control.disabled)).toEqual([])
@@ -1214,4 +1327,30 @@ it('limits renders to the changed document when patching a tab or refreshing its
   rendered.clear()
   await act(async () => ssisPlaces.refresh(operations.place(id)!.key))
   expect([...rendered]).toEqual([id])
+})
+
+it('focuses a document\'s rows, or the way back to its list in a narrow tab, without scrolling a page that asks for none', () => {
+  document.body.innerHTML = '<div class="ssis-monitor"><button class="ssis-preview-picker"></button><div data-ssis-operations="d1"><div role="grid" tabindex="0"></div></div></div>'
+  cleanups.push(() => { document.body.innerHTML = '' })
+  const grid = document.querySelector<HTMLElement>('[role="grid"]')!, picker = document.querySelector<HTMLElement>('button')!
+  let drawn = [{}]
+  grid.getClientRects = () => drawn as unknown as DOMRectList
+  const focus = [grid, picker].map(element => vi.spyOn(element, 'focus'))
+  focusOperations('d1', { preventScroll: true })
+  drawn = []
+  focusOperations('d1', { preventScroll: true })
+  expect(focus.map(spy => spy.mock.calls)).toEqual([[[{ preventScroll: true }]], [[{ preventScroll: true }]]])
+})
+
+it('shows what is off, on its way or picked: dimmed, or outlined where a theme leaves no colours', () => {
+  const css = (selector: string, at: string[] = []) => Object.fromEntries(stylesheetRules().filter(rule => rule.at.join() === at.join() && rule.selector === selector).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
+  expect(css('.document-frame[data-ssis-reading] :is(.ssis-page, .document-facts)').opacity).toBe('.5')
+  expect(css('.ssis-filters :is(input, select):disabled').opacity).toBe('.5')
+  const off = ':is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]'
+  expect(css(`${off}, ${off}:hover`)).toMatchObject({ color: 'var(--varia-disabledForeground)', cursor: 'default' })
+  expect(css('.ssis-history-bar[data-compare-selected]:not(:focus-visible)', ['@media (forced-colors: active)']).outline).toBe('2px solid CanvasText')
+  // A narrow tab's tiles give their height to the rows, and a caption is written as its words are.
+  expect(css('.ssis-monitor[data-compact="true"] .ssis-tile .tile').padding).toBe('var(--varia-space-1) var(--varia-space-2)')
+  expect(css('.ssis-cmp-delta-hero-caption')).toMatchObject({ 'font-size': 'var(--varia-size-xs)' })
+  expect(stylesheetRules().filter(rule => rule.selector.includes('.ssis-cmp-delta-hero') && rule.declarations.some(({ property }) => property === 'text-transform'))).toEqual([])
 })

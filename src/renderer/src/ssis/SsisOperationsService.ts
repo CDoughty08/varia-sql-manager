@@ -25,6 +25,7 @@ import {
 import type { SsisPlacesService, SsisRunState } from './SsisPlacesService'
 import type { SsisOperationsContextState, SsisOperationsKeys } from '../core/contextkeys'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
@@ -168,6 +169,13 @@ export interface SsisOperationsServiceOptions extends CustomDocumentTargetOption
   /** Focuses a document's grid (the app's DOM); tests leave it out. */
   readonly focus?: (id: string, options?: FocusOptions) => void
   readonly newId?: () => string
+}
+
+/** Focuses a document's rows, or in a narrow tab whose list is hidden the way back to it. */
+export function focusOperations(id: string, options?: FocusOptions): void {
+  const document = `[data-ssis-operations="${CSS.escape(id)}"]`, grid = findInWindows(`${document} [role="grid"]`)
+  if (grid?.getClientRects().length) grid.focus(options)
+  else findInWindows(`.ssis-monitor:has(${document}) .ssis-preview-picker`)?.focus(options)
 }
 
 export const operationsText = {
@@ -1607,27 +1615,29 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
   /** The selected execution once its cells are read, with the connection to read it on; an operation of another type says why
    *  in a toast instead, unless `quiet` (the preview that follows the selection, which nobody asked for). A verb asked for
-   *  while a refresh has the row unread waits for it, so a double-click never falls between two samples. */
+   *  while a refresh has the row unread waits for it, so a double-click never falls between two samples; another row chosen
+   *  meanwhile is another question, and this one then has no answer. */
   async selectedExecution(id: string, quiet = false): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
     const grid = this.grids.get(id)
-    let before = this.get(id)
-    const place = this.actionPlace(id), connectionId = before?.connectionId
+    let before = this.get(id)?.selected
+    const place = this.actionPlace(id), connectionId = this.get(id)?.connectionId
     if (!connectionId || place?.kind !== 'list' || !this.live(id)) return
     const generation = this.generations.get(id)
     for (;;) {
       if (!quiet && this.choiceUnread(id) && !await this.choiceRead(id)) return
-      before = this.get(id)
-      if (!before?.selected) return
+      const chosen = this.get(id)?.selected
+      if (!chosen || (before && chosen.id !== before.id)) return
+      before = chosen
       // The duration changes every tick. Wait for the newest cells, then compare the operation, not the table revision.
       let reading
-      do { reading = grid?.reading; await reading } while (grid?.reading !== reading && this.get(id)?.selected?.id === before.selected.id)
+      do { reading = grid?.reading; await reading } while (grid?.reading !== reading && this.get(id)?.selected?.id === chosen.id)
       if (quiet || !this.choiceUnread(id)) break
     }
     const state = this.get(id), selected = state?.selected
     if (!selected || selected.pending || !state.connectionId || !this.live(id)
       || this.grids.get(id) !== grid || this.actionPlace(id)?.key !== place.key
-      || selected.id !== before.selected.id || this.options.documents.getSnapshot().activeId !== id
-      || (!before.selected.pending && !sameOperation(selected, before.selected))
+      || selected.id !== before.id || this.options.documents.getSnapshot().activeId !== id
+      || (!before.pending && !sameOperation(selected, before))
       || this.generations.get(id) !== generation || state.connectionId !== connectionId) return
     if (selected.type !== executionOperationType) { if (!quiet) this.tell(id, 'info', executionText.notExecution(selected.id)); return }
     return { connectionId: state.connectionId, executionId: selected.id, ...selected.expectedExecution }
@@ -1664,13 +1674,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     else void this.stop(id, target)
   }
 
-  /** `refocus` false leaves the focus where a press outside the question has taken it. */
-  answerStop(id: string, stop: boolean, question = this.get(id)?.confirm, refocus = true): void {
+  /** The question, going, gives the focus it had back to the page. */
+  answerStop(id: string, stop: boolean, question = this.get(id)?.confirm): void {
     if (!question || question !== this.get(id)?.confirm) return
     this.patch(id, { confirm: undefined })
     if (stop) void this.stop(id, question)
-    // The page stays as it was scrolled when the question came up.
-    if (refocus) this.options.focus?.(id, { preventScroll: true })
   }
 
   /** An outcome in a toast named for the document's server: the page keeps its layout, whatever happens on it. */
@@ -1828,7 +1836,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   save(): Promise<boolean> { return Promise.resolve(true) }
   canClose(): string | undefined { return undefined }
   revision(): number { return 0 }
-  focus(id: string): void { this.options.focus?.(id) }
+  focus(id: string, options?: FocusOptions): void { this.options.focus?.(id, options) }
   /** Legacy server-name reassociation is refused; reconnect callers must supply durable identity. */
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }

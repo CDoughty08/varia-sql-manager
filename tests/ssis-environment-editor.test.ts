@@ -12,7 +12,7 @@ import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
 import { ssisFocuser } from '../src/renderer/src/ssis/focus'
 import SsisProperties from '../src/renderer/src/ssis/SsisProperties'
 import { catalogWriteReadOnlyReason } from '../src/renderer/src/ssis/SsisPropertiesService'
-import SsisReferences from '../src/renderer/src/ssis/SsisReferences'
+import SsisReferences, { referencesText } from '../src/renderer/src/ssis/SsisReferences'
 import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from '../src/renderer/src/ssis/SsisEnvironmentEditor'
 import { stylesheetRules } from './fixtures/css-rules'
 import type { LocalGridProps } from '../src/renderer/src/grid/LocalGrid'
@@ -620,18 +620,20 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
 
   it('names its verbs in one case, and draws the ones that delete in the error colour, a running write\'s Stop too', async () => {
     const { fixture, documentId, container } = await openEditor('environment')
-    const bar = container.querySelector('[role="toolbar"]')!
-    const errorColoured = () => {
+    const toolbar = container.querySelector('[role="toolbar"]')!
+    const errorColoured = (bar = toolbar) => {
       const rules = stylesheetRules().filter(rule => !rule.at.length && rule.declarations.some(({ property, value }) => property === 'color' && value === 'var(--varia-errorForeground)'))
       return [...bar.querySelectorAll('button')].filter(item => rules.some(rule => item.matches(rule.selector))).map(item => item.textContent)
     }
-    const words = [...bar.querySelectorAll('button')].map(item => item.textContent!)
+    const words = [...toolbar.querySelectorAll('button')].map(item => item.textContent!)
     expect(words).toContain('Clone environment…')
     expect(words.filter(text => /^\S.*\s[A-Z]/.test(text))).toEqual([])
     expect(errorColoured()).toEqual(['Delete variable', 'Delete environment'])
     fixture.api.executeSsis.mockReturnValueOnce(deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>().promise)
     act(() => { void fixture.ssisProperties.runCatalogAction(documentId, { verb: 'createFolder', folder: 'Nightly' }, 'Create folder Nightly') })
     expect(errorColoured()).toContain('Stop')
+    // A project's references are taken off in the same colour.
+    expect(errorColoured((await openEditor('references')).container.querySelector('[role="toolbar"][aria-label="References"]')!)).toEqual([referencesText.remove])
   })
 
   it('says in one line why a clone is too large, and clones nothing', async () => {

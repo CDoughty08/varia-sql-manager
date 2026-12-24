@@ -154,10 +154,20 @@ function StopQuestion({ state, root }: { readonly state: SsisOperationsState; re
   const { operations } = useWorkbench()
   const { confirm, id } = state
   // A hidden tab's document is unmounted, and the question with it: it does not stay pending where nobody can answer it.
-  useEffect(() => () => operations.answerStop(id, false, undefined, false), [operations, id])
-  if (!confirm) return null
+  useEffect(() => () => operations.answerStop(id, false), [operations, id])
+  return confirm ? <StopPopover key={`${confirm.placeKey}:${confirm.id}`} state={state} confirm={confirm} root={root} /> : null
+}
+function StopPopover({ state, confirm, root }: { readonly state: SsisOperationsState; readonly confirm: NonNullable<SsisOperationsState['confirm']>; readonly root: HTMLDivElement }) {
+  const { operations } = useWorkbench()
+  const { id } = state
+  // However the question ends (answered, or withdrawn when a refresh takes its operation away), a focus in it goes to the
+  // page, which stays as it was scrolled: Stop Operation is off while it is asked. A press elsewhere takes the focus itself.
+  const pressed = useRef(false)
+  useLayoutEffect(() => () => {
+    if (!pressed.current && windows.activeElement()?.closest('.ssis-stop-popover')) operations.focus(id, { preventScroll: true })
+  }, [operations, id])
   const textId = `${id}-stop-question`
-  const answer = (stop: boolean, refocus = true) => operations.answerStop(id, stop, confirm, refocus)
+  const answer = (stop: boolean) => operations.answerStop(id, stop, confirm)
   // The header's button, or the preview's: whichever the question is about. One that is not drawn leaves the header to hold it.
   const anchor = () => {
     const previewed = operations.actionPlace(id)?.key === state.preview?.key
@@ -165,9 +175,9 @@ function StopQuestion({ state, root }: { readonly state: SsisOperationsState; re
     return buttons.find(button => !!button.closest('.ssis-monitor-detail') === previewed) ?? buttons[0]
       ?? [...root.querySelectorAll<HTMLElement>('.document-header')].find(drawn) ?? root
   }
-  return <StateChipPopover key={`${confirm.placeKey}:${confirm.id}`} open anchor={anchor} tone="warning" placement="below" onOpenChange={open => { if (!open) answer(false, false) }}
+  return <StateChipPopover open anchor={anchor} tone="warning" placement="below" onOpenChange={(open, outside) => { if (open) return; pressed.current = !!outside; answer(false) }}
     dismissOnModal={false} autoFocusPopover popoverClassName="ssis-stop-popover" popoverRole="alertdialog" popoverAriaLabel="Stop Operation" popoverAriaDescribedBy={textId}>
-    <div className="ssis-stop-question" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false) } }}>
+    <div className="ssis-stop-question">
       <Icon name="warning" className="state-chip-popover-icon" />
       <p id={textId}>{operationsText.stopQuestion(displayText(confirm.name))} {displayText(state.label)}
         {state.label !== state.server && ` (${displayText(state.server)})`} · {confirm.expectedExecution ? 'Execution' : 'Operation'} #{confirm.id}
@@ -406,6 +416,8 @@ const goneLabel = (error: SsisPlaceError | undefined) => error?.code === 'CATALO
  * page that still shows what it read before: there it opens from the state, so the page under it does not move.
  */
 function readState(documentId: string, read: SsisRunState | SsisPackageState | SsisCompareState | undefined, connected: boolean, problem: ReactNode, shown?: ReactNode): ReactNode {
+  // Without the server nothing is read: a page never read says so rather than that it is on its way.
+  if (!read && !connected) return <StatusPill tone="warning" label="Disconnected" />
   if (!read || (read.loading && !read.model)) return <StatusPill tone="running" label="Loading" />
   if (read.loading) return <StatusPill tone="running" label="Refreshing" />
   const [tone, label] = read.gone ? ['critical', goneLabel(read.error)] as const : !connected ? ['warning', 'Disconnected'] as const
@@ -565,19 +577,19 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
       onClick={() => { void commands.execute('ssis.compareExecutions', { tabId: documentId, ...(activeRun ? { ssisExecutionId: activeRun.id } : {}) }, 'toolbar') }}>
       <Icon name="git-compare" />Compare With…
     </button>}
-    {last && <button type="button" className="ssis-tool" onClick={() => open(last.id)} title={`Open execution ${last.id}`}>Last execution<Icon name="arrow-right" /></button>}
+    {last && <button type="button" className="ssis-tool" disabled={!connected} onClick={() => open(last.id)} title={`Open execution ${last.id}`}>Last execution<Icon name="arrow-right" /></button>}
   </>
   const problem = <ReadProblem error={read?.error} gone={!!read?.gone} connected={connected} server={state.label} context={`Reading ${place.package}'s runs on ${state.label}`}
     onRetry={() => operations.refreshPlace(documentId)} onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined} />
   const body = <div className="ssis-page" data-ssis-page="package">
     {!model && problem}
-    {!model ? !read?.gone && <Skeleton rows={6} label={`Reading ${place.package}'s runs`} /> : <>
-      <PackageRunHistory runs={charted} now={model.now} packageName={place.package} onOpen={open} onCompare={connected ? compareRuns : undefined}
+    {!model ? connected && (!read || read.loading) && <Skeleton rows={6} label={`Reading ${place.package}'s runs`} /> : <>
+      <PackageRunHistory runs={charted} now={model.now} packageName={place.package} onOpen={connected ? open : undefined} unavailable={executionText.runsOffline(state.label)} onCompare={connected ? compareRuns : undefined}
         selected={activeRow === undefined ? undefined : model.runs[activeRow]?.id} countControl={<RunsShown id={`ssis-runs-shown-${documentId}`} value={choice} all={model.runs.length}
           onChange={value => void settings.update({ 'integrationServices.runHistoryRuns': value })} />} />
       <div className="ssis-fill-grid">
         <GrownGrid table={tableOf(model, () => runsTable(model.runs))} label="Runs" preset="page" filterable widest={runsWidest} empty={operationsText.noRuns(place.package)} suggestedName={`${place.package}-Runs`}
-          state={read!.grid} onActiveRow={setActiveRow} onActivateRow={row => { const run = model.runs[row]; if (!run) return false; open(run.id); return true }} />
+          state={read!.grid} onActiveRow={setActiveRow} onActivateRow={row => { const run = model.runs[row]; if (!run || !connected) return false; open(run.id); return true }} />
       </div>
       {model.truncated && <p className="ssis-properties-note" role="status">Showing the newest {model.runs.length.toLocaleString('en-US')} runs; older ones are left out.</p>}
     </>}
@@ -721,10 +733,11 @@ function StepFocus({ root, documentId, place, shadowed, arrival }: {
     const reading = operations.connected(documentId) && !shadowed && (handle
       ? live.status !== 'ended' && probe !== 'unavailable' && probe !== 'failing' && !handle.table(operationsProbe, 0)
       : !read || (read.loading && !read.model))
-    if (reading) { parkFocus(root); return }
-    const target = root.querySelector<HTMLElement>('[role="grid"]') ?? root.querySelector<HTMLElement>('.document-actions button:not(:disabled)')
+    const target = reading ? null : root.querySelector<HTMLElement>('[role="grid"]') ?? root.querySelector<HTMLElement>('.document-actions button:not(:disabled)')
+    // A page never read before its server went has neither until it is back.
+    if (!target) { parkFocus(root); return }
     step.current.lost = false
-    target?.focus({ preventScroll: true })
+    target.focus({ preventScroll: true })
     operations.arrived(documentId)
   })
   // One not taken before its tab was left is not taken when the tab is shown again.
@@ -740,26 +753,42 @@ function runNeighbours(model: SsisExecutionModel, id: number): { readonly older?
   if (at < 0) return id === own ? { newer: model.newer } : undefined
   return { older: model.runs[at + 1]?.id, newer: id === own ? model.newer : model.runs[at - 1]?.id }
 }
-/** The kept run, when it is of the package `id` ran and was read on the connection the document has now. */
-function heldFor(steps: RunSteps, id: number, connectionId: string | undefined, generation: number | undefined): HeldRun | undefined {
+/** Whether what `kept` says still holds beside `read`: read on the same connection, or there is none to read it anew on. */
+function readTogether(kept: SsisRunState | SsisPackageState, read: SsisRunState | SsisPackageState | undefined, connected: boolean): boolean {
+  return read ? kept.connectionId === read.connectionId && kept.generation === read.generation : !connected
+}
+/** The kept run, when it is of the package `id` ran and still holds beside that one's read. */
+function heldFor(steps: RunSteps, id: number, read: SsisRunState | undefined, connected: boolean): HeldRun | undefined {
   const held = steps.held
-  return held && held.read.connectionId === connectionId && held.read.generation === generation && runNeighbours(held.model, id) ? held : undefined
+  return held && readTogether(held.read, read, connected) && runNeighbours(held.model, id) ? held : undefined
 }
 
 /**
  * Older run and Newer run, icons with their words in the tooltip: the header's room goes to which run this is. Always
- * focusable (aria-disabled at either end and while nothing is known), so a run can be stepped to with Enter after Enter; a
- * held Enter steps once.
+ * focusable (aria-disabled at either end, while nothing is known and, for the reason in `unavailable`, without the server the
+ * next run is read from), so a run can be stepped to with Enter after Enter; a held Enter steps once. They go with a run read
+ * again from nothing (its server is back): `keep` is told which of them had the focus.
  */
-function StepButtons({ packageName, neighbours, canNavigate, onStep, olderRef, newerRef }: {
-  readonly packageName: string; readonly neighbours: { readonly older?: number; readonly newer?: number }; readonly canNavigate: boolean
-  readonly onStep: (id: number, from: StepFrom) => void
+function StepButtons({ packageName, neighbours, unavailable, onStep, keep, olderRef, newerRef }: {
+  readonly packageName: string; readonly neighbours: { readonly older?: number; readonly newer?: number }; readonly unavailable?: string
+  readonly onStep: (id: number, from: StepFrom) => void; readonly keep: (from: StepFrom) => void
   readonly olderRef: RefObject<HTMLButtonElement | null>; readonly newerRef: RefObject<HTMLButtonElement | null>
 }) {
   const { older, newer } = neighbours
+  const kept = useRef(keep)
+  kept.current = keep
+  useLayoutEffect(() => {
+    const buttons = [olderRef.current, newerRef.current], root = buttons[0]?.closest<HTMLElement>('.ssis-document')
+    return () => {
+      const at = buttons.indexOf(windows.activeElement() as HTMLButtonElement)
+      if (at < 0) return
+      kept.current(at === 0 ? 'older' : 'newer')
+      parkFocus(root)
+    }
+  }, [olderRef, newerRef])
   const button = (from: 'older' | 'newer', id: number | undefined, title: string) => <button key={from} ref={from === 'older' ? olderRef : newerRef} type="button" className="ssis-tool ssis-step"
-    aria-label={from === 'older' ? 'Older run' : 'Newer run'} title={title} aria-disabled={!canNavigate || id === undefined || undefined}
-    onClick={() => { if (canNavigate && id !== undefined) onStep(id, from) }}><Icon name={from === 'older' ? 'arrow-left' : 'arrow-right'} /></button>
+    aria-label={from === 'older' ? 'Older run' : 'Newer run'} title={id === undefined ? title : unavailable ?? title} aria-disabled={!!unavailable || id === undefined || undefined}
+    onClick={() => { if (!unavailable && id !== undefined) onStep(id, from) }}><Icon name={from === 'older' ? 'arrow-left' : 'arrow-right'} /></button>
   return <span className="ssis-steps" role="group" aria-label="Step through runs" {...freshEnterOnly}>
     {button('older', older, older === undefined ? 'No earlier run' : `Older run: execution ${older}, the run of ${packageName} before this one`)}
     {button('newer', newer, newer === undefined ? 'No later run' : `Newer run: execution ${newer}, the run of ${packageName} after this one`)}
@@ -801,6 +830,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const next = ssisPlaces.run(here.key)
   const connected = operations.connected(documentId)
   const canNavigate = operations.canNavigate(documentId)
+  const runsOffline = connected ? undefined : executionText.runsOffline(state.label)
   const model = next?.model
   const execHandle = operations.executionHandle(documentId)
   const [selection, setSelection] = useState<{ readonly key: string; readonly row: number | undefined } | undefined>(undefined)
@@ -913,22 +943,22 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
     }
   }, [model, overlay])
   // While the next run is read, the one stepped from stays: the page neither blanks nor moves, and the step can be repeated.
-  const known = preview ? undefined : heldFor(steps.current, here.executionId, next?.connectionId, next?.generation)
+  const known = preview ? undefined : heldFor(steps.current, here.executionId, next, connected)
   const held = !ownModel && connected && next?.loading ? known : undefined
   const place = held?.place ?? here, read = held?.read ?? next, effectiveModel = held?.model ?? ownModel
   useLayoutEffect(() => { if (ownModel && next) steps.current.held = { place: here, read: next, model: ownModel } }, [steps, here, next, ownModel])
   // A step from the preview, a bar of the run history or anywhere in the page lands on a page without that control: its twin
   // here takes the focus, unless the user has gone elsewhere since.
-  const twin = useRef<Twin | undefined>(undefined)
+  const twin = useRef<Twin | undefined>(undefined), arrow = useRef<StepFrom | undefined>(undefined)
   useLayoutEffect(() => {
-    const led = state.arrival?.from, from = steps.current.from ?? (led === 'rows' ? undefined : led), kept: Twin | undefined = from === 'history' ? { selector: '.ssis-history-bar', words: '' } : twin.current
+    const led = state.arrival?.from, from = steps.current.from ?? (led === 'rows' ? undefined : led) ?? arrow.current, kept: Twin | undefined = from === 'history' ? { selector: '.ssis-history-bar', words: '' } : twin.current
     if ((!from && !kept) || preview) return
     const header = from === 'older' || from === 'newer'
     if (!header && (held || (!ownModel && next?.loading))) return
     // A run that cannot be read has only its header.
     const target = from === 'older' ? older.current : from === 'newer' ? newer.current : (page.current && kept ? findTwin(page.current, kept) : null) ?? older.current
     if (!target && next?.loading) return
-    steps.current.from = twin.current = undefined
+    steps.current.from = twin.current = arrow.current = undefined
     const root = target?.closest<HTMLElement>('.ssis-document')
     if (root && focusLost(root, state.arrival?.source)) target!.focus({ preventScroll: true })
   })
@@ -975,11 +1005,11 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
     onRetry={() => operations.refreshPlace(documentId)} onBack={!preview && canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined} />
   const attributes = { 'data-ssis-operations': documentId, 'data-ssis-run': wasLive ? 'live' : 'done', ...held ? { 'data-ssis-reading': '' } : {} }
   const stepButtons = (packageName: string, neighbours: { readonly older?: number; readonly newer?: number }) =>
-    <StepButtons key="steps" packageName={packageName} neighbours={neighbours} canNavigate={canNavigate} onStep={open} olderRef={older} newerRef={newer} />
+    <StepButtons key="steps" packageName={packageName} neighbours={neighbours} unavailable={runsOffline} onStep={open} keep={from => { arrow.current = from }} olderRef={older} newerRef={newer} />
   if (!effectiveModel) {
     const body = <div className="ssis-page" data-ssis-page="execution">
       {problem}
-      {(!read || read.loading) && <Skeleton rows={8} label={`Reading execution ${place.executionId}`} />}
+      {connected && (!read || read.loading) && <Skeleton rows={8} label={`Reading execution ${place.executionId}`} />}
     </div>
     // A run that cannot be read still leads to the ones beside it, from the button that led here.
     return <DocumentFrame id={frame} title={`Execution ${here.executionId}`} state={<>{readState(documentId, next, connected, problem)}{previewEnd}</>} verbs={verbs} body={body} attributes={attributes}
@@ -1139,7 +1169,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
           <button type="button" className="ssis-tool" disabled={!canNavigate} title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>
         </span>}>
         <div className="ssis-history-verdict-row"><p className="ssis-history-verdict">{verdict}</p><Legend history={history} /></div>
-        <RunHistoryChart history={history} height={96} label={historyTitle(overview.package)} onOpen={canNavigate ? id => open(id, 'history') : undefined} />
+        <RunHistoryChart history={history} height={96} label={historyTitle(overview.package)} onOpen={connected ? id => open(id, 'history') : undefined} unavailable={runsOffline} />
       </RunSection>
       <RunSection name="Tasks" className="ssis-run-tasks" expanded={values['integrationServices.runTasksExpanded']} onToggle={() => void settings.toggle('integrationServices.runTasksExpanded')}
         folded={tasksFolded}>
@@ -1286,7 +1316,9 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
     if (run) operations.go(id, run)
   }
   const swallowClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (!swallow.current) return
+    // Only that press's own click: one from the keyboard comes with no press before it, where the page stays as it was.
+    if (!swallow.current || event.detail === 0) return
+    swallow.current = false
     event.preventDefault()
     event.stopPropagation()
   }
@@ -1401,7 +1433,7 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
     packageOf.current = { read, where: place, holds: id => runs.some(run => run.id === id) }
   }
   const from = packageOf.current
-  const run = place.kind === 'execution' && from && read && from.read.connectionId === read.connectionId && from.read.generation === read.generation && from.holds(place.executionId) ? from.where : undefined
+  const run = place.kind === 'execution' && from && readTogether(from.read, read, service.connected(documentId)) && from.holds(place.executionId) ? from.where : undefined
   const compare = place.kind === 'compare' ? workbench.ssisPlaces.compare(place.key)?.model : undefined
   // The mouse's back (3) and forward (4) buttons walk the history, as in a browser (gestures ssis.mouseBack, ssis.mouseForward).
   const mouseUp = (event: MouseEvent<HTMLDivElement>) => {

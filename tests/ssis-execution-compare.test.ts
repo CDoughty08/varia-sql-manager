@@ -1295,6 +1295,31 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     expect(fixture.operations.place(docId)).toMatchObject({ kind: 'compare', leftExecutionId: 102, rightExecutionId: 103 })
   })
 
+  it('makes room in the data flow list for a longer name a refresh brings', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    disposers.push(fixture.dispose)
+    const conn = connectionInfo('ssis-conn-1')
+    fixture.connections.add(conn, connectionOptions)
+    const answer = (task: string) => fixture.api.executionSsis.mockImplementation(async ({ executionId }) => ({
+      ok: true, value: { elapsedMs: 5, model: makeExecution({ id: executionId, dataFlows: [{ task, path: 'Path', sourceComponent: 'A', destinationComponent: 'B', rowsSent: executionId, buffers: 1 }] }) }
+    }))
+    answer('Load')
+    const docId = fixture.operations.openCompare(conn.id, 102, 103)
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    roots.push(root)
+    await act(async () => root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SsisOperations, { documentId: docId }) })))
+    const key = fixture.operations.place(docId)!.key, state = () => fixture.ssisPlaces.compare(key)!.grids.dataFlows
+    await act(() => vi.waitFor(() => expect(fixture.ssisPlaces.compare(key)?.model).toBeDefined()))
+    const refresh = async () => { await act(async () => { fixture.operations.refreshPlace(docId); await vi.waitFor(() => expect(fixture.ssisPlaces.compare(key)!.loading).toBe(false)) }) }
+    state().sized = true
+    await refresh()
+    expect(state().sized).toBe(true)
+    answer('Load every warehouse of the north')
+    await refresh()
+    expect(state().sized).toBe(false)
+  })
+
   it('M4: RunHistory hides Shift+Click hint when non-comparable, exposes aria-pressed/slot labels, and prunes stale compare selection', () => {
     const baseRuns = [
       { id: 901, status: 7, started: '2026-12-10T01:00:00Z', ended: '2026-12-10T01:00:10Z' },
