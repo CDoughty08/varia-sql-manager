@@ -590,8 +590,11 @@ try {
   await writeFile(resolve(control, 'ssis', 'running'), '')
   const runningId = (await rows()).find(row => row.status === 'Running').id
   await selectOperation(runningId)
+  const runningPreview = page.getByRole('region', { name: `Preview of execution ${runningId}`, exact: true })
+  await expect(runningPreview.getByRole('button', { name: 'Stop Operation', exact: true })).toBeEnabled()
   await grid().focus()
   await page.keyboard.press('Enter')
+  await expect(runningPreview).toHaveCount(0)
   const runningRun = documentFrame(page, `Execution ${runningId}`)
   const stop = runningRun.getByRole('button', { name: 'Stop Operation', exact: true })
   await expect(stop).toBeEnabled()
