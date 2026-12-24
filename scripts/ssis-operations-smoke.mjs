@@ -556,9 +556,9 @@ try {
   // The preview's verbs are the run page's: a finished run has nothing to stop. Close stays at the pane's top right.
   await expect(preview.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
   await expect(preview.getByRole('button', { name: 'Stop Operation', exact: true })).toHaveCount(0)
-  const paneBox = await preview.boundingBox(), closeBox = await preview.getByRole('button', { name: 'Close preview', exact: true }).boundingBox()
-  expect(paneBox.x + paneBox.width - closeBox.x - closeBox.width).toBeLessThan(32)
-  expect(closeBox.y - paneBox.y).toBeLessThan(32)
+  const paneBox = await preview.boundingBox(), closeAt = await preview.getByRole('button', { name: 'Close preview', exact: true }).boundingBox()
+  expect(paneBox.x + paneBox.width - closeAt.x - closeAt.width).toBeLessThan(32)
+  expect(closeAt.y - paneBox.y).toBeLessThan(32)
   await expect(frame()).toBeVisible()
   await page.screenshot({ path: 'artifacts/ssis-execution-preview.png' })
   await preview.getByRole('button', { name: 'Compare with Previous Succeeded', exact: true }).click()
