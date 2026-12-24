@@ -860,7 +860,7 @@ try {
     await expect(form).toHaveCount(0)
     await expect.poll(runHeight, { message: 'the last run has its height back' }).toBe(wholeRun)
   }
-  console.log('Short window passed: a bulk form keeps its field and buttons in view, also with an earlier action's results or the last run open.')
+  console.log('Short window passed: a bulk form keeps its field and buttons in view, also with the results of an earlier action or the last run open.')
 
   if (failures.length) throw new Error('Page errors: ' + failures.join(' | '))
   console.log('Job Activity Monitor suite passed.')
