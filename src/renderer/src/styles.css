@@ -581,8 +581,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   max-width: clamp(var(--oe-chip-least), (100cqw - 30px - 100%) * 9999, 100cqw);
 }
 .oe-end > .oe-chips > .status-pill { padding: 0 var(--oe-chip-pad); max-width: calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size)); }
-/* While the end measures what it needs, 100% is nothing: the first chip then asks for its whole word, and a later one for no room. */
-.oe-end > .oe-chips > .status-pill:not(:first-child) { max-width: calc-size(max-content, min(size, 100% * 9999)); }
+/* While the end measures what it needs, 100% is nothing: the first chip then asks for its whole word, and a later one for no
+   room, its padding and gap included. */
+.oe-end > .oe-chips > .status-pill:not(:first-child) { max-width: calc-size(max-content, min(size, 100% * 9999)); margin-left: min(0px, 100% * 9999 - 2 * var(--oe-chip-pad) - var(--varia-space-1)); }
 /* The word's gap goes with it. */
 .oe-end > .oe-chips > .status-pill > .status-pill-label { margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; }
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
