@@ -1000,7 +1000,7 @@ try {
   await dfToolbox.evaluate((node, width) => { node.style.width = width }, dfToolboxWidth)
   await freePane(dfPane)
   const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
-  const trayBar = connTray.getByRole('button', { name: 'Collapse Connection Managers Tray', exact: true }).locator('../..')
+  const trayBar = connTray.getByRole('button', { name: /^(?:Collapse|Expand) Connection Managers Tray$/ }).locator('../..')
   for (const width of [340, 243, 208]) await barsFitAt(designerBar.locator('..'), designerBars, width)
   for (const width of [600, 440, 340, 243]) {
     await barsFitAt(designerBar.locator('..'), [designerBar], width)
