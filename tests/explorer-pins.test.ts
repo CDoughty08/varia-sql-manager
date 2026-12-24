@@ -18,6 +18,7 @@ import { ConnectionService } from '../src/renderer/src/services/connections'
 import { EventBus } from '../src/renderer/src/core/events'
 import { workbenchFixture } from './fixtures/workbench'
 import { heavyTimeout, meterWork } from './fixtures/work-meter'
+import { cpuNow } from './fixtures/cpu-clock'
 
 const tableRef = (name: string, database = 'Sales', schema = 'dbo'): ObjectRef => ({
   kind: 'table', database, schema, name
@@ -918,12 +919,12 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
       let pinPublishes = 0
       const unsub = pins.subscribe(() => { pinPublishes++ })
       tableLookups = 0
-      const collapseStart = performance.now()
+      const collapseStart = cpuNow()
       const collapseMeter = meterWork(() => {
         explorer.collapseAll()
         explorer.settle()
       })
-      const collapseMs = performance.now() - collapseStart
+      const collapseMs = cpuNow() - collapseStart
       unsub()
       expect(pinPublishes).toBe(1)
       expect(tableLookups).toBeLessThan(1_000)
