@@ -627,6 +627,8 @@ export function buildLocalPerfSnapshot(input: {
   readonly spansTruncated: boolean
   readonly totalSpanCount: number
   readonly pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
+  /** The run ended without its host's totals, so `nodeStats` adds up only the spans seen live. */
+  readonly partialTotals?: boolean
 }): SsisPerfSnapshot {
   const isContainerKind = (kind: string) =>
     kind === 'Package' || kind === 'Sequence' || kind === 'ForLoop' || kind === 'ForEachLoop'
@@ -849,7 +851,11 @@ export function buildLocalPerfSnapshot(input: {
   }
 
   const warnings: string[] = []
-  if (input.spansTruncated) {
+  if (input.partialTotals) {
+    if (input.spansTruncated || input.nodeStats.some(n => n.executionCount > 1)) {
+      warnings.push(`This run ended before its totals arrived. Counts and durations are partial: they cover only the first ${input.spans.length.toLocaleString()} task runs seen live.`)
+    }
+  } else if (input.spansTruncated) {
     warnings.push(`Local execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${input.totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown while per-node aggregates remain exact.`)
   }
 
@@ -1380,7 +1386,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
 
   const warnings: string[] = []
   if (spansTruncated) {
-    warnings.push(`Live execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown until completion.`)
+    warnings.push(`Live execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown, and counts and durations cover only those until the run ends.`)
   }
 
   const statusLabel = input.status === 'paused' ? 'Paused' : input.status === 'starting' ? 'Starting' : 'Running'

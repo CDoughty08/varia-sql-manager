@@ -413,7 +413,7 @@ export default function ExecutionTimelineDock({
 
       {snapshot.spansTruncated && <span
         className="ssis-pill warn"
-        title={`Captured ${snapshot.totalSpanCount.toLocaleString()} spans; timeline displays the bounded limit while node totals remain exact.`}
+        title={`Captured ${snapshot.totalSpanCount.toLocaleString()} spans. The timeline draws only the first ones${snapshot.warnings.length > 0 ? '; the note below says what the counts cover' : ''}.`}
       >
         <Icon name="warning" />
         <span>Spans Truncated</span>

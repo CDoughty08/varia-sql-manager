@@ -94,7 +94,7 @@ export interface SsisHostExecutionClientDeps {
   readonly onEvent?: (event: SsisExecutionEvent) => void
   /** Package XML payloads larger than this UTF-8 byte threshold transfer via PR 1C chunked stage RPC (`ssisHost.stage.*`). */
   readonly inlineThresholdBytes?: number
-  /** Grace window (ms) after CANCEL + ssisHost.exec.stop before falling back to host restart/kill. */
+  /** Grace window (ms) after ssisHost.exec.stop and CANCEL before falling back to host restart/kill. */
   readonly stopGraceMs?: number
 }
 
@@ -121,6 +121,8 @@ interface ActiveRunEntry {
 
 const DEFAULT_INLINE_THRESHOLD_BYTES = 1_500_000
 const DEFAULT_STOP_GRACE_MS = 2_500
+/** How long a stopped run may take to end by itself, with its totals, before CANCEL ends the request. */
+const STOP_ANSWER_MS = 1_000
 
 const hostStartedEventSchema = z.object({
   type: z.literal('execution.started'),
@@ -290,7 +292,7 @@ const hostEventSchema = z.discriminatedUnion('type', [
  * - Transfers package XML strictly in memory (inline sensitive frame ≤ 1.5 MiB or PR 1C chunked
  *   `stageSnapshot` > 1.5 MiB; zero plaintext temp files; sensitive buffers zeroed in `finally`).
  * - Streams validated `IDTSEvents` / row counts / Pause-at-Start PID updates to the renderer.
- * - Supports Resume (`ssisHost.exec.resume`) and Stop (`CANCEL` frame + `ssisHost.exec.stop` + kill fallback).
+ * - Supports Resume (`ssisHost.exec.resume`) and Stop (`ssisHost.exec.stop`, then a `CANCEL` frame, then a kill fallback).
  */
 export class SsisHostExecutionClient {
   private readonly inlineThresholdBytes: number
@@ -444,13 +446,23 @@ export class SsisHostExecutionClient {
 
     // Always dispatch stop/cancel/restart strictly to the provider pinned when this run started,
     // even if the user switched execution targets or disconnected another target mid-run.
-    if (entry.generation !== undefined && entry.requestId !== undefined) {
-      host.cancel(entry.generation, entry.requestId, cancelReasons.user)
-    }
-    await host.stopExecution(
+    // exec.stop alone first: the run then ends by itself and answers with its final span and task totals, which a
+    // CANCEL frame would cut off. CANCEL follows when the host does not know the run or does not answer in time.
+    const stopping = host.stopExecution(
       { runId },
       entry.generation !== undefined ? { generation: entry.generation } : {}
-    ).catch(() => {})
+    ).catch(() => undefined)
+    let answerTimer: ReturnType<typeof setTimeout> | undefined
+    const unanswered = await Promise.race([
+      entry.done.then(() => false),
+      stopping.then(result => result?.found ? new Promise<never>(() => {}) : true),
+      new Promise<boolean>(resolve => { answerTimer = setTimeout(() => resolve(true), Math.min(STOP_ANSWER_MS, this.stopGraceMs)) })
+    ])
+    clearTimeout(answerTimer)
+    if (unanswered && !entry.settled && entry.generation !== undefined && entry.requestId !== undefined) {
+      host.cancel(entry.generation, entry.requestId, cancelReasons.user)
+    }
+    await stopping
 
     // Wait up to stopGraceMs for graceful settlement; if still stuck in a COM call, fall back to restart/kill on the pinned host.
     if (!entry.settled) {

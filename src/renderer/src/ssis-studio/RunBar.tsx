@@ -595,10 +595,12 @@ export default function RunBar({
 
     <span className="ssis-bar-sep" aria-hidden="true" />
 
-    <span className={`ssis-pill ${chip.tone} ssis-run-status-chip`} title={chip.label} role="status" aria-live="polite">
+    {/* A debugger pause is the state: its chip takes the status chip's place, which stays only to be read out. */}
+    <span className={debuggerBanner ? 'visually-hidden' : `ssis-pill ${chip.tone} ssis-run-status-chip`} title={chip.label} role="status" aria-live="polite">
       <Icon name={chip.icon} spin={chip.spin} />
       <span>{chip.label}</span>
     </span>
+    {debuggerBanner}
 
     {(isActive || (elapsedMs !== undefined && status !== 'idle')) && <span
       className="ssis-run-timer"
@@ -608,8 +610,6 @@ export default function RunBar({
       <Icon name="watch" />
       <span>{formatElapsed(shownElapsedMs)}</span>
     </span>}
-
-    {debuggerBanner}
 
     <div className="ssis-bar-spacer" />
 

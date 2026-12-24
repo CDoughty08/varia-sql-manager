@@ -464,7 +464,7 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       onCopyPid
     }))
 
-    expect(host.querySelector('.ssis-attach-chip')?.textContent).toContain('Paused · PID 18492')
+    expect(host.querySelector('.ssis-attach-chip')?.textContent).toBe('Paused')
     const popover = document.body.querySelector('.ssis-attach-banner')!
     expect(popover).not.toBeNull()
     expect(popover.querySelector('[data-testid="ssis-host-pid"]')?.textContent).toBe('18492')
@@ -489,6 +489,20 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
 
     await act(async () => { stopBtn.click() })
     expect(onStop).toHaveBeenCalledWith('run-42')
+  })
+
+  it('shows one Paused chip in the Run Bar, in the status place', () => {
+    const noop = () => {}
+    const host = mountUi(createElement(RunBar, {
+      status: 'paused', startedAtMs: Date.now(), selectedCount: 0, pauseAtStart: true, outputOpen: true, errorCount: 0, warningCount: 0,
+      onRunPackage: noop, onRunSelected: noop, onTogglePauseAtStart: noop, onStop: noop, onToggleOutput: noop,
+      debuggerBanner: createElement(AttachDebuggerBanner, { runId: 'run-42', ssisHostPid: 18492, onResume: noop, onStop: noop })
+    }))
+    const shown = [...host.querySelectorAll('.ssis-studio-run-bar > :not(.visually-hidden)')].filter(node => node.textContent === 'Paused')
+    expect(shown.map(node => node.tagName)).toEqual(['BUTTON'])
+    // Still read out, and before the timer, where every other status is.
+    expect(host.querySelector('.visually-hidden[role="status"]')?.textContent).toBe('Paused')
+    expect(shown[0]!.nextElementSibling?.className).toBe('ssis-run-timer')
   })
 
   it('prevents concurrent TOCTOU duplicate runs for the same package and aborts cleanly if stopped during staging', async () => {
@@ -580,6 +594,48 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     expect(abortStageCalls).toEqual(['stage-race-1'])
     expect(runCalls).toBe(0)
     expect(completed.type === 'completed' && completed.status).toBe('cancelled')
+  })
+
+  it('stops a run without cutting off its final totals, and cancels one that does not answer', async () => {
+    const outcome = { ok: false, status: 'cancelled' as const, elapsedMs: 13_900, ssisHostPid: 1001, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'Execution canceled.' }
+    const span = { spanId: 'init#1', nodeId: 'init', executableName: 'Init BatchTag', kind: 'ExpressionTask', status: 'succeeded' as const, startedAtMs: 0, endedAtMs: 1, durationMs: 1, iterationIndex: 1 }
+    const stat = { nodeId: 'init', executableName: 'Init BatchTag', kind: 'ExpressionTask', status: 'succeeded' as const, minStartMs: 0, maxEndMs: 13_890, totalDurationMs: 700, executionCount: 14_607 }
+    const run = async (answers: boolean) => {
+      let end!: (value: typeof outcome) => void
+      let sent!: () => void
+      const running = new Promise<void>(resolve => { sent = resolve })
+      const cancel = vi.fn(() => end(outcome))
+      const collector = new EventCollector()
+      const client = new SsisHostExecutionClient({
+        stopGraceMs: 40,
+        onEvent: collector.push,
+        host: {
+          supported: true,
+          probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: true, staReady: true, bands: [{ band: '16.0', sqlVersion: '2022', installed: true }] }),
+          stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+          runExecution: (_params, options) => new Promise(resolve => { end = resolve; options?.onSent?.(7, 1); sent() }),
+          resumeExecution: async () => ({ runId: '', resumed: false, found: false }),
+          stopExecution: async ({ runId }) => {
+            if (answers) setTimeout(() => end({ ...outcome, spans: [span], nodeStats: [stat], spansTruncated: true, totalSpanCount: 29_215 } as never), 0)
+            return { runId, stopped: true, found: true }
+          },
+          cancel,
+          stop: async () => {}
+        }
+      })
+      const started = await client.start({ trusted: true, packageId: 'pkg-long', packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', packageXml: '<DTS:Executable />' })
+      if (!started.supported) throw new Error('Expected supported')
+      await running
+      expect(await client.stop(started.runId)).toEqual({ runId: started.runId, stopped: true, found: true })
+      const completed = await collector.waitFor(e => e.type === 'completed')
+      return { cancels: cancel.mock.calls.length, completed }
+    }
+    const answered = await run(true)
+    expect(answered.cancels).toBe(0)
+    expect(answered.completed).toMatchObject({ status: 'cancelled', totalSpanCount: 29_215, nodeStats: [{ executionCount: 14_607 }] })
+    const silent = await run(false)
+    expect(silent.cancels).toBe(1)
+    expect(silent.completed).toMatchObject({ status: 'cancelled' })
   })
 
   it('does not leak a LongRun on fast completion, prunes on workspace close, settles rowCounts/nodes, and isolates multi-output path counts', async () => {

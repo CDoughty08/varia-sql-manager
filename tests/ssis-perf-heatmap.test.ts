@@ -615,6 +615,18 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     expect(localSnap.source).toBe('local')
     expect(localSnap.heatMapByNodeId['A']?.heatTier).toBe('critical')
     expect(localSnap.warnings[0]).toMatch(/2,000/)
+    expect(localSnap.warnings[0]).toMatch(/exact/)
+
+    // Without the host's totals the counts add up only what was seen live, and the note must not call them exact.
+    const partial = (spansTruncated: boolean, executionCount: number) => buildLocalPerfSnapshot({
+      packageId: 'pkg-1', packageName: 'LongLoop.dtsx', runId: 'run-2', status: 'cancelled', elapsedMs: 500,
+      spans: [{ spanId: 'a#1', nodeId: 'A', executableName: 'Init', kind: 'ExpressionTask', status: 'succeeded', startedAtMs: 0, endedAtMs: 1, durationMs: 1, iterationIndex: 1 }],
+      nodeStats: [{ nodeId: 'A', executableName: 'Init', kind: 'ExpressionTask', status: 'succeeded', minStartMs: 0, maxEndMs: 1, totalDurationMs: 1, executionCount }],
+      spansTruncated, totalSpanCount: 29_215, partialTotals: true
+    }).warnings
+    expect(partial(true, 1_425)).toEqual([expect.stringMatching(/partial/)])
+    expect(partial(false, 12)).toEqual([expect.stringMatching(/partial/)])
+    expect(partial(false, 1)).toEqual([])
 
     // Root Package wrapper span delegates criticalPathMs to child blocking chain (never inflated to 100% wall time)
     const pkgCrit = computeCriticalPath([

@@ -67,10 +67,10 @@ export default function AttachDebuggerBanner({
     align="end"
     dismissOnOutsideClick={false}
     dismissOnModal={false}
-    triggerClassName="ui-button ssis-run-btn ssis-attach-chip"
+    triggerClassName="ui-button ssis-run-btn ssis-run-status-chip ssis-attach-chip"
     triggerTitle={message ?? 'Waiting for debugger — attach and click Resume'}
     triggerAriaLabel={`Paused at Start, Host PID ${ssisHostPid}. Toggle debugger attach details.`}
-    triggerContent={<><Icon name="debug-pause" /><span>{`Paused · PID ${ssisHostPid}`}</span></>}
+    triggerContent={<><Icon name="debug-pause" /><span>Paused</span></>}
     popoverClassName="ssis-attach-banner"
     popoverRole="status"
     popoverAriaLive="polite"
