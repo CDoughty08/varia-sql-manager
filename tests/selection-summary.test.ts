@@ -21,6 +21,7 @@ import { ResultsWorkerCore } from '../src/renderer/src/results/worker-core'
 import type { WorkerResponse } from '../src/renderer/src/results/worker-protocol'
 import { workbenchFixture } from './fixtures/workbench'
 import { descriptor as resultDescriptor, summaryOf } from './fixtures/results'
+import { cpuNow } from './fixtures/cpu-clock'
 
 function makeEncodedPage(resultId: number, firstRow: number, wires: readonly WireKind[], rows: PageCell[][]): ArrayBuffer {
   const bytes = encodePage({ resultId, firstRow, columns: wires.map(w => ({ wire: w })), rows })
@@ -165,12 +166,12 @@ describe('Selection summary fast path & math parity', () => {
     let fast2k: Extract<WorkerResponse, { type: 'selectionStats' }>['result'] | undefined
     for (let attempt = 0; attempt < 3; attempt++) {
       posted.length = 0
-      const started = performance.now()
+      const started = cpuNow()
       core.handle({
         type: 'selectionStats', id: 11 + attempt, key, columns, rowsAvailable: 1_050,
         parts: [{ rows: [[0, 999]], columns: [[0, 1]] }]
       })
-      bestElapsedMs = Math.min(bestElapsedMs, performance.now() - started)
+      bestElapsedMs = Math.min(bestElapsedMs, cpuNow() - started)
       fast2k = (posted.find(m => m.type === 'selectionStats' && m.id === 11 + attempt) as Extract<WorkerResponse, { type: 'selectionStats' }>).result
     }
     expect(sent).toHaveLength(0)
