@@ -61,6 +61,8 @@ import SqlFormattingPreview, { type LastRunFormattingReport, type PreviewDetectS
 export interface SqlFormattingStudioProps {
   readonly draft: OptionsDraft
   readonly theme?: ThemeState['active']
+  /** Shows a rule's description while it is hovered or focused; the result takes it away again. */
+  readonly onDescribeRule?: (key: SqlFormatRuleKey) => () => void
 }
 
 type StudioTier = 'essentials' | 'all'
@@ -107,7 +109,9 @@ interface StudioRuleRowProps {
   readonly tsqlEnabled: boolean
   readonly bqEnabled: boolean
   readonly modified: boolean
-  readonly onRuleChange: (key: SqlFormatRuleKey, next: unknown) => void
+  /** `notice` says when the saved value is not the one typed. */
+  readonly onRuleChange: (key: SqlFormatRuleKey, next: unknown, notice?: string) => void
+  readonly onNotice: (message: string) => void
   readonly onToggleSplit: (key: SqlFormatRuleKey) => void
   readonly onResetRule: (key: SqlFormatRuleKey) => void
   readonly onHoverEnter: (key: SqlFormatRuleKey) => void
@@ -128,6 +132,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
   bqEnabled,
   modified,
   onRuleChange,
+  onNotice,
   onToggleSplit,
   onResetRule,
   onHoverEnter,
@@ -148,7 +153,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
   const renderScalarControl = (
     value: unknown,
     disabled: boolean,
-    onChange: (next: unknown) => void,
+    onChange: (next: unknown, notice?: string) => void,
     ariaLabel: string,
     draftSide = 'shared'
   ) => {
@@ -166,13 +171,16 @@ const StudioRuleRow = memo(function StudioRuleRow({
     if (ui.control === 'integer') {
       const displayVal = intDrafts[draftSide] ?? String(Number(value))
       const commitDraft = (raw: string) => {
-        const parsed = Number(raw.trim())
+        const parsed = Number(raw.trim()), current = Number(value)
+        const range = `${ariaLabel} takes a whole number from ${ui.min} to ${ui.max}.`
         if (raw.trim() !== '' && Number.isFinite(parsed)) {
           let clamped = Math.round(parsed)
           if (ui.min !== undefined && clamped < ui.min) clamped = ui.min
           if (ui.max !== undefined && clamped > ui.max) clamped = ui.max
-          if (clamped !== Number(value)) onChange(clamped)
-        }
+          const notice = clamped === parsed ? undefined : `${range} It is now ${clamped}.`
+          if (clamped !== current) onChange(clamped, notice)
+          else if (notice) onNotice(notice)
+        } else if (draftSide in intDrafts) onNotice(`${range} It stays at ${current}.`)
         setIntDrafts(prev => {
           if (!(draftSide in prev)) return prev
           const next = { ...prev }
@@ -358,7 +366,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
               {renderScalarControl(
                 (rawValue as { tsql: unknown; bq: unknown }).tsql,
                 !enabled || !tsqlEnabled,
-                next => onRuleChange(meta.key, { tsql: next, bq: (rawValue as { tsql: unknown; bq: unknown }).bq }),
+                (next, notice) => onRuleChange(meta.key, { tsql: next, bq: (rawValue as { tsql: unknown; bq: unknown }).bq }, notice),
                 `${ui.label} (T-SQL)`,
                 'tsql'
               )}
@@ -368,7 +376,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
               {renderScalarControl(
                 (rawValue as { tsql: unknown; bq: unknown }).bq,
                 !enabled || !bqEnabled,
-                next => onRuleChange(meta.key, { tsql: (rawValue as { tsql: unknown; bq: unknown }).tsql, bq: next }),
+                (next, notice) => onRuleChange(meta.key, { tsql: (rawValue as { tsql: unknown; bq: unknown }).tsql, bq: next }, notice),
                 `${ui.label} (BigQuery)`,
                 'bq'
               )}
@@ -378,7 +386,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
           renderScalarControl(
             rawValue,
             !enabled,
-            next => onRuleChange(meta.key, next),
+            (next, notice) => onRuleChange(meta.key, next, notice),
             ui.label,
             'shared'
           )
@@ -421,7 +429,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
   )
 })
 
-export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudioProps) {
+export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: SqlFormattingStudioProps) {
   const workbench = useOptionalWorkbench()
   // Subscribe to DocumentService snapshot so switching tabs while Options is open updates activeDoc, dialect, folder config, and Apply target (SF9).
   const subscribeDocuments = useCallback(
@@ -532,7 +540,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const [folderResolution, setFolderResolution] = useState<FolderFormatResolution | null>(null)
   const [selectedProfileId, setSelectedProfileId] = useState<string>('varia-calm')
   const [tier, setTier] = useState<StudioTier>('essentials')
-  const tierId = useId()
+  const tierId = useId(), classesId = useId()
   const [dialectFilter, setDialectFilter] = useState<DialectFilter>('all')
   const [classFilter, setClassFilter] = useState<ClassFilter>('all')
   const [modifiedOnly, setModifiedOnly] = useState(false)
@@ -573,6 +581,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     cur?.resolve(false)
   }, [])
   const [hoveredRule, setHoveredRule] = useState<SqlFormatRuleKey | null>(null)
+  useEffect(() => hoveredRule ? onDescribeRule?.(hoveredRule) : undefined, [hoveredRule, onDescribeRule])
   const [statusMessage, setStatusMessage] = useState('')
   const [detectEvidence, setDetectEvidence] = useState<string>('')
   const trustHeadingRef = useRef<HTMLDivElement>(null)
@@ -738,7 +747,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   }, [allProfiles, workbench, reportError])
 
   /** Clones a built-in profile automatically when edited, or edits the selected custom profile directly. */
-  const mutateProfile = useCallback((mutator: (current: SqlFormatProfile) => SqlFormatProfile) => {
+  const mutateProfile = useCallback((mutator: (current: SqlFormatProfile) => SqlFormatProfile, notice?: string) => {
     if (isBuiltIn) {
       const existingIds = new Set(allProfiles.map(p => p.id))
       const cloneId = slugifyProfileId(`${selectedProfile.name} Custom`, existingIds)
@@ -758,13 +767,13 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
         overrides: {}
       }
       const next = mutator(cloned)
-      void persistProfile(next, `Created custom profile "${next.name}" extending ${selectedProfile.name}.`).then(saved => {
+      void persistProfile(next, `${notice ? notice + ' ' : ''}Created custom profile "${next.name}" extending ${selectedProfile.name}.`).then(saved => {
         if (saved && mountedRef.current) setAutoClonedProfile({ id: next.id, name: next.name })
       })
       return
     }
     const next = mutator(selectedProfile)
-    void persistProfile(next)
+    void persistProfile(next, notice)
   }, [isBuiltIn, allProfiles, selectedProfile, persistProfile])
 
   const handleToggleClass = (cls: StyleClass) => {
@@ -775,11 +784,11 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
     }))
   }
 
-  const handleRuleChange = useCallback((ruleKey: SqlFormatRuleKey, nextValue: unknown) => {
+  const handleRuleChange = useCallback((ruleKey: SqlFormatRuleKey, nextValue: unknown, notice?: string) => {
     mutateProfile(profile => ({
       ...profile,
       overrides: { ...profile.overrides, [ruleKey]: nextValue }
-    }))
+    }), notice)
   }, [mutateProfile])
 
   const handleToggleSplit = useCallback((ruleKey: SqlFormatRuleKey) => {
@@ -797,8 +806,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   // Keep stable callback references for memoized rule rows so unrelated Studio state updates never re-render rows (SF7).
   const ruleActionsRef = useRef({ handleRuleChange, handleToggleSplit, handleResetRule })
   ruleActionsRef.current = { handleRuleChange, handleToggleSplit, handleResetRule }
-  const stableOnRuleChange = useCallback((key: SqlFormatRuleKey, next: unknown) => {
-    ruleActionsRef.current.handleRuleChange(key, next)
+  const stableOnRuleChange = useCallback((key: SqlFormatRuleKey, next: unknown, notice?: string) => {
+    ruleActionsRef.current.handleRuleChange(key, next, notice)
   }, [])
   const stableOnToggleSplit = useCallback((key: SqlFormatRuleKey) => {
     ruleActionsRef.current.handleToggleSplit(key)
@@ -1097,6 +1106,8 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       .map(sec => ({ section: sec, ...FORMAT_SECTION_META[sec], rules: map.get(sec)! }))
   }, [filteredRules])
 
+  const feedback = statusMessage || detectEvidence || lastRunFallbackNotice || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'
+
   return (
     <div className="sql-fmt-studio" ref={studioRootRef} data-sql-fmt-studio>
       {/* ── Profile Bar ── */}
@@ -1369,6 +1380,19 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           </div>
         </div>
 
+        <div className="sql-fmt-class-toggles" role="group" aria-labelledby={classesId}>
+          <span id={classesId} className="sql-fmt-field-label">Rule classes in this profile</span>
+          {styleClasses.map(cls => {
+            const badge = STYLE_CLASS_BADGES[cls]
+            return (
+              <span key={cls} className="sql-fmt-class-toggle" title={`Turns every ${badge.label} rule of this profile on or off`}>
+                <Switch id={`sql-fmt-class-${cls}`} checked={resolvedProfile.enabledClasses[cls]} onChange={() => handleToggleClass(cls)} />
+                <label htmlFor={`sql-fmt-class-${cls}`}>{badge.label} <span className="sql-fmt-class-tag" aria-hidden="true">[{badge.short}]</span></label>
+              </span>
+            )
+          })}
+        </div>
+
         {/* ── Scoped Defaults Strip ── */}
         <div className="sql-fmt-scopes-strip" aria-label="Scoped formatting defaults">
           <div className="sql-fmt-scope-item">
@@ -1447,30 +1471,10 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
         </div>
       </section>
 
-      {/* ── Filter & Style Class Toolbar ── */}
+      {/* ── Filter Toolbar ── */}
       <div className="sql-fmt-toolbar" role="toolbar" aria-label="Formatting rules filter toolbar">
         <Segmented id={tierId} label="Rule tier" value={tier} onChange={value => setTier(value as typeof tier)}
           segments={[{ value: 'essentials', label: 'Essentials (12)' }, { value: 'all', label: `Show All (${FORMAT_RULES.length})` }]} />
-
-        <div className="sql-fmt-class-toggles" role="group" aria-label="Per-class master toggles">
-          {styleClasses.map(cls => {
-            const on = resolvedProfile.enabledClasses[cls]
-            const badge = STYLE_CLASS_BADGES[cls]
-            return (
-              <button
-                key={cls}
-                type="button"
-                className="chip sql-fmt-class-chip"
-                aria-pressed={on}
-                title={`Toggle all ${badge.label} [${badge.short}] rules`}
-                onClick={() => handleToggleClass(cls)}
-              >
-                <span className="sql-fmt-class-tag">[{badge.short}]</span>
-                <span>{badge.label}</span>
-              </button>
-            )
-          })}
-        </div>
 
         <div className="sql-fmt-filter-right">
           <select
@@ -1531,9 +1535,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
       {/* Fixed-height feedback line (zero shift) */}
       <div className="sql-fmt-feedback-strip" role="status">
-        <span className="sql-fmt-feedback-text">
-          {statusMessage || detectEvidence || lastRunFallbackNotice || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'}
-        </span>
+        <span className="sql-fmt-feedback-text" title={feedback}>{feedback}</span>
         {autoClonedProfile && autoClonedProfile.id === selectedProfile.id && (
           <button
             type="button"
@@ -1582,6 +1584,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
                         bqEnabled={enablement.enabledDialects.includes('bigquery')}
                         modified={modified}
                         onRuleChange={stableOnRuleChange}
+                        onNotice={setStatusMessage}
                         onToggleSplit={stableOnToggleSplit}
                         onResetRule={stableOnResetRule}
                         onHoverEnter={stableOnHoverEnter}

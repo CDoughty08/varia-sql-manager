@@ -730,7 +730,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-pages [aria-expanded="true"] .options-twisty .codicon { transform: rotate(90deg); }
 .options-empty { margin: 8px var(--varia-space-4); color: var(--varia-descriptionForeground); }
 .options-dialog mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
-.varia-split-main.options-page { overflow-y: auto; }
+.varia-split-main.options-page { overflow-y: auto; scrollbar-gutter: stable; }
 .options-filter-bar { display: flex; align-items: center; padding: 10px var(--varia-space-4) 0; }
 .options-back-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-weight: 600; }
 .options-back-link:hover { text-decoration: underline; }
@@ -778,7 +778,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-hint { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); text-align: left; overflow-wrap: anywhere; }
 /* A row's problem sits where its height does not change: a number's in its hint's place, two half-height lines, any other beside the label. */
 .options-number-wrap > .options-field-error { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; line-height: calc(var(--varia-control) / 2); }
-.options-row-title > .options-field-error, .options-row-name > .options-field-error { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.options-row-title > .options-field-error { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .options-description > .options-field-error { color: var(--varia-inputValidation-errorForeground); }
 .options-field-error { font-size: var(--varia-size-xs); color: var(--varia-inputValidation-errorForeground); overflow-wrap: anywhere; }
 /* Theme mode swatch cards and active palette selector in Environment › General. */
@@ -909,7 +909,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .monaco-preview-slider, .monaco-preview-slider.is-always { border: 1px solid CanvasText; background: transparent; opacity: 1; }
   .monaco-preview-mm-bar.is-hl, .monaco-preview-tick, .monaco-preview-tick.is-mid, .monaco-preview-tick.is-bot { background: Highlight; opacity: 1; }
 }
-/* Dense PropertyGrid (Scripting, Commands, Editor Tab & Status Bar, Table Designer). */
+/* Table Designer's PropertyGrid. */
 .options-list { flex: 1; min-width: 0; padding: 4px 0 8px; }
 .options-category { height: 22px; line-height: 22px; padding: 0 12px; font-weight: 600; color: var(--varia-settings-headerForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .options-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, 46%); align-items: center; gap: 2px 8px; min-height: 24px; padding: 1px 12px 1px 22px; }
@@ -917,22 +917,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .options-row-name > .options-row-dot { position: absolute; inset-inline-start: -12px; }
 .options-row label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .options-row-control { display: flex; align-items: center; justify-content: flex-start; gap: var(--varia-space-1); min-width: 0; }
-.options-row-control > .ui-field { flex: 1; width: auto; min-width: 0; }
-.options-row-control > .options-row-reset, .options-row-control > .options-row-reset-slot { margin-left: auto; flex: none; width: 22px; height: 22px; min-height: 22px; }
 .options-row[data-focused] { background: var(--varia-list-inactiveSelectionBackground); }
 .options-row [data-changed] { font-weight: 700; }
 .options-row[data-changed] .options-row-name label { font-weight: 600; }
 .options-row:not([data-parent]):has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field) { color: var(--varia-disabledForeground); }
-/* In Options, a property-grid page keeps its grid behaviour but takes the form pages' geometry: the same margins, section
-   heads with a divider, row height, indent and control column. */
-.options-dialog .options-list { padding: 0 var(--varia-space-4) 18px; }
-.options-dialog .options-list > [role="group"] + [role="group"] { margin-top: var(--varia-space-4); }
-.options-dialog .options-list .options-category { height: auto; padding: 0 0 var(--varia-space-1); margin-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-dialog-separatorBackground); line-height: var(--varia-line-sm); font-size: var(--varia-size-sm); }
-.options-dialog .options-list .options-row { grid-template-columns: minmax(0, 1fr) min(268px, 44%); gap: 2px var(--varia-space-4); min-height: 30px; padding: 3px 8px 3px 14px; margin: 0 -8px 0 -14px; border-radius: var(--varia-radius-sm); }
-.options-dialog .options-list .options-row:hover { background: var(--varia-list-hoverBackground); }
-.options-dialog .options-list .options-row[data-focused] { background: var(--varia-list-inactiveSelectionBackground); }
-.options-dialog .options-list .options-row-name > .options-row-dot { inset-inline-start: -10px; }
-.options-dialog .options-list .options-row:not([data-changed]) label { font-weight: 500; }
 .options-description { flex-shrink: 0; height: 88px; overflow-y: auto; padding: 8px var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); background: var(--varia-sideBar-background); overflow-wrap: anywhere; }
 .options-description-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .options-description-notes { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
@@ -14467,8 +14455,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 }
 
 /* QOL-05b: Editor Tab and Status Bar Studio inside Tools › Options */
-.options-tab-studio { display: flex; flex-direction: column; }
-.tab-studio { display: flex; flex-direction: column; gap: var(--varia-space-4); padding: 0 var(--varia-space-4) 18px; }
+.tab-studio { display: flex; flex-direction: column; gap: var(--varia-space-4); padding-bottom: var(--varia-space-4); }
 .tab-studio-preview-card { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); }
 .tab-studio-preview-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .tab-studio-preview-title { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-weight: 600; color: var(--varia-settings-headerForeground); min-width: 0; }
@@ -14478,24 +14465,31 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .tab-studio-groups .dv-tabs-and-actions-container { display: flex; align-items: stretch; background: var(--varia-documentTabs-background); border-bottom: 1px solid var(--varia-documentTabs-border); }
 .tab-studio-tabs-row { display: flex; align-items: stretch; flex: 1; min-width: 0; height: var(--varia-documentTab); overflow-x: auto; scrollbar-width: none; }
 .tab-studio-tabs-row::-webkit-scrollbar { display: none; }
-.tab-studio-tabs-row .dv-tab { flex: 1 0 200px; min-width: 200px; height: 100%; display: flex; box-sizing: border-box; }
+.tab-studio-tabs-row .dv-tab { flex: 1 1 0; min-width: 88px; height: 100%; display: flex; box-sizing: border-box; }
 .tab-studio-tabs-row .query-tab { width: 100%; }
 .tab-studio-tabs-row .tab-select { background: transparent; text-align: left; }
+/* The sample tabs stay narrow, yet the page is about their icons: these keep them, and give up the mark that offers to pin. */
+.tab-studio-tabs-row .query-tab .tab-select { gap: var(--varia-space-1); }
+.tab-studio-tabs-row .query-tab .tab-select > .tab-icon { display: inline-flex; flex: none; }
+.tab-studio-tabs-row .query-tab:not([data-pinned]) .tab-pin { display: none; }
 .tab-studio-tabs-row .tab-select:hover:not(:disabled) { background: transparent; color: inherit; }
 .tab-studio-query-bar { height: var(--varia-control); border-bottom: 0; }
 .tab-studio-db-label { font-size: var(--varia-size-xs); color: var(--varia-foreground); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tab-studio-split-grid { display: grid; grid-template-columns: 1fr 1fr; }
+/* Pinned while the settings under it scroll; a control that takes the focus stops below it. */
+.tab-studio-pinned { position: sticky; top: 0; z-index: 1; margin-block: calc(-1 * var(--varia-space-2)); margin-inline: -14px -8px; padding: var(--varia-space-2) 8px var(--varia-space-2) 14px; background: var(--varia-editorWidget-background); }
+.tab-studio :is(button, input, select) { scroll-margin-block: 124px var(--varia-space-2); }
+.tab-studio-split-grid, .tab-studio-split-hdr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.tab-studio-split-hdr { padding-inline: 0; }
+.tab-studio-split-hdr > span { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding-inline: var(--varia-space-2); }
+.tab-studio-split-hdr > span > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-studio-split-group { min-width: 0; cursor: pointer; }
 .tab-studio-split-group + .tab-studio-split-group { border-left: 1px solid var(--varia-editorGroup-border); }
-.tab-studio-split-group .tab-studio-tabs-row .dv-tab { flex: 1 0 184px; min-width: 184px; }
-.tab-studio-group-badge { display: flex; align-items: center; padding: 0 var(--varia-space-1); background: var(--varia-documentTabs-background); flex: none; }
 .tab-studio-legend { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .tab-studio-legend-icons { display: flex; align-items: center; gap: var(--varia-space-3); flex-wrap: wrap; }
 .tab-studio-legend-item { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-weight: 600; color: var(--varia-foreground); }
 .tab-studio-legend[data-icon-tint="monochrome"] .tab-studio-legend-item[data-dialect] .tab-icon { color: var(--varia-documentTabs-iconForeground); }
 .tab-studio-legend[data-dialect-icons="false"] .tab-studio-legend-item .tab-icon { display: none; }
 .tab-studio-legend[data-dialect-icons="false"] .tab-studio-legend-icons { opacity: 0.6; }
-.tab-studio-token-summary { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .tab-studio-sec-actions { display: flex; align-items: center; gap: var(--varia-space-2); margin-left: auto; }
 .tab-style-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1); }
 .tab-style-card { display: flex; flex-direction: column; align-items: stretch; gap: var(--varia-space-1); padding: 6px var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); text-align: left; white-space: normal; }
@@ -14526,14 +14520,12 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .tab-style-thumb[data-thumb-style="baseline"] .tab-style-thumb-item.is-act { background: var(--varia-documentTabs-activeBackground); box-shadow: inset 0 2px 0 var(--varia-connection-red); }
 .tab-studio-controls { display: flex; flex-direction: column; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .tab-studio-ctrl-row { display: flex; flex-direction: column; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
-.tab-studio-ctrl-row[data-disabled] { color: var(--varia-disabledForeground); }
-.tab-studio-ctrl-inline { flex-direction: row; align-items: center; justify-content: space-between; gap: var(--varia-space-2); min-height: var(--varia-control); }
 .tab-studio-ctrl-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.tab-studio-ctrl-row > .segmented { align-self: flex-start; }
 .tab-studio-ctrl-row label { font-weight: 500; }
 .tab-studio-hint { font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .tab-studio-ctrl-val { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-variant-numeric: tabular-nums; }
 .tab-studio-range { width: 100%; height: 4px; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.tab-studio-select { width: 140px; }
 .tab-studio-swatch-row { display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; margin-top: var(--varia-space-0); }
 .tab-studio-swatch { width: 20px; height: 20px; padding: 0; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-button-border); cursor: pointer; }
 .tab-studio-swatch:hover:not(:disabled) { border-color: var(--varia-focusBorder); }
@@ -14541,7 +14533,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .tab-studio-swatch.is-active { box-shadow: 0 0 0 2px var(--varia-editorWidget-background), 0 0 0 3px var(--varia-foreground); transition: none; }
 .tab-studio-color-picker { width: 28px; height: 22px; padding: 0; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); cursor: pointer; }
 .tab-studio-hex-input { width: 88px; font-family: var(--varia-font-mono); }
-@media (max-width: 760px) { .tab-studio-split-grid { grid-template-columns: 1fr; } .tab-studio-split-group + .tab-studio-split-group { border-left: 0; border-top: 1px solid var(--varia-editorGroup-border); } }
+@media (max-width: 760px) { .tab-studio-pinned { position: static; } .tab-studio-split-grid, .tab-studio-split-hdr { grid-template-columns: minmax(0, 1fr); } .tab-studio-split-group + .tab-studio-split-group { border-left: 0; border-top: 1px solid var(--varia-editorGroup-border); } }
 @media (forced-colors: active) {
   .tab-style-card.is-active, button.tab-style-card.is-active:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .tab-style-card.is-active:focus-visible { outline-color: HighlightText; }
@@ -14967,7 +14959,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-profile-bar { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
 .sql-fmt-profile-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; }
 .sql-fmt-profile-subrow { padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
-.sql-fmt-profile-picker { max-width: 100%; display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
+.sql-fmt-profile-picker { flex: 1 1 auto; max-width: 100%; display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .sql-fmt-profile-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
 .sql-fmt-field-label { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .sql-fmt-profile-select { min-width: min(180px, 100%); max-width: 100%; }
@@ -14984,25 +14976,28 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-scope-active strong { color: var(--varia-foreground); }
 
 .sql-fmt-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); }
-.sql-fmt-class-toggles { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
-.sql-fmt-class-chip { gap: var(--varia-space-1); }
+.sql-fmt-class-toggles { display: flex; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); flex-wrap: wrap; padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
+.sql-fmt-class-toggle { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .sql-fmt-class-tag { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); opacity: 0.85; }
 .sql-fmt-filter-right { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
 .sql-fmt-compact-select { height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-2); }
 .sql-fmt-tiny-select { font-size: var(--varia-size-xs); padding: 0 var(--varia-space-1); max-width: 140px; }
 .sql-fmt-search { width: 160px; }
 
-.sql-fmt-feedback-strip { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: 24px; line-height: 20px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); padding: 0 var(--varia-space-1); }
+/* Pinned over the rules while they scroll, since it answers edits made in them. */
+.sql-fmt-feedback-strip { position: sticky; top: 0; z-index: 1; background: var(--varia-editorWidget-background); display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: 24px; line-height: 20px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); padding: 0 var(--varia-space-1); }
 .sql-fmt-feedback-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sql-fmt-promote-btn { flex: none; height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
 .sql-fmt-confirm-text { font-size: var(--varia-size-xs); color: var(--varia-foreground); flex-basis: 100%; overflow-wrap: anywhere; }
 
-/* Reserve room for preview controls, custom input and SQL even when the toolbar wraps. */
-.sql-fmt-workspace { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-rows: minmax(420px, auto); gap: var(--varia-space-3); }
+/* Reserve room for preview controls, custom input and SQL even when the toolbar wraps. In a taller window the panes fill what
+   the title bar, description and footer leave, so scrolling to them shows both whole. */
+.sql-fmt-workspace { --sql-fmt-pane: max(420px, calc(100vh - 212px)); display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: minmax(var(--sql-fmt-pane), auto); gap: var(--varia-space-3); }
 @container formatter (max-width: 580px) {
-  .sql-fmt-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(360px, auto); }
+  .sql-fmt-workspace { --sql-fmt-pane: max(420px, calc(100vh - 580px)); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(360px, auto); }
 }
-.sql-fmt-rules-pane { container: formatting-rules / inline-size; max-height: 420px; display: flex; flex-direction: column; gap: var(--varia-space-2); overflow-y: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); padding: var(--varia-space-2); min-height: 0; }
+.sql-fmt-rules-pane { container: formatting-rules / inline-size; max-height: var(--sql-fmt-pane); display: flex; flex-direction: column; gap: var(--varia-space-2); overflow-y: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); padding: var(--varia-space-2); min-height: 0; }
+.sql-fmt-workspace :is(button, input, select) { scroll-margin-top: 32px; }
 .sql-fmt-empty { margin: var(--varia-space-4) 0; text-align: center; font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
 .sql-fmt-section { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .sql-fmt-section-head { display: flex; align-items: center; justify-content: space-between; padding: var(--varia-space-1) var(--varia-space-1); border-bottom: 1px solid var(--varia-panel-border); }
@@ -15013,20 +15008,23 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-rule-row:hover { background: var(--varia-list-hoverBackground); }
 .sql-fmt-rule-row[data-disabled="true"] { opacity: 0.58; }
 .sql-fmt-rule-info { overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
-.sql-fmt-rule-title-row { display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
-.sql-fmt-rule-label { font-size: var(--varia-size-sm); color: var(--varia-foreground); }
+.sql-fmt-rule-title-row { position: relative; display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
+.sql-fmt-rule-title-row > .options-row-dot { position: absolute; inset-inline-start: -7px; }
+.sql-fmt-rule-label { font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-foreground); }
 .sql-fmt-badge { display: inline-flex; align-items: center; padding: 0 5px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); background: var(--varia-badge-background); color: var(--varia-badge-foreground); line-height: 16px; }
 .sql-fmt-disabled-note { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.sql-fmt-rule-controls { display: inline-grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--varia-space-1); flex: none; max-width: 100%; }
+/* One control column, as on the form pages. */
+.sql-fmt-rule-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--varia-space-1); flex: 0 0 clamp(200px, 40%, 250px); max-width: 100%; }
 .sql-fmt-rule-row[data-compound] { flex-direction: column; align-items: stretch; }
+.sql-fmt-rule-row[data-compound] .sql-fmt-rule-controls { flex: none; }
 @container formatting-rules (max-width: 320px) {
   .sql-fmt-rule-row { flex-direction: column; align-items: stretch; }
-  .sql-fmt-rule-controls { align-self: end; }
-  .sql-fmt-rule-row[data-compound] .sql-fmt-rule-controls { align-self: stretch; }
+  .sql-fmt-rule-controls { flex: none; width: 200px; align-self: end; }
+  .sql-fmt-rule-row[data-compound] .sql-fmt-rule-controls { width: auto; align-self: stretch; }
 }
-.sql-fmt-enum-select { height: 24px; font-size: var(--varia-size-xs); min-width: 120px; max-width: 170px; padding: 0 var(--varia-space-1); }
+.sql-fmt-enum-select { height: 24px; font-size: var(--varia-size-xs); width: 100%; min-width: 0; max-width: 170px; padding: 0 var(--varia-space-1); }
 .sql-fmt-int-wrap { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.sql-fmt-int-input { width: 62px; height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-1); }
+.sql-fmt-int-input { text-align: right; font-variant-numeric: tabular-nums; width: 62px; height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-1); }
 .sql-fmt-unit { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .sql-fmt-split-inputs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .sql-fmt-split-cell { display: flex; min-width: 0; align-items: center; gap: var(--varia-space-1); }
@@ -15037,7 +15035,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-subcheck { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .sql-fmt-comma-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr)); gap: var(--varia-space-1); }
 .sql-fmt-comma-cell { display: inline-flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.sql-fmt-kw-input { width: 170px; height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-2); }
+.sql-fmt-kw-input { width: 100%; max-width: 170px; height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-2); }
 
 /* Live Preview Pane */
 .sql-fmt-preview { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); overflow: hidden; min-height: 0; }

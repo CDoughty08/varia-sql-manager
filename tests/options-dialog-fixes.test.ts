@@ -10,7 +10,6 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import * as optionsFormMod from '../src/renderer/src/settings/options-form'
-import PropertyGrid, { type GridGroup } from '../src/renderer/src/settings/PropertyGrid'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { SettingsPatch } from '../src/shared/settings/schema'
@@ -92,9 +91,9 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
-  it('does not close Options when pressing Enter inside a PropertyGrid field, while still submitting on regular form pages (H25)', async () => {
+  it('saves and closes when Enter is pressed in a field, on every page (H25)', async () => {
     const { settings, updateSettings } = await mountOptions('objectExplorer.commands')
-    const input = host.querySelector<HTMLInputElement>('[data-property-grid] input[type="number"]')!
+    const input = host.querySelector<HTMLInputElement>('input[data-setting="objectExplorer.selectTopRows"]')!
     expect(input).not.toBeNull()
     await act(async () => {
       input.focus()
@@ -103,10 +102,9 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    expect(settings.dialog.getSnapshot().open).toBe(true)
-    expect(updateSettings).not.toHaveBeenCalled()
+    expect(updateSettings).toHaveBeenCalledWith({ 'objectExplorer.selectTopRows': 500 })
+    expect(settings.dialog.getSnapshot().open).toBe(false)
 
-    // On a regular form page, Enter on an input still commits and closes Options.
     act(() => root.unmount())
     root = createRoot(host)
     const regular = await mountOptions('queryExecution.sqlServer.general')
@@ -297,29 +295,6 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(revertBtn).not.toBeNull()
     expect(revertBtn.getAttribute('tabindex')).toBeNull()
     expect(revertBtn.tabIndex).toBe(0)
-
-    // PropertyGrid with onResetRow also reserves the slot and keeps Reset keyboard-focusable; without onResetRow renders no slot.
-    const groups: GridGroup[] = [{
-      label: 'General',
-      rows: [
-        { key: 'a', label: 'Alpha', description: 'A', control: 'text', value: 'default', changed: false, disabled: false },
-        { key: 'b', label: 'Beta', description: 'B', control: 'text', value: 'custom', changed: true, disabled: false }
-      ]
-    }]
-    await act(async () => {
-      root.render(createElement(PropertyGrid, { label: 'Test', groups, idPrefix: 'p-', onFocusRow: () => {}, onChange: () => {}, onResetRow: () => {} }))
-    })
-    expect(host.querySelectorAll('.options-row-reset-slot')).toHaveLength(1)
-    const pgReset = host.querySelector<HTMLButtonElement>('button.options-row-reset')!
-    expect(pgReset).not.toBeNull()
-    expect(pgReset.getAttribute('tabindex')).toBeNull()
-    expect(pgReset.tabIndex).toBe(0)
-
-    await act(async () => {
-      root.render(createElement(PropertyGrid, { label: 'Test', groups, idPrefix: 'p-', onFocusRow: () => {}, onChange: () => {} }))
-    })
-    expect(host.querySelectorAll('.options-row-reset-slot')).toHaveLength(0)
-    expect(host.querySelectorAll('button.options-row-reset')).toHaveLength(0)
   })
 
   const treeItem = (id: string) => host.querySelector<HTMLElement>(`[role="treeitem"][data-page="${id}"]`)!
@@ -348,7 +323,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(atFocus).toBe(0)
   })
 
-  it('checks a number when its field loses the focus, in the hint\'s place on a form and beside the label in a grid', async () => {
+  it('checks a number when its field loses the focus, in the hint\'s place, and a text beside its label', async () => {
     await mountOptions('environment.autoRecover')
     const keep = host.querySelector<HTMLInputElement>('input[data-setting="environment.autoRecover.keepDays"]')!
     await act(async () => { keep.focus(); setInputValue(keep, '9999') })
@@ -365,12 +340,53 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(keep.getAttribute('aria-invalid')).toBeNull()
     expect(keep.parentElement!.querySelector('.options-hint')?.textContent).toBe('days')
 
-    await act(async () => { treeItem('objectExplorer').click() })
-    const top = host.querySelector<HTMLInputElement>('input[data-setting="objectExplorer.selectTopRows"]')!
-    await act(async () => { top.focus(); setInputValue(top, ''); top.blur() })
-    const beside = document.getElementById(top.getAttribute('aria-errormessage')!)!
-    expect(beside.textContent).toBe('Enter a whole number from 1 to 2,147,483,647.')
-    expect(beside.parentElement!.className).toBe('options-row-name')
+    await act(async () => { treeItem('environment.network').click() })
+    const mode = host.querySelector<HTMLSelectElement>('select[data-setting="environment.network.proxyMode"]')
+    if (mode) await act(async () => { mode.value = 'manual'; mode.dispatchEvent(new Event('change', { bubbles: true })) })
+    const proxy = host.querySelector<HTMLInputElement>('input[data-setting="environment.network.proxyServer"]')!
+    await act(async () => { proxy.focus(); setInputValue(proxy, 'http://u@x'); proxy.blur() })
+    const beside = document.getElementById(proxy.getAttribute('aria-errormessage')!)!
+    expect(beside.parentElement!.className).toBe('options-row-title')
+  })
+
+  it('draws the Object Explorer pages like the other forms: bare switches, and limits with their unit', async () => {
+    await mountOptions('objectExplorer.commands')
+    const memory = host.querySelector<HTMLInputElement>('input[data-setting="objectExplorer.search.memoryLimitMiB"]')!
+    expect(memory.parentElement!.querySelector('.options-hint')?.textContent).toBe('MiB')
+    expect(memory.classList).toContain('options-number')
+    expect(host.querySelectorAll('.options-page [role="switch"]').length).toBeGreaterThan(3)
+    expect(host.querySelectorAll('.switch-state')).toHaveLength(0)
+  })
+
+  it('keeps a tree title in one piece while a search highlights part of it, and the page as wide with a scrollbar as without', async () => {
+    await mountOptions('environment.general')
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'color') })
+    const row = treeItem('environment.fontsAndColors')
+    expect(row.querySelector('mark')?.textContent).toBe('Color')
+    // The row is a flex box with a gap: its icon and its title are its only items.
+    expect([...row.childNodes].map(node => node.textContent)).toEqual(['', 'Fonts and Colors'])
+    expect(stylesheetRules().some(rule => rule.selector === '.varia-split-main.options-page' && rule.declarations.some(item => item.property === 'scrollbar-gutter' && item.value === 'stable'))).toBe(true)
+  })
+
+  it('describes the SQL formatting rule under the pointer in the bottom panel, and the page again once the pointer leaves', async () => {
+    await mountOptions('textEditor.sqlFormatting')
+    const panel = () => host.querySelector('.options-description')!.textContent
+    expect(panel()).toMatch(/^SQL Formatting/)
+    const rule = host.querySelector('[data-rule="maxLineWidth"]')!
+    await act(async () => { rule.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    expect(panel()).toMatch(/^Max line widthLayout rule\. Allowed: 40 to 240 cols\./)
+    await act(async () => { rule.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
+    expect(panel()).toMatch(/^SQL Formatting/)
+    const policy = host.querySelector('[data-setting="textEditor.sqlFormatting.parseFailurePolicy"]')!.closest('.options-form-row')!
+    await act(async () => { policy.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    expect(panel()).toMatch(/^Parse failure policy/)
+  })
+
+  it('lets the formatting rules and their preview grow with the window', () => {
+    const value = (selector: string, property: string) => stylesheetRules().filter(rule => rule.selector === selector).flatMap(rule => rule.declarations.filter(item => item.property === property).map(item => item.value))
+    expect(value('.sql-fmt-workspace', '--sql-fmt-pane')[0]).toContain('100vh')
+    expect(value('.sql-fmt-rules-pane', 'max-height')).toEqual(['var(--sql-fmt-pane)'])
+    expect(value('.sql-fmt-workspace', 'grid-template-rows')[0]).toContain('var(--sql-fmt-pane)')
   })
 
   it('names what the footer reset covers on SQL Formatting, whose rules are saved profiles', async () => {

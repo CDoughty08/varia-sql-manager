@@ -5,7 +5,7 @@ import {
   defaultSettings, pageById, settingDefs, settingPages, visibleSettings, type SettingDef, type SettingKey, type SettingPage, type SettingsValues
 } from '../../../shared/settings/catalog'
 import { SettingsConflictError, valueSchema, type SettingsPatch } from '../../../shared/settings/schema'
-import type { GridRow } from './PropertyGrid'
+import { FORMAT_RULE_UI_BY_KEY, FORMAT_RULES, STYLE_CLASS_BADGES, type SqlFormatRuleKey } from '../../../shared/formatting'
 import type { ApiResult } from '../../../shared/contracts'
 import type { ShortcutFile } from '../../../shared/commands/shortcut-schema'
 import type { ThemePreference, ThemePreferencePatch } from '../../../shared/theme/types'
@@ -93,11 +93,6 @@ export function settingRow(def: SettingDef, draft: OptionsDraft): SettingRow {
     ...def.type === 'boolean' ? { choices: booleanChoices } : def.type === 'enum' ? { choices: def.values } : {}
   }
 }
-/** A setting's row in a property grid: booleans as switches, enums as lists, integers number fields. */
-export const settingGridRow = (row: SettingRow): GridRow => ({
-  key: row.key, label: row.def.label, description: row.def.description, control: row.def.type === 'integer' ? 'integer' : row.def.type === 'boolean' ? 'boolean' : row.def.type === 'text' ? 'text' : 'choice', value: row.value,
-  ...row.choices ? { choices: row.choices } : {}, ...row.def.type === 'integer' ? { min: row.def.min, max: row.def.max } : {}, changed: row.changed, disabled: row.disabled
-})
 // Share the same draft and reset behavior on General. Search and Modified still list each setting once under Appearance.
 const onOptionsPage = (def: SettingDef, pageId: string) => def.page === pageId || (pageId === 'textEditor.queryHints.general'
   && (def.key === 'textEditor.queryHints.appearance.align' || def.key === 'textEditor.queryHints.appearance.maxGap'))
@@ -202,10 +197,19 @@ export function patchFrom(stored: SettingsValues, draft: SettingsValues): Settin
   for (const key of Object.keys(stored) as SettingKey[]) if (draft[key] !== stored[key]) patch[key] = draft[key]
   return patch as SettingsPatch
 }
+const allowed = (min: number, max: number, unit?: string) => `Allowed: ${count(min)} to ${count(max)}${unit ? (unit === '%' ? '' : ' ') + unit : ''}.`
 /** The description pane's notes for a row: the numbers it takes, and when a change applies. */
 export function rowNotes(def: SettingDef): string[] {
-  return [def.type === 'integer' ? `Allowed: ${count(def.min)} to ${count(def.max)}${def.unit ? ' ' + def.unit : ''}.` : '',
+  return [def.type === 'integer' ? allowed(def.min, def.max, def.unit) : '',
     def.applies === 'nextExecution' ? 'Applies to the next execution.' : def.applies === 'newConnections' ? 'Applies to new connections.' : ''].filter(Boolean)
+}
+/** What the description pane says of a row: a setting, or a SQL formatting rule. */
+export interface RowDescription { readonly title: string; readonly text: string; readonly notes: readonly string[] }
+export function ruleDescription(key: SqlFormatRuleKey): RowDescription {
+  const ui = FORMAT_RULE_UI_BY_KEY[key], meta = FORMAT_RULES.find(rule => rule.key === key)!
+  return { title: ui.label, text: ui.description, notes: [`${STYLE_CLASS_BADGES[meta.changeClass].label} rule.`,
+    meta.dialects.length > 1 ? '' : meta.dialects[0] === 'tsql' ? 'T-SQL only.' : 'BigQuery only.',
+    ui.min !== undefined && ui.max !== undefined ? allowed(ui.min, ui.max, ui.unit) : ''].filter(Boolean) }
 }
 export const draftFrom = (values: SettingsValues): OptionsDraft => ({ ...defaultSettings, ...values })
 /**

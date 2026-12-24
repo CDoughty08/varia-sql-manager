@@ -1175,6 +1175,31 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       expect(new Set(names).size).toBe(names.length)
       await pick('varia-calm')
       expect(pills()).not.toContain('Not in use')
+
+      // 5. A number the rule cannot take is saved as the nearest one it can, and an emptied field keeps its number: both say so.
+      await pick(reExpanded.id)
+      const feedback = () => host.querySelector('.sql-fmt-feedback-text')?.textContent
+      const type = (text: string) => act(async () => {
+        const field = host.querySelector<HTMLInputElement>('input[aria-label="Max line width"]')!
+        field.focus()
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+        field.blur()
+      })
+      await type('9999')
+      expect(savedProfiles.at(-1)!.overrides.maxLineWidth).toBe(240)
+      expect(feedback()).toBe('Max line width takes a whole number from 40 to 240. It is now 240.')
+      await type('120')
+      expect(feedback()).toMatch(/^Saved profile/)
+      await type('')
+      expect(feedback()).toBe('Max line width takes a whole number from 40 to 240. It stays at 120.')
+
+      // 6. The rule classes belong to the profile card as switches, apart from the filters.
+      const classes = [...host.querySelectorAll<HTMLInputElement>('[aria-label="Formatting profile bar"] [role="switch"]')]
+      expect(classes.map(item => item.labels![0].textContent)).toEqual(['Layout [L]', 'Casing [C]', 'Normalize [N]', 'Rewrite [R]'])
+      expect(host.querySelector('.sql-fmt-toolbar [role="switch"]')).toBeNull()
+      await act(async () => { classes[1].click() })
+      expect(savedProfiles.at(-1)!.enabledClasses).toMatchObject({ casing: false })
     } finally {
       await act(async () => { root.unmount() })
       host.remove()
@@ -2493,7 +2518,7 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       const switches = [...host.querySelectorAll('input[role="switch"]')] as HTMLInputElement[]
       expect(switches.length).toBeGreaterThan(0)
       for (const sw of switches) {
-        expect(sw.getAttribute('aria-label')?.trim().length).toBeGreaterThan(0)
+        expect((sw.getAttribute('aria-label') ?? sw.labels?.[0]?.textContent ?? '').trim()).not.toBe('')
       }
       const ruleRow = host.querySelector('[data-rule="nlAfterSelect"]') as HTMLElement
       await act(async () => { ruleRow.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })

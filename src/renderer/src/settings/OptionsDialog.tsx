@@ -17,14 +17,13 @@ import { trapFocus } from '../trap-focus'
 import {
   ancestorIds, commitOptions, firstPage, loadOptionsRailWidth,
   optionsRailLimits, pageForm, pendingSettingsCount, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue,
-  settingGridRow, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowGroup, type SettingRow
+  ruleDescription, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowDescription, type RowGroup, type SettingRow
 } from './options-form'
 import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
 import { effectiveModeSummary, HintActions, HintPresets, OptionsConflict } from './QueryHintOptions'
 import { appearanceHint, appearanceResults, defaultHintText, hintAppearancePage, MatchingHints, otherHintLayout, QueryHintAppearance, type AppearanceMatches, type LabelId } from './QueryHintAppearance'
 import type { QueryHintDraft } from './query-hint-draft'
-import PropertyGrid, { controlId } from './PropertyGrid'
-import { propertyGridAttribute } from './grid-rows'
+import { controlId } from './PropertyGrid'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
 import EditorTabOptionsPreview from './EditorTabOptionsPreview'
 import SqlFormattingStudio from './SqlFormattingStudio'
@@ -33,6 +32,7 @@ import { ProxySignInSection } from './ProxySignInSection'
 import { QueryHistoryOptionsSection } from './QueryHistoryOptionsSection'
 import { SsisRemoteHostSection } from './SsisRemoteHostSection'
 import { usesProxyServer } from '../../../shared/network'
+import type { SqlFormatRuleKey } from '../../../shared/formatting'
 import type { SecretStorageState } from '../../../shared/connections'
 import { highlightParts, normalizeQuery, searchAllOptions } from './search'
 import { focusToReturn, isElement, returnFocusBeside } from '../core/focus'
@@ -45,6 +45,13 @@ import { followStored, gestureClash, sameShortcuts, saveRevision, shortcutsToSav
 const shortcutsPage = 'environment.shortcuts'
 /** Its rules are saved profiles, which the footer's reset does not touch. */
 const formattingPage = 'textEditor.sqlFormatting'
+const editorTabPage = 'textEditor.editorTabAndStatusBar'
+/** Drawn by EditorTabOptionsPreview, not as plain rows. */
+const inTabStudio = (row: SettingRow) => row.key.startsWith('textEditor.editorTab.')
+const pagePrompts: Readonly<Record<string, string | undefined>> = {
+  [formattingPage]: 'Point at a rule or a setting, or move the focus to it, to see what it does.',
+  [editorTabPage]: 'Point at a setting, or move the focus to it, to see what it does.'
+}
 const noopSubscribe = () => () => {}
 const darkSwatchTheme = resolveBuiltin('dark')
 const lightSwatchTheme = resolveBuiltin('light')
@@ -295,20 +302,25 @@ function createHoverStore(): HoverStore {
   }
 }
 
-function OptionsDescriptionBar({ hover, focused, rows, errors, fallbackTitle, fallbackText }: {
+function OptionsDescriptionBar({ hover, rule, focused, rows, errors, prompt, fallbackTitle, fallbackText }: {
   readonly hover: HoverStore
+  /** The SQL formatting rule under the pointer or with the focus. */
+  readonly rule: HoverStore
   readonly focused: string | undefined
   readonly rows: readonly SettingRow[]
   readonly errors: ReadonlyMap<string, string>
+  /** What a page says before anything on it is chosen, when its first row is far from its top. Other pages describe that row. */
+  readonly prompt?: string
   readonly fallbackTitle: string
   readonly fallbackText: string
 }) {
   const hovered = useSyncExternalStore(hover.subscribe, hover.get, hover.get)
+  const hoveredRule = useSyncExternalStore(rule.subscribe, rule.get, rule.get) as SqlFormatRuleKey | undefined
   const activeKey = hovered ?? focused
-  const describedRow = rows.find(row => row.key === activeKey) ?? rows[0]
-  const described = describedRow
+  const describedRow = hoveredRule ? undefined : rows.find(row => row.key === activeKey) ?? (prompt ? undefined : rows[0])
+  const described: RowDescription = hoveredRule ? ruleDescription(hoveredRule) : describedRow
     ? { title: describedRow.def.label, text: describedRow.def.description, notes: rowNotes(describedRow.def) }
-    : { title: fallbackTitle, text: fallbackText, notes: [] }
+    : { title: fallbackTitle, text: prompt ?? fallbackText, notes: [] }
   const problem = describedRow && errors.get(describedRow.key)
   return <div className="options-description">
     <div className="options-description-head"><strong>{described.title}</strong>{described.notes.length > 0 && <span className="options-description-notes">{described.notes.join(' ')}</span>}</div>
@@ -380,6 +392,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [appearanceId, setAppearanceId] = useState<LabelId>(() => appearanceHint(setting) ?? 'outputType')
   const [focused, setFocused] = useState<string>()
   const [hoverStore] = useState(createHoverStore)
+  const [ruleStore] = useState(createHoverStore)
+  const describeRule = useCallback((key: SqlFormatRuleKey) => { ruleStore.set(key); return () => ruleStore.clear(key) }, [ruleStore])
   const [focusSeq, setFocusSeq] = useState(0)
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [error, setError] = useState('')
@@ -457,19 +471,6 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     [form, monacoSection]
   )
   const visibleRows = useMemo(() => visibleGroups.flatMap(group => group.rows), [visibleGroups])
-  const propertyGridGroups = useMemo(
-    () => form.page.layout === 'propertyGrid'
-      ? form.groups
-        .filter(group => form.page.id !== 'textEditor.editorTabAndStatusBar' || group.rows.some(row => !row.key.startsWith('textEditor.editorTab.')))
-        .map(group => ({
-          ...group,
-          rows: (form.page.id === 'textEditor.editorTabAndStatusBar'
-            ? group.rows.filter(row => !row.key.startsWith('textEditor.editorTab.'))
-            : group.rows).map(settingGridRow)
-        }))
-      : [],
-    [form]
-  )
   const showingUnified = browseScope === 'all' && (!!searchResult || modifiedOnly)
 
   // The Modified view keeps the row being edited even once it matches the saved value again, so typing or toggling it
@@ -628,11 +629,9 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     const problem = valueProblem(settingDef(key), draftRef.current[key])
     if (problem) setErrors(current => current.get(key) === problem ? current : new Map(current).set(key, problem))
   }, [])
-  const checkGridRow = useCallback((key: string) => checkRow(key as SettingKey), [checkRow])
   const hoverRow = useCallback((key: SettingKey) => hoverStore.set(key), [hoverStore])
   const leaveRow = useCallback((key: SettingKey) => hoverStore.clear(key), [hoverStore])
-  const focusGridRow = useCallback((key: string) => setFocused(key), [])
-  const hoverGridRow = useCallback((key: string | undefined) => hoverStore.set(key), [hoverStore])
+  const hoverStudioRow = useCallback((key: string | undefined) => hoverStore.set(key), [hoverStore])
   const change = useCallback((key: SettingKey, text: string) => {
     setDraft(current => setDraftValue(current, key, text))
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
@@ -650,8 +649,6 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
     setError(''); setNotice(''); setConfirmClose(false)
   }, [])
-  const changeGridRow = useCallback((key: string, text: string) => change(key as SettingKey, text), [change])
-  const resetGridRow = useCallback((key: string) => resetOneSetting(key as SettingKey), [resetOneSetting])
 
   const changeHints = (update: (next: QueryHintDraft) => void) => {
     setEdit(current => editHints(current, update))
@@ -779,13 +776,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       tree.current?.querySelector<HTMLElement>(`[data-page="${focusId}"]`)?.focus()
     } else if (!event.defaultPrevented && event.key === 'Enter' && !(isElement(target) && (target.tagName === 'SELECT' || target.tagName === 'BUTTON' || target.tagName === 'TEXTAREA'))) {
       event.preventDefault()
-      if (!(isElement(target) && target.closest(`[${propertyGridAttribute}]`))) void commit(false)
+      void commit(false)
     }
   }
 
   const searchQuery = searchResult ? query : ''
   const highlight = (label: string): ReactNode => highlightText(label, searchQuery)
-  const renderGridLabel = useMemo(() => searchQuery ? (label: string) => highlightText(label, searchQuery) : undefined, [searchQuery])
   const unifiedRows = useMemo(() => unifiedEntries.flatMap(entry => entry.settings), [unifiedEntries])
   const showDescription = (showingUnified && unifiedEntries.length > 0) || (!showingUnified && form.page.layout !== 'shortcuts')
 
@@ -861,7 +857,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 tabIndex={row.page.id === focusId ? 0 : -1} data-page={row.page.id} data-count={count ? String(count) : undefined} data-modified={hasMod || undefined}
                 style={{ paddingLeft: 12 + (row.level - 1) * 14 }}
                 onClick={() => showPage(row.page.id, row.page.id)} onFocus={() => setTreeFocus(row.page.id)}>
-                <span className="options-twisty">{row.expandable && <Icon name="chevron-right" />}</span>{highlight(row.page.title)}
+                <span className="options-twisty">{row.expandable && <Icon name="chevron-right" />}</span><span>{highlight(row.page.title)}</span>
               </li>
             })}
           </ul>}
@@ -905,23 +901,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           {form.page.layout === 'shortcuts'
             ? <ShortcutsPage draft={shortcutDraft} stored={shortcutEdit.base.file} platform={platform} files={shortcuts} capture={capture} linked={linked} onOpenPage={showPage}
               salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onStatus={setNotice} onChange={next => { setShortcutDraft(next); setError(''); setNotice(''); setConfirmClose(false) }} />
-            : form.page.layout === 'propertyGrid'
-              ? <>
-                {form.page.id === 'textEditor.editorTabAndStatusBar' && (
-                  <EditorTabOptionsPreview
-                    draft={draft}
-                    theme={themeState?.active}
-                    errors={errors}
-                    onChange={change}
-                    onReset={resetOneSetting}
-                    onFocusKey={focusGridRow}
-                    onHoverKey={hoverGridRow}
-                  />
-                )}
-                <PropertyGrid label={form.page.title} groups={propertyGridGroups} idPrefix="setting-" fieldSize="dense" focused={focused} errors={errors}
-                  onFocusRow={focusGridRow} onHoverRow={hoverGridRow} onBlurRow={checkGridRow} onChange={changeGridRow} onResetRow={resetGridRow} renderLabel={renderGridLabel} />
-              </>
-              : <div className="options-form">
+            : <div className="options-form">
                 {form.provider === 'theme' && (themeState
                   ? <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />
                   : <p className="options-note">{highlight('Color theme')}: View › Theme</p>)}
@@ -935,7 +915,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                   </div>
                   {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
                 </div>}
-                {form.page.id === formattingPage && <SqlFormattingStudio draft={draft} theme={themeState?.active} />}
+                {form.page.id === formattingPage && <SqlFormattingStudio draft={draft} theme={themeState?.active} onDescribeRule={describeRule} />}
+                {form.page.id === editorTabPage && <EditorTabOptionsPreview draft={draft} theme={themeState?.active} errors={errors} onChange={change} onReset={resetOneSetting} onFocusKey={setFocused} onHoverKey={hoverStudioRow} />}
                 {form.page.id === hintAppearancePage ? <>
                   {groups([{ label: 'Label defaults', rows: visibleRows.filter(defaultHintText) }])}
                   <QueryHintAppearance id={appearanceId} hints={hints} draft={draft} errors={errors} onChange={change}
@@ -943,7 +924,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                     onSelect={selectAppearance}
                     onReset={() => changeHints(next => next.reset({ id: appearanceId, page: hintAppearancePage }))} />
                   {groups([{ label: 'Layout and visibility', rows: visibleRows.filter(otherHintLayout) }])}
-                </> : groups(visibleGroups)}
+                </> : groups(form.page.id === editorTabPage ? visibleGroups.filter(group => !group.rows.every(inTabStudio)) : visibleGroups)}
                 {form.page.id === 'textEditor.queryHints.general' && <HintPresets hints={hints} onEdit={changeHints} />}
                 {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
                 {form.page.id === 'environment.queryHistory' && <QueryHistoryOptionsSection />}
@@ -953,9 +934,9 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
         </>}
       </div>
     </ResizableSplit>
-    {showDescription && <OptionsDescriptionBar hover={hoverStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
+    {showDescription && <OptionsDescriptionBar hover={hoverStore} rule={ruleStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
       fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
-      fallbackText={showingUnified ? '' : form.page.description ?? ''} />}
+      prompt={showingUnified ? undefined : pagePrompts[form.page.id]} fallbackText={showingUnified ? '' : form.page.description ?? ''} />}
     {error && <p className="connect-error options-error" role="alert">{error}</p>}
     {conflicts.length > 0 && <OptionsConflict keys={conflicts} onResolve={keep => {
       setEdit(current => resolveOptionsConflict(current, conflicts, keep))

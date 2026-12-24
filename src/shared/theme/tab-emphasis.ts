@@ -18,10 +18,9 @@ export type DialectIconColoring = typeof dialectIconColoringValues[number]
 
 export type TabEmphasisControl = 'color' | 'barH' | 'wash' | 'frame' | 'inactiveOp' | 'stripePct'
 
+/** What a style sets and lets the user change. Its name is its choice's label in the activeTabEmphasis setting. */
 export interface TabStyleSpec {
   readonly id: ActiveTabEmphasis
-  readonly label: string
-  readonly shortLabel: string
   readonly description: string
   readonly isDefault?: boolean
   readonly span2?: boolean
@@ -40,8 +39,6 @@ export const defaultInactiveTabOpacity = 90
 export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = {
   abCombined: {
     id: 'abCombined',
-    label: 'A + B. Bottom Bar + Accent Wash',
-    shortLabel: 'Bottom bar + wash (A + B)',
     description: 'Bottom indicator bar + soft accent wash + side hairlines + muted inactive top stripes.',
     isDefault: true,
     span2: true,
@@ -55,8 +52,6 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
   },
   bottomBar: {
     id: 'bottomBar',
-    label: 'A. Bottom Bar',
-    shortLabel: 'Bottom bar (A)',
     description: 'Bottom focus bar paired with an elevated active tab surface.',
     barH: '2.5',
     washPct: 0,
@@ -68,8 +63,6 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
   },
   accentWash: {
     id: 'accentWash',
-    label: 'B. Accent Wash',
-    shortLabel: 'Accent wash + frame (B)',
     description: 'Soft accent wash with crisp side hairlines.',
     barH: '2.5',
     washPct: 14,
@@ -81,8 +74,6 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
   },
   floatingPill: {
     id: 'floatingPill',
-    label: 'C. Floating Pill',
-    shortLabel: 'Floating pill (C)',
     description: 'Elevated rounded pill with an outline ring and subtle shadow.',
     barH: '2.5',
     washPct: 6,
@@ -94,8 +85,6 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
   },
   leftBar: {
     id: 'leftBar',
-    label: 'D. Left Bar',
-    shortLabel: 'Left accent bar (D)',
     description: 'Full-height left focus bar on an elevated active tab surface.',
     barH: '3',
     washPct: 4,
@@ -107,8 +96,6 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
   },
   contrastSplit: {
     id: 'contrastSplit',
-    label: 'E. Top Focus',
-    shortLabel: 'Top focus / bottom color (E)',
     description: 'Dedicated top focus bar with connection color along the bottom edge.',
     barH: '3',
     washPct: 0,
@@ -120,8 +107,6 @@ export const tabStyleSpecs: Readonly<Record<ActiveTabEmphasis, TabStyleSpec>> = 
   },
   baseline: {
     id: 'baseline',
-    label: '0. Classic Bold',
-    shortLabel: 'Classic bold only (0)',
     description: 'Classic top connection stripe with bold active tab title.',
     barH: '2.5',
     washPct: 0,
