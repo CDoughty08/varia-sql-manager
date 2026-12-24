@@ -149,8 +149,16 @@ const run = (id: number, status = 7) => ({ ok: true as const, value: { elapsedMs
   runs: packageRuns.filter(other => other <= id).map(other => ({ id: other, status: other === id ? status : 7, created: '2026-05-01T10:00:00Z', started: '2026-05-01T10:00:00Z', ended: '2026-05-01T10:00:05Z', errors: 0, warnings: 0, caller: 'ana' })),
   ...id < 105 ? { newer: id + 1 } : {}
 } } })
+/** Types `text` in a field, as a user does, without leaving it. */
+const type = (field: HTMLInputElement, text: string) => act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text); field.dispatchEvent(new Event('input', { bubbles: true })) })
 const button = (root: ParentNode, name: string) => [...root.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
 const settle = () => act(() => settled(6))
+/** Enter on the first row of a package's Runs. */
+const openRow = async (host: HTMLElement) => {
+  const rows = host.querySelector<HTMLElement>('[role="grid"][aria-label="Runs"]')!
+  for (const key of ['Home', 'Enter']) await act(async () => { rows.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: key === 'Home', bubbles: true, cancelable: true })) })
+  await settle()
+}
 /** The columns of a running execution's own messages grid: each one's name, the text it leaves room for and the most it takes. */
 const liveMessages = async ({ operations, api, live, mount }: Pick<ReturnType<typeof setup>, 'operations' | 'api' | 'live' | 'mount'>) => {
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, 2)) as never)
@@ -228,6 +236,9 @@ it('keeps the path, the arrows and the focus without the server, offering no run
   const id = operations.openPackage('source', daily.folder, daily.project, daily.package)
   await mount([id])
   await settle()
+  await openRow(host)
+  expect(host.querySelector('.document-title')!.textContent).toBe('Execution 105')
+  await act(async () => operations.step(id, -1))
   await act(async () => { operations.openExecution('source', 104) })
   await settle()
   await act(async () => { operations.openExecution('source', 105) })
@@ -260,6 +271,9 @@ it('keeps the path, the arrows and the focus without the server, offering no run
   await settle()
   expect(shown()).toEqual(['Daily.dtsx', 'Disconnected'])
   expect(button(host, 'Last execution').disabled).toBe(true)
+  const { trail } = operations.get(id)!
+  await openRow(host)
+  expect(operations.get(id)!.trail).toBe(trail)
   expect([...host.querySelectorAll('.ssis-history-bar')].filter(item => item.getAttribute('aria-disabled') !== 'true')).toEqual([])
   await act(async () => { operations.go(id, { kind: 'package', ...daily, package: 'Other.dtsx' }) })
   expect(shown()).toEqual(['Other.dtsx', 'Disconnected'])
@@ -368,6 +382,21 @@ it('says why a running execution no longer updates and reads it again, with the 
   await settle()
   expect(isLive()).toBe(true)
   expect(document.activeElement).toBe(older)
+})
+
+it('says that the server is not connected, not that a Refresh would help, once a running execution whose updates stopped lost it too', async () => {
+  const { operations, connections, id, chip, end } = await running()
+  await end()
+  expect(chip()!.textContent).toBe('Live updates stopped')
+  await act(async () => connections.replace('source', { ...connectionInfo('source'), lost: true } as never, connectionOptions))
+  await settle()
+  expect(operations.connected(id)).toBe(false)
+  expect(chip()!.textContent).toBe('Disconnected')
+  await act(async () => chip()!.click())
+  const reason = document.querySelector('.ssis-state-popover')!
+  expect(reason.textContent).toContain('is not connected')
+  expect(reason.textContent).not.toContain(executionText.running)
+  expect(button(reason, 'Refresh')).toBeUndefined()
 })
 
 it('shows a failed refresh of a running execution in place of its live pill, with Retry', async () => {
@@ -1032,7 +1061,7 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   await act(async () => button(host, 'Filters').click())
   await act(async () => button(popover()!, 'Failed').click())
   const folder = popover()!.querySelector<HTMLInputElement>('.ssis-filter-field input')!
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(folder, 'Finance'); folder.dispatchEvent(new Event('input', { bubbles: true })) })
+  await type(folder, 'Finance')
   await act(async () => button(host, 'Filters, 1 on').click())
   expect(popover()).toBeNull()
   expect(operations.get(id)!.filters).toMatchObject({ folder: 'Finance' })
@@ -1069,7 +1098,7 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   await act(async () => button(host, 'Filters').click())
   const typed = popover()!.querySelector<HTMLInputElement>('.ssis-filter-field input')!
   typed.focus()
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(typed, 'Sales'); typed.dispatchEvent(new Event('input', { bubbles: true })) })
+  await type(typed, 'Sales')
   await resize(1400)
   expect(popover()).toBeNull()
   expect(operations.get(id)!.filters).toMatchObject({ folder: 'Sales' })
@@ -1084,12 +1113,27 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   expect(focused).toEqual([id])
   // Without the server there is nothing to filter: the popover closes, and stays closed once it is back.
   await act(async () => button(host, 'Filters').click())
-  expect(popover()).not.toBeNull()
+  const unfinished = popover()!.querySelector<HTMLInputElement>('.ssis-filter-field input')!
+  unfinished.focus()
+  await type(unfinished, 'Fina')
   await act(async () => connections.replace('source', { ...connectionInfo('source'), lost: true } as never, connectionOptions))
   expect(operations.connected(id)).toBe(false)
   expect(popover()).toBeNull()
-  await act(async () => connections.replace('source', connectionInfo('source'), connectionOptions))
+  // A name still being typed was not left by the user: it filters nothing, then or by a count pressed while it is out of sight.
+  expect(operations.get(id)!.filters.folder).toBeUndefined()
+  await act(async () => connections.replace('source', connectionInfo('source', 2), connectionOptions))
+  expect(operations.connected(id)).toBe(true)
   expect(popover()).toBeNull()
+  expect(button(host, 'Filters')).toBeDefined()
+  await act(async () => host.querySelector<HTMLButtonElement>('.ssis-tile')!.click())
+  expect(operations.get(id)!.filters.statuses).toBeDefined()
+  expect(operations.get(id)!.filters.folder).toBeUndefined()
+  // It waits in its field, and applies as any other once that is left.
+  await act(async () => button(host, 'Filters, 1 on').click())
+  expect(popover()!.querySelector<HTMLInputElement>('.ssis-filter-field input')!.value).toBe('Fina')
+  await act(async () => button(host, 'Filters, 1 on').click())
+  expect(operations.get(id)!.filters.folder).toBe('Fina')
+  expect(handle.args.at(-1)).toMatchObject({ folder: 'Fina' })
 })
 
 it('shows a stop on its way once: in the list\'s header, or in a narrow tab in the header of the preview in its place', async () => {
@@ -1130,8 +1174,9 @@ it('says as of when its counts are once the server is disconnected, and turns th
   const contexts = () => [...host.querySelectorAll('.ssis-tile')].map(tile => tile.textContent!.split('—').at(-1))
   const controls = () => [...host.querySelectorAll<HTMLButtonElement>('.ssis-tile, .ssis-filters button, .ssis-filters input, .ssis-filters select')]
   expect(contexts()).toEqual(['Now', 'Now', 'Last 24 hours', 'Last 24 hours', 'Last 24 hours'])
-  const shown = controls()
-  host.querySelector<HTMLInputElement>('.ssis-filters input')!.focus()
+  const shown = controls(), folder = host.querySelector<HTMLInputElement>('.ssis-filters input')!
+  folder.focus()
+  await type(folder, 'Fina')
   const focused: string[] = []
   const focus = operations.focus.bind(operations)
   operations.focus = target => { focused.push(target); focus(target) }
@@ -1147,6 +1192,12 @@ it('says as of when its counts are once the server is disconnected, and turns th
   expect(controls()).toEqual(shown)
   expect(controls().filter(control => !control.disabled)).toEqual([])
   expect(focused).toEqual([id])
+  // The name being typed there stays, but filters nothing: only leaving the field does that.
+  await act(async () => folder.dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
+  expect(folder.value).toBe('Fina')
+  expect(operations.get(id)!.filters.folder).toBeUndefined()
+  // A count says which read it is from.
+  expect(host.querySelector<HTMLElement>('.ssis-tile')!.title).toBe(`Read at 09:41:07, before ${operations.get(id)!.label} was disconnected`)
 })
 
 it('moves no chip when a task narrows the messages, and names a warning in its own colour', async () => {
@@ -1303,7 +1354,9 @@ it('marks a section heading under the pointer by its fill alone, not a line unde
 
 it('lists an execution\'s details as the properties pages list theirs', async () => {
   const { operations, api, host, mount } = setup()
-  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const named = run(105)
+  Object.assign(named.value.model.overview, { stoppedBy: 'ben', server: 'source', machine: 'worker-1' })
+  api.executionSsis.mockImplementation((async () => named) as never)
   const id = operations.openExecution('source', 105)
   await mount([id])
   await settle()
@@ -1312,7 +1365,15 @@ it('lists an execution\'s details as the properties pages list theirs', async ()
   expect(details.className).toBe('fact-grid compact')
   expect([...details.querySelectorAll('dt')].map(term => term.textContent)).toContain('Executed as')
   expect(button(details, 'Copy Package')).toBeDefined()
-  expect([...details.querySelectorAll('.fact-grid-row')].find(item => item.textContent!.startsWith('Environment'))!.textContent).toContain('None')
+  const row = (label: string) => [...details.querySelectorAll('.fact-grid-row')].find(item => item.querySelector('dt')!.textContent === label)!
+  expect(row('Environment').textContent).toContain('None')
+  // Names are in the code font, numbers and words in the page's own.
+  const names = () => [...details.querySelectorAll('.fact-grid-row')].filter(item => item.querySelector('.fact-grid-val.mono')).map(item => item.querySelector('dt')!.textContent)
+  expect(names()).toEqual(['Folder', 'Project', 'Package', 'Executed as', 'Caller', 'Stopped by', 'Server', 'Machine'])
+  Object.assign(named.value.model.overview, { environment: 'Production' })
+  await act(async () => operations.refreshPlace(id))
+  await settle()
+  expect(names()).toContain('Environment')
 })
 
 it('limits renders to the changed document when patching a tab or refreshing its place', async () => {
@@ -1346,9 +1407,21 @@ it('shows what is off, on its way or picked: dimmed, or outlined where a theme l
   const css = (selector: string, at: string[] = []) => Object.fromEntries(stylesheetRules().filter(rule => rule.at.join() === at.join() && rule.selector === selector).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
   expect(css('.document-frame[data-ssis-reading] :is(.ssis-page, .document-facts)').opacity).toBe('.5')
   expect(css('.ssis-filters :is(input, select):disabled').opacity).toBe('.5')
-  const off = ':is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]'
-  expect(css(`${off}, ${off}:hover`)).toMatchObject({ color: 'var(--varia-disabledForeground)', cursor: 'default' })
-  expect(css('.ssis-history-bar[data-compare-selected]:not(:focus-visible)', ['@media (forced-colors: active)']).outline).toBe('2px solid CanvasText')
+  const forced = ['@media (forced-colors: active)'], off = ':is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]'
+  // As dim as the disabled buttons beside them, but for the focus ring one can have.
+  expect(css(`${off}, ${off}:hover`)).toMatchObject({ opacity: css('button:disabled').opacity, cursor: 'default' })
+  expect(css(`${off}:focus-visible`)).toEqual({ opacity: '1', color: 'var(--varia-disabledForeground)' })
+  expect(css(`${off}:focus-visible > .codicon`, ['@media (forced-colors: none)']).opacity).toBe('.5')
+  expect(css(`${off}, ${off}:hover, ${off}:focus-visible`, forced)).toEqual({ opacity: '1', color: 'GrayText', 'border-color': 'GrayText' })
+  expect(css('.ssis-history-bar[data-compare-selected]:not(:focus-visible)', forced).outline).toBe('2px solid CanvasText')
+  // What stops a run is in red, a state's chip and a task's delta in their tone's colour.
+  expect(css('.ssis-stop-actions button.danger, .ssis-stop-actions button.danger:hover:not(:disabled)').color).toBe('var(--varia-errorForeground)')
+  for (const tone of ['info', 'warning', 'critical']) {
+    const chip = `.state-chip-trigger.ssis-state-chip[data-pill="${tone}"]`
+    expect(css(`${chip}, ${chip}:is(:hover, [aria-expanded="true"])`)).toEqual({ background: `var(--varia-statusPill-${tone}Background)`, color: `var(--varia-statusPill-${tone}Foreground)` })
+  }
+  expect(css('.ssis-cmp-delta[data-direction="regression"]').color).toBe('var(--varia-warningForeground)')
+  expect(css('.ssis-cmp-delta[data-direction="improvement"]').color).toBe('var(--varia-notificationsSuccessIcon-foreground)')
   // A narrow tab's tiles give their height to the rows, and a caption is written as its words are.
   expect(css('.ssis-monitor[data-compact="true"] .ssis-tile .tile').padding).toBe('var(--varia-space-1) var(--varia-space-2)')
   expect(css('.ssis-cmp-delta-hero-caption')).toMatchObject({ 'font-size': 'var(--varia-size-xs)' })

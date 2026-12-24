@@ -1412,6 +1412,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const handle = this.handles.get(id)
     if (!handle || !this.live(id)) {
       this.fetchedFilters.set(id, filters)
+      // A Reconnect resumes the view with the args it has, so they follow the filters shown.
+      handle?.setArgs(operationsArgs(filters))
       return
     }
     const status = handle.getSnapshot().status

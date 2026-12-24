@@ -828,6 +828,15 @@ describe('Integration Services Operations documents', () => {
     expect(service.ended(id)).toBeUndefined()
     expect(commands.isEnabled('ssis.refreshOperations')).toBe(false)
   })
+  it('gives filters that change without the server to the view a Reconnect resumes, and reads nothing for them', () => {
+    const { operations: service, connections, handle } = operations()
+    const id = service.open('c1', 'operations')
+    connections.remove('c1')
+    expect(service.connected(id)).toBe(false)
+    service.update(id, filters => ({ ...filters, folder: 'Finance' }))
+    expect(handle().args.at(-1)).toMatchObject({ folder: 'Finance' })
+    expect(handle().refreshes).toBe(0)
+  })
   it('logs nothing when the rows a selected operation is read from are gone, only what went wrong otherwise', async () => {
     const { operations: service, connections } = operations()
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})

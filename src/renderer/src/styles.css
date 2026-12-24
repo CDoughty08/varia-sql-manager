@@ -3767,8 +3767,13 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-filters :is(input, select):disabled { opacity: .5; }
 .ssis-filter-prefix { gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .ssis-filter-clear { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
-/* Both can hold the keyboard focus with nothing to do: their words and icon are dimmed, not the focus ring. */
-:is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"], :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:hover { color: var(--varia-disabledForeground); cursor: default; background: transparent; }
+/* Both can hold the keyboard focus with nothing to do: drawn as a disabled button is, but for the focus ring, which is not dimmed. */
+:is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"], :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:hover { opacity: .4; color: var(--varia-button-secondaryForeground); cursor: default; background: transparent; }
+:is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:focus-visible { opacity: 1; color: var(--varia-disabledForeground); }
+@media (forced-colors: none) { :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:focus-visible > .codicon { opacity: .5; } }
+@media (forced-colors: active) {
+  :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"], :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:hover, :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:focus-visible { opacity: 1; color: GrayText; border-color: GrayText; }
+}
 .ssis-operations-grid { position: relative; display: flex; flex: 1; min-height: 160px; border: 1px solid var(--varia-panel-border); }
 /* Under the column headers, so an empty window still names its columns. */
 .ssis-operations-empty { position: absolute; inset: var(--varia-space-5) 0 0; background: var(--varia-resultsGrid-background); }

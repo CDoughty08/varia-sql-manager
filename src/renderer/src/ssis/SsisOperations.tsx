@@ -68,7 +68,7 @@ const windowFieldId = (documentId: string) => `${documentId}-filter-window`
 
 /**
  * A name filter: typing changes nothing until Enter or leaving the field (each change filters the window); Escape puts
- * back what applies.
+ * back what applies. A field turned off with the connection was not left: what was typed waits in it.
  */
 function TextField({ id, field, label, value, draft, disabled, onDraft, onCommit }: {
   readonly id: string; readonly field: TextFilter; readonly label: string; readonly value: string; readonly draft: string; readonly disabled: boolean
@@ -82,7 +82,7 @@ function TextField({ id, field, label, value, draft, disabled, onDraft, onCommit
   return <span className="ssis-filter-field">
     <label htmlFor={inputId}>{label}</label>
     <input id={inputId} type="text" spellCheck={false} disabled={disabled} value={draft} maxLength={filterBounds[field]} onChange={event => onDraft(event.target.value)} onKeyDown={keyDown}
-      onBlur={() => { if (draft !== value) onCommit(draft) }} />
+      onBlur={() => { if (!disabled && draft !== value) onCommit(draft) }} />
   </span>
 }
 
@@ -263,8 +263,8 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
   }, [connected, service, documentId])
   const unfold = (open: boolean) => {
     setUnfolded(open ? 'filters' : undefined)
-    // A name still being typed applies as it does when its field is left.
-    if (!open && textFields.some(({ field }) => drafts[field] !== (state.filters[field] ?? ''))) updateWithDrafts(current => current)
+    // A name still being typed applies as it does when its field is left, but waits when the popover went with the connection.
+    if (!open && connected && textFields.some(({ field }) => drafts[field] !== (state.filters[field] ?? ''))) updateWithDrafts(current => current)
   }
   // A tab made wide shows its filters in place: the popover does not come back when the tab is narrow again, and the focus
   // it held goes to the list.
@@ -321,7 +321,8 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
             const pressed = tilePressed(state.filters, tile)
             return <button key={tile.series} type="button" className="ssis-tile" disabled={!connected} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context })}
               title={readAt ? `Read at ${readAt}, before ${state.label} was disconnected` : pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
-              onClick={() => updateWithDrafts(filters => toggleTile(filters, tile))}>
+              // A narrow tab's fields are out of sight: what still waits in one is not this press's to apply.
+              onClick={() => { if (compact) service.update(documentId, filters => toggleTile(filters, tile)); else updateWithDrafts(filters => toggleTile(filters, tile)) }}>
               <Tile caption={tile.label} value={value} context={context} />
             </button>
           })}
@@ -1120,7 +1121,8 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const headerState = <span className="ssis-run-state-pills">
     {held ? <StatusPill tone="running" label="Loading" />
       : streamEnded ? <ProblemChip documentId={documentId} tone="warning" label="Live updates stopped">
-        {connected && !read?.error ? <>
+        {/* Without the server the page says Disconnected instead: following() forgets the stream that ended. */}
+        {!read?.error ? <>
           <p className="ssis-properties-note">{runningNow ? executionText.running : 'Refresh reads what the run logged since.'}</p>
           <div className="ssis-stop-actions"><button type="button" disabled={read?.loading} onClick={() => operations.refreshPlace(documentId)}>Refresh</button></div>
         </> : problem}
