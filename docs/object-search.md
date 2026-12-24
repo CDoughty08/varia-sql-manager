@@ -1140,7 +1140,8 @@ BigQuery's `phase` — `projects`, `names` or `details` — and, from a full bui
 the saved index are unchecked,
 relayed only to the requesting window, at most 4 a second) and `explorer.search` (15 s) run on the explorer lane and are
 cancelled with `explorerCancel` by `requestId`; docs/ipc.md has the details. Failures are values: an invalid pattern
-answers `problem`, and skipped databases are listed in the status. Both methods serve BigQuery connections too: `explorer.index`
+answers `problem`; a valid one that took too long on one definition answers `problem` with `timedOut`, which is that
+server's own and not the pattern's; and skipped databases are listed in the status. Both methods serve BigQuery connections too: `explorer.index`
 takes BigQuery's `starredProjects`, `allProjects`, `maxProjects`, `scope` (a project, or a project's dataset), `bulk` and `skipShortLived` (SQL Server refuses them), `stale`
 (a check) on either engine, and on SQL Server with `stale` either `database` (a database to check whatever its age, at most
 128 UTF-16 units) or `checkAll` (every database and the server; BigQuery refuses both), and

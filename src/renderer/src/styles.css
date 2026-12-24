@@ -517,9 +517,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  * The label grows from nothing to its text (basis 0, max-width max-content), ahead of the sublabel (its grow factor), and
  * the row's end takes the rest; when the row is short of room the label keeps the smaller of its text and its width, min(35
  * cqw, 10em): the automatic minimum of a flex item that clips rather than scrolls (overflow: clip) is the smaller of its
- * min-content and its specified width. So a server's tag shows whole beside a short name, and a long name keeps a share.
+ * min-content and its specified width. So a server's tag shows whole beside a short name, and a long name keeps a share. The
+ * share is no more than a row has after its indent, arrow, icon and gaps (48 px; cqw leaves out the padding), so a deep
+ * row's name is cut in the pane instead of making it scroll sideways.
  */
-.oe-label { flex: 1000 1 0; width: min(35cqw, 10em); max-width: max-content; overflow: clip; text-overflow: ellipsis; unicode-bidi: isolate; }
+.oe-label { --oe-label-room: max(0px, 100cqw - var(--oe-indent, 0px) - 49px); --oe-label-share: min(35cqw, 10em, var(--oe-label-room)); flex: 1000 1 0; width: var(--oe-label-share); max-width: max-content; overflow: clip; text-overflow: ellipsis; unicode-bidi: isolate; }
 .explorer-row.folder .oe-label { color: var(--varia-objectExplorer-headingForeground); }
 .explorer-row.system-folder .oe-label { color: var(--varia-objectExplorer-sublabelForeground); }
 .explorer-row.system-folder .oe-icon.folder { opacity: 0.72; }
@@ -542,7 +544,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.has-chips { --oe-label-spared: calc(34px + var(--oe-first-digits, 0) * 0.65em); --oe-label-most: calc(100cqw - var(--oe-indent) - 55px - var(--oe-label-spared)); --oe-label-share: min(35cqw, 10em); flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: clip; }
 .explorer-row.static-chips { --oe-label-share: 65cqw; --oe-label-spared: 0px; }
 .explorer-row.has-chips.oe-pinned-item { --oe-label-spared: calc(58px + var(--oe-first-digits, 0) * 0.65em); }
-.explorer-row.has-chips > .oe-twistie { margin-block: calc((var(--varia-row) - 16px) / 2); }
+.explorer-row:is(.has-chips, .counted) > .oe-twistie { margin-block: calc((var(--varia-row) - 16px) / 2); }
 /* The label's lead over the sublabel is the base rules' 1000 to 1, and the sublabel's over the end 100 to 1. */
 .explorer-row.has-chips > .oe-label { flex: 100000 1 auto; width: calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most)))); min-width: 0; }
 .explorer-row.has-chips > .explorer-rename { flex: 100000 1 clamp(0px, var(--oe-label-most), 9em); }
@@ -561,6 +563,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.has-chips > .oe-end :is(.status-pill, .oe-actions) { pointer-events: auto; }
 /* The sublabel takes only the space the label leaves (basis 0), so a label that fits never ellipsizes for its sublabel. */
 .oe-sublabel { min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-sm); color: var(--varia-objectExplorer-sublabelForeground); }
+/* "(filtered)" takes what the label's share leaves, and the share leaves it 3em, so a folder never looks unfiltered. */
+.explorer-row:has(> .oe-filtered) > .oe-label { --oe-label-share: min(35cqw, 10em, max(0px, var(--oe-label-room) - 3em - var(--varia-space-1))); }
+.explorer-row > .oe-filtered { flex: 100 1 auto; width: calc-size(max-content, min(size, max(3em, 100cqw - var(--oe-indent) - 49px - min(35cqw, 10em) - var(--varia-space-1)))); max-width: max-content; min-width: 0; overflow: clip; text-overflow: ellipsis; }
 .oe-filtered, .explorer-row.progress .oe-text { color: var(--varia-objectExplorer-countForeground); }
 .explorer-row[aria-selected="true"] .oe-label, .explorer-row[aria-selected="true"] .oe-filtered, .explorer-row[aria-selected="true"] .oe-text, .explorer-row[aria-selected="true"] .oe-actions button, .explorer-row[aria-selected="true"] .oe-count { color: inherit; }
 .oe-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
@@ -578,6 +583,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-end > .environment-tag:not([data-custom]) { flex: none; max-width: none; }
 .oe-server-top:has(> .oe-end > .environment-tag:not([data-custom])) > .oe-end { flex-shrink: 0; }
 .oe-server-top:has(> .oe-end > .environment-tag:not([data-custom])) > .oe-label { min-width: 0; }
+/*
+ * An item count shows whole or not at all: where it does not fit beside the label's share, the end wraps below the row, which
+ * clips it, and the label takes its room (the tooltip still says the count).
+ */
+.explorer-row.counted { flex-wrap: wrap; align-content: flex-start; overflow: clip; }
 .oe-count { flex: none; color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .oe-dot { flex: none; box-sizing: border-box; width: 8px; height: 8px; margin: 0 var(--varia-space-1); border: 2px solid var(--varia-objectExplorer-connectedIndicator); border-radius: 50%; background: var(--varia-objectExplorer-connectedIndicator); }
 .oe-dot[data-state="error"] { border-color: var(--varia-objectExplorer-connectionErrorIndicator); background: transparent; }

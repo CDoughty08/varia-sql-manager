@@ -627,11 +627,13 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: 
     </button>
   </span> : node.pinnedItem ? <PinnedItemActions rowId={rowId} label={node.label} onUnpin={actions.unpin} /> : undefined
   const folderBadge = isConnectionFolder ? <ConnectionFolderBadge count={node.total ?? 0} live={node.connectionFolderLiveCount ?? 0} /> : undefined
+  const count = itemCount(node), counted = count !== undefined && !chips?.length
+  const rowStyle = { ...style, '--oe-indent': `${(level - 1) * explorerLimits.indent}px`, ...chips?.length ? { '--oe-first-digits': chips[0].value?.length ?? 0 } : {} } as CSSProperties
   const rowIcon = isPinnedFolder ? 'pinned' : folder && node.expanded ? 'folder-opened' : node.icon
   return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId}
-    className={`explorer-row${folder ? ' folder' : ''}${systemFolder ? ' system-folder' : ''}${isPinnedFolder ? ' oe-pinned-folder' : ''}${isConnectionFolder ? ' oe-connection-folder' : ''}${node.pinnedItem ? ' oe-pinned-item' : ''}${column ? ' column' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed ? ' dimmed' : ''}${chips?.length ? ' has-chips' : ''}${staticChips?.length ? ' static-chips' : ''}`}
+    className={`explorer-row${folder ? ' folder' : ''}${systemFolder ? ' system-folder' : ''}${isPinnedFolder ? ' oe-pinned-folder' : ''}${isConnectionFolder ? ' oe-connection-folder' : ''}${node.pinnedItem ? ' oe-pinned-item' : ''}${column ? ' column' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed ? ' dimmed' : ''}${chips?.length ? ' has-chips' : ''}${staticChips?.length ? ' static-chips' : ''}${counted ? ' counted' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
-    aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={rowDescription(node, note)} title={clip(tooltip)} style={chips?.length ? { ...style, '--oe-indent': `${(level - 1) * explorerLimits.indent}px`, '--oe-first-digits': chips[0].value?.length ?? 0 } as CSSProperties : style} draggable={(draggable && !renaming) || undefined}
+    aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={rowDescription(node, note)} title={clip(tooltip)} style={rowStyle} draggable={(draggable && !renaming) || undefined}
     data-peekable={peekable || undefined} data-drop={drop} data-focused={focused ? '' : undefined}
     onMouseDown={select} onDoubleClick={() => { if (expandable) actions.toggle(rowId); else actions.activate(rowId) }}
     onClick={(event: MouseEvent) => rowClick(actions, rowId, event, expandable)}
@@ -650,7 +652,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: 
     {agent && status?.sublabel && <span className="oe-sublabel">{displayText(status.sublabel)}</span>}
     {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}
     {chips && chips.length > 0 && <span className="oe-chips-room" aria-hidden="true" />}
-    <RowEnd count={itemCount(node)} active={active} actions={starAction}>
+    <RowEnd count={count} active={active} actions={starAction}>
       {folderBadge}
       {chips && chips.length > 0 && <StatusChips chips={chips} {...agentJob && status?.waiting ? { waiting: status.waiting } : {}} />}
     </RowEnd>

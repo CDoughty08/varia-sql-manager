@@ -2130,9 +2130,25 @@ try {
     await page.mouse.move(x + delta + Math.sign(delta), y, { steps: 5 })
     await page.mouse.up()
   }
+  // A folder's item count shows whole or not at all, however deep the folder is, and no row makes the tree scroll sideways.
+  const columnsPath = ['server-b', 'Databases', 'AppData', 'Tables', 'dbo.Orders', 'Columns']
+  const countFit = async digits => (await explorerRow(page, ...columnsPath)).evaluate((row, { part, digits }) => {
+    const count = row.querySelector(part.explorerCount), tree = row.closest(part.explorerTree), listed = count.textContent
+    count.textContent = digits
+    const fits = [...tree.querySelectorAll(part.explorerCount)].map(item => {
+      const box = item.getBoundingClientRect(), own = item.closest('[role="treeitem"]').getBoundingClientRect()
+      return box.top >= own.bottom ? 'hidden' : box.bottom <= own.bottom && box.right <= tree.getBoundingClientRect().left + tree.clientLeft + tree.clientWidth ? 'whole' : 'cut'
+    })
+    const box = count.getBoundingClientRect(), label = row.querySelector(part.explorerLabel)
+    const result = { count: box.top >= row.getBoundingClientRect().bottom ? 'hidden' : 'whole', cut: fits.filter(fit => fit === 'cut').length, name: label.scrollWidth <= label.clientWidth, sideways: tree.scrollWidth > tree.clientWidth }
+    count.textContent = listed
+    return result
+  }, { part, digits })
+  for (const digits of ['2', '13']) expect(await countFit(digits)).toEqual({ count: 'whole', cut: 0, name: true, sideways: false })
   const originalWidth = await explorerWidth()
   await resizeExplorer(180)
   await expect.poll(explorerWidth).toBe(200)
+  for (const digits of ['2', '13']) expect(await countFit(digits)).toEqual({ count: 'hidden', cut: 0, name: true, sideways: false })
   const paneBox = await explorerPane.boundingBox(), titleBox = await explorerTitle.boundingBox(), moveMenu = await paneMenu.boundingBox()
   const headerHeight = Math.round((await page.locator(part.explorerHeader).boundingBox()).height)
   const toolBoxes = await explorerToolbar(page).getByRole('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()))
