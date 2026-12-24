@@ -8,7 +8,7 @@ import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import {
   activeDocument, backendReady, banner, closeDocumentButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorAreaRoot, editorGroups, editorGroupSash, editorStatus, editorText, editorViewLines, focusQueryWindow,
   expectEditorShown, explorerSearchBox, explorerTree, gridCell, movePane, moveQueryToWindow, outputPane, newQueryInGroupButton, openMenus, outputView, pane, paneTab, part, planCanvas, planViewer,
-  popoutTab, popoutTabs, queryPopoutDragHandle, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton, editorTextbox } from './fixtures/ui.mjs'
+  popoutTab, popoutTabs, queryPopoutDockButton, queryPopoutDragHandle, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton, editorTextbox } from './fixtures/ui.mjs'
 import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 
 await mkdir('artifacts', { recursive: true })

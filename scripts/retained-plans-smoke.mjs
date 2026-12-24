@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkLargeComparison } from './fixtures/plan-comparison.mjs'
-import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closeWithoutSaving, closePaneButton, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabFullyShown, documentTabs, gridCell, localGrid, openMenus, outputPane, pane, planCanvas, planViewer, queryBarButton, quickInputActive, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabFullyShown, documentTabs, gridCell, localGrid, openMenus, outputPane, pane, planCanvas, planViewer, queryBarButton, quickInputActive, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 let application, page, queryName
@@ -275,7 +275,6 @@ try {
     // Close every originating document; history is still reachable through Window / palette.
     await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
     await palette('close all', 'File: Close All')
-    await closeWithoutSaving(page)
     await showHistory()
     await expect(snapshots()).toHaveValue(pinned)
     // Backend crash invalidates every result handle, without invalidating retained XML.

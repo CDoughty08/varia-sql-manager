@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { dialogLifecycle, longRunRefusals, rendererWatchdog } from './fixtures/dialog-lifecycle.mjs'
 import { sessionPrompts } from './fixtures/session-prompts.mjs'
-import { activeDocumentName, activeMenuItem, closeWithoutSaving, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -277,13 +277,28 @@ try {
   await page.keyboard.type('q')
   await expect(openMenus()).toHaveCount(0)
   await expect.poll(editorText).toBe('xyzq')
-  // With no query open, leaving the menubar has nowhere to take focus back to, so the button lets it go.
+  // Closing several unsaved queries asks once, and Cancel keeps them all.
+  await choose('File', 'New Query')
+  await textbox().focus()
+  await page.keyboard.type('z')
+  const openTabs = await tabs().count()
   await choose('Window', 'Close All Documents')
+  await expect(unsavedDocuments(page).getByRole('checkbox', { name: /^Save / })).toHaveCount(2)
+  await expect(unsavedDocuments(page).getByRole('button', { name: 'Save Selected', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(unsavedDocuments(page)).toHaveCount(0)
+  await expect(tabs()).toHaveCount(openTabs)
+  await expect(textbox()).toBeFocused()
+  await choose('Window', 'Close All Documents')
+  await closeWithoutSaving(page)
   await expect(tabs()).toHaveCount(0)
+  // With no query open the empty editor's first action has the keyboard, and gets it back from the menubar.
+  const emptyNewQuery = page.getByRole('button', { name: 'New query', exact: true })
+  await expect(emptyNewQuery).toBeFocused()
   await page.keyboard.press('F10')
   await expect(menubarItem('File')).toBeFocused()
   await page.keyboard.press('Escape')
-  await expect.poll(() => page.evaluate(() => !document.activeElement?.closest('[role="menubar"]'))).toBe(true)
+  await expect(emptyNewQuery).toBeFocused()
   await choose('File', 'New Query')
   await choose('File', 'New Query')
   await expect(tabs()).toHaveCount(2)
@@ -632,9 +647,8 @@ try {
   await expect(slotTab(queryTab())).toBeFocused()
   await expect(slotTab(queryTab())).not.toHaveAttribute('data-menu-target')
   await slotTab(queryTab()).click({ button: 'right' })
-  // Unsaved changes in the other queries are discarded (Save Changes lists them once).
+  // Unsaved changes in the other queries are discarded (the stubbed prompt answers Don't Save).
   await tabMenu.getByRole('menuitem', { name: 'Close All But This', exact: true }).click()
-  await closeWithoutSaving(page)
   await expect(tabs()).toHaveCount(1)
   await expect(page.locator('[data-menu-target]')).toHaveCount(0)
   await queryTab().click({ button: 'right' })
