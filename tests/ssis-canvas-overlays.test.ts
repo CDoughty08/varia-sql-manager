@@ -230,6 +230,29 @@ describe('designer layout rules', () => {
     expect(grid).toMatch(/forced-colors: active\) \{\s*\.ssis-props-search:focus-within \{\s*outline:/)
   })
 
+  // Plain fields drew the ring two pixels outside themselves, and boxes around a field only recoloured their border.
+  it('shows the focus of every field in an SSIS editor as the shared field does', () => {
+    const ring = 'outline: var(--varia-space-0) solid var(--varia-focusBorder);'
+    const inset = 'outline-offset: calc(-1 * var(--varia-space-0));'
+    expect(rule('.ui-field:focus-visible, .ui-button:focus-visible')).toContain(`${ring} ${inset}`)
+    expect(rule('.ssis-search-box:focus-within, .ssis-expr-editor-box:focus-within, .ssis-ed-monaco-box:focus-within, .ssis-deploy-catalog-search:focus-within')).toContain(`${ring} ${inset}`)
+    const grid = readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')
+    for (const selector of ['.ssis-props-search:focus-within', '.ssis-props-input:focus-visible,\n.ssis-props-select:focus-visible,\n.ssis-props-add-input:focus-visible']) {
+      expect(grid.replace(/\r/g, ''), selector).toContain(`${selector} {\n  ${ring}\n  ${inset}\n}`)
+    }
+    const editor = readFileSync('src/renderer/src/ssis-studio/ConnectionManagerEditor.tsx', 'utf8')
+    const fields = editor.split(/(?=<(?:input|select|textarea)\s)/).slice(1).map(text => text.slice(0, 160)).filter(text => !/type="checkbox"/.test(text))
+    expect(fields.length).toBeGreaterThan(20)
+    expect(fields.filter(text => !/className="[^"]*\bui-field\b/.test(text))).toEqual([])
+  })
+
+  // The dialog's own field rules made the rows with a list taller there than the rows with text.
+  it('leaves the property grid its own field sizes inside a dialog', () => {
+    const dialogFields = css.split('\n').filter(line => /^\.connection-modal (input|select)\S*:where\(/.test(line))
+    expect(dialogFields).toHaveLength(2)
+    for (const line of dialogFields) expect(line).toContain(':where(:not(.ui-field, [class^="ssis-props-"]))')
+  })
+
   it('hides the minimap where it would cover the zoom buttons', () => {
     expect(rule('.ssis-canvas-shell')).toContain('container-type: size;')
     expect(css).toContain('@container (max-width: 439px) { .ssis-minimap { display: none; } }')

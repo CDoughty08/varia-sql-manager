@@ -110,6 +110,11 @@
 - **More of Package Variables in view:** **Add Variable** is always in the toolbar, each scope is shown once, and at the default window size the whole table fits, including the Delete buttons.
 - **One icon per action in SSIS Studio:** A pencil means Edit, a list means Properties, and the canvas has a pointer for Select and arrows for Pan, in the menus and the toolbars alike. The star is only for favorites.
 - **Full-height window buttons in SSIS editors:** Maximize and Close fill the title bar, as in other windows.
+- **Dropping an item leaves the diagram alone:** A task or component dropped or dragged onto another one in an SSIS canvas takes the nearest free spot, instead of pushing the others out of their arrangement.
+- **Reset Zoom finds a lost diagram:** When you have moved an SSIS canvas until nothing is in view, **Reset Zoom** brings the diagram back. A connector you cancel with Escape no longer leaves its port lit.
+- **One focus outline in SSIS editors:** The fields of the connection editor, the Expression Editor, the SQL box and the property grid show the keyboard focus the same way.
+- **Even rows in the property grid:** In an editor window, properties with a list are as tall as the others and their values line up, as in the Properties pane.
+- **Tidier SSIS panes:** Properties has the same header as Solution Explorer, the saved password count no longer covers the key, and the start page cards have no gap under their titles.
 
 <!-- ui-fixes:ssisrun -->
 

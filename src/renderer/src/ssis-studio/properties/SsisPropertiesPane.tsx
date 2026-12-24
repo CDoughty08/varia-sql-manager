@@ -583,16 +583,11 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     onFocusCapture={handleFocusCapture}
     onBlurCapture={handleBlurCapture}
   >
-    {/* 40px Flush Header */}
-    <div className="ssis-props-header" role="toolbar" aria-label="Properties toolbar">
-      <div className="ssis-props-header-title">
-        <Icon name="list-flat" />
-        <span className="ssis-props-header-lines">
-          <strong>Properties</strong>
-          {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
-        </span>
-      </div>
-      <div className="ssis-toolbar-grow" />
+    <div className="explorer-header pane-header" role="toolbar" aria-label="Properties toolbar">
+      <span className="ssis-props-header-lines">
+        <span className="pane-title">Properties</span>
+        {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
+      </span>
       <button
         type="button"
         className={`ui-button icon-button${pinned ? ' is-active' : ''}`}

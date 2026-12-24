@@ -45,7 +45,7 @@ it('names that package in both panes, and in Properties only when it is not in f
       menuTargets: { register: () => {} }, menus: { menuFor: store(null), register: () => ({ dispose: () => {} }) }, notifications: { notify: vi.fn() }
     }
     act(() => { root.render(createElement(WorkbenchProvider, { workbench: workbench as never, children: [createElement(SsisColumnLineagePane, { key: 'l' }), createElement(SsisPropertiesPane, { key: 'p', onRequestClose: vi.fn() })] })) })
-    const text = ['.ssis-lineage-package', '.ssis-props-header'].map(selector => host.querySelector(selector)?.textContent)
+    const text = ['.ssis-lineage-package', '.ssis-properties-pane .pane-header'].map(selector => host.querySelector(selector)?.textContent)
     act(() => { root.unmount() })
     return text
   }
