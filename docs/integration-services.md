@@ -253,8 +253,8 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 - **Environment Properties › Variables**: **Add variable** (`createEnvironmentVariable`), **Edit value**
   (`setEnvironmentVariableValue`, write-only password input for sensitive variables), **Edit property**
   (`setEnvironmentVariableProperty` for `Description`, `setEnvironmentVariableProtection` for `Sensitive`), **Delete variable** (`deleteEnvironmentVariable`),
-  **Delete environment** (`deleteEnvironment` with confirmation), and **Clone environment…** (`cloneEnvironment`). The deletes are in the error colour. Because
-  SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
+  **Delete environment** (`deleteEnvironment` with confirmation), and **Clone environment…** (`cloneEnvironment`). The deletes
+  are in the error colour. Because SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
   you mark individual sensitive variables **Skip** (with a clear warning) and reports per-step outcomes cleanly since SSISDB
   executes catalog steps without an outer transaction.
 - **Project & Package Properties › Parameters**: **Edit binding…** and **Reset to default** bind any project (`object_type = 20`)
