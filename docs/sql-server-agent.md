@@ -299,6 +299,7 @@ Activity…**) opens one monitor over several servers (`src/shared/agent/fleet.t
 
 - Connected servers are filtered through `agentPlatform()`: Standard, Enterprise/Developer, Personal and Managed
   Instance.
+- A page opened for selected servers keeps to them through Disconnect and Reconnect; **Include all servers** ends that.
 - To protect the live-stream and statement budgets (`live.portStreams`, `live.statements`), at most 16 servers are
   followed at once (1 to 24: **Servers read at once** in **Environment › Live Data › Fleet Job Activity** and on the
   toolbar), with **Refresh every** at 15 to 300 s (30 s minimum for `agent.jobs.service`). Slots open in waves of 3

@@ -114,7 +114,7 @@ class ConnectionsStore extends SnapshotStore<readonly { readonly id: string; rea
   set(next: readonly { readonly id: string; readonly lost?: true }[]) { this.publish(next) }
 }
 
-function setupService(options: { withBilledGate?: boolean; withPreview?: boolean } = {}) {
+function setupService(options: { withBilledGate?: boolean; withPreview?: boolean; documents?: object; targetIdOf?: (id: string) => string | undefined } = {}) {
   const replies: ReturnType<typeof deferred<ApiResult<BigQueryProperties>>>[] = []
   const scriptReplies: ReturnType<typeof deferred<ApiResult<ScriptResult>>>[] = []
   const executeReplies: ReturnType<typeof deferred<ApiResult<QueryResult>>>[] = []
@@ -134,12 +134,13 @@ function setupService(options: { withBilledGate?: boolean; withPreview?: boolean
   }
   const billedGate = vi.fn(async () => ({ run: true as boolean, maximumBytesBilled: 10_485_760 as number | undefined }))
   let ids = 0
-  const documents = { openCustom: vi.fn(() => ({ id: `doc-${++ids}` })), registerProvider: vi.fn(() => ({ dispose: vi.fn() })) }
+  const documents = { openCustom: vi.fn(() => ({ id: `doc-${++ids}` })), registerProvider: vi.fn(() => ({ dispose: vi.fn() })), ...options.documents }
   const service = new BigQueryPropertiesService({
     api,
     documents: documents as never,
     connections,
     scriptingOptions,
+    targetIdOf: options.targetIdOf ?? (() => undefined),
     ...(options.withPreview === false ? {} : { results }),
     ...(options.withBilledGate === false ? {} : { billedGate })
   })
@@ -360,6 +361,86 @@ describe('BigQueryPropertiesService', () => {
     expect(service.view(id)).toBeUndefined()
   })
 
+  it('follows its project to a new connection and reads from it, but never to another project', async () => {
+    const targets: Record<string, string> = { 'bq-1': 'target-1', 'bq-2': 'target-1', 'bq-3': 'target-2' }
+    const moved = new SnapshotStore<string>('bq-1'), move = (id: string) => { (moved as unknown as { publish(value: string): void }).publish(id) }
+    const { service, api, replies, connections } = setupService({ documents: { get: () => ({ connectionId: moved.getSnapshot() }), subscribe: (listener: () => void) => moved.subscribe(listener) }, targetIdOf: id => targets[id] })
+    const id = service.openObject('bq-1', { kind: 'bqTable', project: 'analytics_prod', dataset: 'commerce', name: 'orders' })!
+    expect([service.canFollowTarget(id, 'target-1'), service.canFollowTarget(id, 'target-2')]).toEqual([true, false])
+    connections.set([{ id: 'bq-1', lost: true }, { id: 'bq-2' }, { id: 'bq-3' }])
+    expect(service.view(id)?.error).toBe('The connection is no longer open.')
+    move('bq-3')
+    expect(service.view(id)?.connectionId).toBe('bq-1')
+    move('bq-2')
+    expect(service.view(id)).toMatchObject({ connectionId: 'bq-2', loading: true, error: undefined })
+    expect(api.bigQueryProperties).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'bq-2', name: 'orders' }))
+    replies.at(-1)!.resolve({ ok: true, value: richTableProps })
+    await vi.waitFor(() => expect(service.view(id)?.value).toEqual(richTableProps))
+    // Its project turned out to be one that is open already: the tab is that target's now.
+    expect([service.coalesceTarget(id, 'target-2', 'target-3'), service.coalesceTarget(id, 'target-1', 'target-3')]).toEqual([false, true])
+    expect([service.canFollowTarget(id, 'target-1'), service.canFollowTarget(id, 'target-3')]).toEqual([false, true])
+    service.closed(id)
+    expect(service.canFollowTarget(id, 'target-3')).toBe(false)
+    service.dispose()
+  })
+
+  it('keeps a loaded CREATE statement through a reconnect until its table changes, but not through Refresh', async () => {
+    const moved = new SnapshotStore<string>('bq-1'), move = (id: string) => { (moved as unknown as { publish(value: string): void }).publish(id) }
+    const { service, api, replies, scriptReplies, connections } = setupService({ documents: { get: () => ({ connectionId: moved.getSnapshot() }), subscribe: (listener: () => void) => moved.subscribe(listener) }, targetIdOf: () => 'target-1' })
+    const id = service.openObject('bq-1', { kind: 'bqTable', project: 'analytics_prod', dataset: 'commerce', name: 'orders' })!
+    const answer = async (value: BigQueryProperties) => {
+      replies.at(-1)!.resolve({ ok: true, value })
+      await vi.waitFor(() => expect(service.view(id)?.loading).toBe(false))
+    }
+    const reconnect = (next: string) => {
+      connections.set([{ id: moved.getSnapshot(), lost: true }])
+      connections.set([{ id: next }])
+      move(next)
+      expect(service.view(id)).toMatchObject({ connectionId: next, loading: true })
+    }
+    const loadDdl = async () => {
+      const loaded = service.loadDdl(id)
+      scriptReplies.at(-1)!.resolve({ ok: true, value: { database: 'commerce', commands: 0, elapsedMs: 5, warnings: [] } })
+      await vi.waitFor(() => expect(service.view(id)?.ddl).toEqual({ status: 'loading', phase: 'reading' }))
+      scriptReplies.at(-1)!.resolve({ ok: true, value: { database: 'commerce', commands: 1, elapsedMs: 5, warnings: [], text: 'CREATE TABLE orders;' } })
+      await loaded
+    }
+    const ddl = { status: 'ready', text: 'CREATE TABLE orders;', warnings: [] }
+    await answer(richTableProps)
+    await loadDdl()
+    const billed = api.scriptObjects.mock.calls.length
+
+    reconnect('bq-2')
+    expect(service.view(id)?.ddl).toEqual(ddl)
+    await answer({ ...richTableProps })
+    expect(service.view(id)?.ddl).toEqual(ddl)
+
+    // A read that fails says nothing about the table.
+    reconnect('bq-3')
+    replies.at(-1)!.resolve({ ok: false, error: 'Unavailable' })
+    await vi.waitFor(() => expect(service.view(id)?.error).toBe('Unavailable'))
+    expect(service.view(id)?.ddl).toEqual(ddl)
+
+    reconnect('bq-4')
+    await answer({ ...richTableProps, modifiedUtc: '2031-01-01 00:00:00 UTC' })
+    expect(service.view(id)?.ddl).toBeUndefined()
+    expect(api.scriptObjects).toHaveBeenCalledTimes(billed)
+
+    await loadDdl()
+    expect(service.view(id)?.ddl).toEqual(ddl)
+    void service.refresh(id)
+    expect(service.view(id)?.ddl).toBeUndefined()
+
+    // A statement still loading belongs to the connection that went.
+    await answer({ ...richTableProps, modifiedUtc: '2031-01-01 00:00:00 UTC' })
+    void service.loadDdl(id)
+    expect(service.view(id)?.ddl?.status).toBe('loading')
+    connections.set([{ id: 'bq-4' }, { id: 'bq-5' }])
+    move('bq-5')
+    expect(service.view(id)?.ddl).toBeUndefined()
+    service.dispose()
+  })
+
   it('never runs billed DDL on selecting Definition, and runs estimate -> billedGate -> scriptObjects on explicit loadDdl', async () => {
     const { service, api, replies, scriptReplies, billedGate } = setupService()
     const id = service.open(node('bqTable'))!
@@ -521,6 +602,7 @@ describe('BigQueryPropertiesTab UI', () => {
     ;(window as unknown as { varia?: unknown }).varia = { writeClipboardText }
     fixture.connections.add({ id: 'bq-1', server: 'analytics_prod', displayName: 'bq-analytics (ADC)', database: 'commerce', login: 'user@example.com', serverVersion: 'BigQuery', providerId: 'bigquery', generation: 1 }, { provider: 'bigquery', project: 'analytics_prod', authentication: 'gcloud' })
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: {
         bigQueryProperties: vi.fn(async () => ({ ok: true as const, value: props })),
         scriptObjects: vi.fn(async () => ({ ok: true as const, value: { database: 'commerce', commands: 1, elapsedMs: 5, warnings: [], text: 'CREATE TABLE `analytics_prod.commerce.orders` (order_id INT64);' } })),
@@ -688,6 +770,31 @@ describe('BigQueryPropertiesTab UI', () => {
     }
   })
 
+  it('keeps a loaded CREATE statement when Retry repeats a failed metadata read, but not through Refresh', async () => {
+    const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', richTableProps)
+    const turn = () => act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+    try {
+      await turn()
+      const el = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryPropertiesTab, { documentId: docId }) }))
+      const press = (label: string) => act(async () => { [...el.querySelectorAll('button')].find(button => button.textContent === label)!.click(); await new Promise(resolve => setImmediate(resolve)) })
+      const read = vi.mocked((bigQueryProperties as unknown as { o: { api: Pick<VariaApi, 'bigQueryProperties'> } }).o.api.bigQueryProperties)
+      await act(async () => { await bigQueryProperties.loadDdl(docId) })
+      const ddl = bigQueryProperties.view(docId)!.ddl
+      expect(ddl?.status).toBe('ready')
+      // The read a reconnect makes fails twice, then answers.
+      read.mockResolvedValueOnce({ ok: false, error: 'Unavailable' }).mockResolvedValueOnce({ ok: false, error: 'Still unavailable' })
+      await act(async () => { await bigQueryProperties.refresh(docId, { keepDdl: true }) })
+      await press('Retry')
+      expect(bigQueryProperties.view(docId)).toMatchObject({ error: 'Still unavailable', ddl })
+      await press('Retry')
+      expect(bigQueryProperties.view(docId)).toMatchObject({ error: undefined, ddl })
+      await press('Refresh')
+      expect(bigQueryProperties.view(docId)!.ddl).toBeUndefined()
+    } finally {
+      cleanup()
+    }
+  })
+
   it('does not count a truncated schema\'s columns when pointing at the Columns tab', async () => {
     const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', { ...richTableProps, schemaTruncated: true }, async () => ({ ok: true, value: previewAnswer('failed', 0, deniedPreview) }))
     try {
@@ -768,6 +875,7 @@ describe('BigQueryPropertiesTab UI', () => {
     fixture.connections.add({ id: 'bq-1', server: 'analytics_prod', displayName: 'bq-analytics (ADC)', database: 'commerce', login: 'user@example.com', serverVersion: 'BigQuery', providerId: 'bigquery', generation: 1 }, { provider: 'bigquery', project: 'analytics_prod', authentication: 'gcloud' })
     const pendingView = deferred<ApiResult<BigQueryProperties>>()
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: {
         bigQueryProperties: vi.fn((params: { name: string }) => params.name === 'pending_view'
           ? pendingView.promise
@@ -895,6 +1003,7 @@ describe('BigQueryPropertiesTab UI', () => {
     }
     const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: { bigQueryProperties: vi.fn(async () => ({ ok: true as const, value: datasetProps })) },
       documents: fixture.documents,
       connections: new ConnectionsStore([{ id: 'bq-1' }])
@@ -952,6 +1061,7 @@ describe('BigQueryPropertiesTab UI', () => {
     const bigQueryPropertiesApi = vi.fn(() => new Promise<ApiResult<BigQueryProperties>>(() => {}))
     let ids = 0
     const service = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: { bigQueryProperties: bigQueryPropertiesApi, explorerCancel },
       documents: fixture.documents,
       connections,

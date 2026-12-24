@@ -9,7 +9,7 @@ import type { ActionExecuteResult } from '../../../shared/actions/schema'
 import { agentLimits } from '../../../shared/agent/catalog'
 import {
   clampFleetMaxServers, clampFleetPollIntervalMs, computeFleetKpisFromServers, filterFleetRows, fleetBulkUnavailable,
-  fleetJobActivityTitle, fleetLimits, fleetServicePollIntervalMs, groupFleetSelection, isFleetRowDisabled,
+  fleetJobActivityTitle, fleetLimits, fleetScopeId, fleetServicePollIntervalMs, groupFleetSelection, isFleetRowDisabled,
   isFleetRowFailed, isFleetRowRunning, partitionFleetTargets,
   type FleetBulkPlan, type FleetFilterState, type FleetJobRow, type FleetKpis, type FleetOutcomeFilter,
   type FleetServerBulkGroup, type FleetServerState, type FleetServerStatus
@@ -90,7 +90,7 @@ export interface FleetJobActivityState {
   readonly selectedRows: readonly FleetJobRow[]
   readonly bulk?: FleetBulkRun
   readonly request?: FleetRequest
-  /** Optional explicit server scope when opened from Object Explorer multi-select; cleared by "Include all". */
+  /** Optional explicit server scope when opened from Object Explorer multi-select (`fleetScopeId`), which its servers' reconnects keep; cleared by "Include all". */
   readonly scopedIds?: readonly string[]
 }
 
@@ -293,7 +293,11 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   open(options?: { readonly connectionIds?: readonly string[] }): string {
     if (this.disposed) throw new Error('Fleet Job Activity Monitor is not available.')
     const current = this.getSnapshot()
-    const scopedIds = options?.connectionIds?.length ? [...new Set(options.connectionIds)] : undefined
+    const connections = this.options.connections.getSnapshot()
+    const scopedIds = options?.connectionIds?.length ? [...new Set(options.connectionIds.map(id => {
+      const connection = connections.find(item => item.id === id)
+      return connection ? fleetScopeId(connection) : id
+    }))] : undefined
     let documentId = current.documentId
     if (documentId && this.options.documents.get(documentId)) {
       this.options.documents.activate(documentId)
@@ -315,6 +319,14 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   includeAllServers(): void {
     if (!this.getSnapshot().scopedIds) return
     this.publish({ ...this.getSnapshot(), scopedIds: undefined })
+    this.reconcile()
+  }
+
+  /** Main authenticated the two targets as one server: a scope naming the old one names the one that stays. */
+  coalesceScope(from: string, to: string): void {
+    const { scopedIds } = this.getSnapshot()
+    if (!scopedIds?.includes(from)) return
+    this.publish({ ...this.getSnapshot(), scopedIds: [...new Set(scopedIds.map(id => id === from ? to : id))] })
     this.reconcile()
   }
 

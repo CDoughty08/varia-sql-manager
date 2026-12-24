@@ -1,4 +1,4 @@
-import { connectionKey, matchingAlias, type ConnectionEnvironmentInput, type ConnectionLibraryView, type ConnectionProfile } from '../../../shared/connections'
+import { connectionKey, matchingAlias, unlabelled, type ConnectionEnvironmentInput, type ConnectionLibraryView, type ConnectionProfile } from '../../../shared/connections'
 import type { ApiResult, ConnectionOptions, ProviderConnectionOptions } from '../../../shared/contracts'
 import { environmentPreset, environmentSchema } from '../../../shared/environments'
 import type { ConnectionService } from './connections'
@@ -19,8 +19,8 @@ export function parseEnvironment(value: string | undefined): EnvironmentOutcome 
   return parsed.success ? { ok: true, environment: environmentPreset(parsed.data) ?? parsed.data } : { ok: false, error: parsed.error.issues[0]?.message ?? 'Enter an environment label.' }
 }
 
-/** The key of the entry a form or connection names; undefined while the options are incomplete or invalid. */
-export function entryKey(options: ProviderConnectionOptions): string | undefined { try { return connectionKey(options) } catch { return undefined } }
+/** The key of the entry a form or connection names; undefined while the settings are incomplete or invalid. */
+export function entryKey(options: ProviderConnectionOptions): string | undefined { try { return connectionKey(unlabelled(options)) } catch { return undefined } }
 
 /**
  * The saved entry the Connect dialog's options name (the same server in any case, database, login and settings), whose

@@ -17,6 +17,7 @@ export default function PlanComparisonTab({ documentId }: { readonly documentId:
 
   return (
     <PlanComparison
+      documentId={documentId}
       initialInputs={state.inputs}
       active={true}
       close={() => { void documents.close(documentId) }}

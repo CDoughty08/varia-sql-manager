@@ -29,8 +29,10 @@ const mark = (operator: ComparisonIndex['operators'][number]) => operator.status
 /** Plan History owns the immutable inputs (or standalone `initialInputs` owns its own local run). While mounted, each frozen input keeps one preparation scope for as long as it is held, so a swap
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
  * or unmounting drops the scopes. Hiding detaches readers and releases cached models while in-flight parses settle. */
-export default function PlanComparison({ initialInputs, active: selectedView = true, close }: {
+export default function PlanComparison({ initialInputs, active: selectedView = true, close, documentId }: {
   initialInputs?: readonly [ComparisonInput, ComparisonInput]; active?: boolean; close(): void
+  /** The comparison's own tab, when it has one. */
+  documentId?: string
 }) {
   const container = useRef<HTMLElement>(null)
   const [hidden, setHidden] = useState(false)
@@ -256,7 +258,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     const operators = comparison?.pairs.flatMap(pair => pair.operators) ?? []
     return `${comparison?.pairs.filter(pair => pair.status === 'paired').length ?? 0} paired statements · ${operators.filter(op => op.status === 'paired').length} paired operators · ${operators.filter(op => op.status === 'ambiguous').length} ambiguous entries · ${operators.filter(op => op.status === 'left-only' || op.status === 'right-only').length} unmatched entries`
   }, [comparison])
-  return <section ref={container} className="plan-comparison" aria-label="Plan comparison">
+  return <section ref={container} className="plan-comparison" data-plan-comparison={documentId} aria-label="Plan comparison">
     <div className="comparison-controls">
       {sideNames.map((side, index) => <label key={side}>{side} plan <select aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {

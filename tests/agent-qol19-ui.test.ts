@@ -350,6 +350,22 @@ describe('Create several without its server', () => {
 })
 
 describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJobActivity)', () => {
+  it('says the selected servers are not connected and still offers every server', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    const documentId = fixture.fleetJobActivity.open({ connectionIds: ['gone'] })
+    fixture.connections.add({ ...connectionInfo('other'), engineEdition: 3 }, connectionOptions)
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    expect(host.querySelector('.empty-state-title')?.textContent).toBe('The selected servers are not connected')
+    // Another Agent server is connected, so the header must not deny it.
+    expect(host.querySelector('.document-header .live-pill')?.textContent).toBe('Not connected')
+    await act(async () => { [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'Include all servers')!.click() })
+    expect(host.querySelector('.empty-state-title')?.textContent).not.toContain('not connected')
+    expect(fixture.fleetJobActivity.getSnapshot().servers.map(server => server.connectionId)).toEqual(['other'])
+    expect(host.querySelector('.document-header .live-pill')?.textContent).toContain('1 server')
+  })
+
   it('SuspendJobsDialog sanitizes labels with multiple hidden/bidi characters, treats unknown enabled as disabled, and handles errors cleanly', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())

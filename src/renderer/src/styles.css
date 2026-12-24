@@ -142,6 +142,8 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 /* Forced colours would paint the dot Canvas on Canvas, and the X it stands in for is hidden. */
 @media (forced-colors: active) { .dirty-dot { background: CanvasText; forced-color-adjust: none; } }
 .status-dot.online { background: var(--varia-statusBar-onlineIndicator); }
+.status-dot.warning { background: var(--varia-warningForeground); }
+.status-dot.error { background: var(--varia-errorForeground); }
 @media (forced-colors: active) { .status-dot, .connect-live-dot { forced-color-adjust: none; } }
 .toolbar-divider { height: 20px; width: 1px; background: var(--varia-toolbar-separatorBackground); margin: 0 5px; }
 .execute:not(.primary) { color: var(--varia-successForeground); }
@@ -515,7 +517,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-count { flex: none; color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .oe-dot { flex: none; box-sizing: border-box; width: 8px; height: 8px; margin: 0 var(--varia-space-1); border: 2px solid var(--varia-objectExplorer-connectedIndicator); border-radius: 50%; background: var(--varia-objectExplorer-connectedIndicator); }
 .oe-dot[data-state="error"] { border-color: var(--varia-objectExplorer-connectionErrorIndicator); background: transparent; }
-.oe-dot[data-state="lost"] { border-color: var(--varia-objectExplorer-disconnectedIndicator); background: transparent; }
+.oe-dot[data-state="lost"], .oe-dot[data-state="connecting"], .oe-dot[data-state="disconnecting"] { border-color: var(--varia-objectExplorer-disconnectedIndicator); background: transparent; }
 /* The active query's server: a small accent glyph, on every row state (the dot says the connection, the weight a server). */
 .oe-active { flex: none; display: grid; place-items: center; color: var(--varia-objectExplorer-activeConnectionForeground); }
 .oe-active > .codicon { font-size: var(--varia-glyph-sm); }
@@ -535,8 +537,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-actions button.oe-star-button:hover { opacity: 1; background: var(--varia-list-hoverBackground); }
 .explorer-row[aria-selected="true"] .oe-actions button.oe-star-button { color: inherit; opacity: 0.92; }
 .explorer-row.oe-pinned-folder .oe-icon { color: var(--varia-focusBorder); }
-.explorer-row.oe-connection-folder { font-weight: 600; }
-.explorer-row.oe-grouped-server { padding-inline-start: 16px; }
+/* A server's chevron sits one space in from its band's edge: a folder's lines up with it, and a grouped server's is one indent step on. */
+.explorer-row.oe-connection-folder { font-weight: 600; padding-inline-start: var(--varia-space-1); }
+.explorer-row.oe-grouped-server { padding-inline-start: calc(var(--varia-space-4) + var(--varia-space-1)); }
 .oe-folder-count { font-size: var(--varia-size-xs); color: var(--varia-dialog-descriptionForeground); padding-inline: 4px; }
 .oe-actions button.oe-pin-button { background: transparent; border: none; border-radius: var(--varia-radius-sm); cursor: pointer; opacity: 0.65; }
 .explorer-row:hover .oe-actions button.oe-pin-button,
@@ -626,7 +629,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .dependencies-status.error { color: var(--varia-errorForeground); }
 .dependencies-selected .peek-group { margin: 0 0 var(--varia-space-1); }
 .connection-modal.about-dialog { width: min(520px, calc(100vw - 40px)); font-size: var(--varia-size-md); }
-.about-dialog .connection-scroll { display: flex; flex-direction: column; gap: var(--varia-space-4); padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
+/* The scroll bar's 8 px are always kept, out of the side padding: a long update error that needs it narrows nothing. */
+.about-dialog .connection-scroll { display: flex; flex-direction: column; gap: var(--varia-space-4); scrollbar-gutter: stable; padding: var(--varia-space-3) calc(var(--varia-space-4) - 8px) var(--varia-space-4) var(--varia-space-4); }
 .about-identity { display: flex; align-items: center; gap: var(--varia-space-3); }
 .about-identity > div:last-child { min-width: 0; }
 .about-identity h3 { margin: 0; font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); font-weight: 500; }
@@ -636,15 +640,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .about-version { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-3); margin: 0; }
 .about-license { margin: 0; font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
 .about-version > span { font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
-.about-update { border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); padding: var(--varia-space-3); }
+.about-update { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-3); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); padding: var(--varia-space-3); }
+/* Room for the progress bar in every state that has a button, which stays at the bottom, so neither it nor the links below move as a download starts and ends. */
+.about-update:has(> .about-update-action) { min-height: 128px; }
 .about-update-heading { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
 .about-update-heading > [data-icon] { flex-shrink: 0; color: var(--varia-descriptionForeground); }
 .about-update-heading > div { min-width: 0; overflow-wrap: anywhere; }
 .about-update-heading h3 { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 500; }
 .about-update-heading p { margin: var(--varia-space-1) 0 0; color: var(--varia-dialog-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-md); }
-.about-update-action { display: inline-flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-2); white-space: normal; }
+.about-update-action { display: inline-flex; align-items: center; gap: var(--varia-space-2); align-self: flex-start; margin-top: auto; white-space: normal; }
 .about-update-action[aria-disabled="true"] { opacity: .5; cursor: default; }
-.about-progress { height: var(--varia-progress); margin-top: var(--varia-space-3); background: var(--varia-badge-background); overflow: hidden; }
+.about-progress { flex: none; height: var(--varia-progress); background: var(--varia-badge-background); overflow: hidden; }
 .about-progress > span { display: block; height: 100%; background: var(--varia-focusBorder); }
 .about-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1) var(--varia-space-2); border-top: 1px solid var(--varia-dialog-separatorBackground); border-bottom: 1px solid var(--varia-dialog-separatorBackground); padding: var(--varia-space-2) 0; }
 .about-links > button { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); white-space: normal; }
@@ -1114,9 +1120,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-row[aria-selected="true"] .oe-icon .oe-badge, .explorer-tree:focus .explorer-row[aria-selected="true"] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
   /* The connection dot keeps its shape: filled while connected, a ring otherwise. */
   .oe-dot { forced-color-adjust: none; border-color: CanvasText; background: CanvasText; }
-  .oe-dot[data-state="error"], .oe-dot[data-state="lost"] { border-color: CanvasText; background: Canvas; }
+  .oe-dot[data-state="error"], .oe-dot[data-state="lost"], .oe-dot[data-state="connecting"], .oe-dot[data-state="disconnecting"] { border-color: CanvasText; background: Canvas; }
   .explorer-row[aria-selected="true"] .oe-dot { border-color: HighlightText; background: HighlightText; }
-  .explorer-row[aria-selected="true"] .oe-dot[data-state="error"], .explorer-row[aria-selected="true"] .oe-dot[data-state="lost"] { border-color: HighlightText; background: Highlight; }
+  .explorer-row[aria-selected="true"] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
   .explorer-row[aria-selected="true"] .oe-count, .explorer-row[aria-selected="true"] .oe-active { color: HighlightText; }
   /* Offline, inaccessible and disabled rows stay dimmed, as disabled menu items are. */
   .explorer-row.dimmed:not([aria-selected="true"]) .oe-label, .explorer-row.dimmed:not([aria-selected="true"]) .oe-sublabel { color: GrayText; }
@@ -1134,7 +1140,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-pinned-server[data-multi-selected] .oe-sublabel, .explorer-pinned-server[data-multi-selected] .oe-icon, .explorer-pinned-server[data-multi-selected] .oe-twistie, .explorer-pinned-server[data-multi-selected] .oe-active { color: HighlightText; }
   .explorer-pinned-server[data-multi-selected] .oe-icon .oe-badge { color: HighlightText; background: Highlight; }
   .explorer-pinned-server[data-multi-selected] .oe-dot { border-color: HighlightText; background: HighlightText; }
-  .explorer-pinned-server[data-multi-selected] .oe-dot[data-state="error"], .explorer-pinned-server[data-multi-selected] .oe-dot[data-state="lost"] { border-color: HighlightText; background: Highlight; }
+  .explorer-pinned-server[data-multi-selected] .oe-dot:is([data-state="error"], [data-state="lost"], [data-state="connecting"], [data-state="disconnecting"]) { border-color: HighlightText; background: Highlight; }
   /* The theme's outline can vanish on the system's selection colour; the focused row gets a 2 px outline in CanvasText, or HighlightText when selected. */
   .explorer-tree:focus .explorer-row[data-focused] { outline: 2px solid CanvasText; outline-offset: -2px; }
   .explorer-tree:focus .explorer-row[data-focused][aria-selected="true"] { outline: 2px solid HighlightText; outline-offset: -2px; }
@@ -2980,10 +2986,17 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .hover-row.status-bar { display: block; height: auto; padding: 0; border-top: 0; background: none; }
 .status-bar[data-state="executing"] { background: var(--varia-statusBar-executingBackground); color: var(--varia-statusBar-executingForeground); }
 .status-bar[data-state="disconnected"] { background: var(--varia-statusBar-disconnectedBackground); color: var(--varia-statusBar-disconnectedForeground); }
+.status-bar[data-state="warning"] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 .status-bar[data-state="error"] { background: var(--varia-statusBar-errorBackground); color: var(--varia-statusBar-errorForeground); }
 .status-bar > .backend-status { position: relative; display: flex; align-items: center; gap: 8px; }
 .status-bar > .backend-status.compact { align-self: stretch; gap: 0; padding: 0 2px; }
 .status-bar > .status-environment + .backend-status.compact { margin-left: 8px; }
+/* As a chip the segment keeps its place: the chip's padding hangs outside it, and a notice's icon with its gap is as wide
+   as the dot with its own, so the segments beside it stay put when a notice comes or goes. The compact chip is narrower, clear of the server's name. */
+.status-bar > .backend-status.state-chip-trigger { margin-inline: calc(-1 * var(--varia-space-1)); }
+.status-bar > .backend-status.notice { gap: var(--varia-space-0); }
+.status-bar > .backend-status.state-chip-trigger.compact { align-self: center; padding: 0 var(--varia-space-0); margin-inline: -3px; }
+.status-bar > .status-environment + .backend-status.state-chip-trigger.compact { margin-inline-start: 5px; }
 /* The outer segments keep their size. Scripting, in the middle, takes the space left over down to a floor that keeps
    Cancel and the start of its text; past that the server and database give way. The bar itself never widens the page.
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */
@@ -3111,6 +3124,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .state-chip-popover[data-tone="error"] .state-chip-popover-icon { color: var(--varia-notificationsErrorIcon-foreground); flex: none; }
 .state-chip-popover.query-size-warning { flex-direction: row; align-items: flex-start; gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .state-chip-popover.backend-banner { max-width: min(268px, calc(100vw - 16px)); gap: var(--varia-space-2); }
+.backend-banner-content { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .backend-banner-text { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .backend-banner-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .backend-banner-actions button { color: inherit; border-color: var(--varia-button-border); padding: 2px 8px; }
@@ -3145,7 +3159,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connection-sources summary { padding: 4px 2px; color: var(--varia-settings-headerForeground); font-size: var(--varia-size-xs); font-weight: 600; }
 .connect-folders-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); margin-bottom: var(--varia-space-1); }
 .connect-new-folder-btn { display: inline-flex; align-items: center; gap: 4px; }
-.connect-folder-form { display: flex; align-items: center; gap: var(--varia-space-1); margin-bottom: var(--varia-space-2); }
+.connect-folder-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); margin-bottom: var(--varia-space-1); }
+/* Why a name was refused, under its field, on a line the form always has. */
+.connect-folder-note { flex: 1 0 100%; min-height: calc(var(--varia-size-xs) * 1.6); }
 .connect-folder-input { flex: 1; min-width: 0; }
 .connect-folder-section { border-radius: var(--varia-radius-sm); padding: 1px 0; }
 /* Padding, not margin, below a folder: the space under its last row is part of it, so a connection drops there last. */
@@ -3156,7 +3172,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connect-folder-summary:hover .connect-folder-actions,
 .connect-folder-summary:focus-within .connect-folder-actions { opacity: 1; }
 .connect-folder-renaming { margin: 2px 0 8px; }
-.connect-folder-rename { display: flex; align-items: center; gap: var(--varia-space-1); padding: 4px 2px; min-width: 0; }
+.connect-folder-rename { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); padding: 4px 2px; min-width: 0; }
 .connect-folder-drop-active { outline: 1px dashed var(--varia-focusBorder); outline-offset: -1px; background: var(--varia-list-hoverBackground); }
 .connect-folder-drop-before { box-shadow: inset 0 2px 0 0 var(--varia-focusBorder); }
 .connect-folder-drop-after { box-shadow: inset 0 -2px 0 0 var(--varia-focusBorder); }
@@ -3205,7 +3221,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connection-preview textarea { width: 100%; resize: vertical; font: var(--varia-size-sm)/1.5 var(--varia-font-mono); overflow-wrap: anywhere; }
 .connect-inline-action { margin-inline-start: var(--varia-space-1); }
 .bq-account { min-height: calc(var(--varia-size-xs) * 1.6); }
-.bq-account .field-note { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.bq-account .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); overflow-wrap: anywhere; }
+.bq-account .field-note > [data-icon] { flex: none; height: calc(var(--varia-size-xs) * 1.6); }
 .bq-unit { flex: 0 0 84px; width: 84px; }
 .bq-unit-label { flex: 0 0 84px; width: 84px; color: var(--varia-descriptionForeground); }
 .bq-source-path { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); overflow-wrap: anywhere; }
@@ -3217,6 +3234,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }
 @media (forced-colors: active) { label.checkbox-label:has(input:disabled) { color: GrayText; } }
 .field-note { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin: 0; }
+/* A warning reads in its own color, wherever it is; its icon leads the first line. */
+.field-note[data-tone="warning"] { color: var(--varia-warningForeground); }
+.field-note[data-tone="warning"]:has(> [data-icon]) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
+.field-note[data-tone="warning"] > [data-icon] { flex: none; height: calc(var(--varia-size-xs) * 1.6); }
 .connect-error { font-size: var(--varia-size-sm); line-height: 1.6; color: var(--varia-inputValidation-errorForeground); background: var(--varia-inputValidation-errorBackground); padding: 10px; border-radius: var(--varia-radius-sm); overflow-wrap: anywhere; }
 /* A failed connect: the error with its fix and Copy details, then SQL Server's facts; next to Connect, at the form's end. */
 .connect-failure { display: flex; flex-direction: column; gap: var(--varia-space-1); scroll-margin-bottom: var(--varia-space-3); }
@@ -3248,7 +3269,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-splitter { grid-column: 2; grid-row: 2 / 4; --sash-border: var(--varia-dialog-separatorBackground); }
 .varia-sash.connect-splitter { width: 100%; margin-left: 0; margin-right: 0; }
 .connect-form-pane { grid-column: 3; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.connect-form-header { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3) var(--varia-space-4) 0; border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
+.connect-form-header { container: connect-form-header / inline-size; flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3) var(--varia-space-4) 0; border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
+/* Too narrow for both on one line, the actions have a line of their own for either server type and whatever they are
+   called, so switching the type or saving a favorite never moves the tabs and fields below. */
+@container connect-form-header (width < 500px) { .connect-header-actions { flex-basis: 100%; justify-content: flex-end; } }
 .connect-engine-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--varia-space-2); }
 #connect-server-type > .segmented-option { min-width: 92px; }
 .connect-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-1); margin-inline-start: auto; }
@@ -3256,8 +3280,17 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-form-header > .connection-property-tabs { flex: none; margin: 0; }
 .connect-form-header > .connection-property-tabs > button { margin-bottom: -1px; }
 .connect-tab-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 5px; margin-inline-start: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
-.connect-form-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--varia-space-3) var(--varia-space-4); }
+/* The scroll bar's 8 px are always kept, out of the side padding, so the fields end where the header does with or without it. */
+.connect-form-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: var(--varia-space-3) calc(var(--varia-space-4) - 8px) var(--varia-space-3) var(--varia-space-4); }
 .connect-dialog .property-row { grid-template-columns: 164px minmax(0, 1fr); }
+/* The space for a field's note, there before it has one, so a note that comes or goes moves nothing below. */
+.connect-dialog .connect-note-row { align-items: start; min-height: calc(var(--varia-size-xs) * 1.6 + var(--varia-space-1)); margin-top: calc(-1 * var(--varia-space-1)); }
+/* Every note that can show there, stacked unseen: the space is the tallest one's, in a narrow form too. */
+.connect-note-space { display: grid; align-items: start; min-width: 0; }
+.connect-note-space > * { grid-area: 1 / 1; min-width: 0; }
+.connect-note-space > [data-note]::before { content: attr(data-note); visibility: hidden; font-size: var(--varia-size-xs); line-height: 1.6; }
+.connect-note-space > [data-drawn="icon"] { padding-inline-start: calc(16px + var(--varia-space-1)); }
+.connect-note-space > [data-drawn="pill"] { padding: 2px 8px 2px 29px; font-weight: 500; }
 .connect-dialog .property-row > label { font-size: var(--varia-size-sm); }
 .connect-pw-saved { display: inline-flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; padding: 2px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-size: var(--varia-size-xs); font-weight: 500; }
 .connect-change-password { margin-top: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-widget-border); border-inline-start: 3px solid var(--varia-focusBorder); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); display: flex; flex-direction: column; gap: var(--varia-space-2); scroll-margin-block: var(--varia-space-3); }
@@ -3269,7 +3302,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-change-password-login { font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-foreground); font-family: var(--varia-font-mono); overflow-wrap: anywhere; }
 .connect-change-password-error { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .connect-change-password-error > .inline-error { padding: var(--varia-space-1) 0; }
-.connect-change-password-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
+.connect-change-password-actions { scroll-margin-bottom: calc(var(--varia-space-3) + 1px); display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .connect-security-group { margin-top: var(--varia-space-3); }
 .connect-swatches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .connect-swatch-btn { display: inline-flex; align-items: center; justify-content: center; position: relative; width: 20px; height: 20px; padding: 0; border: 1px solid var(--varia-button-border); border-radius: 50%; flex: none; cursor: pointer; }
@@ -3311,7 +3344,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-tested { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .connect-tested > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; }
 .connect-tested > .field-note[data-tone="success"] [data-icon] { color: var(--varia-successForeground); }
-.connect-tested > .field-note[data-tone="warning"] [data-icon] { color: var(--varia-warningForeground); }
 /* A narrow window stacks the panes (saved servers above the form) in one scroll so neither is starved. */
 .connection-modal.connect-dialog.is-stacked { grid-template-columns: minmax(0, 1fr); }
 .connection-modal.connect-dialog.is-stacked .connect-panes { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
@@ -3319,7 +3351,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connection-modal.connect-dialog.is-stacked .connect-sources-pane { flex: none; border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
 .connection-modal.connect-dialog.is-stacked .connect-sources-pane .connection-sources { flex: none; height: 156px; }
 .connection-modal.connect-dialog.is-stacked .connect-form-pane { flex: 1 0 auto; min-height: auto; }
-.connection-modal.connect-dialog.is-stacked .connect-form-scroll { flex: none; min-height: auto; overflow-y: visible; }
+.connection-modal.connect-dialog.is-stacked .connect-form-scroll { flex: none; min-height: auto; overflow-y: visible; padding-inline-end: var(--varia-space-4); }
 .connection-modal.connect-dialog.is-stacked .connect-actions { grid-column: 1; }
 @media (max-width: 720px) {
   .connection-modal.connect-dialog { grid-template-columns: minmax(0, 1fr); }
@@ -3328,7 +3360,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .connect-sources-pane { flex: none; border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
   .connect-sources-pane .connection-sources { flex: none; height: 156px; }
   .connect-form-pane { flex: 1 0 auto; min-height: auto; }
-  .connect-form-scroll { flex: none; min-height: auto; overflow-y: visible; }
+  .connect-form-scroll { flex: none; min-height: auto; overflow-y: visible; padding-inline-end: var(--varia-space-4); }
   .connect-actions { grid-column: 1; }
 }
 .keybinding { display: inline-flex; gap: 3px; flex-shrink: 0; }
@@ -3682,7 +3714,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .load-sample-rows input { width: 120px; flex: none; }
 .load-sample-label { font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); }
 .load-sample-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-dialog-descriptionForeground); }
-.load-sample-dialog .field-note[data-tone="warning"] { color: var(--varia-warningForeground); }
 .bigquery-cost-sentence { margin: 0; }
 .bigquery-cost-opt-out { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; }
 .bigquery-cost-opt-out > .checkbox-label { flex: none; }
@@ -3875,6 +3906,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .status-environment { display: flex; align-items: center; min-width: 0; padding-left: 8px; border-left: 1px solid var(--varia-statusBar-border); }
 .status-bar > .status-environment { margin-left: 8px; }
 .status-bar > .status-environment:first-child { margin-left: 0; padding-left: 0; border-left: 0; }
+.environment-dialog .field-note + .property-grid { margin-top: var(--varia-space-2); }
 .environment-preview { display: inline-flex; align-items: center; gap: var(--varia-space-1); min-width: 0; max-width: 100%; white-space: nowrap; }
 .environment-preview .environment-tag { flex: 0 1 auto; }
 .connection-choice-title { display: flex; align-items: center; min-width: 0; }
@@ -5154,7 +5186,12 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 }
 .connection-details-dialog { width: min(680px, calc(100vw - 32px)); }
 .connection-details-dialog table { width: 100%; border-collapse: collapse; text-align: left; }
-.connection-details-dialog th, .connection-details-dialog td { padding: 8px; overflow-wrap: anywhere; }
+.connection-details-dialog th, .connection-details-dialog td { padding: var(--varia-space-2); overflow-wrap: anywhere; }
+.connection-details-dialog tr > :first-child { padding-inline-start: 0; }
+.connection-details-dialog tbody tr { border-top: 1px solid var(--varia-dialog-separatorBackground); }
+.connection-details-dialog table + .field-note { margin-top: var(--varia-space-2); }
+.connection-details-color { display: inline-flex; vertical-align: top; align-items: center; gap: var(--varia-space-2); }
+.connection-details-color > .connection-swatch { width: 12px; height: 12px; border-radius: 50%; }
 /* The Compare popover (ComparePopover): the column filter's card, beside the toolbar's Compare or the Table's grid. */
 .compare-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; box-sizing: border-box; width: 380px; max-width: calc(100vw - 16px); min-height: 0; overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .compare-head { display: flex; flex-shrink: 0; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-1) 0 var(--varia-space-3); }
