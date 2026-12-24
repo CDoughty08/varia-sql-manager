@@ -218,12 +218,28 @@ describe('states kit styles and colors', () => {
     expect(computed(['button', '.chip', ':not(:disabled)', ':hover']).get('background-color')).toBe('var(--varia-button-secondaryHoverBackground)')
   })
   it('fills a pressed count tile as an on chip, so only the keyboard focus draws a ring', () => {
-    const pressed = declarationsOf('.ssis-tile[aria-pressed="true"] .tile')
-    expect(Object.fromEntries(pressed.map(({ property, value }) => [property, value]))).toEqual({ background: computed(onChip).get('background-color'), 'border-color': computed(onChip).get('border-color') })
+    const button = ['button', '.ssis-tile', ':not(:disabled)'], pressed = [...button, '[aria-pressed="true"]'], critical = ['[data-tone]', '[data-tone="critical"]', '[data-failed]']
+    // One ring, the accent, on a plain count and on failures: the tone's second ring gives way, hovered or pressed.
+    expect(computed(['.tile', ...critical], false, [button]).get('box-shadow')).toBe('inset 0 0 0 1px var(--varia-tile-criticalBorder)')
+    for (const tone of [[], critical]) {
+      for (const around of [pressed, [...pressed, ':hover'], [...button, ':hover']]) {
+        const tile = computed(['.tile', ...tone], false, [around]), name = [...around, ...tone].join('')
+        expect(tile.get('border-color'), name).toBe(computed(onChip).get('border-color'))
+        expect(tile.get('box-shadow'), name).toBe('none')
+        expect(tile.get('background-color'), name).toBe(around.includes('[aria-pressed="true"]') ? computed(onChip).get('background-color') : 'var(--varia-tile-background)')
+      }
+    }
     expect(computed(['button', '.ssis-tile', '[aria-pressed="true"]', ':focus-visible']).get('outline-color')).toBe('2px solid var(--varia-focusBorder)')
-    // Under forced colors too: a fill, and every word on it in the system's own colour.
-    expect(['forced-color-adjust', 'background', 'color', 'outline'].map(property => valueOf('.ssis-tile[aria-pressed="true"] .tile', property, forced))).toEqual(['none', 'Highlight', 'HighlightText', undefined])
-    expect(valueOf('.ssis-tile[aria-pressed="true"] .tile *', 'color', forced)).toBe('inherit')
+    // Under forced colors too: a fill, and every word and glyph on it in the system's own colour, whatever the count's tone.
+    for (const around of [pressed, [...pressed, ':hover']]) {
+      for (const tone of [[], critical, ['[data-tone]', '[data-tone="warning"]']]) {
+        const tile = ['.tile', ...tone], style = computed(tile, true, [around]), name = [...around, ...tone].join('')
+        expect(['forced-color-adjust', 'background-color', 'color', 'border-color', 'outline-color'].map(property => style.get(property)), name).toEqual(['none', 'Highlight', 'HighlightText', 'Highlight', undefined])
+        expect(style.get('box-shadow'), name).toBe('none')
+        for (const part of [['.tile-caption'], ['p', '.tile-value'], ['.tile-context']]) expect(computed(part, true, [around, tile]).get('color'), `${part.join('')} ${name}`).toBe('inherit')
+        expect(computed(['.codicon'], true, [around, tile, ['.tile-caption']]).get('color'), `glyph ${name}`).toBe('inherit')
+      }
+    }
   })
   it('keep the kit legible under forced colors', () => {
     expect(valueOf('.status-pill, .stale-badge[data-stale], .tile', 'border', forced)).toBe('1px solid CanvasText')

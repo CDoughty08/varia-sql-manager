@@ -3808,9 +3808,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-operations { display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; height: 100%; min-height: 360px; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
 .ssis-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--varia-space-2); }
 .ssis-tile { display: block; min-width: 0; padding: 0; border: none; border-radius: var(--varia-radius-lg); background: none; color: inherit; text-align: left; }
-.ssis-tile:hover:not(:disabled) .tile { border-color: var(--varia-chip-activeBorder); }
+/* Hovered or pressed, the one ring is the accent: a count past its threshold drops its tone's, its glyph and figure still say it. */
+.ssis-tile:hover:not(:disabled) .tile { border-color: var(--varia-chip-activeBorder); box-shadow: none; }
 /* A pressed tile filters the grid and is filled as an on chip is; a ring alone would read as the keyboard focus. */
-.ssis-tile[aria-pressed="true"] .tile { background: var(--varia-chip-activeBackground); border-color: var(--varia-chip-activeBorder); }
+.ssis-tile[aria-pressed="true"] .tile { background: var(--varia-chip-activeBackground); border-color: var(--varia-chip-activeBorder); box-shadow: none; }
 .ssis-filters { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 /* Each chip row starts with its label, as the name fields do, in a column of its own so the rows line up. The label is as
    high as a chip: on the row's baseline it would move with the first chip's check. */
@@ -3851,8 +3852,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-notice { border: 1px solid var(--varia-panel-border); color: var(--varia-foreground); }
 .ssis-notice > .codicon-info { color: var(--varia-descriptionForeground); }
 @media (forced-colors: active) {
-  .ssis-tile[aria-pressed="true"] .tile { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .ssis-tile[aria-pressed="true"] .tile * { color: inherit; }
+  /* Kept out of forcing, so it sets every colour it shows: hovered too, and the glyph of a count past its threshold. */
+  .ssis-tile[aria-pressed="true"] .tile, .ssis-tile[aria-pressed="true"]:hover:not(:disabled) .tile { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .ssis-tile[aria-pressed="true"] .tile *, .ssis-tile[aria-pressed="true"] .tile[data-tone] * { color: inherit; }
 }
 /* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid. */
 .bq-jobs-status { display: flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
