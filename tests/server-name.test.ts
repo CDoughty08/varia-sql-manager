@@ -26,7 +26,8 @@ describe('server names in narrow places', () => {
   const declared = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && selectorParts(rule.selector).includes(selector))
     .flatMap(rule => rule.declarations.filter(declaration => declaration.property === property).map(declaration => declaration.value))
   it('gives way before the counts beside it wrap, in Object Explorer\'s search summary', () => {
-    expect(declared('.object-search-scope-server', 'flex')).toEqual(['0 1 auto'])
+    // From 5em up to its text, so a short name takes only its own width and nothing is between it and the counts.
+    expect(['flex', 'min-width', 'max-width'].flatMap(property => declared('.object-search-scope-server', property))).toEqual(['1 1 5em', '0', 'max-content'])
     // Any shrink of its own would wrap the counts by a fraction of a pixel.
     expect(declared('.object-search-scope-summary', 'flex')).toEqual(['none'])
   })

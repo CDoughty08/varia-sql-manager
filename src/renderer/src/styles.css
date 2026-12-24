@@ -4539,8 +4539,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .toast[data-severity="error"] > .toast-icon { color: var(--varia-notificationsErrorIcon-foreground); }
 .toast-body { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-1); min-width: 0; padding-top: 2px; }
 .toast-message { margin: 0; overflow-wrap: anywhere; user-select: text; }
-/* Long text to read whole scrolls in the card; the browser makes it a tab stop while it does. */
-.toast-message[data-whole] { max-height: min(240px, 40vh); overflow-y: auto; white-space: pre-line; }
+/* Long text to read whole scrolls in the card; the browser makes it a tab stop while it does, and the ring needs room beside the text. */
+.toast-message[data-whole] { margin: 0 calc(-1 * var(--varia-space-1)); padding: 0 var(--varia-space-1); max-height: min(240px, 40vh); overflow-y: auto; white-space: pre-line; }
 .toast-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .toast-actions button { padding: 2px 8px; border-color: var(--varia-button-border); }
 .toast-status { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
@@ -5479,7 +5479,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .inspector-frame[data-mod-held] .inspector-tab-idx { opacity: 1; }
 /* Shown only while the modifier is held, so it lies in the tab's own padding, inside the focus ring, and the label is centred without it. Peek always
    shows its numbers and keeps them beside the labels. */
-.inspector-frame[data-inspector-surface="full"] .inspector-tab-idx { position: absolute; left: var(--varia-space-0); min-width: calc(var(--varia-space-3) - var(--varia-space-0)); padding: 0; }
+.inspector-frame[data-inspector-surface="full"] .inspector-tab-idx { position: absolute; left: var(--varia-space-0); min-width: var(--varia-space-2); padding: 0; border: 0; }
 .inspector-frame[data-inspector-surface="full"] .inspector-tab { position: relative; }
 .inspector-tab[aria-selected="true"] .inspector-tab-idx { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); }
 .inspector-tab-overflow { flex: none; display: flex; align-items: center; gap: var(--varia-space-0); padding: 0 var(--varia-space-2) 0 var(--varia-space-1); border-left: 1px solid var(--varia-sideBarSectionHeader-border); background: var(--varia-panelTitle-background); }

@@ -165,7 +165,7 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect([declared('.inspector-frame[data-inspector-surface="full"] .inspector-tab-idx', 'position'), declared('.inspector-tab-idx', 'position')]).toEqual(['absolute', undefined])
     expect(declared('.inspector-frame[data-inspector-surface="full"] .inspector-tab', 'position')).toBe('relative')
     // It is drawn inside the tab's 2 px focus ring, in the tab's 12 px padding.
-    expect(['left', 'min-width'].map(property => declared('.inspector-frame[data-inspector-surface="full"] .inspector-tab-idx', property))).toEqual(['var(--varia-space-0)', 'calc(var(--varia-space-3) - var(--varia-space-0))'])
+    expect(['left', 'min-width', 'border'].map(property => declared('.inspector-frame[data-inspector-surface="full"] .inspector-tab-idx', property))).toEqual(['var(--varia-space-0)', 'var(--varia-space-2)', '0'])
     expect(declared('.fact-grid-row', 'align-items')).toBe('baseline')
   })
 

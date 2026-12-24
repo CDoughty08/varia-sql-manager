@@ -704,9 +704,6 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     await put({ text: '', requestId: undefined })
     await put({ text: 'Orders', requestId: 'r6' })
     expect([open()[0], band.style.height]).toEqual([false, ''])
-    // A short server name takes only its own width, so nothing is between it and the counts.
-    const name = stylesheetRules().filter(rule => !rule.at.length && rule.selector === '.object-search-scope-server').flatMap(rule => rule.declarations)
-    expect(name).toEqual(expect.arrayContaining([{ property: 'flex', value: '1 1 5em' }, { property: 'min-width', value: '0' }, { property: 'max-width', value: 'max-content' }]))
     // The status line keeps its room while it is empty, so the button after it stays at the row's end.
     expect(stylesheetRules().filter(({ selector, declarations }) => /object-search-summary:empty$/.test(selector) && declarations.some(({ property }) => property === 'display'))).toEqual([])
   })
