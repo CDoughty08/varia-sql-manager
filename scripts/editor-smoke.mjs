@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryServer, queryTransactionChip, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryServer, queryTransactionChip, quickInput, quickInputActive, quickInputBox, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -1200,7 +1200,7 @@ try {
   await expect(textbox()).toBeFocused()
   // Such a press still closes the command palette, and commits a tab's new name.
   await page.keyboard.press('F1')
-  await expect(quickInputActive(page)).toBeFocused()
+  await expect(quickInputBox(page)).toBeFocused()
   await page.mouse.click(blank.x, blank.y)
   await expect(quickInput(page)).toBeHidden()
   await expect(textbox()).toBeFocused()
