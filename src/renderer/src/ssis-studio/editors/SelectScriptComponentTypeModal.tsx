@@ -9,6 +9,7 @@ import {
   type SsisScriptTier
 } from '../../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../../core/focus'
+import { isBackdropPress } from '../../kit/backdrop'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import Segmented from '../../kit/Segmented'
@@ -106,7 +107,7 @@ export default function SelectScriptComponentTypeModal({
   return <div
     className="modal-backdrop ssis-editor-backdrop"
     onMouseDown={event => {
-      if (event.target === event.currentTarget) close()
+      if (isBackdropPress(event)) close()
     }}
   >
     <div

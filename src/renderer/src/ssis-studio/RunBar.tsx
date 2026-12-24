@@ -348,7 +348,7 @@ export default function RunBar({
 
   const showPortabilitySplitPill = !!(onTogglePortability || onSelectTarget)
 
-  return <div className="ssis-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
+  return <div className="ssis-studio-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
     <button
       type="button"
       className="ui-button primary ssis-run-btn"

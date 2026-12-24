@@ -14,6 +14,12 @@ import type {
   SsisStudioSessionDeps
 } from './types'
 
+export interface SsisTrustRequest {
+  readonly name: string
+  readonly folder: string
+  readonly trusted: boolean
+}
+
 export interface SsisProjectLifecycleHost {
   readonly deps: SsisStudioSessionDeps
   readonly sessions: Map<string, OpenSolutionRecord>
@@ -147,12 +153,18 @@ export class SsisProjectLifecycle {
     return this.host.emitWorkspaceChanged()
   }
 
-  async trustWorkspace(projectId?: string, solutionId?: string): Promise<SsisWorkspaceSnapshot> {
-    const root = projectId
-      ? requireProjectWithSolution(this.host.sessions, projectId).record.handle.canonicalRoot
-      : resolveSolutionById(this.host.sessions, this.host.getActiveSolutionId(), solutionId, solutionId !== undefined)?.canonicalRoot
-    if (!root) throw new Error('No SSIS workspace is currently open.')
-    await this.host.deps.trust.trust(root)
+  /** The folder a trust request is about, for main's own question. */
+  async trustTarget(projectId?: string, solutionId?: string): Promise<SsisTrustRequest> {
+    const project = projectId ? requireProjectWithSolution(this.host.sessions, projectId) : undefined
+    const solution = project ? undefined : resolveSolutionById(this.host.sessions, this.host.getActiveSolutionId(), solutionId, solutionId !== undefined)
+    const folder = project ? project.record.handle.canonicalRoot : solution?.canonicalRoot
+    if (!folder) throw new Error('No SSIS workspace is currently open.')
+    return { name: project ? project.record.name : solution!.name, folder, trusted: await this.host.deps.trust.isTrusted(folder) }
+  }
+
+  /** Trusts exactly the folder `trustTarget` named: which solution is active may have changed since the question. */
+  async trustWorkspace(folder: string): Promise<SsisWorkspaceSnapshot> {
+    await this.host.deps.trust.trust(folder)
     await this.refreshTrustStates()
     return this.host.emitWorkspaceChanged()
   }

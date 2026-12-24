@@ -24,6 +24,7 @@ import {
 } from '../../../../shared/ssis-studio/extensions'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import { observeResize } from '../../core/windows'
+import ModalPortal from '../../kit/ModalPortal'
 import { SplitSash } from '../../kit/ResizableSplit'
 import type { SplitSizeBounds } from '../../kit/resizable-split'
 import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
@@ -114,6 +115,7 @@ import SchemaPropagationDrawer from '../SchemaPropagationDrawer'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../BlueprintInstantiateModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
+import { saveFailureText } from '../services/changed-files'
 
 const emptyControlFlowScene: ControlFlowScene = {
   nodes: [],
@@ -755,7 +757,8 @@ export default function DataFlowView({
           scale: loaded.taskLayout.viewport.zoom
         }
       } : {}),
-      unsavedNewTask: false
+      unsavedNewTask: false,
+      ...(loaded.fileSha256 ? { fileSha256: loaded.fileSha256 } : {})
     }
     taskSessionsRef.current.set(loaded.taskId, sess)
     activateSession(loaded.taskId, sess)
@@ -1112,10 +1115,12 @@ export default function DataFlowView({
           components: toComponentEdits(cur.components),
           paths: toPathEdits(cur.paths),
           taskLayout: cur.layout,
-          cleanGitMode: !auth.seededFromDesignTime
+          cleanGitMode: !auth.seededFromDesignTime,
+          ...(liveSess.fileSha256 ? { baseSha256: liveSess.fileSha256 } : {})
         })
         if (!mountedRef.current) return true
         liveSess.unsavedNewTask = false
+        liveSess.fileSha256 = updated.dataFlow.fileSha256
         if (updated.dataFlow.taskRefId) {
           liveSess.taskMeta = {
             taskId: updated.dataFlow.taskId || liveSess.taskMeta.taskId,
@@ -1153,7 +1158,7 @@ export default function DataFlowView({
       } catch (error) {
         if (mountedRef.current) {
           setSaving(false)
-          setSaveError(error instanceof Error ? error.message : 'Could not save Data Flow pipeline.')
+          setSaveError(saveFailureText(error, 'Could not save Data Flow pipeline.'))
         }
         return false
       }
@@ -3159,7 +3164,7 @@ export default function DataFlowView({
       {!workspaceTrusted && <div className="ssis-cm-trust-note" role="alert">
         <Icon name="lock" />
         <span>
-          Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust this workspace to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.
+          Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust the folder to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.
         </span>
         <button
           type="button"
@@ -3167,7 +3172,7 @@ export default function DataFlowView({
           onClick={() => { void ssisStudio.trustWorkspace(packageGraph.projectId) }}
         >
           <Icon name="workspace-trusted" />
-          <span>Trust Workspace</span>
+          <span>Trust Folder</span>
         </button>
       </div>}
 
@@ -3699,7 +3704,7 @@ export default function DataFlowView({
       </CanvasBindingDrawer>}
     </div>
 
-    {pendingScriptDrop && <SelectScriptComponentTypeModal
+    {pendingScriptDrop && <ModalPortal><SelectScriptComponentTypeModal
       defaultName={(() => {
         const names = new Set((model?.components ?? []).map(c => c.name.toLowerCase()))
         if (!names.has('script component')) return 'Script Component'
@@ -3709,7 +3714,7 @@ export default function DataFlowView({
       })()}
       onConfirm={handleConfirmScriptComponentType}
       onCancel={() => setPendingScriptDrop(null)}
-    />}
+    /></ModalPortal>}
 
     {editorTarget && <SsisEditorModal
       target={editorTarget}
@@ -3745,7 +3750,7 @@ export default function DataFlowView({
       onClose={() => setEditorTarget(null)}
     />}
 
-    {promoteScriptComp && <PromoteSharedScriptModal
+    {promoteScriptComp && <ModalPortal><PromoteSharedScriptModal
       scriptName={promoteScriptComp.name}
       kind="scriptComponent"
       packageName={packageGraph.packageName}
@@ -3801,8 +3806,8 @@ export default function DataFlowView({
         }
       }}
       onClose={() => setPromoteScriptComp(null)}
-    />}
-    {saveBlueprintOpen && model && resolvedTaskId && <SaveBlueprintModal
+    /></ModalPortal>}
+    {saveBlueprintOpen && model && resolvedTaskId && <ModalPortal><SaveBlueprintModal
       kind="dataFlow"
       selectedLabels={saveBlueprintIds.map(id => model.components.find(c => c.id === id)?.name ?? id)}
       defaultName={saveBlueprintIds.length === 1 ? (model.components.find(c => c.id === saveBlueprintIds[0]!)?.name ?? '') : ''}
@@ -3823,9 +3828,9 @@ export default function DataFlowView({
         }
       }}
       onClose={() => setSaveBlueprintOpen(false)}
-    />}
+    /></ModalPortal>}
 
-    {instantiateRequest && model && resolvedTaskId && <BlueprintInstantiateModal
+    {instantiateRequest && model && resolvedTaskId && <ModalPortal><BlueprintInstantiateModal
       blueprint={instantiateRequest.blueprint}
       availableBlueprints={blueprints.filter(bp => bp.kind === 'dataFlow')}
       onSelectBlueprint={name => {
@@ -3881,7 +3886,7 @@ export default function DataFlowView({
         })
       }}
       onClose={() => setInstantiateRequest(null)}
-    />}
+    /></ModalPortal>}
   </div>
 }
 

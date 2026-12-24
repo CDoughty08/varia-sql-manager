@@ -28,8 +28,8 @@ export interface ConnectionManagersTabProps {
   readonly testingIds: ReadonlySet<string>
   readonly trusted: boolean
   readonly loading: boolean
-  readonly error: string
-  readonly onDismissError: () => void
+  /** This project's list has not arrived yet; without it, `loading` with no rows counts as that. */
+  readonly pending?: boolean
   readonly onTrustWorkspace: (projectId?: string) => void
   readonly onRefresh: () => void
   readonly onNewConnection: () => void
@@ -85,8 +85,7 @@ export default function ConnectionManagersTab({
   testingIds,
   trusted,
   loading,
-  error,
-  onDismissError,
+  pending = loading,
   onTrustWorkspace,
   onRefresh,
   onNewConnection,
@@ -148,7 +147,7 @@ export default function ConnectionManagersTab({
         className="ui-button"
         data-control-variant="secondary"
         disabled={!trusted || filtered.length === 0 || testingIds.size > 0}
-        title={trusted ? 'Test all visible connection managers' : 'Trust workspace folder to test connections'}
+        title={trusted ? 'Test all visible connection managers' : 'Trust the folder to test connections'}
         onClick={() => onTestAll(filtered)}
       >
         <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
@@ -188,20 +187,12 @@ export default function ConnectionManagersTab({
       <span>Restricted Mode: Test Connection is disabled until this workspace folder is trusted.</span>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => onTrustWorkspace(project?.id)}>
         <Icon name="workspace-trusted" />
-        <span>Trust Workspace</span>
-      </button>
-    </div>}
-
-    {error && <div className="ssis-explorer-error" role="alert">
-      <Icon name="warning" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={onDismissError}>
-        <Icon name="close" />
+        <span>Trust Folder</span>
       </button>
     </div>}
 
     <div className="ssis-cm-scroll">
-      {loading && connections.length === 0 ? <div className="ssis-cm-empty">
+      {pending && connections.length === 0 ? <div className="ssis-cm-empty">
         <Icon name="loading" spin />
         <strong>Loading connection managers…</strong>
       </div> : filtered.length === 0 ? <div className="ssis-cm-empty">
@@ -310,7 +301,7 @@ export default function ConnectionManagersTab({
                 className="ui-button ssis-cm-action-btn"
                 data-control-variant="secondary"
                 disabled={!trusted || testing}
-                title={trusted ? 'Test connection' : 'Trust workspace to test connection'}
+                title={trusted ? 'Test connection' : 'Trust the folder to test this connection'}
                 onClick={() => onTestConnection(conn)}
               >
                 <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testing} />

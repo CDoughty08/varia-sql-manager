@@ -13,7 +13,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ResultGridProps } from '../src/renderer/src/grid/ResultGrid'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
 import { scrollbarSize } from '../src/renderer/src/grid/ResultsStack'
-import ResultsTabs, { groupView, revealLeft, selectedEntry, tabsFold, tabsNeed, tabWindow, topItems } from '../src/renderer/src/grid/ResultsTabs'
+import ResultsTabs, { groupView, revealLeft, selectedEntry, tabsFold, tabsLeast, tabsNeed, tabWindow, topItems } from '../src/renderer/src/grid/ResultsTabs'
 import { comparisonSideChars, comparisonTabLabel, filterRows, jumpResult, pickerRequests, pickerRows, pickerScroll, pickerSummary, pickerWindow, shortenDistinct, shortenMiddle, stackReveals, stepResult, stepView } from '../src/renderer/src/grid/result-picker'
 import { pickerRowHeight, pickerRowsShown } from '../src/renderer/src/grid/ResultsPicker'
 import { minGridHeight } from '../src/renderer/src/grid/stack'
@@ -188,6 +188,14 @@ describe('results as tabs', () => {
     const small = tabsNeed({ ...tab, settled })
     expect(small).toBeLessThan(g.resultTabsHeight + floor)
     expect(small).toBeGreaterThan(g.resultTabsHeight)
+    // The strip's divider stops before an empty result's row of tabs would fold away, as it does in the room it needs.
+    settled.set(`${tab.sets[0].descriptor.generation}:${tab.sets[0].descriptor.resultId}`, { rows: 0, strip: false })
+    expect(tabsFold(tabsNeed({ ...tab, settled }), scrollbarSize(), false)).toBe('none')
+    const empty = tabsLeast({ ...tab, settled })
+    expect(tabsFold(empty, scrollbarSize(), false)).toBeUndefined()
+    // A comparison shows its toolbar over the same rows.
+    const compared = { ...tab.sets[0], descriptor: { ...tab.sets[0].descriptor, kind: 'diff' as const } }
+    expect(tabsLeast({ ...tab, sets: [compared, ...tab.sets.slice(1)], settled })).toBe(empty + g.comparisonBarHeight)
     // Result 3 has a Pivot, and diff is a comparison: both render .rt-views and need both tab rows.
     expect(tabsNeed({ ...tab, focused: three })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)
     expect(tabsNeed({ ...tab, focused: diff })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)
@@ -552,25 +560,27 @@ describe('results as tabs', () => {
 })
 
 describe('the results layout toggle', () => {
-  it('switch between Stacked and Tabs through the setting, and check Show Results as Tabs while Tabs is on', async () => {
+  it('keeps the layout with the query and follows Options until the first toggle', async () => {
     const fixture = workbenchFixture()
     try {
-      const { commands, api, context, settings } = fixture
-      // Tabs is the default (PR 14).
+      const { commands, api, context, settings, documents } = fixture
+      const other = documents.create('other.sql', '', 'master')
+      const tab = documents.create('query.sql', '', 'master')
       expect(settings.getSnapshot().values['queryResults.grid.layout']).toBe('tabs')
       expect(context.getState().resultsTabs).toBe(true)
       expect(commands.isToggled('output.toggleResultsTabs')).toBe(true)
       await commands.execute('output.toggleResultsTabs', undefined, 'toolbar')
-      expect(settings.getSnapshot().values['queryResults.grid.layout']).toBe('stacked')
+      expect(commands.isToggled('output.toggleResultsTabs', { tabId: other.id })).toBe(true)
       expect(context.getState().resultsTabs).toBe(false)
       expect(commands.isToggled('output.toggleResultsTabs')).toBe(false)
       await commands.execute('output.toggleResultsTabs', undefined, 'palette')
       expect(settings.getSnapshot().values['queryResults.grid.layout']).toBe('tabs')
-      expect(api.updateSettings.mock.calls).toEqual([[{ 'queryResults.grid.layout': 'stacked' }], [{ 'queryResults.grid.layout': 'tabs' }]])
-      // Two quick presses, the second before the first is saved, cancel out.
+      // Two quick presses cancel out.
       await Promise.all([commands.execute('output.toggleResultsTabs', undefined, 'toolbar'), commands.execute('output.toggleResultsTabs', undefined, 'toolbar')])
-      expect(api.updateSettings.mock.calls.slice(2)).toEqual([[{ 'queryResults.grid.layout': 'stacked' }], [{ 'queryResults.grid.layout': 'tabs' }]])
-      expect(settings.getSnapshot().values['queryResults.grid.layout']).toBe('tabs')
+      expect(api.updateSettings).not.toHaveBeenCalled()
+      await settings.choose('queryResults.grid.layout', 'stacked')
+      expect(commands.isToggled('output.toggleResultsTabs', { tabId: tab.id })).toBe(true)
+      expect(commands.isToggled('output.toggleResultsTabs', { tabId: other.id })).toBe(false)
     } finally { fixture.dispose() }
   })
 })

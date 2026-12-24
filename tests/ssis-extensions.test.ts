@@ -774,8 +774,6 @@ describe('PR 3C-6 — Component-Registered Icons with Generic Fallback', () => {
       testingIds: new Set<string>(),
       trusted: true,
       loading: false,
-      error: '',
-      onDismissError: vi.fn(),
       onTrustWorkspace: vi.fn(),
       onRefresh: vi.fn(),
       onNewConnection: vi.fn(),

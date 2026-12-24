@@ -68,7 +68,7 @@ export interface ObjectInspectorFrameViewProps {
   readonly onVitalsOpenChange?: (open: boolean) => void
   readonly onVitalsWidthChange?: (width: number) => void
   readonly onVitalsWidthReset?: () => void
-  /** FieldHintStrip overlay pinned in a zero-height dock above the Script drawer. */
+  /** Between the content and the Script drawer: a property sheet's FieldHintStrip. */
   readonly hint?: ReactNode
   readonly script?: Omit<ScriptDrawerProps, 'id' | 'open' | 'size' | 'onToggle' | 'onResize'>
   readonly scriptOpen?: boolean
@@ -109,8 +109,8 @@ function formatTabCount(count: number | string): string {
  * Pure, props-driven unified object inspector shell shared across Peek Card, Peek Tab, SQL Server Properties and
  * BigQuery Properties: composes `DocumentHeader`, optional Full-only Hero KPIs, horizontal overflow-aware tabs
  * (edge fade, `‹`/`›` steppers, `+N ▾` jump menu, wheel scroll, roving focus with Enter/Space selection),
- * single-scroller `flow`/`fill` panes, resizable right Vitals rail (hides below 680 px), zero-height FieldHintStrip
- * overlay, and optional ScriptDrawer.
+ * single-scroller `flow`/`fill` panes, resizable right Vitals rail (hides below 680 px), FieldHintStrip in a place of
+ * its own, and optional ScriptDrawer.
  */
 export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   const {
@@ -496,7 +496,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
         </div>
       })}
     </ResizableSplit>
-    {hint && <div className="inspector-hint-overlay" aria-hidden="true">{hint}</div>}
+    {hint}
     {script && <ScriptDrawer id={id} open={scriptOpen} size={scriptSize} {...script}
       onToggle={onScriptToggle ?? (() => {})} onResize={onScriptResize ?? (() => {})} />}
   </div>

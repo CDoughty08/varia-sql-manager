@@ -24,8 +24,8 @@ import {
 import { PreviewSlot } from './PreviewPool'
 import { entryOf, type EntryKey, type TabResults } from './ResultsService'
 import { formatCount, plural, truncationLimitFor } from './status'
+import { useGridSetting } from './useGridSetting'
 
-const widthSaveDelay = 300
 const languageLabels: Readonly<Record<ResolvedPreviewLanguage, string>> = { json: 'JSON', xml: 'XML', sql: 'SQL', plaintext: 'Plain Text' }
 
 function selectionSignature(entry: EntryKey | undefined, selection: GridSelection | undefined): string {
@@ -357,30 +357,11 @@ function usePreviewEditor(enabled: boolean) {
 }
 
 function usePreviewPanel(tabId: string, paneVisible: boolean, profileOpen?: boolean, pivotOpen?: boolean) {
-  const { settings } = useWorkbench()
+  const { output, settings } = useWorkbench()
   const preferences = useServiceSnapshot(settings).values
   const docksLeft = preferences['queryResults.grid.cellPreviewPosition'] === 'left'
-  const savedWidth = preferences['queryResults.grid.cellPreviewWidth']
-
-  // Width resize with debounced persistence (exact mirror of ColumnProfilePanel).
+  const preferredWidth = useGridSetting(tabId, 'cellPreviewWidth')
   const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
-  const pendingSave = useRef<{ width: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined)
-  const flushWidth = useCallback(() => {
-    const pending = pendingSave.current
-    if (!pending) return
-    clearTimeout(pending.timer)
-    pendingSave.current = undefined
-    void settings.choose('queryResults.grid.cellPreviewWidth', pending.width)
-      .finally(() => setDragWidth(held => held === pending.width && !pendingSave.current ? undefined : held))
-  }, [settings])
-  const saveWidth = (next: number) => {
-    setDragWidth(next)
-    if (pendingSave.current) clearTimeout(pendingSave.current.timer)
-    pendingSave.current = { width: next, timer: setTimeout(flushWidth, widthSaveDelay) }
-  }
-  useEffect(() => flushWidth, [flushWidth])
-  const dragging = useRef(false)
-  useEffect(() => { if (!pendingSave.current && !dragging.current) setDragWidth(undefined) }, [savedWidth])
 
   const panel = useRef<HTMLElement | null>(null)
   const menuTarget = usePreviewMenuTarget(tabId)
@@ -388,14 +369,14 @@ function usePreviewPanel(tabId: string, paneVisible: boolean, profileOpen?: bool
 
   const room = usePreviewRoom(panel, paneVisible, docksLeft, profileOpen, pivotOpen)
   const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
-  const width = cellPreviewWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
+  const bounds = { ...cellPreviewWidthBounds, defaultWidth: preferences['queryResults.grid.cellPreviewWidth'] }
+  const width = cellPreviewWidthIn(dragWidth ?? preferredWidth, room?.results, room?.beside)
 
-  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize cell preview" value={width} bounds={cellPreviewWidthBounds}
+  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize cell preview" value={width} bounds={bounds}
     containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
-    onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }}
-    onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }}
-    onCommit={saveWidth}
-    onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.cellPreviewWidth', cellPreviewWidthBounds.defaultWidth) }} />
+    onDragPreview={setDragWidth}
+    onCommit={next => output.setGridSetting(tabId, 'cellPreviewWidth', next)}
+    onReset={() => output.setGridSetting(tabId, 'cellPreviewWidth', undefined)} />
 
   return { panel, panelRef, docksLeft, width, sash }
 }
@@ -676,7 +657,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       <button type="button" className="icon-button" aria-label="Open Value in New Tab" title={canOpenTab ? 'Open Value in New Tab' : 'Open in New Tab is available for JSON, XML and plan values'} disabled={!canOpenTab}
         onClick={openInNewTab}><Icon name="go-to-file" /></button>
       <button type="button" className="icon-button" aria-label="Close Cell Preview" title="Close Cell Preview"
-        onClick={() => void commands.execute('output.closeCellPreview', undefined, 'toolbar')}><Icon name="close" /></button>
+        onClick={() => void commands.execute('output.closeCellPreview', { tabId, outputQueryId: tab.queryId }, 'toolbar')}><Icon name="close" /></button>
     </div>
 
     {columnInfo && held && rowValid && <div className="cell-preview-subbar">

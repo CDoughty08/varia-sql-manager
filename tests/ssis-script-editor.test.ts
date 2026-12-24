@@ -301,7 +301,7 @@ describe('ScriptEditorTab', () => {
     expect(container.textContent).toContain('e_sqlite3.dll')
   })
 
-  it('disables Build Script in Restricted Mode and offers Trust Workspace button', async () => {
+  it('disables Build Script in Restricted Mode and offers Trust Folder button', async () => {
     const fake = createFakeMonaco()
     const onTrust = vi.fn()
     const workbench = { monaco: fake.monaco, api: {}, ssisStudio: { registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })) } }
@@ -320,7 +320,7 @@ describe('ScriptEditorTab', () => {
 
     const buildBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Build Script')) as HTMLButtonElement
     expect(buildBtn.disabled).toBe(true)
-    const trustBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Trust Workspace'))!
+    const trustBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Trust Folder'))!
     await act(async () => { trustBtn.click() })
     expect(onTrust).toHaveBeenCalledTimes(1)
   })
@@ -2158,6 +2158,8 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     await act(async () => { promoteBtn.click() })
     const nameInput = document.querySelector<HTMLInputElement>('input[aria-label="Shared Script Name"]')!
     expect(nameInput).toBeTruthy()
+    // Over the whole window, not inside the dock pane.
+    expect(nameInput.closest('.modal-portal')?.parentElement).toBe(document.body)
     await act(async () => { setInputVal(nameInput, 'SharedAudit') })
     const confirmPromoteBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Promote & Link Script')) as HTMLButtonElement
     await act(async () => { confirmPromoteBtn.click() })

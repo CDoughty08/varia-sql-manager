@@ -458,16 +458,18 @@ export default function SsisSearchDock({
         <Icon name="refresh" />
       </button>
 
-      {onClose && <button
-        type="button"
-        className="ui-button icon-button"
-        title="Close Search"
-        aria-label="Close SSIS Solution Search"
-        onClick={onClose}
-      >
-        <Icon name="close" />
-      </button>}
-      {workbench && <PaneMenuButton workspace="ssis" pane="search" />}
+      <div className="ssis-dock-window-buttons">
+        {onClose && <button
+          type="button"
+          className="ui-button icon-button"
+          title="Close Search"
+          aria-label="Close SSIS Solution Search"
+          onClick={onClose}
+        >
+          <Icon name="close" />
+        </button>}
+        {workbench && <PaneMenuButton workspace="ssis" pane="search" />}
+      </div>
     </form>
 
     {mode === 'search' && <div className="ssis-search-categories" role="group" aria-label="Search category filters">

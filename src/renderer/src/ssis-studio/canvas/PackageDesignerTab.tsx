@@ -11,9 +11,11 @@ import {
   type SsisPackageGraphDto,
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
+import { ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
 import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import { observeResize } from '../../core/windows'
+import ModalPortal from '../../kit/ModalPortal'
 import { SplitSash } from '../../kit/ResizableSplit'
 import TabLabel from '../../kit/TabLabel'
 import type { SplitSizeBounds } from '../../kit/resizable-split'
@@ -118,6 +120,7 @@ import {
   type PackageCanvasSelectionSnapshot
 } from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
+import { saveFailureText } from '../services/changed-files'
 
 export type { PackageSubTab }
 
@@ -659,6 +662,8 @@ export default function PackageDesignerTab({
     }
   }, [durableStore, packageId, ssisStudio])
 
+  /** The package version a tab without the session store was read from; the store keeps its own. */
+  const fileSha256Ref = useRef<string | undefined>(undefined)
   // Load package graph from backend via SsisStudioService
   const reloadPackageGraph = useCallback(async () => {
     scopeMutationGenRef.current += 1
@@ -677,9 +682,11 @@ export default function PackageDesignerTab({
       dtsId: loaded.dtsId,
       refId: loaded.refId,
       protectionLevel: loaded.protectionLevel,
-      packageProperties: loaded.packageProperties
+      packageProperties: loaded.packageProperties,
+      ...(loaded.fileSha256 ? { fileSha256: loaded.fileSha256 } : {})
     }
     const nextHistory = new ControlFlowHistory(nextModel)
+    fileSha256Ref.current = loaded.fileSha256
     authoritativeLayoutRef.current = loaded.layout
     historyRef.current = nextHistory
     setLoadError('')
@@ -780,9 +787,11 @@ export default function PackageDesignerTab({
         dtsId: loaded.dtsId,
         refId: loaded.refId,
         protectionLevel: loaded.protectionLevel,
-        packageProperties: loaded.packageProperties
+        packageProperties: loaded.packageProperties,
+        ...(loaded.fileSha256 ? { fileSha256: loaded.fileSha256 } : {})
       }
       const nextHistory = new ControlFlowHistory(initial)
+      fileSha256Ref.current = loaded.fileSha256
       authoritativeLayoutRef.current = loaded.layout
       historyRef.current = nextHistory
       const dfTasks = collectDataFlowTasks(loaded.executables, loaded.eventHandlers)
@@ -898,8 +907,10 @@ export default function PackageDesignerTab({
           precedenceConstraints: cur.precedenceConstraints,
           eventHandlers: cur.eventHandlers,
           layout: mergedLayout,
-          cleanGitMode: !mergedLayout.seededFromDesignTime
+          cleanGitMode: !mergedLayout.seededFromDesignTime,
+          ...(fileSha256Ref.current ? { baseSha256: fileSha256Ref.current } : {})
         })
+        if (savedResult.fileSha256) fileSha256Ref.current = savedResult.fileSha256
         if (!mountedRef.current) return true
         if (effectivePackageProps) {
           const nextProtection = savedResult.protectionLevel ?? effectivePackageProps.protectionLevel
@@ -922,7 +933,7 @@ export default function PackageDesignerTab({
       } catch (error) {
         if (mountedRef.current) {
           setSaving(false)
-          setSaveError(error instanceof Error ? error.message : 'Could not save SSIS package.')
+          setSaveError(saveFailureText(error, 'Could not save SSIS package.'))
         }
         return false
       }
@@ -2003,7 +2014,7 @@ export default function PackageDesignerTab({
   const handleJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => {
     if (!model) return
     if (diag.surface === 'connections') {
-      if (projectId) ssisStudio.selectNode(`folder:${projectId}:connections`)
+      if (projectId) ssisStudio.openNode(`folder:${projectId}:connections`)
       ssisStudio.openConnectionsTab()
       return
     }
@@ -2093,7 +2104,7 @@ export default function PackageDesignerTab({
   const handleJumpToPortabilityFinding = useCallback((finding: SsisPortabilityFinding) => {
     if (!model) return
     if (finding.surface === 'connection' || finding.surface === 'connections') {
-      if (projectId) ssisStudio.selectNode(`folder:${projectId}:connections`)
+      if (projectId) ssisStudio.openNode(`folder:${projectId}:connections`)
       ssisStudio.openConnectionsTab()
       return
     }
@@ -2420,6 +2431,7 @@ export default function PackageDesignerTab({
         setWinFormsNotice('Windows SSIS host was force-closed. Package XML was left unchanged.')
         return
       }
+      if (result.outsideChange?.answer === 'cancel') setWinFormsNotice(ssisNotSavedMessage)
       if (result.changed) {
         await reloadPackageGraph()
         if (!mountedRef.current) return
@@ -3042,6 +3054,7 @@ export default function PackageDesignerTab({
     return count
   }, [model])
 
+  const connectionsPending = connectionsLoading && !connectionsByProject[projectId ?? packageId] && !(solutionId && connectionsByProject[solutionId])
   const availableConnections = useMemo(() => {
     const key = projectId ?? packageId
     const list = connectionsByProject[key]
@@ -3865,7 +3878,7 @@ export default function PackageDesignerTab({
       testResults={testResults}
       testingIds={testingConnSet}
       trusted={projectTrusted}
-      loading={connectionsLoading}
+      loading={connectionsPending}
       collapsed={connTrayCollapsed}
       onToggleCollapse={() => setConnTrayCollapsed(prev => !prev)}
       onOpenStudioTab={() => {
@@ -3920,7 +3933,7 @@ export default function PackageDesignerTab({
       }}
     />
 
-    {perfImportOpen && <SsisPerfImportModal
+    {perfImportOpen && <ModalPortal><SsisPerfImportModal
       open={perfImportOpen}
       packageId={packageId}
       packageName={graphMeta.packageName || packageName}
@@ -3931,7 +3944,7 @@ export default function PackageDesignerTab({
       onLoadRun={handleLoadPerfRun}
       onImported={handlePerfImported}
       onClose={handleClosePerfImport}
-    />}
+    /></ModalPortal>}
 
     {editorTarget && <SsisEditorModal
       target={editorTarget}
@@ -3980,7 +3993,7 @@ export default function PackageDesignerTab({
       winFormsDisabledReason={winFormsDisabledReason}
     />}
 
-    {promoteScriptExec && <PromoteSharedScriptModal
+    {promoteScriptExec && <ModalPortal><PromoteSharedScriptModal
       scriptName={promoteScriptExec.objectName}
       kind="scriptTask"
       packageName={graphMeta.packageName}
@@ -4025,8 +4038,8 @@ export default function PackageDesignerTab({
         }
       }}
       onClose={() => setPromoteScriptExec(null)}
-    />}
-    {subTab === 'controlFlow' && saveBlueprintOpen && model && <SaveBlueprintModal
+    /></ModalPortal>}
+    {subTab === 'controlFlow' && saveBlueprintOpen && model && <ModalPortal><SaveBlueprintModal
       kind="controlFlow"
       selectedLabels={saveBlueprintIds.map(id => findExecutableById(model.executables, id)?.objectName ?? id)}
       defaultName={saveBlueprintIds.length === 1 ? (findExecutableById(model.executables, saveBlueprintIds[0]!)?.objectName ?? '') : ''}
@@ -4047,9 +4060,9 @@ export default function PackageDesignerTab({
         }
       }}
       onClose={() => setSaveBlueprintOpen(false)}
-    />}
+    /></ModalPortal>}
 
-    {subTab === 'controlFlow' && instantiateRequest && model && <BlueprintInstantiateModal
+    {subTab === 'controlFlow' && instantiateRequest && model && <ModalPortal><BlueprintInstantiateModal
       blueprint={instantiateRequest.blueprint}
       availableBlueprints={blueprints.filter(bp => bp.kind === 'controlFlow')}
       onSelectBlueprint={name => {
@@ -4105,6 +4118,6 @@ export default function PackageDesignerTab({
         setWinFormsNotice(`Inserted blueprint "${bindings.blueprintName}" (${addedExecs.length} ${addedExecs.length === 1 ? 'node' : 'nodes'}) as a single undoable operation.`)
       }}
       onClose={() => setInstantiateRequest(null)}
-    />}
+    /></ModalPortal>}
   </div>
 }

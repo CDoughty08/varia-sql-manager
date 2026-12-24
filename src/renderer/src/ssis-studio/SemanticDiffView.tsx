@@ -1648,7 +1648,7 @@ export default function SemanticDiffView({
                 railClassName="ssis-diff-tree-pane"
                 label="Resize Semantic changes tree"
                 storageKey="ssis.diff.tree"
-                defaultWidth={310}
+                defaultWidth={340}
                 minWidth={220}
                 maxWidth={560}
                 minOtherWidth={280}

@@ -707,6 +707,7 @@ internal sealed class GetPackagePropertiesHandler(SsisStudioWorkspaceState state
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
+        var fileSha256 = SsisFileRevisions.HashFile(resolvedPkg);
         var (package, _) = PackageGraphMapper.LoadPackageForEditing(
             state,
             canonicalRoot,
@@ -718,7 +719,8 @@ internal sealed class GetPackagePropertiesHandler(SsisStudioWorkspaceState state
             PackageName: package.ObjectName,
             DtsId: package.DtsId,
             RefId: package.RefId,
-            Properties: PackageGraphMapper.ToPackagePropertiesDto(package));
+            Properties: PackageGraphMapper.ToPackagePropertiesDto(package),
+            FileSha256: fileSha256);
         return Task.FromResult<object>(result);
     }
 }
@@ -746,6 +748,7 @@ internal sealed class SavePackagePropertiesHandler(SsisStudioWorkspaceState stat
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
         using var fileLock = await state.AcquireFileLockAsync(resolvedPkg, token).ConfigureAwait(false);
+        PackageFileGuard.RequireUnchanged(resolvedPkg, args.BaseSha256);
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(
             state,
@@ -797,6 +800,7 @@ internal sealed class SavePackagePropertiesHandler(SsisStudioWorkspaceState stat
             PackageName: package.ObjectName,
             DtsId: package.DtsId,
             RefId: package.RefId,
-            Properties: PackageGraphMapper.ToPackagePropertiesDto(package));
+            Properties: PackageGraphMapper.ToPackagePropertiesDto(package),
+            FileSha256: SsisFileRevisions.HashText(xml));
     }
 }

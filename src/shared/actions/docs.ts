@@ -1157,7 +1157,7 @@ function tablePropertiesDocs(): string[] {
     '',
     '- **Overview**: Identity & Lifecycle (`FactGrid` with click-to-copy), signal-first Capabilities & Flags (`CapabilityChips`',
     '  with `Notable (n/m) ↔ All`), Temporal and Ledger facts when applicable, and Editable Options (Lock escalation, Change',
-    '  Tracking and Track Columns Updated, aligned on the same label rail with `FieldHintStrip` in a zero-height overlay dock).',
+    '  Tracking and Track Columns Updated, aligned on the same label rail, with `FieldHintStrip` under the page).',
     '  SSMS\'s Quoted identifier is not shown: only `OBJECTPROPERTY` reports it, and the catalog lint refuses metadata functions.',
     '- **Definition**: Lazy-loaded read-only Monaco SQL editor (`ScriptPipeline` CREATE script) with `Copy` and `Open in New Query`.',
     '- **Storage & Layout**: Data vs. Index `RatioBar`, compression, filegroups, partitioning and space facts, plus a',

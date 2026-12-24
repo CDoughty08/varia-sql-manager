@@ -600,24 +600,25 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     const view = mountIn(createElement(WorkbenchProvider, { workbench, children: createElement(RecoveryDialog) }))
     const discardSelected = [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Discard Selected')!
     act(() => { discardSelected.click() })
+    // The filled choice, and the one Enter takes, keeps the queries.
+    expect([document.activeElement?.textContent, view.host.querySelector('.primary')?.textContent]).toEqual(['Cancel', 'Cancel'])
     const confirmDiscard = [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Discard')!
     act(() => { confirmDiscard.click() })
 
     expect(discard).toHaveBeenCalledTimes(1)
     const closeBtn = view.host.querySelector<HTMLButtonElement>('button[aria-label="Close Recover Unsaved Queries"]')!
-    const laterBtn = [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Later')!
-    expect(closeBtn.disabled).toBe(true)
-    expect(laterBtn.disabled).toBe(true)
+    const button = (label: string) => [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label)!
+    expect([closeBtn, button('Cancel'), button('Discard')].map(item => item.disabled)).toEqual([true, true, true])
 
     // Pressing Escape while busy must neither dismiss confirming nor call closeDialog.
     const dialog = view.host.querySelector<HTMLElement>('[role="dialog"]')!
     act(() => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(closeDialog).not.toHaveBeenCalled()
-    expect(view.host.querySelector('.recovery-confirm')).not.toBeNull()
+    expect(button('Discard')).toBeDefined()
 
     await act(async () => { resolveDiscard() })
     expect(closeBtn.disabled).toBe(false)
-    expect(laterBtn.disabled).toBe(false)
+    expect(button('Later').disabled).toBe(false)
   })
 
   it('M26: TimeField removes outside pointerup/pointercancel listeners on unmount', () => {

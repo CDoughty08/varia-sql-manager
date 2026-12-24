@@ -88,7 +88,7 @@ export class SsisWorkspaceLifecycleController {
   }
 
   closeSolutionAppearanceModal(): void {
-    this.host.patch({ solutionAppearanceModal: null })
+    this.host.patch({ solutionAppearanceModal: null, error: '' })
   }
 
   setActiveSolution(solutionId: string): void {

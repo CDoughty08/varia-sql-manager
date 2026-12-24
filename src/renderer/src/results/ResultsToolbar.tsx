@@ -4,6 +4,7 @@ import type { CommandId } from '../../../shared/commands/catalog'
 import type { ViewSortMode } from '../../../shared/contracts'
 import { focusOutput } from '../contributions/output-focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useGridSetting } from './useGridSetting'
 import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
@@ -535,8 +536,7 @@ function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
  * (Home, End) move between them; the search box is a Tab stop of its own.
  */
 export default function ResultsToolbar({ tabId }: { tabId: string }) {
-  const { commands, settings, results, pivot, compare } = useWorkbench()
-  const values = useServiceSnapshot(settings).values
+  const { commands, results, pivot, compare } = useWorkbench()
   const [openMenu, setOpenMenu] = useState<'space' | 'sort' | null>(null)
   const [columnsOpen, setColumnsOpen] = useState<ColumnPickerRequest | null>(null)
   const columnsBtnRef = useRef<HTMLButtonElement>(null)
@@ -567,11 +567,11 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const turned = useServiceSnapshot(results.turned)[tabId]
   const headerColumn = turned?.headerColumn === undefined ? undefined : entryOf(tab?.sets, turned.entry)?.descriptor.columns[turned.headerColumn]
   const headers = headerColumn ? columnTitle(headerColumn.name) : 'Row number'
-  const whitespace = values['queryResults.grid.whitespace'], sortText = values['queryResults.grid.sortText']
-  // A sort or filter being built in any tab holds Sort text by off (it would sort every text-sorted grid again); it is
-  // marked so once that operation shows, so a quick one never flashes it.
-  const sortHeld = useSyncExternalStore(results.operations.subscribe, () => results.operations.anyBuilding(true))
-  const cellPreview = values['queryResults.grid.cellPreview'], profile = values['queryResults.grid.columnProfile'], rowSize = values['queryResults.grid.rowSize'], tabs = values['queryResults.grid.layout'] === 'tabs'
+  const whitespace = useGridSetting(tabId, 'whitespace'), sortText = useGridSetting(tabId, 'sortText')
+  // Only mark the control busy once a sort or filter in this query has been visible long enough.
+  const sortHeld = useSyncExternalStore(results.operations.subscribe, () => results.operations.anyBuilding(tabId, true))
+  const cellPreview = useGridSetting(tabId, 'cellPreview'), profile = useGridSetting(tabId, 'columnProfile'), rowSize = useGridSetting(tabId, 'rowSize')
+  const tabs = useGridSetting(tabId, 'layout') === 'tabs'
   // Grid-only controls disable while Summary is active (or on pure-DDL/DML runs with 0 result sets).
   const gridDisabled = !tab || tab.sets.length === 0 || (tabs && isSummaryActive(tab))
   const activeEntry = !gridDisabled ? selectedEntry(tab) : undefined
@@ -634,8 +634,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const choose = <T,>(choices: readonly Choice<T>[], current: T, mode: T) => {
     if (mode === current) return
     const command = choices.find(choice => choice.mode === mode)?.command ?? choices.find(choice => choice.mode === current)?.command
-    // The toolbar's own tab, which a refused Sort Text By tells why (the toolbar is no output view focusedOutput finds).
-    if (command) void commands.execute(command, { tabId }, 'toolbar')
+    if (command) void commands.execute(command, closeArgs, 'toolbar')
   }
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -668,7 +667,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         onClick={() => void commands.execute('output.toggleColumnProfile', closeArgs, 'toolbar')}><Icon name="graph" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Row size" aria-pressed={rowSize} tabIndex={-1} disabled={gridDisabled}
         title={gridDisabled ? 'Row size: unavailable on Summary' : 'Row size: a bar behind each row number; hover it for the exact bytes'}
-        onClick={() => void commands.execute('output.toggleRowSize', undefined, 'toolbar')}><Icon name="list-flat" /></button>
+        onClick={() => void commands.execute('output.toggleRowSize', closeArgs, 'toolbar')}><Icon name="list-flat" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Pivot" aria-pressed={pivotOpen} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
         title={gridDisabled ? 'Pivot: unavailable on Summary' : "Pivot: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result"}
         onClick={() => { if (pivotOpen) pivot.close(tabId); else void commands.execute('output.pivot', toolArgs, 'toolbar') }}><Icon name="pivot" /></button>
@@ -709,7 +708,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         title={exportExcelTitle} onClick={() => void commands.execute('output.exportAllExcel', closeArgs, 'toolbar')}><Icon name="export" /></button>
       <button type="button" className="results-icon-toggle results-layout" aria-label="Tabs" aria-pressed={tabs} tabIndex={-1}
         title="Tabs: show one result at a time, under a row of tabs, with its Table and Pivot as view tabs; off, every result is stacked"
-        onClick={() => void commands.execute('output.toggleResultsTabs', undefined, 'toolbar')}><Icon name="window" /></button>
+        onClick={() => void commands.execute('output.toggleResultsTabs', closeArgs, 'toolbar')}><Icon name="window" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Close Results" tabIndex={-1} disabled={!canClose}
         title="Close all results for this query to free memory; keep Messages" onClick={() => void commands.execute('output.closeResults', closeArgs, 'toolbar')}><Icon name="close" /></button>
       <MoreTools tabId={tabId} queryId={tab?.queryId} />

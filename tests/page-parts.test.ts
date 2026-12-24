@@ -115,7 +115,7 @@ describe('summary tiles', () => {
   it('go to two columns by the page\'s own width, before a caption is cut', () => {
     const grid = rules.filter(({ selector }) => selector === '.ssis-overview-metrics')
     expect(grid.map(({ at, declarations }) => [at, declarations.find(({ property }) => property === 'grid-template-columns')?.value])).toEqual([
-      [[], 'repeat(4, minmax(0, 1fr))'], [['@container ssis-start (max-width: 600px)'], 'repeat(2, minmax(0, 1fr))']
+      [[], 'repeat(4, minmax(0, 1fr))'], [['@container ssis-start (width < 640px)'], 'repeat(2, minmax(0, 1fr))']
     ])
     expect(declared('.ssis-start-inner', 'container')).toBe('ssis-start / inline-size')
   })

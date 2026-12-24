@@ -29,6 +29,7 @@ import type {
 } from '../../../shared/ssis-studio/script-lang'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
+import ModalPortal from '../kit/ModalPortal'
 import ResizableDock from '../kit/ResizableDock'
 import { SplitSash } from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
@@ -1684,7 +1685,7 @@ export default function ScriptEditorTab({
           onClick={onTrustWorkspace}
         >
           <Icon name="workspace-trusted" />
-          <span>Trust Workspace</span>
+          <span>Trust Folder</span>
         </button>}
 
         <button
@@ -2259,7 +2260,7 @@ export default function ScriptEditorTab({
       </div>
     </div>
 
-    {promoteModalOpen && <PromoteSharedScriptModal
+    {promoteModalOpen && <ModalPortal><PromoteSharedScriptModal
       scriptName={session.scriptName}
       kind={session.kind}
       packageName={session.packageName}
@@ -2269,6 +2270,6 @@ export default function ScriptEditorTab({
       existingSharedNames={storeSharedScripts.map(s => s.name)}
       onPromote={handlePromoteConfirm}
       onClose={() => setPromoteModalOpen(false)}
-    />}
+    /></ModalPortal>}
   </section>
 }

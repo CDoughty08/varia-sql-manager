@@ -6,11 +6,12 @@ import { limits as wire } from '../src/shared/ipc/wire/protocol'
 import { gridLimits as grid } from '../src/renderer/src/grid/constants'
 import { PreviewPool, PreviewSlot } from '../src/renderer/src/results/PreviewPool'
 import type { ResultDescriptor } from '../src/shared/contracts'
-import { menuForTarget } from '../src/renderer/src/menus/targets'
+import { argsFor, menuForTarget } from '../src/renderer/src/menus/targets'
 import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
 import * as editor from '../src/renderer/src/editor/create-editor'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { CellPreviews } from '../src/renderer/src/results/CellPreviews'
+import { QueryOutputService } from '../src/renderer/src/services/query-output'
 import { settingDef } from '../src/shared/settings/catalog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -119,11 +120,12 @@ describe('cell preview helpers', () => {
 
 describe('cell preview commands and menus', () => {
   it('offers dock moves in its own context menu and checks Cell Preview on Left in the toolbar overflow menu', async () => {
-    const { menus, commands, settings } = fixture()
+    const { menus, commands, settings, documents } = fixture()
+    const tabId = documents.create('query.sql', '', 'master').id
     expect(menuForTarget.cellPreview).toBe('output.preview.context')
-    const target = { kind: 'cellPreview', tabId: 't1' } as const
+    const target = { kind: 'cellPreview', tabId } as const
     const titles = () => menus.resolve('output.preview.context', target).map(item => item.kind === 'separator' ? '-' : item.title)
-    const onLeft = () => menus.resolve('output.tools', { kind: 'resultsTools', tabId: 't1' }).find(item => item.kind === 'command' && item.id === 'output.toggleCellPreviewLeft')
+    const onLeft = () => menus.resolve('output.tools', { kind: 'resultsTools', tabId }).find(item => item.kind === 'command' && item.id === 'output.toggleCellPreviewLeft')
     expect(titles()).toEqual(['Move to Left', '-', 'Close Cell Preview'])
     expect(onLeft()).toMatchObject({ title: 'Cell Preview on Left', checked: false })
 
@@ -135,8 +137,10 @@ describe('cell preview commands and menus', () => {
     await commands.execute('output.toggleCellPreviewLeft', undefined, 'toolbar')
     expect(settings.getSnapshot().values['queryResults.grid.cellPreviewPosition']).toBe('right')
     await commands.execute('output.toggleCellPreview', undefined, 'toolbar')
-    expect(settings.getSnapshot().values['queryResults.grid.cellPreview']).toBe(true)
-    await commands.execute('output.closeCellPreview', undefined, 'menu')
+    expect(commands.isToggled('output.toggleCellPreview', { tabId })).toBe(true)
+    expect(settings.getSnapshot().values['queryResults.grid.cellPreview']).toBe(false)
+    await commands.execute('output.closeCellPreview', argsFor(target), 'menu')
+    expect(commands.isToggled('output.toggleCellPreview', { tabId })).toBe(false)
     expect(settings.getSnapshot().values['queryResults.grid.cellPreview']).toBe(false)
   })
 })
@@ -183,6 +187,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
   }
   const notify = vi.fn(), openText = vi.fn()
   const workbench = {
+    output: new QueryOutputService(),
     notifications: { notify }, documents: { openText, focusActive: vi.fn(), getSnapshot: () => ({ activeId: active() }), get: (id: string) => ({ name: id + '.sql' }) },
     monaco, editorOptions, results, menuTargets: { register: () => {} }, settings: { ...empty, getSnapshot: () => settings }
   } as unknown as Workbench
@@ -1001,7 +1006,7 @@ describe('CellPreviewPanel component', () => {
       viewState: () => ({ grids: new Map() })
     }
     const workbench = {
-      results,
+      results, output: new QueryOutputService(),
       commands: { execute: vi.fn(async () => true), reportError: vi.fn() },
       documents: { openText: vi.fn(), focusActive: vi.fn(), getSnapshot: () => ({ activeId: 't1' }) },
       menuTargets: { register: () => {} },

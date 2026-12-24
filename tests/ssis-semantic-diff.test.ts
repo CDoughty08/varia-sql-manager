@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -773,6 +773,21 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(container.querySelector('[data-testid="ssis-monaco-diff-field"]')).toBeTruthy()
   })
 
+  it('asks for the two files in Local File mode, which has no list of changed files, and sizes the language list to its text', () => {
+    const render = (initialMode: 'localFile' | 'prLink') => mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'solution', name: 'Orders.sln', trusted: true },
+      initialTarget: { initialMode },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: true, currentBranch: 'main', refs: [], remotes: [], changedFiles: [] }
+    }))
+    expect(render('localFile').querySelector('.ssis-diff-main .empty-state')?.textContent).toContain('Pick a baseline and a target, then choose Compare Offline')
+    expect(render('prLink').querySelector('.ssis-diff-main .empty-state')?.textContent).toContain('Choose a changed file')
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(/\.ssis-diff-lang-select \{([^}]*)\}/.exec(css)?.[1]).toContain('field-sizing: content')
+    expect(/\.ssis-diff-tree-hdr \{([^}]*)\}/.exec(css)?.[1]).toContain('white-space: nowrap')
+    // The two compared names have a line of their own in a narrow header.
+    expect(css).toMatch(/@container ssis-code-diff \(width < 800px\) \{[^@]*\.ssis-diff-monaco-sides \{ order: 1; flex: 1 0 100%; \}/)
+  })
+
   it('shows inline Unlock to Diff prompt when ENCRYPTED_PACKAGE_LOCKED is returned', () => {
     const unlockSpy = vi.fn()
     const container = mount(createElement(SemanticDiffView, {
@@ -1347,6 +1362,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     const setModel = vi.fn((model: unknown) => {
       if (model === null) teardownOrder.push('detach')
     })
+    const layout = vi.fn()
     const fakeMonaco = {
       Uri: { parse: (s: string) => ({ toString: () => s }) },
       editor: {
@@ -1361,7 +1377,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
           createViewModel: () => viewModel,
           setModel,
           updateOptions: updateOptionsSpy,
-          layout: vi.fn(),
+          layout,
           dispose: () => { teardownOrder.push('editor.dispose') }
         }))
       }
@@ -1376,15 +1392,29 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
         }
       }
     }
-    const fieldHost = mount(createElement(WorkbenchProvider, {
+    const field = (visible: boolean) => createElement(WorkbenchProvider, {
       workbench: fakeWorkbench as never,
       children: createElement(MonacoDiffField, {
         title: 'Query',
         original: 'SELECT 1',
         modified: 'SELECT 2',
-        detectedLanguage: 'sql'
+        detectedLanguage: 'sql',
+        visible
       })
-    }))
+    })
+    const fieldHost = mount(field(false))
+
+    // Back from another tab the editor takes its host's size; a layout without a size, or while hidden, would leave it
+    // a few pixels tall.
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => { run(); return 1 })
+    const monacoHost = fieldHost.querySelector<HTMLElement>('.ssis-diff-monaco-host')!
+    act(() => { activeRoots.at(-1)!.render(field(true)) })
+    expect(layout).not.toHaveBeenCalled()
+    Object.defineProperties(monacoHost, { clientWidth: { value: 640 }, clientHeight: { value: 352 } })
+    act(() => { activeRoots.at(-1)!.render(field(false)) })
+    act(() => { activeRoots.at(-1)!.render(field(true)) })
+    expect(layout.mock.calls).toEqual([[{ width: 640, height: 352 }]])
+    vi.unstubAllGlobals()
 
     // Toggle to Inline (renderSideBySide = false)
     const toggleBtn = fieldHost.querySelector<HTMLButtonElement>('.ssis-diff-mode-toggle')!

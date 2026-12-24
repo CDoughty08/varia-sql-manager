@@ -16,6 +16,8 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import Icon from '../Icon'
+import { isBackdropPress } from '../kit/backdrop'
+import ModalPortal from '../kit/ModalPortal'
 import SearchField from '../kit/SearchField'
 import TabLabel from '../kit/TabLabel'
 import { trapFocus } from '../trap-focus'
@@ -649,10 +651,10 @@ export default function PortabilityDrawer({
       </>}
     </aside>
 
-    {migrationPreview && <div
+    {migrationPreview && <ModalPortal><div
       className="ssis-port-migration-backdrop"
       role="presentation"
-      onClick={e => { if (e.target === e.currentTarget && !migrationApplying) setMigrationPreview(null) }}
+      onClick={e => { if (isBackdropPress(e) && !migrationApplying) setMigrationPreview(null) }}
     >
       <div
         ref={migrationModalRef}
@@ -786,11 +788,11 @@ export default function PortabilityDrawer({
               onClick={() => { void handleApplyMigration() }}
             >
               <Icon name={migrationApplying ? 'loading' : workspaceTrusted ? 'check' : 'lock'} spin={migrationApplying} />
-              <span>{migrationApplying ? 'Applying Migration...' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Workspace to Apply'}</span>
+              <span>{migrationApplying ? 'Applying Migration...' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Folder to Apply'}</span>
             </button>
           </div>
         </div>
       </div>
-    </div>}
+    </div></ModalPortal>}
   </>
 }

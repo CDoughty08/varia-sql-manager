@@ -31,6 +31,8 @@ import {
   ssisPane,
   ssisPaneMenuButton,
   ssisPaneTab,
+  ssisTreeFit,
+  toolbarReach,
   toolbarAction
 } from './fixtures/ui.mjs'
 
@@ -573,7 +575,17 @@ try {
       const next = globalThis.__ssisOpenQueue.shift()
       return next ? { canceled: false, filePaths: [next] } : { canceled: true, filePaths: [] }
     }
+    // Main's questions (trust a folder, overwrite a changed file) answer from a queue of button names, else Cancel.
+    globalThis.__ssisQuestions = { answers: [], asked: [] }
+    dialog.showMessageBox = async (_window, options) => {
+      const { answers, asked } = globalThis.__ssisQuestions
+      asked.push(options.message)
+      const button = options.buttons.indexOf(answers.shift())
+      return { response: button >= 0 ? button : options.cancelId ?? 0, checkboxChecked: false }
+    }
   }, fixture.slnPath)
+  const answerNext = button => application.evaluate((_e, name) => { globalThis.__ssisQuestions.answers.push(name) }, button)
+  const questionsAsked = () => application.evaluate(() => globalThis.__ssisQuestions.asked.splice(0))
 
   // 1. Lossless Workspace Switching (SQL Workbench <-> SSIS Studio) & Empty Start Surface.
   await editorSurface(page).first().click()
@@ -617,7 +629,10 @@ try {
   await expect(overview).toBeVisible({ timeout: 20_000 })
   await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
   // Restricted Mode by default + non-blocking locked encrypted project beside loaded Clean-Git project.
-  await expect(overview.getByText('Restricted Mode', { exact: true }).first()).toBeVisible()
+  // Solution Explorer has the notice with the button; the Overview says it in one tile.
+  const trustTile = overview.getByRole('region', { name: 'Solution summary' })
+  await expect(trustTile.getByText('Restricted', { exact: true })).toBeVisible()
+  await expect(overview.getByRole('button', { name: /Trust Folder/ })).toHaveCount(0)
   const salesCard = overview.locator('article').filter({ hasText: 'SalesEtl' }).first()
   const encCard = overview.locator('article').filter({ hasText: 'project-sensitive-aes256' }).first()
   await expect(salesCard.getByText('Loaded', { exact: true })).toBeVisible()
@@ -626,6 +641,24 @@ try {
   // Load / Unload project toggle.
   await salesCard.getByRole('button', { name: 'Unload', exact: true }).click()
   await expect(salesCard.getByText('Unloaded', { exact: true })).toBeVisible()
+  // At any width the page can have, a card names its project and keeps its badges inside. The version is the first to give way.
+  for (const width of [360, 470, 640, 800]) {
+    await overview.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+    const cards = await overview.locator('article').evaluateAll(items => items.map(card => {
+      const name = card.querySelector('strong'), top = name.parentElement.parentElement, edge = card.getBoundingClientRect().right, cut = name.scrollWidth > name.clientWidth
+      const version = top.lastElementChild.getBoundingClientRect(), row = top.getBoundingClientRect()
+      return {
+        name: cut ? name.clientWidth : 70, outside: [...name.parentElement.children, top.lastElementChild].filter(item => item.getBoundingClientRect().right > edge).length,
+        cutForVersion: cut && version.top < row.bottom
+      }
+    }))
+    for (const card of cards) {
+      expect(card.name, `project name at ${width} px`).toBeGreaterThanOrEqual(70)
+      expect(card.outside, `badges at ${width} px`).toBe(0)
+      expect(card.cutForVersion, `project name cut beside the version at ${width} px`).toBe(false)
+    }
+  }
+  await overview.evaluate(node => { node.style.removeProperty('width') })
   await salesCard.getByRole('button', { name: 'Load Project', exact: true }).click()
   await expect(salesCard.getByText('Loaded', { exact: true })).toBeVisible()
 
@@ -634,7 +667,14 @@ try {
   const unlockWin = await dialogWindow(application, 'Unlock Encrypted SSIS Project')
   const unlockDialog = unlockWin.getByRole('dialog', { name: 'Unlock Encrypted SSIS Project' })
   await expect(unlockDialog).toBeVisible()
-  await unlockDialog.getByLabel('Project password', { exact: true }).fill(fixturePassword)
+  const unlockPassword = unlockDialog.getByLabel('Project password', { exact: true })
+  // A rejected password keeps the focus and is selected, so typing replaces it.
+  await unlockPassword.fill(`not-${fixturePassword}`)
+  await unlockPassword.press('Enter')
+  await expect(unlockDialog.getByRole('alert')).toContainText('That password did not unlock the project.', { timeout: 15_000 })
+  await expect(unlockPassword).toBeFocused()
+  expect(await unlockPassword.evaluate(input => [input.selectionStart, input.selectionEnd === input.value.length])).toEqual([0, true])
+  await unlockPassword.fill(fixturePassword)
   const rememberBox = unlockDialog.getByRole('checkbox', { name: /Remember in Varia encrypted storage/ })
   await expect(rememberBox).toBeChecked()
   await clickToClose(unlockDialog.getByRole('button', { name: 'Unlock Project', exact: true }))
@@ -662,9 +702,11 @@ try {
   await clickToClose(restrictedPluginsDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(restrictedPluginsWin, 'SSIS Cross-Platform Plugins')
 
-  // Workspace Trust toggle: Restricted Mode -> Trusted Workspace.
-  await overview.getByRole('button', { name: /Trust Folder/ }).first().click()
-  await expect(overview.getByText('Trusted Workspace', { exact: true })).toBeVisible()
+  // Workspace Trust toggle: Restricted Mode -> Trusted, after main has asked.
+  await answerNext('Trust Folder')
+  await page.getByRole('region', { name: 'Workspace trust notice' }).getByRole('button', { name: 'Trust Folder', exact: true }).click()
+  await expect(trustTile.getByText('Trusted', { exact: true })).toBeVisible()
+  expect((await questionsAsked()).join()).toMatch(/Do you trust the files/)
 
   // Verify SSIS Cross-Platform Plugins modal in Trusted Mode (Install enabled, no Restricted Mode banner).
   await overview.getByRole('button', { name: 'Plugins…', exact: true }).click()
@@ -709,6 +751,11 @@ try {
     )
     return rels.filter(name => name === 'CrossPlatformDemo.dtsx' || name === 'LoadSales.dtsx')
   }).toEqual(['CrossPlatformDemo.dtsx', 'LoadSales.dtsx'])
+
+  // Row buttons take no width at rest: names use the whole row, and the tree never scrolls sideways.
+  const treeRows = await ssisTreeFit(explorerTree)
+  expect(treeRows.overflow).toBe(0)
+  expect(treeRows.cut.filter(name => name !== 'project-sensitive-aes256')).toEqual([])
 
   // Right-click SSIS Packages folder to verify SSDT context menu & capture live screenshot.
   await salesPkgFolder.click({ button: 'right' })
@@ -816,6 +863,29 @@ try {
   await expect(varsGrid).toBeVisible()
   await expect(varsGrid.getByLabel('Variable name BatchDate')).toHaveValue('BatchDate')
   await expect(varsGrid.getByLabel('Variable name RowThreshold')).toHaveValue('RowThreshold')
+  // Add Variable and Reload are only in More actions at the default window size, where the whole bar fits. In a narrower
+  // pane the bar may scroll, but never under or over More actions.
+  const varsBar = page.getByRole('toolbar', { name: 'Package Variables toolbar' })
+  for (const width of [1440, 1200]) {
+    await resizeContent(application, page, width, 900)
+    const reach = async () => {
+      const { overflow, covered } = await toolbarReach(varsBar)
+      return width === 1440 ? { width, overflow, covered } : { width, covered: covered.filter(name => name !== 'Saved') }
+    }
+    await expect.poll(reach, { timeout: 15_000 }).toEqual(width === 1440 ? { width, overflow: 0, covered: [] } : { width, covered: [] })
+    await varsBar.getByRole('button', { name: 'More actions', exact: true }).click()
+    await expect(page.getByRole('menu', { name: 'More actions', exact: true }).getByRole('menuitem', { name: /^Add Variable/ })).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
+  await resizeContent(application, page, 1600, 1000)
+  // The pane says what it is for as long as that leaves Save in view.
+  const varsPane = page.getByRole('region', { name: /^Package Variables — / })
+  for (const [width, titled] of [[660, true], [610, true], [500, false]]) {
+    await varsPane.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+    await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: titled })
+    if (titled) await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
+  }
+  await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
   // Open Expression Editor OS DialogWindow and verify live SSIS expression evaluation.
   await varsGrid.getByRole('button', { name: 'Edit expression for User::BatchDate' }).click()
@@ -825,7 +895,11 @@ try {
   const exprInput = exprDialog.getByLabel('SSIS Expression Input', { exact: true })
   await exprInput.fill('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
   await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
+  const exprInputTop = (await exprInput.boundingBox()).y
   await exprDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  // The question replaces the footer's buttons: the form keeps its place and the safe answer has the focus.
+  await expect(exprDialog.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  expect((await exprInput.boundingBox()).y).toBe(exprInputTop)
   await clickToClose(exprDialog.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(exprWin, 'SSIS Expression Editor')
   console.log('SSIS Studio smoke [3/12]: Project.params masking, Scoped Variables & live Expression Editor verified.')
@@ -924,6 +998,9 @@ try {
   await bpItem.dblclick()
   const bpDialog = page.getByRole('dialog', { name: 'Insert Blueprint' })
   await expect(bpDialog).toBeVisible()
+  // The dialog opens from the package's pane, but its backdrop covers the whole window.
+  expect(await bpDialog.evaluate(dialog => { const { x, y, width, height } = dialog.parentElement.getBoundingClientRect(); return [x, y, width, height] }))
+    .toEqual(await page.evaluate(() => [0, 0, innerWidth, innerHeight]))
   await bpDialog.getByRole('button', { name: 'Insert Blueprint', exact: true }).click()
   await expect(bpDialog).toBeHidden()
   // Verify Ctrl+Z / Ctrl+Y keyboard undo & redo directly on Control Flow canvas.
@@ -1043,6 +1120,36 @@ try {
   await page.keyboard.press('ControlOrMeta+s')
   await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
   expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="7"')
+  // Another program changes the package between two saves: Cancel keeps its version, Overwrite replaces it.
+  const outsideChange = `${await readFile(fixture.dtsxPath, 'utf8')}\n<!-- changed outside -->\n`
+  await writeFile(fixture.dtsxPath, outsideChange)
+  await maxErrInput.fill('8')
+  await maxErrInput.press('Enter')
+  await cfCanvasHost.focus()
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect.poll(async () => (await questionsAsked()).join()).toMatch(/LoadSales\.dtsx was changed outside/)
+  expect(await readFile(fixture.dtsxPath, 'utf8')).toBe(outsideChange)
+  await answerNext('Overwrite')
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
+  expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="8"')
+  // The overwritten version put back is a new outside change: the earlier answer does not cover it.
+  await questionsAsked()
+  await writeFile(fixture.dtsxPath, outsideChange)
+  await maxErrInput.fill('9')
+  await maxErrInput.press('Enter')
+  await cfCanvasHost.focus()
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect.poll(async () => (await questionsAsked()).join()).toMatch(/LoadSales\.dtsx was changed outside/)
+  expect(await readFile(fixture.dtsxPath, 'utf8')).toBe(outsideChange)
+  await answerNext('Overwrite')
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
+  expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="9"')
+  // Saving gave the entry package its second tag, and the unlocked startup project has two badges; the tree still fits the pane at its narrowest.
+  await expect(explorerTree.getByRole('treeitem', { name: /LoadSales\.dtsx/ }).first()).toContainText('.varia')
+  const narrowTree = await ssisTreeFit(explorerTree, 200)
+  expect({ overflow: narrowTree.overflow, wide: narrowTree.wide }).toEqual({ overflow: 0, wide: [] })
   // Restore default MaximumErrorCount=1 cleanly so downstream diff/execution assertions see canonical baseline.
   await maxErrInput.fill('1')
   await maxErrInput.press('Enter')
@@ -1361,6 +1468,11 @@ try {
   const diffTab = ssisDocumentTab(page, /Semantic Git Diff/).first()
   await diffTab.click()
   await expect(diffView).toBeVisible()
+  // The embedded editor fills its field again after it was laid out hidden.
+  await expect.poll(() => diffView.getByTestId('ssis-monaco-diff-field').evaluate(field => {
+    const editor = field.querySelector('.monaco-diff-editor')
+    return !!editor && editor.clientHeight > 100 && editor.clientHeight === editor.parentElement.clientHeight
+  })).toBe(true)
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   await page.keyboard.press('ControlOrMeta+Shift+w')
   await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')

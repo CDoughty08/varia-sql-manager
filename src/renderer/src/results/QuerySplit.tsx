@@ -60,7 +60,9 @@ interface SplitProps {
 
 export default function QuerySplit({ tabId, visible, cross, activate, place, children }: SplitProps) {
   const { output } = useWorkbench()
-  const state = useServiceSelector(output, () => output.get(tabId))
+  const shown = useServiceSelector(output, () => output.get(tabId).shown)
+  const outputVisible = useServiceSelector(output, () => output.get(tabId).visible)
+  const preferred = useServiceSelector(output, () => cross ? 'below' : output.get(tabId).position)
   // This query's own prompt (safety, Run Mode or BigQuery cost) covers its editor and output, which wait behind it.
   const asking = !!useQueryPromptWaiting(tabId)
   const name = useOutputName(tabId)
@@ -74,10 +76,9 @@ export default function QuerySplit({ tabId, visible, cross, activate, place, chi
   const [preview, setPreview] = useState<{ axis: OutputPosition; fraction: number }>()
   const drag = useRef<{ id: number; start: number; size: number; axis: OutputPosition } | undefined>(undefined)
   const [axis, setAxis] = useState<OutputPosition>('below')
-  const preferred = cross ? 'below' : state.position
   useLayoutEffect(() => {
     const element = sash.current
-    if (!element || !state.shown) return
+    if (!element || !shown) return
     const update = () => {
       const info = outputGeometry(element)
       if (!info) return
@@ -93,7 +94,7 @@ export default function QuerySplit({ tabId, visible, cross, activate, place, chi
     update()
     const watch = observeResize([element.parentElement!, element.nextElementSibling!], update)
     return () => { watch.dispose(); drag.current = undefined; setPreview(undefined) }
-  }, [visible, state.shown, preferred, tabId, split])
+  }, [visible, shown, preferred, tabId, split])
   const apply = (axis: OutputPosition, fraction?: number) => {
     if (fraction === undefined) split?.reset(axis)
     else split?.commit(axis, fraction)
@@ -130,11 +131,11 @@ export default function QuerySplit({ tabId, visible, cross, activate, place, chi
   }
   const fraction = (side: OutputPosition) => preview?.axis === side ? preview.fraction : split?.current(side)
   return <div className="query-split-host" ref={host} data-query-document={tabId}>
-    <div className="query-split" data-position={preferred} inert={visible && asking ? true : undefined} style={state.shown ? {
+    <div className="query-split" data-position={preferred} inert={visible && asking ? true : undefined} style={shown ? {
       '--below': fraction('below'), '--right': preferred === 'right' ? fraction('right') : undefined
     } as CSSProperties : undefined}>
       {children}
-      {state.shown && <div ref={sash} className="output-sash" role="separator" tabIndex={0} aria-label={'Resize output for ' + name}
+      {shown && <div ref={sash} className="output-sash" role="separator" tabIndex={0} aria-label={'Resize output for ' + name}
         onKeyDown={key} onDoubleClick={event => {
           const info = outputGeometry(event.currentTarget)
           if (info) apply(info.axis)
@@ -149,11 +150,11 @@ export default function QuerySplit({ tabId, visible, cross, activate, place, chi
           drag.current = { id: event.pointerId, axis, size, start: axis === 'right' ? event.clientX : event.clientY }
         }} onPointerMove={event => move(event, false)} onPointerUp={event => move(event, true)}
         onLostPointerCapture={() => { drag.current = undefined; setPreview(undefined) }} />}
-      {state.shown && <div className="query-output-slot">
+      {shown && <div className="query-output-slot">
         {visible && <OutputPane tabId={tabId} name={name} cross={cross} axis={axis} activate={activate} />}
       </div>}
     </div>
-    {visible && state.visible && <OutputAnnouncer tabId={tabId} name={name} />}
+    {visible && outputVisible && <OutputAnnouncer tabId={tabId} name={name} />}
     {visible && <QueryPrompts tabId={tabId} name={name} host={host} place={place} />}
   </div>
 }

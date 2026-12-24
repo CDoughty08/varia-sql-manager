@@ -129,6 +129,12 @@ export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> &
   return g.resultTabsHeight + viewBar + Math.min(minHeight, content ?? minHeight)
 }
 
+/** The least the Tabs layout stays usable in: its rows of tabs over a grid at its minimum height, however few rows it has (in
+ *  less, an empty result's tabs would fold away). That height counts a caption Tabs does not draw, which leaves room for a
+ *  grid's strip, but not for a comparison's toolbar. */
+export const tabsLeast = (tab: Parameters<typeof tabsNeed>[0]): number =>
+  tabsNeed({ ...tab, settled: new Map() }) + (selectedEntry(tab)?.descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
+
 /**
  * How the Tabs layout folds its rows of tabs in a short pane, so the grid keeps room for its header, two rows, and any
  * multi-server notice strips (`noticeHeight`, e.g. Rolled-back preview + Partial-merge/Schema-drift/Stale-combined):
