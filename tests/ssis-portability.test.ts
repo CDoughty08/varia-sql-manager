@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -23,6 +24,7 @@ import {
   SSIS_TARGET_LOCAL_WINDOWS_ID,
   buildPortabilityBadge,
   type SsisExecutionTargetsSnapshot,
+  type SsisPortabilityFinding,
   type SsisPortabilityReport
 } from '../src/shared/ssis-studio/portability'
 import type { SsisStudioApi } from '../src/shared/contracts'
@@ -710,6 +712,45 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
         message: 'Automatically translated.'
       }]
     }, false)).toMatchObject({ label: '1 Translated', tone: 'translated', compactCount: '1' })
+  })
+
+  it('judges the badge, the drawer pill and its counts by the selected target', () => {
+    const finding = (id: string, ruleCode: string, tier: SsisPortabilityFinding['tier']): SsisPortabilityFinding => ({
+      id, ruleCode, tier, category: 'connection', surface: 'connection', nodeName: id, title: id, message: id
+    })
+    const paths = [finding('in', 'PORT010', 'missingDependency'), finding('out', 'PORT010', 'missingDependency')]
+    const translated = finding('oledb', 'PORT003', 'translatedCrossPlatform')
+    const report = (blockers: SsisPortabilityFinding[], infoNotes: SsisPortabilityFinding[], findings: SsisPortabilityFinding[]): SsisPortabilityReport => ({
+      packageId: 'pkg-1', packageName: 'CopyCsv', protectionLevel: 'DontSaveSensitive', overallTier: 'missingDependency',
+      summary: { overallTier: 'missingDependency', nativeCount: 1, translatedCount: 0, windowsRequiredCount: 0, missingDependencyCount: 2, hybridEligible: false, hybridBlockedReasons: [] },
+      findings, nodeTiers: {}, truncated: false, elapsedMs: 5, selectedTargetId: SSIS_TARGET_LOCAL_CP_ID, resolvedTargetId: SSIS_TARGET_LOCAL_CP_ID,
+      targetVerdict: {
+        targetId: SSIS_TARGET_LOCAL_CP_ID, targetKind: 'localDotnet', canExecute: blockers.length === 0,
+        effectiveTier: blockers.length > 0 ? 'missingDependency' : 'nativeCrossPlatform', summary: 'Verdict.', blockers, warnings: [], infoNotes, recommendedActions: []
+      },
+      analyzedAt: new Date().toISOString()
+    })
+    const native = paths.map(f => ({ ...f, tier: 'nativeCrossPlatform' as const }))
+    const pill = (value: SsisPortabilityReport) => {
+      const html = renderToStaticMarkup(createElement(PortabilityDrawer, {
+        open: true, report: value, loading: false, packageId: 'pkg-1', onReanalyze: () => {}, onJumpToNode: () => {}, onClose: () => {}
+      }))
+      return { pill: /ssis-port-tier-pill ([\w-]+)/.exec(html)?.[1], blockers: /<span>Blockers<\/span><strong>(\d+)/.exec(html)?.[1] }
+    }
+
+    // A Windows path blocks on Linux and macOS only: ready on this target, with a note for each finding.
+    const ready = report([], [...native, translated], [...paths, translated])
+    expect(buildPortabilityBadge(ready, false)).toMatchObject({ label: '1 Translated', tone: 'translated' })
+    expect(pill(ready)).toEqual({ pill: 'is-translated', blockers: '0' })
+
+    // A Windows target passes over the same findings without a note.
+    const silent = report([], [], paths)
+    expect(buildPortabilityBadge(silent, false)).toMatchObject({ label: '100% Native', tone: 'native' })
+    expect(pill(silent)).toEqual({ pill: 'is-native', blockers: '0' })
+
+    const blocked = report(paths, [], paths)
+    expect(buildPortabilityBadge(blocked, false)).toMatchObject({ label: '2 Blockers', tone: 'blocker' })
+    expect(pill(blocked)).toEqual({ pill: 'is-blocker', blockers: '2' })
   })
 
   it('guards against out-of-order portability responses in SsisStudioService', async () => {

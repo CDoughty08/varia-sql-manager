@@ -64,6 +64,8 @@ public sealed class NativeDataViewerSession : IDisposable
     public const int MaxColumns = 512;
     public const int MaxCellChars = 4_000;
     public const int MaxBatchWireBytes = 192 * 1024;
+    /// <summary>Rows in one batch event. Main rejects a larger one (<c>ssisDataViewerLimits.maxBatchRows</c>).</summary>
+    public const int MaxBatchRows = 4_096;
     public const int MaxViewersPerRun = 16;
     public const int MaxBlobPreviewBytes = 32;
     private const int EnvelopeHeadroomBytes = 512;
@@ -499,7 +501,8 @@ public sealed class NativeDataViewerSession : IDisposable
                 continue;
             }
 
-            if (currentBatch.Count > 0 && currentBatchEstimatedBytes + rowUtf8Bytes > _maxBatchWireBytes)
+            if (currentBatch.Count >= MaxBatchRows
+                || (currentBatch.Count > 0 && currentBatchEstimatedBytes + rowUtf8Bytes > _maxBatchWireBytes))
             {
                 EmitBatchChunk(currentBatch, iter, bufIdx, endOfRowset: false);
                 currentBatch = [];

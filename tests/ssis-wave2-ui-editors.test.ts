@@ -1236,6 +1236,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
       rowsCapped: false,
       columnsTruncated: false,
       bytesCapped: false,
+      omittedRows: 0,
       optimizedOutCount: 0
     })
     const fakeWorkbench = {

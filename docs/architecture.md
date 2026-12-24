@@ -1278,7 +1278,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     closed on un-decrypted `<EncryptedData>`), emitting a dynamic `[DtsPipelineComponent]` subclass via `TypeBuilder` that
     resolves columns through `BufferManager.FindColumnByLineageID`. Pause/Resume/Step/Detach waits on
     `WaitHandle.WaitAny([resumeOrStep, detach, cancelToken])` so Stop or close never deadlocks. `execution.viewerBatch`
-    events chunk under `192 KiB` serialized bytes with dual-side `sensitive: true` wire zeroing (`RequestContext`/
+    events chunk under `192 KiB` serialized bytes and `MaxBatchRows` rows (main rejects a larger batch; the rows of a rejected
+    or dropped one are counted into `viewerOmitted` and named under the grid) with dual-side `sensitive: true` wire zeroing (`RequestContext`/
     `ProtocolHost.SendEvent` and Main's `SsisHostConnection.sensitiveEventIds`), capped at 512 columns / 50,000 rows /
     32 MiB, exported through dedicated Main IPC (`varia:ssis-studio-viewer-export` using `src/shared/results/text-writer.ts`),
     and scrubbed on close, run start, solution close, and `resetRendererState`.

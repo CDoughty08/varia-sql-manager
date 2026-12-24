@@ -259,6 +259,52 @@ export function portabilityTierShortLabel(tier: SsisPortabilityTier): string {
   }
 }
 
+export interface SsisEffectivePortabilityFinding {
+  readonly finding: SsisPortabilityFinding
+  readonly effectiveTier: SsisPortabilityTier
+}
+
+export interface SsisTargetPortability {
+  readonly tier: SsisPortabilityTier
+  readonly findings: readonly SsisEffectivePortabilityFinding[]
+  readonly counts: Readonly<Record<SsisPortabilityTier, number>>
+}
+
+/**
+ * What a report means for its selected target, so the Run Bar badge and the drawer's pill, counts and list agree.
+ * With a verdict, only the verdict's blockers block: a finding such as a Windows path blocks elsewhere, not here.
+ */
+export function portabilityForTarget(report: SsisPortabilityReport): SsisTargetPortability {
+  const verdict = report.targetVerdict
+  const byId = new Map<string, SsisEffectivePortabilityFinding>()
+  const add = (finding: SsisPortabilityFinding, effectiveTier: SsisPortabilityTier) => {
+    if (!byId.has(finding.id)) byId.set(finding.id, { finding, effectiveTier })
+  }
+  for (const f of verdict?.blockers ?? []) add(f, 'missingDependency')
+  const allowed = (tier: SsisPortabilityTier) => verdict && tier === 'missingDependency' ? 'nativeCrossPlatform' : tier
+  for (const f of [...(verdict?.warnings ?? []), ...(verdict?.infoNotes ?? []), ...report.findings]) add(f, allowed(f.tier))
+
+  const findings = [...byId.values()]
+  const { summary } = report
+  const count = (tier: SsisPortabilityTier) => findings.reduce((n, f) => f.effectiveTier === tier ? n + 1 : n, 0)
+  const counts = {
+    missingDependency: count('missingDependency'),
+    windowsRequired: count('windowsRequired'),
+    translatedCrossPlatform: count('translatedCrossPlatform'),
+    nativeCrossPlatform: count('nativeCrossPlatform')
+  }
+  // The summary counts tasks that may have no finding of their own, so it can raise the tier but never lower it.
+  const overall = allowed(report.overallTier)
+  const tier: SsisPortabilityTier = counts.missingDependency > 0 || (!verdict && summary.missingDependencyCount > 0) || overall === 'missingDependency' || verdict?.canExecute === false
+    ? 'missingDependency'
+    : counts.windowsRequired > 0 || summary.windowsRequiredCount > 0 || overall === 'windowsRequired'
+      ? 'windowsRequired'
+      : counts.translatedCrossPlatform > 0 || summary.translatedCount > 0 || overall === 'translatedCrossPlatform'
+        ? 'translatedCrossPlatform'
+        : 'nativeCrossPlatform'
+  return { tier, findings, counts }
+}
+
 /** Computes the compact RunBar portability pill label and semantic tone from a live report. */
 export function buildPortabilityBadge(
   report: SsisPortabilityReport | null,
@@ -280,39 +326,21 @@ export function buildPortabilityBadge(
   }
 
   const verdict = report.targetVerdict
-  if (verdict && verdict.blockers.length > 0) {
-    const n = verdict.blockers.length
+  const { tier, counts } = portabilityForTarget(report)
+  if (tier === 'missingDependency') {
+    const n = counts.missingDependency || report.summary.missingDependencyCount || 1
     return {
       label: `${n} ${n === 1 ? 'Blocker' : 'Blockers'}`,
       compactCount: String(n),
       tone: 'blocker',
-      title: `${verdict.summary} (Click to open Portability Report)`
+      title: verdict
+        ? `${verdict.summary} (Click to open Portability Report)`
+        : `${n} blocking portability finding${n === 1 ? '' : 's'} detected (Click to inspect)`
     }
   }
 
-  let findingMissing = 0
-  let findingWindows = 0
-  let findingTranslated = 0
-  for (const f of report.findings) {
-    if (f.tier === 'missingDependency') findingMissing++
-    else if (f.tier === 'windowsRequired') findingWindows++
-    else if (f.tier === 'translatedCrossPlatform') findingTranslated++
-  }
-
-  const blockerCount = Math.max(report.summary.missingDependencyCount, findingMissing)
-  if (blockerCount > 0 || report.overallTier === 'missingDependency') {
-    const n = Math.max(1, blockerCount)
-    return {
-      label: `${n} ${n === 1 ? 'Blocker' : 'Blockers'}`,
-      compactCount: String(n),
-      tone: 'blocker',
-      title: `${n} blocking portability finding${n === 1 ? '' : 's'} detected (Click to inspect)`
-    }
-  }
-
-  const windowsCount = Math.max(report.summary.windowsRequiredCount, findingWindows)
-  if (windowsCount > 0 || report.overallTier === 'windowsRequired') {
-    const n = Math.max(1, windowsCount)
+  if (tier === 'windowsRequired') {
+    const n = counts.windowsRequired || report.summary.windowsRequiredCount || 1
     return {
       label: `${n} Windows-Only`,
       compactCount: String(n),
@@ -323,9 +351,8 @@ export function buildPortabilityBadge(
     }
   }
 
-  const translatedCount = Math.max(report.summary.translatedCount, findingTranslated)
-  if (translatedCount > 0 || report.overallTier === 'translatedCrossPlatform') {
-    const n = Math.max(1, translatedCount)
+  if (tier === 'translatedCrossPlatform') {
+    const n = counts.translatedCrossPlatform || report.summary.translatedCount || 1
     return {
       label: `${n} Translated`,
       compactCount: String(n),

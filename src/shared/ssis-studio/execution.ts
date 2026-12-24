@@ -83,6 +83,8 @@ export const ssisDataViewerLimits = {
   maxColumnNameChars: 128,
   maxBufferBytes: 32 * 1024 * 1024,
   maxBatchWireBytes: 192 * 1024,
+  /** Rows in one batch event: both engines' `MaxBatchRows` must equal it, or main rejects their batches. */
+  maxBatchRows: 4_096,
   maxSuggestedNameChars: 128
 } as const
 
@@ -316,6 +318,14 @@ export type SsisExecutionEvent =
       readonly iterationIndex: number
       readonly totalRowsSeen: number
       readonly rowsSampled: number
+    }
+  | {
+      /** Rows of a viewer that main could not accept, as a running total for the run. */
+      readonly type: 'viewerOmitted'
+      readonly runId: string
+      readonly packageId: string
+      readonly viewerId: string
+      readonly omittedRows: number
     }
   | {
       readonly type: 'completed'

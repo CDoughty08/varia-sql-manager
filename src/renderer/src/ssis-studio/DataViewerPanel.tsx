@@ -37,6 +37,8 @@ export interface SsisLiveDataViewerState {
   readonly columnsTruncated: boolean
   readonly rowsCapped: boolean
   readonly bytesCapped: boolean
+  /** Rows of the sample that could not be read, so they are missing from `rows`. */
+  readonly omittedRows: number
   readonly paused: boolean
   readonly endOfRowset: boolean
   readonly lastSeq: number
@@ -72,6 +74,27 @@ function viewerStatusBadge(state: string, paused: boolean): { readonly label: st
   if (state === 'stepping') return { label: 'Stepping', tone: 'info', icon: 'arrow-right' }
   if (state === 'streaming') return { label: 'Streaming', tone: 'accent', icon: 'eye' }
   return { label: 'Ready', tone: 'neutral', icon: 'eye' }
+}
+
+/** What the sample leaves out, for the line under the grid. */
+export function viewerSampleNote(live: SsisLiveDataViewerState): string | undefined {
+  const stripParts: string[] = []
+  if (live.optimizedOutCount > 0) {
+    stripParts.push(`${live.optimizedOutCount} optimized-out unused ${live.optimizedOutCount === 1 ? 'column' : 'columns'} hidden by SSIS engine.`)
+  }
+  if (live.columnsTruncated) {
+    stripParts.push(`Showing first ${ssisDataViewerLimits.maxColumns} columns.`)
+  }
+  if (live.omittedRows) {
+    stripParts.push(`${live.omittedRows.toLocaleString()} ${live.omittedRows === 1 ? 'row' : 'rows'} could not be shown and ${live.omittedRows === 1 ? 'is' : 'are'} missing here and from exports.`)
+  }
+  if (live.rowsCapped) {
+    stripParts.push(`Sample capped at ${ssisDataViewerLimits.maxRowsPerViewer.toLocaleString()} rows.`)
+  }
+  if (live.bytesCapped) {
+    stripParts.push('Host tap memory cap (32 MiB) reached; pipeline continues streaming unaffected.')
+  }
+  return stripParts.length > 0 ? stripParts.join(' ') : undefined
 }
 
 export default function DataViewerPanel({
@@ -260,20 +283,7 @@ export default function DataViewerPanel({
   if (!open) return null
 
   const badge = viewerStatusBadge(activeLive?.state ?? 'idle', isPaused)
-  const stripParts: string[] = []
-  if (activeLive?.optimizedOutCount && activeLive.optimizedOutCount > 0) {
-    stripParts.push(`${activeLive.optimizedOutCount} optimized-out unused ${activeLive.optimizedOutCount === 1 ? 'column' : 'columns'} hidden by SSIS engine.`)
-  }
-  if (activeLive?.columnsTruncated) {
-    stripParts.push(`Showing first ${ssisDataViewerLimits.maxColumns} columns.`)
-  }
-  if (activeLive?.rowsCapped) {
-    stripParts.push(`Sample capped at ${ssisDataViewerLimits.maxRowsPerViewer.toLocaleString()} rows.`)
-  }
-  if (activeLive?.bytesCapped) {
-    stripParts.push('Host tap memory cap (32 MiB) reached; pipeline continues streaming unaffected.')
-  }
-  const stripText = stripParts.length > 0 ? stripParts.join(' ') : undefined
+  const stripText = activeLive ? viewerSampleNote(activeLive) : undefined
 
   const displayedMatch = findMatchCount > 0 ? ((findMatchIndex % findMatchCount) + findMatchCount) % findMatchCount + 1 : 0
 

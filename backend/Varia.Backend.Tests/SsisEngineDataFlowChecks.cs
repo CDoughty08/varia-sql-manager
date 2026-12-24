@@ -1869,6 +1869,31 @@ internal static class SsisEngineDataFlowChecks
                 && wideBatches.All(b => b.SerializedByteSize <= NativeDataViewerSession.MaxBatchWireBytes && b.Payload.ContainsKey("wideRow")),
                 "NativeDataViewerSession enforces 512-column cap, 4,000-char cell clamp, and wideRow <= 192 KiB chunking");
 
+            // Rows too narrow for the byte limit: main rejects a batch over MaxBatchRows, so the row limit must split them.
+            const int narrowRows = 10_000;
+            var narrowSchema = new PipelineSchema([new PipelineColumnDef(0, "Id", "1", 1, SsisDataType.Wstr(10))]);
+            var narrowBatch = new PipelineBatch(narrowSchema, narrowRows) { EndOfRowset = true };
+            for (var i = 1; i <= narrowRows; i++)
+            {
+                narrowBatch.Columns[0].SetString(narrowBatch.AllocateRow(), i.ToString(CultureInfo.InvariantCulture));
+            }
+            var narrowChunks = new List<List<object?>>();
+            using (var narrowSession = new NativeDataViewerSession(
+                "run-narrow",
+                new DataViewerTapSpec("v-narrow", "t1", "p1", "NarrowPath"),
+                new DataViewerBudgetTracker(),
+                CancellationToken.None,
+                env => { if (env.Payload.TryGetValue("rows", out var rows) && rows is List<object?> list) narrowChunks.Add(list); }))
+            {
+                narrowSession.OnPreExecute(narrowSchema);
+                narrowSession.OnBatch(narrowBatch);
+            }
+            check(narrowChunks.Sum(c => c.Count) == narrowRows
+                && narrowChunks.Max(c => c.Count) == NativeDataViewerSession.MaxBatchRows
+                && narrowChunks[0][0] is List<object?> firstNarrow
+                && Equals(firstNarrow[0], "1"),
+                "NativeDataViewerSession splits narrow rows at MaxBatchRows and delivers every row from the first");
+
             // Tight 16 KiB wire cap: viewerMeta is also bounded strictly <= 16 KiB with columnsTruncated=true!
             var tightEnvelopes = new List<DataViewerEventEnvelope>();
             using (var tightSession = new NativeDataViewerSession(

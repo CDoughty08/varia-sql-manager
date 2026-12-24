@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,9 +14,10 @@ import { ssisHostMethodPolicies, ssisHostMethods, ssisHostSensitiveResponseMetho
 import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
 import { SsisDataViewerBufferStore, SsisExecutionService, registerSsisStudioExecutionIpc, type SsisExecutionServiceDeps } from '../src/main/ssis-studio/execution'
-import { buildDataViewerId, type SsisDataViewerColumn, type SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
+import { buildDataViewerId, ssisDataViewerLimits, type SsisDataViewerColumn, type SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
 import { selectAll } from '../src/renderer/src/grid/selection'
 import { buildDataViewerMarks, computeViewerDisplayOrder, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
+import { viewerSampleNote } from '../src/renderer/src/ssis-studio/DataViewerPanel'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
 function fakeSsisHostProcess() {
@@ -936,9 +938,13 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
       restart: async () => {}
     }
 
+    const omitted: SsisExecutionEvent[] = []
     const client = new SsisHostExecutionClient({
       host: hostTransport,
-      onEvent: ev => { if (ev.type === 'viewerBatch') capturedBatches.push(ev) }
+      onEvent: ev => {
+        if (ev.type === 'viewerBatch') capturedBatches.push(ev)
+        if (ev.type === 'viewerOmitted') omitted.push(ev)
+      }
     })
     const started = await client.start({
       trusted: true,
@@ -954,6 +960,8 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(capturedBatches).toHaveLength(1)
     // Incomplete wide row (missing col 1) MUST be discarded -> 0 emitted rows (never ['a', null, 'c'])!
     expect((capturedBatches[0] as Extract<SsisExecutionEvent, { type: 'viewerBatch' }>).rows).toEqual([])
+    // Both wide rows are reported as left out: the superseded one and the one with a hole.
+    expect(omitted.map(ev => ev.type === 'viewerOmitted' && ev.omittedRows)).toEqual([1, 2])
 
     // 3. Finding #3: closing Data Viewers while a viewer is paused sends detach BEFORE scrubbing.
     const controlSpy = vi.fn(async (input: { runId: string; viewerId: string; action: string }) => ({
@@ -1000,5 +1008,53 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(controlSpy).toHaveBeenCalledWith({ runId: 'run-paused', viewerId: idA, action: 'detach' })
     expect(scrubSpy).toHaveBeenCalledWith({ packageId: 'pkg-1' })
     studio.dispose()
+  })
+
+  it('reports the rows of rejected and dropped batches instead of losing them silently', async () => {
+    const limit = ssisDataViewerLimits.maxBatchRows
+    const counters = { totalRowsSeen: 0, rowsSampled: 0, truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false }
+    const narrow = (from: number, count: number) => Array.from({ length: count }, (_, i) => [String(from + i)])
+    const events: SsisExecutionEvent[] = []
+    const client = new SsisHostExecutionClient({
+      host: {
+        supported: true,
+        probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: true, staReady: true, bands: [{ band: '17.0', sqlVersion: '2025', installed: true }] }),
+        stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+        runExecution: async ({ runId }, options) => {
+          const batch = (seq: number, rows: string[][]) => options?.onEvent?.({ ...counters, type: 'execution.viewerBatch', runId, viewerId: 'dv', seq, iterationIndex: 1, bufferIndex: seq, rows }, 1)
+          options?.onEvent?.({ type: 'execution.viewerMeta', runId, viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1', iterationIndex: 1, columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }], optimizedOutCount: 0, columnsTruncated: false, paused: false }, 1)
+          batch(1, narrow(1, limit))
+          batch(2, narrow(1, limit + 1))
+          // The host dropped 7 more on its side, which only its final count shows.
+          options?.onEvent?.({ type: 'execution.viewerStatus', runId, viewerId: 'dv', state: 'completed', iterationIndex: 1, totalRowsSeen: 2 * limit + 8, rowsSampled: 2 * limit + 8 }, 1)
+          return { ok: true, status: 'succeeded', elapsedMs: 5, ssisHostPid: 1234, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'OK' }
+        },
+        resumeExecution: async () => ({ runId: 'r', resumed: false, found: false }),
+        stopExecution: async () => ({ runId: 'r', stopped: true, found: true }),
+        controlDataViewer: async () => ({ runId: 'r', viewerId: 'dv', action: 'detach', applied: true, found: true, state: 'detached' }),
+        cancel: () => {},
+        stop: async () => {}
+      },
+      onEvent: ev => events.push(ev)
+    })
+    await client.start({ trusted: true, packageId: 'pkg', packageName: 'Narrow.dtsx', scope: 'package', targetBand: '17.0', packageXml: '<DTS:Executable />', dataViewers: [{ viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1' }] })
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('completed'))
+    expect(events.flatMap(ev => ev.type === 'viewerOmitted' ? [ev.omittedRows] : [])).toEqual([limit + 1, limit + 8])
+
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    for (const ev of events) studio.applyExecutionEvent(ev)
+    const live = studio.getSnapshot().liveViewersByPackage['pkg']!['dv']!
+    studio.dispose()
+    expect(live).toMatchObject({ omittedRows: limit + 8, state: 'completed' })
+    expect(live.rows).toHaveLength(limit)
+
+    expect(viewerSampleNote(live)).toBe('4,104 rows could not be shown and are missing here and from exports.')
+  })
+
+  it('has both engines start a new batch at the row limit main accepts', () => {
+    for (const file of ['backend/Varia.Ssis.Engine/DataFlow/DataViewerChannelTap.cs', 'backend/Varia.SsisHost/Execution/DataViewerSession.cs']) {
+      const declared = /const int MaxBatchRows = ([\d_]+);/.exec(readFileSync(file, 'utf8'))?.[1]
+      expect(Number(declared?.replaceAll('_', '')), file).toBe(ssisDataViewerLimits.maxBatchRows)
+    }
   })
 })

@@ -163,7 +163,7 @@ export class SsisExecutionEventReducer {
         if (event.type === 'completed') this.callbacks.releaseLocalLongRun(event.runId)
         continue
       }
-      if (event.type === 'viewerMeta' || event.type === 'viewerBatch' || event.type === 'viewerStatus') {
+      if (event.type === 'viewerMeta' || event.type === 'viewerBatch' || event.type === 'viewerStatus' || event.type === 'viewerOmitted') {
         this.reduceViewerEvent(event, getLiveViewersMap)
         continue
       }
@@ -330,7 +330,7 @@ export class SsisExecutionEventReducer {
   }
 
   private reduceViewerEvent(
-    event: Extract<SsisExecutionEvent, { readonly type: 'viewerMeta' | 'viewerBatch' | 'viewerStatus' }>,
+    event: Extract<SsisExecutionEvent, { readonly type: 'viewerMeta' | 'viewerBatch' | 'viewerStatus' | 'viewerOmitted' }>,
     getLiveViewersMap: () => Record<string, Readonly<Record<string, SsisLiveDataViewerState>>>
   ): void {
     if (this.isViewerTombstoned(event.runId, event.viewerId, event.packageId)) return
@@ -357,6 +357,7 @@ export class SsisExecutionEventReducer {
           columnsTruncated: event.columnsTruncated,
           rowsCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.rowsCapped : false,
           bytesCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.bytesCapped : false,
+          omittedRows: prevViewer && prevViewer.runId === event.runId ? prevViewer.omittedRows : 0,
           paused: event.paused,
           endOfRowset: false,
           lastSeq: prevViewer && prevViewer.runId === event.runId ? prevViewer.lastSeq : 0
@@ -387,10 +388,15 @@ export class SsisExecutionEventReducer {
           columnsTruncated: prevViewer?.columnsTruncated ?? false,
           rowsCapped: event.rowsCapped || appended.length >= ssisDataViewerLimits.maxRowsPerViewer,
           bytesCapped: event.bytesCapped,
+          omittedRows: prevViewer && prevViewer.runId === event.runId ? prevViewer.omittedRows : 0,
           paused: event.paused,
           endOfRowset: event.endOfRowset,
           lastSeq: event.seq
         }
+      }
+    } else if (event.type === 'viewerOmitted') {
+      if (prevViewer && prevViewer.runId === event.runId) {
+        liveAll[event.packageId] = { ...pkgViewers, [event.viewerId]: { ...prevViewer, omittedRows: event.omittedRows } }
       }
     } else if (prevViewer && prevViewer.runId === event.runId) {
       liveAll[event.packageId] = {

@@ -661,6 +661,28 @@ internal static class DataViewerTapChecks
             session.ReleaseHandles();
         }
 
+        // Rows too narrow for the byte limit: main rejects a batch over MaxBatchRows, so the row limit must split them.
+        var narrowChunks = new List<List<object?>>();
+        var narrowSession = new DataViewerSession(
+            "run-narrow",
+            new DataViewerTapSpec("dv-narrow", "DFT", "P1", "P1"),
+            new DataViewerBudgetTracker(),
+            cts.Token,
+            (ev, _, _) => { if (ev is Dictionary<string, object?> map && map.TryGetValue("rows", out var rows) && rows is List<object?> list) narrowChunks.Add(list); });
+        try
+        {
+            narrowSession.OnPreExecute(new[] { new DataViewerColumnMeta("Id", "1", "DT_WSTR", 0) }, 0);
+            narrowSession.OnBufferRows(Enumerable.Range(1, 10_000).Select(i => new string?[] { i.ToString() }).ToList(), endOfRowset: true);
+            check(narrowChunks.Sum(c => c.Count) == 10_000
+                && narrowChunks.Max(c => c.Count) == DataViewerSession.MaxBatchRows
+                && (narrowChunks[0][0] as List<object?>)?[0] as string == "1",
+                "Splits narrow rows at MaxBatchRows and delivers every row from the first");
+        }
+        finally
+        {
+            narrowSession.ReleaseHandles();
+        }
+
         // 2. RequestContext.SendEvent(..., sensitive: true) forwards sensitive flag to callback.
         var sawSensitive = false;
         using var reqCtx = new RequestContext(1, ExecutionRunHandler.MethodName, 5000, cancelled: null, sendEvent: (_, _, _, sens) => sawSensitive = sens);

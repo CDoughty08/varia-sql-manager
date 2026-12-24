@@ -115,6 +115,8 @@ interface ActiveRunEntry {
   settled: boolean
   done: Promise<void>
   readonly pendingWideRows: Map<string, PendingWideRow>
+  readonly omittedViewerRows: Map<string, number>
+  readonly deliveredViewerRows: Map<string, number>
 }
 
 const DEFAULT_INLINE_THRESHOLD_BYTES = 1_500_000
@@ -239,7 +241,7 @@ const hostViewerBatchEventSchema = z.object({
   seq: z.number().int().min(1),
   iterationIndex: z.number().int().min(1),
   bufferIndex: z.number().int().min(1),
-  rows: z.array(z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable()).max(ssisDataViewerLimits.maxColumns)).max(4096),
+  rows: z.array(z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable()).max(ssisDataViewerLimits.maxColumns)).max(ssisDataViewerLimits.maxBatchRows),
   wideRow: hostWideRowSchema.optional(),
   totalRowsSeen: z.number().int().min(0),
   rowsSampled: z.number().int().min(0),
@@ -249,6 +251,15 @@ const hostViewerBatchEventSchema = z.object({
   paused: z.boolean(),
   endOfRowset: z.boolean()
 }).strict()
+
+/** The little that a rejected batch must still say for its rows to be counted as left out. */
+const rejectedViewerBatchSchema = z.object({
+  type: z.literal('execution.viewerBatch'),
+  runId: z.string().min(1).max(64),
+  viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars),
+  rows: z.custom<readonly unknown[]>(value => Array.isArray(value)).optional().catch(undefined),
+  wideRow: z.object({ done: z.boolean() }).optional().catch(undefined)
+})
 
 const hostViewerStatusEventSchema = z.object({
   type: z.literal('execution.viewerStatus'),
@@ -386,7 +397,9 @@ export class SsisHostExecutionClient {
         stopping: false,
         settled: false,
         done,
-        pendingWideRows: new Map()
+        pendingWideRows: new Map(),
+        omittedViewerRows: new Map(),
+        deliveredViewerRows: new Map()
       }
 
       this.activeByRunId.set(runId, entry)
@@ -655,7 +668,17 @@ export class SsisHostExecutionClient {
 
   private handleHostEvent(entry: ActiveRunEntry, raw: unknown): boolean {
     const parsed = hostEventSchema.safeParse(raw)
-    if (!parsed.success) return true // Ignore malformed non-fatal event frames rather than killing the stream.
+    if (!parsed.success) {
+      // A malformed frame must not kill the stream, but rows it carried are missing from the viewer, so say so.
+      const rejected = rejectedViewerBatchSchema.safeParse(raw)
+      if (rejected.success && rejected.data.runId === entry.snapshot.runId) {
+        const { viewerId, rows, wideRow } = rejected.data
+        const lastWideChunk = wideRow?.done === true
+        if (lastWideChunk) entry.pendingWideRows.delete(viewerId)
+        this.omitViewerRows(entry, viewerId, (rows?.length ?? 0) + (lastWideChunk ? 1 : 0))
+      }
+      return true
+    }
     const ev = parsed.data
     if (ev.runId !== entry.snapshot.runId) return true
 
@@ -778,6 +801,7 @@ export class SsisHostExecutionClient {
         let rows: (readonly (string | null)[])[] = ev.rows as (readonly (string | null)[])[]
         if (ev.wideRow) {
           let acc = entry.pendingWideRows.get(ev.viewerId)
+          if (acc && acc.rowIndex !== ev.wideRow.rowIndex) this.omitViewerRows(entry, ev.viewerId, 1)
           if (!acc || acc.rowIndex !== ev.wideRow.rowIndex || acc.totalCols !== ev.wideRow.totalCols) {
             acc = {
               rowIndex: ev.wideRow.rowIndex,
@@ -806,11 +830,14 @@ export class SsisHostExecutionClient {
           // discard incomplete rows rather than emitting bogus NULLs.
           if (acc.receivedCount === acc.totalCols) {
             rows = [...rows, acc.cells]
+          } else {
+            this.omitViewerRows(entry, ev.viewerId, 1)
           }
-        } else {
+        } else if (entry.pendingWideRows.delete(ev.viewerId)) {
           // A non-wide batch supersedes any stale incomplete wide-row buffer for this viewer.
-          entry.pendingWideRows.delete(ev.viewerId)
+          this.omitViewerRows(entry, ev.viewerId, 1)
         }
+        entry.deliveredViewerRows.set(ev.viewerId, (entry.deliveredViewerRows.get(ev.viewerId) ?? 0) + rows.length)
         this.emit({
           type: 'viewerBatch',
           runId: ev.runId,
@@ -842,8 +869,20 @@ export class SsisHostExecutionClient {
           totalRowsSeen: ev.totalRowsSeen,
           rowsSampled: ev.rowsSampled
         })
+        // The host may drop a batch when its queue is full. Its own count is settled only once the path is done.
+        if (ev.state === 'completed') {
+          const missing = ev.rowsSampled - (entry.deliveredViewerRows.get(ev.viewerId) ?? 0)
+          this.omitViewerRows(entry, ev.viewerId, Math.max(0, missing - (entry.omittedViewerRows.get(ev.viewerId) ?? 0)))
+        }
         return true
     }
+  }
+
+  private omitViewerRows(entry: ActiveRunEntry, viewerId: string, rows: number): void {
+    if (rows === 0) return
+    const omittedRows = (entry.omittedViewerRows.get(viewerId) ?? 0) + rows
+    entry.omittedViewerRows.set(viewerId, omittedRows)
+    this.emit({ type: 'viewerOmitted', runId: entry.snapshot.runId, packageId: entry.snapshot.packageId, viewerId, omittedRows })
   }
 
   private emit(event: SsisExecutionEvent): void {
