@@ -14838,7 +14838,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .column-filter-actionlist:focus .column-filter-action.active,
     .bq-plan-fallback-card.selected,
     .bq-tt-preset.active,
-    .plan-document-tools button[aria-pressed="true"],
     .plan-tools button[aria-pressed="true"],
     .deadlock-node-chip[aria-selected="true"],
     .deadlock-recent-item[aria-selected="true"],
