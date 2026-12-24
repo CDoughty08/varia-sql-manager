@@ -272,6 +272,24 @@ describe('Integration Services Operations documents', () => {
     expect(ssisPlaces.run(key)?.generation).toBe(2)
     expect(ssisPlaces.run(key)?.grids).not.toBe(grids)
   })
+  it('measures a run\'s messages again where it opens with other room than its preview had, keeping the columns the user sized', async () => {
+    const { operations: service, api, ssisPlaces } = operations()
+    api.executionSsis.mockImplementation(async ({ executionId }) => ({ ok: true, value: { model: finished(executionId, 'etl'), elapsedMs: 1 } }))
+    const id = service.open('c1', 'executions')
+    service.preview(id, 81)
+    const preview = service.detailPlace(id)!, { key } = preview
+    await vi.waitFor(() => expect(ssisPlaces.run(key)?.model).toBeDefined())
+    const { messages } = ssisPlaces.run(key)!.grids, live = service.executionGridState(id, key), userSized = new Set([2])
+    Object.assign(messages, { sized: true, userSized })
+    live.sized = true
+    service.go(id, { kind: 'execution', executionId: 81 })
+    expect(service.place(id)!.key).toBe(key)
+    expect([messages.sized, live.sized, messages.userSized]).toEqual([false, false, userSized])
+    messages.sized = live.sized = true
+    const tab = service.openRunTab('c1', 81), own = service.place(tab)!.key
+    expect(ssisPlaces.run(own)!.grids.messages).toBe(messages)
+    expect([messages.sized, service.executionGridState(tab, own).sized]).toEqual([false, false])
+  })
   it('cancels an in-flight read when moving to a fixed tab and ignores its late result', async () => {
     const { operations: service, api, ssisPlaces } = operations()
     const pending = deferred<Awaited<ReturnType<typeof api.executionSsis>>>()

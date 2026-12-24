@@ -19,7 +19,7 @@ import { gridKeyAction, pageStep } from './keyboard'
 import { cellKey, type GridMarks } from './marks'
 import { ColumnLayout, frozenColumn, hitTest, rowHeaderWidth, visibleRange, type ColumnAxis, type VisibleRange } from './layout'
 import { UniformLayout } from './uniform-layout'
-import { displayColumns, fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, typeHintChars } from './measure'
+import { displayColumns, fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, startMostWidth, typeHintChars, type StartMost } from './measure'
 import { freshRing, ringStep, rotation, slotOf, type RowRing } from './ring'
 import { RowSizes } from './row-sizes'
 import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, topRowOf, type ScrollModel } from './scroll'
@@ -193,7 +193,7 @@ export interface GridViewOptions {
   readonly widest?: readonly (string | undefined)[]
   /** By column, the most its first width takes, under the usual 400 px: a long name must not push the column that matters out
    *  of view. Dragging or fitting the column widens it as any other. */
-  readonly startMost?: readonly (number | undefined)[]
+  readonly startMost?: readonly (StartMost | undefined)[]
   /** How cells show spaces, tabs and line breaks (queryResults.grid.whitespace); `none` by default. */
   readonly whitespace?: WhitespaceMode
   /** A bar behind each row number shows the row's bytes (queryResults.grid.rowSize); off by default. */
@@ -495,11 +495,11 @@ export class GridView {
     } else {
       // Widths belong to the grid's saved state; they are allocated on first mount, from the declared types.
       if (!o.state.widths || o.state.widths.length !== this.columns) {
-        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth, o.startMost?.[index]))
+        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth, startMostWidth(o.startMost?.[index], undefined)))
         o.state.sized = false
       } else if (o.state.widths.some(Number.isNaN)) {
         // A rebuilt Pivot keeps the widths of the columns it shares with the old one by name; the rest start as new.
-        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth, o.startMost?.[index]) : width)
+        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth, startMostWidth(o.startMost?.[index], undefined)) : width)
       }
       this.offsets = o.state
       const maxTotal = this.cap - rowHeaderWidth(0, this.charWidth)
@@ -2089,11 +2089,14 @@ export class GridView {
         for (let index = 0; index < widths.length; index++) chars = Math.max(chars, widths[index])
         this.uniform.setShared(this.sharedWidth(chars))
       } else {
-        for (let column = 0; column < this.columns; column++) {
+        const { viewportWidth, rowHeader } = this.pinMetrics()
+        // What the columns before this one leave in view.
+        let room = viewportWidth - rowHeader
+        for (let column = 0; column < this.columns; room -= state.widths![column]!, column++) {
           if (state.userSized?.has(column)) continue
           const extra = this.decorationExtraChars(column, measured)
           const chars = Math.max(widths[column] ?? 0, displayColumns(this.o.widest?.[column] ?? ''))
-          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth, this.o.startMost?.[column])
+          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
           if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
           else this.layout.setWidth(column, nextWidth)
         }

@@ -16,7 +16,7 @@ import type { CommandId } from '../core/types'
 import { findInWindows } from '../core/focus'
 import { windows } from '../core/windows'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { LocalGrid } from '../grid/LocalGrid'
+import { GrownGrid, LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import { Chip, ChipGroup, ChipTag } from '../kit/Chip'
 import DocumentFrame, { type Fact, type Verb } from '../kit/DocumentFrame'
@@ -46,7 +46,10 @@ import type { SsisCompareState, SsisPackageState, SsisPlaceError, SsisRunState }
 import { factItems, ssisTime } from './properties-view'
 import { Legend, PackageRunHistory, RunHistoryChart, runVerdict } from './RunHistory'
 import SsisExecutionCompare from './SsisExecutionCompare'
-import { dataFlowsTable, messagesMost, messagesTable, messagesWidest, nameList, overviewRows, parametersTable, runHistory, runHistoryTitle, runsTable, timeline, timelineRows, type RunHistory as RunHistoryModel } from './run-page'
+import {
+  dataFlowsTable, longestStatus, messagesMost, messagesTable, messagesWidest, nameList, overviewRows, parametersTable, runHistory, runHistoryTitle, runsTable, runsWidest, timeline, timelineRows, wholeTime,
+  type RunHistory as RunHistoryModel
+} from './run-page'
 import { parameterOverrideKey } from './SsisExecutePackageService'
 import type { LiveGrid } from '../live/LiveGrid'
 
@@ -58,10 +61,8 @@ const statusChips = operationStatusOrder.map(code => operationStatuses.find(stat
 const noSubscribe = () => () => {}
 const noLive: LiveSnapshot = { status: 'connecting', probes: {}, connectionId: '' }
 const noLiveSnapshot = () => noLive
-/** The longest of a column's fixed words, and a whole time: the list's first rows may all be running, with no end yet. */
-const longest = (words: readonly string[]) => words.reduce((most, word) => word.length > most.length ? word : most, '')
-const wholeTime = '2026-01-01 00:00:00 +00:00'
-const operationsWidest = { status: longest(operationStatuses.map(status => status.label)), start: wholeTime, end: wholeTime, duration: '00:00:00.000' }
+/** The list's first rows may all be running, with no end yet. */
+const operationsWidest = { status: longestStatus, start: wholeTime, end: wholeTime, duration: '00:00:00.000' }
 const operationsStale = 'Operations are out of date'
 const windowFieldId = (documentId: string) => `${documentId}-filter-window`
 
@@ -574,7 +575,7 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
         selected={activeRow === undefined ? undefined : model.runs[activeRow]?.id} countControl={<RunsShown id={`ssis-runs-shown-${documentId}`} value={choice} all={model.runs.length}
           onChange={value => void settings.update({ 'integrationServices.runHistoryRuns': value })} />} />
       <div className="ssis-fill-grid">
-        <LocalGrid table={tableOf(model, () => runsTable(model.runs))} label="Runs" preset="page" filterable empty={operationsText.noRuns(place.package)} suggestedName={`${place.package}-Runs`}
+        <GrownGrid table={tableOf(model, () => runsTable(model.runs))} label="Runs" preset="page" filterable widest={runsWidest} empty={operationsText.noRuns(place.package)} suggestedName={`${place.package}-Runs`}
           state={read!.grid} onActiveRow={setActiveRow} onActivateRow={row => { const run = model.runs[row]; if (!run) return false; open(run.id); return true }} />
       </div>
       {model.truncated && <p className="ssis-properties-note" role="status">Showing the newest {model.runs.length.toLocaleString('en-US')} runs; older ones are left out.</p>}
@@ -663,6 +664,25 @@ function KeepFocus({ held, keep }: { readonly held: boolean; readonly keep: (twi
   useLayoutEffect(() => { if (held) take() }, [held, take])
   useLayoutEffect(() => take, [take])
   return null
+}
+
+/**
+ * The messages' grid, live or read. One takes the other's place under a run that stays (its live updates begin, stop or end
+ * with the run): a focus among the messages goes to the grid that comes, not nowhere. Keyed by which it is.
+ */
+function MessagesGrid({ moving, children }: { readonly moving: RefObject<boolean>; readonly children: ReactNode }) {
+  const own = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const node = own.current!, messages = node.parentElement!, root = messages.closest<HTMLElement>('.ssis-document')
+    if (moving.current && root && focusLost(root)) node.querySelector<HTMLElement>('[role="grid"]')?.focus({ preventScroll: true })
+    moving.current = false
+    return () => {
+      if (!messages.contains(windows.activeElement())) return
+      moving.current = true
+      parkFocus(root)
+    }
+  }, [moving])
+  return <div ref={own} className="ssis-fill-grid">{children}</div>
 }
 
 /** Whether what had the focus went with the last page: it is on the body, on the document or on a control now off. */
@@ -768,7 +788,6 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const canNavigate = operations.canNavigate(documentId)
   const model = next?.model
   const execHandle = operations.executionHandle(documentId)
-  const execLive = useSyncExternalStore(execHandle?.subscribe ?? noSubscribe, execHandle?.getSnapshot ?? noLiveSnapshot, execHandle?.getSnapshot ?? noLiveSnapshot)
   const [selection, setSelection] = useState<{ readonly key: string; readonly row: number | undefined } | undefined>(undefined)
   const [liveGrid, setLiveGrid] = useState<LiveGrid | undefined>(undefined)
   const [liveMessage, setLiveMessage] = useState<DisplayMessage | undefined>(undefined)
@@ -899,17 +918,22 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
     if (target && (!active || active === target.ownerDocument.body || active.matches('.ssis-document'))) target.focus({ preventScroll: true })
   })
 
+  // A run stepped from while it streams keeps the messages it streamed: those of its page's own read may be long out of date.
+  const messagesLive = held ? operations.leftHandle(documentId, held.place.key) : execHandle
+  const execLive = useSyncExternalStore(messagesLive?.subscribe ?? noSubscribe, messagesLive?.getSnapshot ?? noLiveSnapshot, messagesLive?.getSnapshot ?? noLiveSnapshot)
+  const moving = useRef(false)
   const taskRows = useMemo(() => effectiveModel ? timeline(effectiveModel) : [], [effectiveModel])
   const streamEnded = !held && (state.failedStreamKey === place.key || (!!execHandle && execLive.status === 'ended'))
   const isLive = !held && !!execHandle && !streamEnded
   // A transferred, paused stream has no message table until Resume. Keep the snapshot readable.
-  const pausedSnapshot = isLive && execLive.pausedBy === 'user' && !execHandle.table(executionLiveProbe, 0)
-  const liveMessages = isLive && !pausedSnapshot
+  const streaming = held ? messagesLive : isLive ? execHandle : undefined
+  const pausedSnapshot = !!streaming && execLive.pausedBy === 'user' && !streaming.table(executionLiveProbe, 0)
+  const liveMessages = streaming && !pausedSnapshot ? streaming : undefined
   const localMessages = useMemo(
     () => !liveMessages && effectiveModel ? filterRunMessages(effectiveModel.messages, place.types, place.source) : undefined,
     [liveMessages, effectiveModel?.messages, place.types, place.source]
   )
-  const messages = useMemo(() => localMessages ? messagesTable(localMessages) : undefined, [localMessages])
+  const messages = localMessages && tableOf(localMessages, () => messagesTable(localMessages))
   const dataFlows = useMemo(() => effectiveModel ? dataFlowsTable(effectiveModel.dataFlows ?? []) : undefined, [effectiveModel?.dataFlows])
   const parameters = useMemo(() => effectiveModel ? parametersTable(effectiveModel.parameters) : undefined, [effectiveModel?.parameters])
   // A run seen open keeps its live controls, greyed, once it has ended: the header does not lay out again under the pointer.
@@ -1128,24 +1152,25 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
     </div>
     {view === 'messages' ? <>
       <div className="ssis-run-messages">
-        <div className="ssis-fill-grid">
+        <MessagesGrid key={liveMessages ? 'live' : 'read'} moving={moving}>
           {liveMessages
-            ? <LiveGridPane live={execHandle} probe={executionLiveProbe} table={0} label="Messages" contextMenu={false} sortable={false} widest={messagesWidest} startMost={messagesMost}
+            ? <LiveGridPane live={liveMessages} probe={executionLiveProbe} table={0} label="Messages" contextMenu={false} sortable={false} widest={messagesWidest} startMost={messagesMost}
                 newRowsLabel={count => `${formatCount(count)} new ${count === 1 ? 'message' : 'messages'} · Jump to latest`}
                 state={operations.executionGridState(documentId, place.key)} onGrid={setLiveGrid} />
-            : <LocalGrid table={messages!} label="Messages" preset="page" filterable widest={messagesWidest} startMost={messagesMost} empty={total === 0 ? executionText.noMessages : executionText.noMatch}
+            : <GrownGrid table={messages!} sized={tableOf(effectiveModel.messages, () => messagesTable(effectiveModel.messages))} label="Messages" preset="page" filterable widest={messagesWidest} startMost={messagesMost}
+                empty={total === 0 ? executionText.noMessages : streamEnded && !effectiveModel.messages.length ? executionText.unread : executionText.noMatch}
                 suggestedName={`Execution ${overview.id}-Messages`} state={read!.grids.messages} onActiveRow={row => setSelection({ key: place.key, row })} />}
-        </div>
+        </MessagesGrid>
         <MessagePane message={message} {...message && message.type !== 120 && pinned && (!errorsOnly || !!place.source) && canFilter([120], undefined) ? { onShowErrors: showErrors } : {}} />
       </div>
       <p className="ssis-properties-note ssis-run-note" role="status">
-        {pausedSnapshot ? 'Showing cached messages. Resume to update them.' : isLive
+        {pausedSnapshot ? 'Showing cached messages. Resume to update them.' : streaming
           ? `Streaming live messages (${formatCount(total)} total), newest first.`
           : effectiveModel.truncated ? executionText.truncated(shown) : `${shown.toLocaleString('en-US')} ${shown === 1 ? 'message' : 'messages'}, newest first.`} {executionText.cut}
       </p>
     </> : view === 'dataFlows' ? <div className="ssis-run-dataflows">
       <div className="ssis-fill-grid">
-        <LocalGrid table={dataFlows!} label="Data flows" preset="page" filterable
+        <GrownGrid table={dataFlows!} label="Data flows" preset="page" filterable
           empty="No data flow statistics were recorded for this run. Row counts appear at Verbose logging level (or a custom logging level that captures data statistics)."
           suggestedName={`Execution ${overview.id}-DataFlows`} state={read!.grids.dataFlows} />
       </div>

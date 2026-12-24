@@ -3,7 +3,7 @@
 // Copy and Save write the tables as shown.
 import { displayText } from '../../../shared/explorer/refs.ts'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
-import { parameterObjectTypes, succeededStatus } from '../../../shared/ssis/catalog.ts'
+import { operationStatuses, parameterObjectTypes, succeededStatus } from '../../../shared/ssis/catalog.ts'
 import { durationText, executionRunning, executionSeconds, messageColumns, messageTone, secondsBetween, statusLabel, statusTone, usualSeconds } from '../../../shared/ssis/execution.ts'
 import type { SsisExecutionDataFlow, SsisExecutionMessage, SsisExecutionModel, SsisExecutionOverview, SsisExecutionParameter, SsisExecutionTask, SsisPackageRun } from '../../../shared/ssis/schema.ts'
 import { ssisTime } from './properties-view'
@@ -22,13 +22,19 @@ export function messagesTable(messages: readonly SsisExecutionMessage[]): LocalT
     rows: messages.map(message => [...messageColumns.map(column => messageCell(column.value(message))), rowTone(message.type)])
   }
 }
-/** The messages' first Source width: a long task name leaves the message in view, and the pane beside the grid names the task
- *  whole. By name for the page's grid, by the catalogue's id for the live one. */
-export const messagesMost = { source: 200, Source: 200 }
+/** The messages' first Source width: a long task name leaves the message in view, in a preview's narrow grid too, and the pane
+ *  beside the grid names the task whole. */
+const sourceMost = { most: 200, least: 96, leave: 160 }
+/** By name for the page's grid, by the catalogue's id for the live one. */
+export const messagesMost = { source: sourceMost, Source: sourceMost }
 /** Every event a run usually logs fits, whichever its first messages are. Named as `messagesMost` is. */
 export const messagesWidest = { event: 'PostValidate', Event: 'PostValidate' }
 
 const count = (value: number | undefined) => value === undefined ? null : String(value)
+/** The longest of a column's fixed words, and a whole time: a list's first rows may hold neither. */
+export const longestStatus = operationStatuses.reduce((most, { label }) => label.length > most.length ? label : most, '')
+export const wholeTime = '2026-01-01 00:00:00 +00:00'
+export const runsWidest = { Status: longestStatus, Started: wholeTime, Duration: '00:00:00' }
 /** A package's runs as the package page's grid shows them, newest first. */
 export function runsTable(runs: readonly SsisPackageRun[]): LocalTableData {
   return {

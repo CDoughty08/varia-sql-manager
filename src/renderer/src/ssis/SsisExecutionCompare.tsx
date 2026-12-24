@@ -23,7 +23,7 @@ import {
 import type { SsisExecutionModel } from '../../../shared/ssis/schema.ts'
 import type { StatusTone } from '../../../shared/theme/tones'
 import { useWorkbench } from '../core/WorkbenchContext'
-import { LocalGrid } from '../grid/LocalGrid'
+import { GrownGrid, LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
@@ -621,7 +621,7 @@ function SsisExecutionCompareInner({
           No Data Flow statistics (<code>catalog.execution_data_statistics</code>) were recorded for either run. Row counts appear at Verbose logging level (or a custom logging level that captures data statistics).
         </p>
       ) : (
-        <LocalGrid
+        <GrownGrid
           table={dataFlowsTable}
           label="Data flow row-count deltas"
           preset="page"

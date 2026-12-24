@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { ResultColumn, ResultDescriptor } from '../src/shared/contracts'
 import { GridView, type GridSource } from '../src/renderer/src/grid/GridView'
 import { useGrownColumns } from '../src/renderer/src/grid/LocalGrid'
+import type { StartMost } from '../src/renderer/src/grid/measure'
 import type { GridViewState } from '../src/renderer/src/results/ResultsService'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -14,7 +15,7 @@ const cleanups: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); document.body.replaceChildren() })
 
 /** The width a column gets when the first rows' values are `chars` long. */
-async function firstWidth(chars: number, widest?: readonly (string | undefined)[], startMost?: readonly (number | undefined)[]): Promise<number> {
+async function firstWidth(chars: number, widest?: readonly (string | undefined)[], startMost?: readonly (StartMost | undefined)[]): Promise<number> {
   const root = document.body.appendChild(document.createElement('div')), scroller = root.appendChild(document.createElement('div'))
   for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300], ['offsetHeight', 300]] as const) Object.defineProperty(scroller, name, { configurable: true, value })
   const columns: ResultColumn[] = [{ name: 'Status', dataType: 'nvarchar' }, { name: 'End', dataType: 'datetimeoffset' }] as ResultColumn[]
@@ -48,6 +49,12 @@ it('starts a column no wider than its owner allows, so a long name leaves the ne
   expect(await firstWidth(120, undefined, [200])).toBe(200)
   expect(await firstWidth(7, undefined, [200])).toBe(short)
   expect(await firstWidth(120, undefined, [undefined, 200])).toBe(long)
+  // Where the grid (900 px) is too narrow for that and the room the next column needs, it takes less, down to its least.
+  expect(await firstWidth(120, undefined, [{ most: 200, least: 96, leave: 160 }])).toBe(200)
+  const less = await firstWidth(120, undefined, [{ most: 400, least: 96, leave: 600 }])
+  expect(less).toBeGreaterThan(200)
+  expect(less).toBeLessThan(300)
+  expect(await firstWidth(120, undefined, [{ most: 200, least: 96, leave: 880 }])).toBe(96)
 })
 
 it('measures a list again when a second read holds a longer value than its columns were sized for', async () => {

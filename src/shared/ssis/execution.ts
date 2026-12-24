@@ -22,6 +22,7 @@ export const executionText = {
   cut: `A message longer than ${ssisLimits.executionMessageChars.toLocaleString('en-US')} characters ends in "…".`,
   noMessages: 'The catalog has no messages for this execution. Its logging level may be None, or it has not logged anything yet.',
   noMatch: 'No messages of the types chosen. Choose more types above.',
+  unread: 'The messages logged since this page was read are not here yet. Choose Refresh to read them.',
   running: 'This execution is still running: Refresh reads its newest messages.'
 } as const
 

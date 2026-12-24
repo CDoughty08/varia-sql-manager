@@ -18,7 +18,7 @@ import { isHiddenColumn } from './hidden-columns'
 import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters } from './local-filter'
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
-import { columnsWiden } from './measure'
+import { columnsWiden, type StartMost } from './measure'
 import { scrollbarSize } from './scrollbar'
 import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, overlappingSelectionMessage, type GridSelection } from './selection'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
@@ -32,9 +32,9 @@ const sizedFor = new WeakMap<GridViewState, readonly number[]>()
  * read gave, the columns the user has not sized are measured again. Called by the grid's parent, so it runs after the grid
  * has taken the new table and before its next frame.
  */
-export function useGrownColumns(table: LocalTableData, state: GridViewState): void {
+export function useGrownColumns(table: LocalTableData, state: GridViewState | undefined): void {
   useEffect(() => {
-    if (!table.rows.length) return
+    if (!state || !table.rows.length) return
     const next = columnsWiden(sizedFor.get(state) ?? [], table, state.sized)
     sizedFor.set(state, next.widest)
     if (next.grew) state.sized = false
@@ -80,9 +80,9 @@ export interface LocalGridProps {
   /** By column name, a text the column's first width always has room for, as LiveGridPane's: the grid sizes its columns from
    *  its first rows, and a longer word may come after them. Read when the grid is built. */
   readonly widest?: Readonly<Record<string, string>>
-  /** By column name, the most a column's first width takes (px): a long name leaves room for the column after it. Read when
-   *  the grid is built. */
-  readonly startMost?: Readonly<Record<string, number>>
+  /** By column name, the most a column's first width takes: a long name leaves room for the column after it. Read when the
+   *  grid is built. */
+  readonly startMost?: Readonly<Record<string, StartMost>>
   /** Called when the grid's active row changes (mapped to the table's own row index, or undefined). */
   readonly onActiveRow?: (row: number | undefined) => void
   /** Called when the user activates a row (Enter or double-click on a cell); returns true if handled. */
@@ -427,4 +427,10 @@ export const localGridText = { noneMatch: 'No rows match the column filters. Cle
 export function LocalGrid(props: LocalGridProps) {
   // Another kept state is another grid: its sort, selection and scroll come back together.
   return <GridErrorBoundary contents="rows" frameProps={{ className: 'local-grid', 'data-local-grid': props.preset }}><LocalGridBody key={props.state ? instanceKey(props.state) : 'own'} {...props} /></GridErrorBoundary>
+}
+/** A LocalGrid whose owner reads its table again (useGrownColumns). `sized`: the whole table, when the one shown is it
+ *  filtered by the owner, so that a filter moves no column. */
+export function GrownGrid({ sized, ...props }: LocalGridProps & { readonly sized?: LocalTableData }) {
+  useGrownColumns(sized ?? props.table, props.state)
+  return <LocalGrid {...props} />
 }

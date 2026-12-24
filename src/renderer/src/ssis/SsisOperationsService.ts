@@ -328,6 +328,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly fetchedFilters = new Map<string, SsisOperationsFilters>()
   private readonly execViews = new Map<string, { readonly executionId: number; readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void; fetchedTypes?: readonly number[]; fetchedSource?: string; tickSeq: number; tasksSeq: number; flowsSeq: number; countsSeq: number; tasksDirty: boolean; flowsDirty: boolean; countsDirty: boolean; settledTriggered: boolean }>()
   private readonly pendingLastRuns = new Map<string, () => void>()
+  /** The live view of a run its document stepped from, kept until the next run is read: the page shows its rows meanwhile. */
+  private readonly leftViews = new Map<string, { readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void }>()
   private readonly execGridStates = new Map<string, LiveGridState>()
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void>; shown?: { readonly table?: object; readonly key?: string } }>()
@@ -392,6 +394,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const place = this.detailPlace(id)
     const view = this.execViews.get(id)
     return place?.kind === 'execution' && view && view.placeKey === place.key && view.executionId === place.executionId ? view.handle : undefined
+  }
+  /** The live view of the run at `placeKey`, which the document has just stepped from, while the next run is read. */
+  leftHandle(id: string, placeKey: string): LiveHandle | undefined {
+    const view = this.leftViews.get(id)
+    return view?.placeKey === placeKey ? view.handle : undefined
   }
   /** The live messages grid's state for a run page, kept across tab switches. */
   executionGridState(id: string, placeKey: string): LiveGridState {
@@ -542,6 +549,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         const grid = this.execGridStates.get(gridKey)
         if (grid) this.execGridStates.set(`${document.id}:${place.key}`, { ...grid })
         this.options.places.transferRun(original.key, place.key)
+        this.sizeAgain(document.id, place.key)
       }
       if (previous) {
         const stale = previous.trail.places.filter(item => item.kind === 'execution' && item.executionId === executionId)
@@ -955,12 +963,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.cancelPreviewChoice(id)
       if (openingPreview) this.previews.get(id)?.delete(state.preview.executionId)
     }
-    if (!openingPreview) this.closeLiveExecution(id)
+    if (openingPreview) this.sizeAgain(id, state.preview!.key)
+    else this.closeLiveExecution(id, currentPlace(trail).kind === 'execution')
     const before = state.trail.places.map(place => place.key)
     this.patch(id, {
       trail, confirm: undefined, preview: undefined, previewFocused: false, missingPreview: false,
       ...openingPreview ? {} : { liveExecution: undefined, failedStreamKey: undefined }
     })
+    // A run open in its own tab is not read here.
+    if (this.shadowed(id)) this.closeLiveExecution(id)
     this.syncStops()
     // Places far from the shown one, or no longer in the history, give up what they read.
     this.options.places.keepOnly(keptKeys(trail), before)
@@ -1091,7 +1102,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.namePeers(state)
     }
     if (!runModel || runRead?.connectionId !== state.connectionId || runModel.overview.id !== place.executionId || !executionRunning(runModel.overview.status)) {
-      this.closeLiveExecution(id)
+      // A run still being read leaves the one stepped from on the page.
+      this.closeLiveExecution(id, !page?.model && !page?.error && !page?.gone)
       if (state.liveExecution || state.failedStreamKey) this.patch(id, { liveExecution: undefined, failedStreamKey: undefined })
       return
     }
@@ -1272,11 +1284,25 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.publishContext()
   }
 
-  private closeLiveExecution(id: string): void {
-    const view = this.execViews.get(id)
-    if (!view) return
+  /** A run's messages measure their columns again where it is opened with other room than it had (a preview's page, its own
+   *  tab); those the user sized stay. */
+  private sizeAgain(id: string, placeKey: string): void {
+    const live = this.execGridStates.get(`${id}:${placeKey}`), read = this.options.places.run(placeKey)?.grids.messages
+    if (live) live.sized = false
+    if (read) read.sized = false
+  }
+
+  /** Ends the document's live run view. `stepping`: to a run still to be read, so the view stays until it is (`leftHandle`). */
+  private closeLiveExecution(id: string, stepping = false): void {
+    const view = this.execViews.get(id), left = this.leftViews.get(id)
     this.execViews.delete(id)
-    view.stop()
+    if (left && (view || !stepping)) {
+      this.leftViews.delete(id)
+      left.stop()
+    }
+    if (view && stepping) this.leftViews.set(id, view)
+    else view?.stop()
+    if (!view) return
     this.publishContext()
   }
 

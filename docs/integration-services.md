@@ -141,8 +141,8 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   beside its button, over the page: **Keep running**, Escape, a click elsewhere or another tab leaves the operation alone. While a
   request is in flight (for example, waiting on SSISDB locks), the header shows **Stopping operation**; choose it to
   **Cancel** the request. When the list can no longer be read, its last rows stay and the header says since when they are
-  stale; choose that for the reason and **Refresh**. Stop results appear in a toast. Changing the selection or navigating to another page
-  dismisses an unanswered confirmation and tells you which operation was left alone. During refresh or after a
+  stale; choose that for the reason and **Refresh**. Stop results appear in a toast. When the operation's row or page goes from under
+  an open question without a click (the list refreshes, or a command takes you elsewhere), the question closes and a toast names the operation that was left alone. During refresh or after a
   timeout you can still stop a running execution using the last known package path. The catalog check verifies
   the path before sending the request. When you disconnect the server and keep the tab, the header says **Disconnected**, the
   tiles keep their last counts, dimmed, with the time they were read, and the filters turn grey until you connect again.
@@ -154,13 +154,14 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
   duration (with the package's usual time), error and warning counts, caller and environment, with arrows for Older run and Newer run. The run you step from stays, dimmed, until the next one is
-  read, and the arrow keeps the focus, so Enter steps on. Back and Forward (Alt+Left and Alt+Right) keep it on the same control
+  read (a running one with the messages it streamed), and the arrow keeps the focus, so Enter steps on. Back and Forward (Alt+Left and Alt+Right) keep it on the same control
   between two runs. Any other page you go to takes the focus on its rows, or on its first button when it has none.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`
   (`ssis.execution.live`, configurable `1 s / 2 s / 5 s` interval, Pause/Resume, and **Stop Operation** right in the header),
   streaming live messages newest-first through `LiveGridPane`, updating live task bars and `%` progress from `PreExecute` /
   `OnProgress` / `PostExecute` events, and live **Data Flows** row counts from `catalog.execution_data_statistics`. Two ticks
   after reaching a final status, it settles cleanly into a finalized static view, whose live controls turn grey where they are.
+  If the updates stop while the run goes on, the header says **Live updates stopped**; choose it for the reason and **Refresh**.
   Below the header: a callout with where a failed run failed, which tasks never ran (the first three, then how many more) and
   its first error (Show errors keeps only the errors); this run and the package's 29 before it (the run history, with
   a line saying how this run compares with the median, the success rate and the failures, and All runs to go to the package's

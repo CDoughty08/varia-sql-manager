@@ -6,6 +6,7 @@ import { useWorkbench } from '../core/WorkbenchContext'
 import { beginCopy } from '../grid/copy-generation'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridSpec } from '../grid/GridShell'
 import type { GridView } from '../grid/GridView'
+import type { StartMost } from '../grid/measure'
 import { registerLiveOutput, type LiveOutput, type LiveRowActions } from '../menus/targets'
 import { formatCount, plural } from '../results/status'
 import { liveFilterSource, type LiveValueFilter } from './live-filter'
@@ -61,8 +62,8 @@ export interface LiveGridPaneProps {
   /** By catalogue column id, a text the column's first width always has room for (the longest of a fixed set of words, a whole
    *  time): the first sample sizes the columns, and may hold only short ones. Read when the grid is built. */
   readonly widest?: Readonly<Record<string, string>>
-  /** By catalogue column id, the most a column's first width takes (px), as LocalGrid's. */
-  readonly startMost?: Readonly<Record<string, number>>
+  /** By catalogue column id, the most a column's first width takes, as LocalGrid's. */
+  readonly startMost?: Readonly<Record<string, StartMost>>
   /** Find in Results (Ctrl+F) in this grid: the owner's own filter box, since a live view has no Find. */
   onFind?(): void
   /** Why the owner's view reads nothing, once it knows (its server is disconnected): shown in place of the rows, in the

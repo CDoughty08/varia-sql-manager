@@ -589,7 +589,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     column for the rows drawn, counting the rest in `capped` (docs/ipc.md, Copy and Save Results As).
   - A grid sizes its columns once, from its first rows. A list whose later rows are longer declares its longest texts
     (`widest`, by column, for `LiveGridPane` and `LocalGrid`), and a catalog list read again under one kept state uses `useGrownColumns` (`grid/LocalGrid.tsx`).
-    A column of long names before the one that matters declares the most its first width takes (`startMost`).
+    A column of long names before the one that matters declares the most its first width takes (`startMost`),
+    and the room it leaves that one in a narrower grid.
   - Live tables show through `LiveGrid` (`src/renderer/src/live/`), which swaps each revision into its `GridView`; the
     row tone column (catalogue `role: 'tone'`, last) is hidden and left out of Copy and Save (`ResultJobs`).
   - **Local tables** show through `LocalGrid` (`grid/LocalGrid.tsx`): a small read-only table the renderer already holds (a

@@ -44,6 +44,14 @@ export function sqlTypeLabel(column: Pick<ResultColumn, 'dataType' | 'maxLength'
 export function initialWidth(headerTextWidth: number, chars: number, charWidth: number, most: number = g.initialMaxWidth): number {
   return clamp(Math.max(Math.ceil(headerTextWidth) + g.cellChrome, Math.ceil(chars * charWidth) + g.cellChrome), g.initialMinWidth, most)
 }
+/** The most a column's first width takes: px, or `most` where the grid leaves `leave` px in view for the column after it, and
+ *  less in a narrower grid, down to `least`. */
+export type StartMost = number | { readonly most: number; readonly least: number; readonly leave: number }
+/** `most` in px, when `room` px are left in view for the column and those after it (undefined: a grid not laid out yet). */
+export function startMostWidth(most: StartMost | undefined, room: number | undefined): number | undefined {
+  if (most === undefined || typeof most === 'number') return most
+  return room === undefined ? most.most : clamp(room - most.leave, most.least, most.most)
+}
 /** A double-click on a header border fits the header and the widest display text measured, between 32 and 3,000 px. */
 export function fitWidth(headerTextWidth: number, chars: number, charWidth: number): number {
   return clamp(Math.max(Math.ceil(headerTextWidth) + g.cellChrome, Math.ceil(chars * charWidth) + g.cellChrome), g.columnMinWidth, g.columnMaxWidth)

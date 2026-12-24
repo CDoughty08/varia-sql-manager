@@ -174,7 +174,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
       ['<div ref={page} className="ssis-operations">', '<div className="ssis-operations-grid"', 'the operations list'],
       ['className="ssis-monitor" data-preview', '<div className="ssis-monitor-body">', 'the monitor'],
       ['className="ssis-page ssis-run"', '<div className="ssis-run-summary">', 'a run'],
-      ['<PackageRunHistory', '<LocalGrid', 'a package']
+      ['<PackageRunHistory', '<GrownGrid', 'a package']
     ] as const) expect(sliceBetween(src, start, end, 'SsisOperations.tsx').replace(/<CatalogProblem [^>]*>/, ''), `${label}: nothing in flow above its grid`).not.toMatch(above)
     // A read problem fills a page only while the page has nothing else to show.
     expect(src.match(/\{!model && problem\}/g)).toHaveLength(1)
