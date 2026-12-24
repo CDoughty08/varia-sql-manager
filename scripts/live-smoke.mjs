@@ -287,12 +287,14 @@ try {
   }
   // Beside a short name the word shows in the narrowest pane too: no width leaves it out where it fits.
   expect(await appData.evaluate((row, part) => {
-    const label = row.querySelector(part.statusPillLabel), text = label.textContent, before = row.style.width, range = row.ownerDocument.createRange()
+    const label = row.querySelector(part.statusPillLabel), text = label.textContent, name = row.querySelector(part.explorerLabel), named = name.textContent, before = row.style.width, range = row.ownerDocument.createRange()
     label.textContent = 'RO'
+    name.textContent = 'A'
     row.style.width = '200px'
     range.selectNodeContents(label)
     const whole = range.getBoundingClientRect().right <= label.getBoundingClientRect().right + 0.5
     label.textContent = text
+    name.textContent = named
     row.style.width = before
     return whole
   }, part)).toBe(true)
