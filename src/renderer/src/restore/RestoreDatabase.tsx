@@ -377,7 +377,7 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
     : [{ command: 'restoreDatabase.refresh', args }, { command: 'restoreDatabase.run', args, emphasis: 'primary' }]
   const outcome = run && run.phase !== 'running' && run.phase !== 'checking' && run.phase !== 'confirm' ? run.phase : undefined
   const pill = run?.phase === 'running' ? <RunPill run={run} />
-    : outcome ? <StatusPill tone={outcomeTones[outcome]} size="small" label={{ done: 'Restored', failed: 'Failed', stopped: 'Stopped', unknown: 'Unknown' }[outcome]} /> : undefined
+    : outcome ? <StatusPill tone={outcomeTones[outcome]} icon={outcomeIcons[outcome]} size="small" label={{ done: 'Restored', failed: 'Failed', stopped: 'Stopped', unknown: 'Unknown' }[outcome]} /> : undefined
   const banner = <>
     {loading && <p className="document-status" role="status"><Icon name="loading" spin />{loading}</p>}
     {state.error && <InlineError message={state.error.message} code={state.error.code} role="alert" context={`${title} on ${state.server}`} actions={restore.canRefresh(state.id) ? [{ label: 'Refresh', run: () => restore.refresh(state.id) }] : []} />}

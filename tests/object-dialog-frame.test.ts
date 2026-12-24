@@ -122,7 +122,7 @@ describe('Take Database Offline and Bring Database Online page', () => {
       .toEqual(['Ready', 'Not ready', 'Loading', 'Checking', 'In progress', 'Success', 'Error', 'Error', 'Stopped'])
     expect(databaseStateStatus({ phase: 'succeeded', model: undefined }, false).tone).toBe('success')
     expect(databaseStateStatus({ phase: 'ready', model: undefined }, true).tone).toBe('warning')
-    expect(databaseStateStatus({ phase: 'stopped', model: undefined }, false).tone).toBe('warning')
+    expect(databaseStateStatus({ phase: 'stopped', model: undefined }, false)).toEqual({ tone: 'warning', icon: 'stop-circle', label: 'Stopped' })
   })
   it('offers Script before OK and after a failure or Stop, never while it runs or once a dialog that stays open has succeeded', async () => {
     const { scriptAvailable } = await import('../src/renderer/src/dialogs/ObjectDialog')

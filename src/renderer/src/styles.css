@@ -3661,7 +3661,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Large object dialogs, the property grid's expandable rows, and a sub-dialog over a dialog or document (Select Database Owner). */
 .connection-modal.object-dialog.large { width: min(960px, calc(100vw - 48px)); height: min(680px, calc(100vh - 48px)); }
 /* A long run's steps scroll within at most 40 % of the column, so the page and the footer keep their room. */
-.object-dialog-steps { flex: 0 1 auto; min-height: 0; max-height: 40%; overflow: auto; margin: 8px var(--varia-space-4) 0; }
+.object-dialog-steps { flex: 0 1 auto; min-height: 0; max-height: 40%; overflow: auto; margin: var(--varia-space-2) var(--varia-space-4); }
 .object-dialog-steps > .object-dialog-caption { padding: 0 0 4px; }
 /* Under 720 px (narrowFrameQuery) the page list is a row of tabs above the Connection and Progress boxes. The boxes have
    a basis of their own, so they wrap onto a row below the tabs rather than shrink to nothing beside them. */
