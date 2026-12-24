@@ -33,7 +33,11 @@ describe('shared control styles', () => {
   })
 
   it('keeps the fill of the open workspace\'s tab under the pointer, and fills the bell\'s count only while the notifications are hidden', () => {
-    expect(base.filter(({ selector }) => selector.startsWith('.workspace-switch-btn') && selector.includes(':hover')).map(({ selector }) => selector)).toEqual(['.workspace-switch-btn:hover:not(:disabled, .active)'])
+    // The hover fill of every button outranks a single class, so the open tab's rule names its hover too, in forced colors as well.
+    const open = rules.filter(({ selector }) => selector === '.workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled)')
+    expect(open.map(({ at, declarations }) => [at.length, declarations.find(({ property }) => property === 'background')?.value])).toEqual([[0, 'var(--varia-list-activeSelectionBackground)'], [1, 'Highlight']])
+    expect(specificity('button.workspace-switch-btn.active:hover:not(:disabled)')).toEqual([0, 4, 1])
+    expect(base.some(({ selector }) => selector === '.workspace-switch-btn:hover:not(:disabled, .active)')).toBe(true)
     const badge = '.notification-bell[aria-pressed="false"] .notification-bell-count'
     expect([value('.notification-bell-count', 'background'), value(badge, 'background')]).toEqual([undefined, 'var(--varia-badge-background)'])
     // Only colors change, so the bell keeps its size.

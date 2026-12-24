@@ -7283,11 +7283,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .workspace-switch-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-descriptionForeground); background: transparent; }
 .workspace-switch-btn > .icon { font-size: var(--varia-glyph-sm); }
 .workspace-switch-btn:hover:not(:disabled, .active) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
-.workspace-switch-btn.active, .workspace-switch-btn[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
+.workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
 .workspace-switch-btn > .status-dot { position: relative; }
 /* A query still running behind SSIS Studio: a ring around the dot's place, which keeps its size. */
 .workspace-switch-btn > .status-dot[data-run="running"] { background: transparent; }
-.workspace-switch-btn > .status-dot[data-run="running"]::before { content: ''; position: absolute; inset: -2px; box-sizing: border-box; border: 2px solid color-mix(in srgb, var(--varia-focusBorder) 30%, transparent); border-top-color: var(--varia-focusBorder); border-radius: 50%; animation: oe-spin var(--varia-motion-spin) linear infinite; }
+.workspace-switch-btn > .status-dot[data-run="running"]::before { content: ''; position: absolute; inset: -2px; box-sizing: border-box; border: 2px solid var(--varia-badge-background); border-top-color: var(--varia-focusBorder); border-radius: 50%; animation: oe-spin var(--varia-motion-spin) linear infinite; }
 :root.varia-reduced-motion .workspace-switch-btn > .status-dot[data-run="running"]::before { animation: none; }
 .workspace-switch-btn > .status-dot[data-run="finished"] { background: var(--varia-focusBorder); box-shadow: 0 0 0 1px var(--varia-focusBorder); }
 .workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -7844,7 +7844,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-script-build-log { margin: 0; padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-editorGroup-border); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
 
 @media (forced-colors: active) {
-  .workspace-switch-btn.active, .workspace-switch-btn[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled) { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .ssis-start-card:hover:not(:disabled) { border-color: Highlight; }
 }
 
