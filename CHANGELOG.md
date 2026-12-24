@@ -66,17 +66,18 @@
 
 - **Typed connections show their saved labels:** typing the server and sign-in of a saved connection fills in its name,
   color and read-only choice along with its environment. Cancel no longer asks to save changes you did not make, and
-  Connect no longer offers to clear those labels. Going on to another saved connection shows that one's labels, so neither
-  Save nor Connect writes one connection's name or color over another's.
-- **A steady Connect form:** typing a password, checking Remember password, loading databases and changing the server type
-  no longer move the fields, in a narrow window too. What Save does with the password is now said under Remember password.
+  Connect no longer offers to clear those labels. Going on to another saved connection shows that one's labels, saved
+  or not, so neither Save nor Connect writes one connection's name, color or production tag over another's.
+- **A steady Connect form:** typing a password, checking Remember password, loading databases, projects or datasets and
+  changing the server type no longer move the fields, in a narrow window too. Only a list that could not be loaded may take
+  more lines, for its error. What Save does with the password is now said under Remember password.
 - **Why Connect is off:** when an Advanced value is out of range, the reason shows above the buttons on every tab.
-- **Warnings that look like warnings:** warnings in the Connect dialog have a warning color and icon, and a folder name that
-  is taken says so right under its field.
+- **Warnings that look like warnings:** warnings in the Connect dialog have a warning color and icon, a list that could not be
+  loaded and a password that was not kept included, and a folder name that is taken says so right under its field.
 - **Reconnect All brings your pages back:** Activity Monitor, Query Store, Properties and the other open pages of a server
   work again after Reconnect All or connecting a folder, as they do after Reconnect. Query Store, Recent Deadlocks and
-  BigQuery's Properties and Query Plan tabs now come back after Reconnect too. Comparisons of two objects or two jobs still
-  need opening again.
+  BigQuery's Properties and Query Plan tabs now come back after Reconnect too. Comparisons of two objects or two jobs, and
+  SSIS candidate tabs opened from a job step, still need opening again.
 - **Honest connection dots:** a server that is still connecting or disconnecting shows a gray ring in Object Explorer, not
   the green dot of a connected one.
 - **The restart notice gets out of the way:** once every lost connection is back, the notice closes by itself. Its report

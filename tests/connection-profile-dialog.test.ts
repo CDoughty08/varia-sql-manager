@@ -878,6 +878,19 @@ describe('Save and Test Connection', () => {
     expect(fields()).toEqual(['New folder name'])
   })
 
+  it('warns when Save could not keep what was asked, and only then', async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved] })
+    const notice = () => { const note = view.host.querySelector('.connect-outcome .field-note')!; return [note.textContent, note.getAttribute('data-tone'), !!note.querySelector('[data-icon="warning"]')] }
+    await view.choose('Sql profile')
+    await act(async () => view.button('Save').click())
+    expect(notice()).toEqual(['Saved to History.', null, false])
+    discover({ ok: true, value: [] })
+    await pick(view, '#connect-password', 'typed')
+    if (!remember(view).checked) await act(async () => remember(view).click())
+    await act(async () => view.button('Save').click())
+    expect(notice()).toEqual(['Saved to History, but the password could not be remembered.', 'warning', true])
+  })
+
   it('says a remembered password was forgotten only when the saved settings changed', async () => {
     const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
     await view.choose('Sql profile')

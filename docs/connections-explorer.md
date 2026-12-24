@@ -30,7 +30,7 @@ password in both versions, remove it in each one. Treat both copies as private w
 - Choose **Reconnect All** (command palette, Object Explorer toolbar/context menu, File menu, or the post-restart
   banner) to reconnect every lost or disconnected Explorer server that still has resume intent and saved noninteractive
   credentials, two at a time. Open pages of those servers (Activity Monitor, Query Store, Properties and the like) come back
-  with them, as after **Reconnect**. Servers that were explicitly disconnected, stopped, removed, or require interactive
+  with them, as after **Reconnect**; comparisons of two objects or two jobs, and SSIS candidate tabs, need opening again. Servers that were explicitly disconnected, stopped, removed, or require interactive
   sign-in are skipped and wait for an explicit **Reconnect**.
 - A server scrolled out of view keeps its full context menu on its pinned shortcut above or below the tree, and in **More
   servers**. Commands act on the server right-clicked, not the selected row or active query. Only server roots are
@@ -185,13 +185,16 @@ and saving forgets the saved password, as Connect does. A remembered password be
 others (authentication, login, Encrypt, Trust server certificate, Host name in certificate, or the Advanced server
 certificate, failover partner or network protocol) forgets it, and Save says so. Without Remember password, Save keeps the settings and says the password was not kept. A line under
 Remember password says which applies. That line, and the one under Database Name, keep room for the longest thing they can
-say at the dialog's width, so typing a password or loading the databases moves no field.
+say at the dialog's width, so typing a password or loading the databases moves no field; only the error of a list that
+could not be loaded may take more lines. BigQuery's project and dataset lines do the same.
 
 Typing the settings of a saved connection fills in its labels too (Name, Color, Environment and Open tabs read-only by
 default), as choosing it from the list does, so Connect and Cancel do not ask about labels you never changed. The labels
 follow whichever saved connection the settings name, a chosen one whose database you edit included, and typing another
-server takes them away. A label you set or cleared yourself stays as you left it for that server; one set before any
-server was typed is for the first one you type.
+server takes them away. A label you set or cleared yourself is for the saved connection the settings named then, or the
+first one they come to name on that server: it stays as you left it for that one and for settings not saved yet, while
+another saved connection shows its own. One set before any server was typed is for the first saved one you type. Save
+makes the labels that connection's, so nothing set before it follows you to another.
 
 An Advanced value out of range turns off Connect, Save and Test Connection, and a line above them says which value and
 what it may be, on every tab. A folder name that cannot be used says why under its field.

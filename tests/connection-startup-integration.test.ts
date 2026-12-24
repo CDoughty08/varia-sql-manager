@@ -144,6 +144,8 @@ describe('workbench startup connection owner', () => {
       value.api.push(readyBackend(2))
       expect(value.queryStore.getSnapshot().documents[store]).toMatchObject({ connectionId: id(40), disconnected: true })
       value.api.connect.mockImplementation(async (_options, context) => ({ ok: true, value: { id: id(50), targetId: equal ?? context!.targetId, generation: 2, server: 'server.example', database: 'master', serverVersion: '17', authentication } }))
+      const moves = new Set<string | undefined>()
+      value.documents.subscribe(() => { moves.add(value.documents.get(store)?.connectionId) })
       if (by === 'the automatic pass') { await value.settings.load(); value.ready.resolve(); await Promise.resolve() } else if (by !== 'Connect Folder') expect(value.binding.scheduler.reconnectAll(2)).toBe(1)
       else expect(value.binding.scheduler.reconnectTargets(2, [record.id])).toBe(1)
       await value.binding.scheduler.whenIdle()
@@ -151,6 +153,8 @@ describe('workbench startup connection owner', () => {
       const back = by !== 'the automatic pass'
       for (const [page, name] of [[monitor, 'Activity Monitor'], [store, 'Query Store'], [deadlocks, 'Recent Deadlocks']] as const) expect(value.documents.get(page)?.connectionId === id(50), name).toBe(back)
       if (equal) expect(value.documents.get(monitor)?.targetId).toBe(equal)
+      // In one step: a page left without a connection on the way would clear what it shows.
+      if (back) expect([...moves].filter(connectionId => connectionId !== id(40))).toEqual([id(50)])
       expect(value.queryStore.getSnapshot().documents[store]).toMatchObject(back ? { connectionId: id(50), disconnected: false } : { connectionId: id(40), disconnected: true })
       expect(value.deadlocks.get(deadlocks)?.connectionId).toBe(back ? id(50) : id(40))
       // Opening the page again shows the one that came back, not a second beside it.
