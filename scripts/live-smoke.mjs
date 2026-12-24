@@ -308,6 +308,41 @@ try {
     expect(swept.again, kind).toEqual([])
     expect(Math.min(swept.whole, swept.gone), `${kind} ${JSON.stringify(swept)}`).toBeGreaterThan(0)
   }
+  // A chip after the first shows whole or not at all, pinned or not, also with a word shorter than the first one's count.
+  for (const kind of ['', pinned]) {
+    const later = await appData.evaluate((row, { part, kind }) => {
+      const pill = row.querySelector(part.statusPill), value = pill.querySelector(part.statusPillValue), end = row.querySelector(part.explorerEnd), before = row.style.width
+      const counted = value.textContent, digits = row.style.getPropertyValue('--oe-first-digits'), second = pill.cloneNode(true), button = row.ownerDocument.createElement('span')
+      const added = kind && !row.matches(kind) ? [kind.slice(1)] : [], range = row.ownerDocument.createRange(), seen = { whole: 0, gone: 0, cut: [], again: [] }
+      const label = second.querySelector(part.statusPillLabel)
+      value.textContent = '100 %'
+      row.style.setProperty('--oe-first-digits', '5')
+      label.textContent = 'STANDBY'
+      second.querySelector(part.statusPillValue).remove()
+      pill.after(second)
+      range.selectNodeContents(label)
+      row.classList.add(...added)
+      button.className = part.explorerActions.slice(1)
+      button.append(row.ownerDocument.createElement('button'))
+      if (kind) end.append(button)
+      for (let width = 170; width <= 1000; width += 5) {
+        row.style.width = `${width}px`
+        const box = second.getBoundingClientRect(), shown = label.getBoundingClientRect(), words = range.getBoundingClientRect()
+        if (!box.width || box.top >= row.getBoundingClientRect().bottom - 0.5) { seen.gone++; if (seen.whole) seen.again.push(width) }
+        else if (words.width > 0 && shown.width >= words.width - 0.5 && words.left >= box.left - 0.5 && words.right <= Math.min(box.right, shown.right) + 0.5) seen.whole++
+        else seen.cut.push([width, box.width, shown.width, words.width])
+      }
+      button.remove()
+      second.remove()
+      row.classList.remove(...added)
+      value.textContent = counted
+      row.style.setProperty('--oe-first-digits', digits)
+      row.style.width = before
+      return seen
+    }, { part, kind })
+    expect([later.cut, later.again], kind).toEqual([[], []])
+    expect(Math.min(later.whole, later.gone), `${kind} ${JSON.stringify(later)}`).toBeGreaterThan(0)
+  }
   // A sublabel beside chips takes no room while the name is cut, and shows once it is whole.
   const besides = await appData.evaluate((row, part) => {
     const name = row.querySelector(part.explorerLabel), sublabel = row.ownerDocument.createElement('span'), named = name.textContent, before = row.style.width, seen = { cut: 0, early: [], shown: 0 }

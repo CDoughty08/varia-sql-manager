@@ -395,6 +395,8 @@ describe('Object Explorer row styles', () => {
     const pinned = stylesheetRules().filter(rule => rule.selector.startsWith('.oe-pinned-item .oe-chips'))
     expect(pinned.flatMap(rule => rule.declarations)).toContainEqual({ property: 'position', value: 'absolute' })
     expect(pinned.flatMap(rule => rule.at)).toEqual([])
+    // The least width is the first chip's: a later chip measured by it lost a word shorter than the first one's count.
+    expect(pinned.filter(rule => rule.declarations.some(({ value }) => value.includes('--oe-chip-least'))).flatMap(rule => selectorParts(rule.selector)).filter(selector => !selector.includes('.status-pill:first-child'))).toEqual([])
   })
   it('give a sublabel beside chips room only once the name is whole, and before the row\'s end', () => {
     const grow = (selector: string) => Number(declared(selector, 'flex')[0].split(' ')[0])

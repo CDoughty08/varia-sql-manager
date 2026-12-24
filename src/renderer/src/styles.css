@@ -590,12 +590,14 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
    jobs) shows; the row's name and tooltip still say them all. */
 @container explorer-row (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
-/* A pinned row also holds its pin button, so a chip leaves out its glyph beside its word: out of the flow, the glyph is inside
-   only a chip as narrow as one without its word, and the word only in a wider one. At every width: a pane where the glyph
-   came back beside the word could have no room for both, and would take the word away again. */
-.oe-pinned-item .oe-chips > .status-pill { position: relative; justify-content: flex-end; }
-.oe-pinned-item .oe-chips > .status-pill > :is(.codicon, .icon) { position: absolute; inset-inline-start: clamp(-100px, (var(--oe-chip-least) + 0.5px - 100%) * 9999, var(--oe-chip-pad)); }
-.oe-pinned-item .oe-chips > .status-pill > .status-pill-label { max-width: clamp(0px, (100% + 2 * var(--oe-chip-pad) - var(--oe-chip-least) - 0.5px) * 9999, 100vw); }
+/* A pinned row also holds its pin button, so its chips leave out their glyph beside their word. The first chip's is out of
+   the flow: the glyph is inside only a chip as narrow as one without its word, and the word only in a wider one. At every
+   width: a pane where the glyph came back beside the word could have no room for both, and would take the word away again. */
+.oe-pinned-item .oe-chips > .status-pill:first-child { position: relative; justify-content: flex-end; }
+.oe-pinned-item .oe-chips > .status-pill:first-child > :is(.codicon, .icon) { position: absolute; inset-inline-start: clamp(-100px, (var(--oe-chip-least) + 0.5px - 100%) * 9999, var(--oe-chip-pad)); }
+.oe-pinned-item .oe-chips > .status-pill:first-child > .status-pill-label { max-width: clamp(0px, (100% + 2 * var(--oe-chip-pad) - var(--oe-chip-least) - 0.5px) * 9999, 100vw); }
+/* A later chip shows whole or not at all, and the least width is the first chip's, so its word never depends on that. */
+.oe-pinned-item .oe-chips > .status-pill:not(:first-child) > :is(.codicon, .icon) { display: none; }
 /* Chips whose view waits for a live slot are its last read's: faded and outlined, so a stale Running never reads as current. */
 .oe-chips.waiting > .status-pill { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
 .oe-actions { display: flex; gap: 2px; flex: none; }
