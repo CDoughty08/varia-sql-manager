@@ -273,8 +273,11 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     }
   }
 
-  /** Reads the metadata again; drops stale answers, clears any loaded DDL, and refreshes Preview Rows only if active. */
-  async refresh(id: string): Promise<void> {
+  /**
+   * Reads the metadata again; drops stale answers and refreshes Preview Rows only if active. Clears any loaded DDL, unless `keepDdl`:
+   * then the text, which a billed query read, goes only when the new metadata shows the object changed since.
+   */
+  async refresh(id: string, options: { readonly keepDdl?: boolean } = {}): Promise<void> {
     const view = this.view(id)
     if (!view || this.disposed) return
     if (!this.isLive(view.connectionId)) {
@@ -288,7 +291,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     this.releasePreview(id)
     const requestId = this.newId()
     this.requests.set(id, requestId)
-    this.set(id, { ...view, loading: true, error: undefined, ddl: undefined, preview: undefined })
+    this.set(id, { ...view, loading: true, error: undefined, ddl: options.keepDdl && view.ddl?.status === 'ready' ? view.ddl : undefined, preview: undefined })
     if (reloadPreview) void this.loadPreview(id)
     const result = await settled(this.o.api.bigQueryProperties({
       connectionId: view.connectionId, requestId, kind: view.kind, project: view.project, dataset: view.dataset, name: view.name
@@ -305,7 +308,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
         value: result.value,
         error: undefined,
         activeTab,
-        ...(result.value.definition !== undefined ? { ddl: undefined } : {})
+        ...(result.value.definition !== undefined || current.value?.modifiedUtc !== result.value.modifiedUtc ? { ddl: undefined } : {})
       })
     } else {
       this.set(id, { ...current, loading: false, error: result.error })
@@ -520,14 +523,14 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     try { this.o.results?.release(key) } catch (error) { onUnexpectedError(error) }
   }
 
-  /** A reconnect moved a tab to a new connection of its project: read from that one. */
+  /** A reconnect moved a tab to a new connection of its project: read from that one. Nobody asked for a refresh, so a billed DDL stays. */
   private followTabs(): void {
     if (this.disposed) return
     for (const [id, view] of Object.entries(this.getSnapshot().views)) {
       const connectionId = this.o.documents.get?.(id)?.connectionId
       if (!connectionId || connectionId === view.connectionId || !this.targetBindings.matchesConnection(id, connectionId)) continue
       this.set(id, { ...view, connectionId })
-      void this.refresh(id)
+      void this.refresh(id, { keepDdl: true })
     }
   }
 

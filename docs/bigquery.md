@@ -984,7 +984,8 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
   truncation if over 1,000,000 characters). Native, external, snapshot and clone tables (and routines with no stored body,
   such as remote functions) never run billed SQL automatically; instead they show an explicit **Load DDL** prompt that runs
   a free dry-run estimate of `INFORMATION_SCHEMA.TABLES` / `INFORMATION_SCHEMA.ROUTINES` and applies BigQuery's cost prompts
-  before reading the CREATE statement.
+  before reading the CREATE statement. Refresh clears the loaded statement; a reconnect keeps it unless the object was
+  modified since its metadata was last read.
 - **Storage & Layout** (`flow`, when storage, layout or snapshot/clone metadata is present): Active vs. Long-Term logical
   storage `RatioBar` and storage/layout facts (rows, logical, active, long-term, physical, compression ratio, partitioning,
   require partition filter, clustering, base table and snapshot time).

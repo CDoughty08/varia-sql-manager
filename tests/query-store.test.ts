@@ -1256,6 +1256,63 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     service.dispose()
   })
 
+  it('drops what the old connection was reading, and its plans, when a page moves before that connection is marked lost', async () => {
+    class Store<T> extends SnapshotStore<T> { set(next: T): void { this.publish(next) } }
+    const live = (id: string) => ({ id, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', serverVersion: '16.0.4150.1' }) as never
+    const connections = new Store([live(connId), live('conn-new')]), tabs = new Store<Record<string, string>>({})
+    let hold = false
+    const late: { readonly requestId: string; readonly answer: () => void }[] = [], plansRead: string[] = []
+    const row = (queryId: number) => ({ queryId, planCount: 1, executions: 1 })
+    const api = {
+      queryStoreQuery: vi.fn(async (request: { operation: string; connectionId: string; requestId: string; planId?: number }) => {
+        if (request.operation === 'overview') return { ok: true, value: { operation: 'overview', options: { actualState: 2 }, capabilities: { canRead: true, canWrite: true } } }
+        if (request.operation === 'planXml') {
+          plansRead.push(request.connectionId)
+          return { ok: true, value: { operation: 'planXml', plan: { queryId: 7, planId: request.planId, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } }
+        }
+        if (request.operation !== 'ranked') return { ok: false, error: 'Not read here.' }
+        if (hold && request.connectionId === connId) await new Promise<void>(resolve => late.push({ requestId: request.requestId, answer: resolve }))
+        return { ok: true, value: { operation: 'ranked', rows: request.connectionId === connId && hold ? [row(666)] : [] } }
+      }),
+      cancelQueryStore: vi.fn(async () => ({ ok: true, value: { cancelled: 1 } })), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn()
+    } as unknown as QueryStoreBackendApi
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: (_kind: string, _title: string, connectionId: string) => { tabs.set({ page: connectionId }); return { id: 'page' } as never },
+        activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(),
+        get: (id: string) => ({ id, connectionId: tabs.getSnapshot()[id] }) as never, subscribe: listener => tabs.subscribe(listener),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections, targetIdOf: () => 'target-1', api
+    })
+    const page = service.open(connId, 'SalesDb', 'regressed'), state = () => service.getSnapshot().documents[page]
+    await vi.waitFor(() => { expect(api.queryStoreQuery).toHaveBeenCalledWith(expect.objectContaining({ operation: 'ranked' })); expect(state().loadingRanked).toBe(false) })
+    await service.loadPlanXml(page, 7, 1)
+    await service.loadPlanXml(page, 7, 1)
+    expect(plansRead).toEqual([connId])
+
+    hold = true
+    const shown: number[] = []
+    service.subscribe(() => shown.push(...state().rows.map(item => item.queryId)))
+    const reading = service.loadRanked(page)
+    await vi.waitFor(() => expect(late).toHaveLength(1))
+    expect(state()).toMatchObject({ disconnected: false, loadingRanked: true })
+    tabs.set({ page: 'conn-new' })
+    expect(state()).toMatchObject({ connectionId: 'conn-new', disconnected: false })
+    expect(api.cancelQueryStore).toHaveBeenCalledWith([late[0].requestId])
+    late[0].answer()
+    await reading
+    await vi.waitFor(() => {
+      expect(api.queryStoreQuery).toHaveBeenCalledWith(expect.objectContaining({ operation: 'ranked', connectionId: 'conn-new' }))
+      expect(state().loadingRanked).toBe(false)
+    })
+    expect(shown).toEqual([])
+    // The other connection's plan is read again, not taken from what the old one had answered.
+    await service.loadPlanXml(page, 7, 1)
+    expect(plansRead).toEqual([connId, 'conn-new'])
+    service.dispose()
+  })
+
   it('M2 & L3: surfaces refresh errors when stale rows exist and gates control reloads + Overview jump buttons when Query Store is Off', async () => {
     const querySpy = vi.fn(async () => ({ ok: true as const, value: { operation: 'ranked' as const, database: 'OffDb', elapsedMs: 1, rows: [] } }))
     const service = new QueryStoreService({

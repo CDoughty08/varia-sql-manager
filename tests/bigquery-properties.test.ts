@@ -384,6 +384,63 @@ describe('BigQueryPropertiesService', () => {
     service.dispose()
   })
 
+  it('keeps a loaded CREATE statement through a reconnect until its table changes, but not through Refresh', async () => {
+    const moved = new SnapshotStore<string>('bq-1'), move = (id: string) => { (moved as unknown as { publish(value: string): void }).publish(id) }
+    const { service, api, replies, scriptReplies, connections } = setupService({ documents: { get: () => ({ connectionId: moved.getSnapshot() }), subscribe: (listener: () => void) => moved.subscribe(listener) }, targetIdOf: () => 'target-1' })
+    const id = service.openObject('bq-1', { kind: 'bqTable', project: 'analytics_prod', dataset: 'commerce', name: 'orders' })!
+    const answer = async (value: BigQueryProperties) => {
+      replies.at(-1)!.resolve({ ok: true, value })
+      await vi.waitFor(() => expect(service.view(id)?.loading).toBe(false))
+    }
+    const reconnect = (next: string) => {
+      connections.set([{ id: moved.getSnapshot(), lost: true }])
+      connections.set([{ id: next }])
+      move(next)
+      expect(service.view(id)).toMatchObject({ connectionId: next, loading: true })
+    }
+    const loadDdl = async () => {
+      const loaded = service.loadDdl(id)
+      scriptReplies.at(-1)!.resolve({ ok: true, value: { database: 'commerce', commands: 0, elapsedMs: 5, warnings: [] } })
+      await vi.waitFor(() => expect(service.view(id)?.ddl).toEqual({ status: 'loading', phase: 'reading' }))
+      scriptReplies.at(-1)!.resolve({ ok: true, value: { database: 'commerce', commands: 1, elapsedMs: 5, warnings: [], text: 'CREATE TABLE orders;' } })
+      await loaded
+    }
+    const ddl = { status: 'ready', text: 'CREATE TABLE orders;', warnings: [] }
+    await answer(richTableProps)
+    await loadDdl()
+    const billed = api.scriptObjects.mock.calls.length
+
+    reconnect('bq-2')
+    expect(service.view(id)?.ddl).toEqual(ddl)
+    await answer({ ...richTableProps })
+    expect(service.view(id)?.ddl).toEqual(ddl)
+
+    // A read that fails says nothing about the table.
+    reconnect('bq-3')
+    replies.at(-1)!.resolve({ ok: false, error: 'Unavailable' })
+    await vi.waitFor(() => expect(service.view(id)?.error).toBe('Unavailable'))
+    expect(service.view(id)?.ddl).toEqual(ddl)
+
+    reconnect('bq-4')
+    await answer({ ...richTableProps, modifiedUtc: '2031-01-01 00:00:00 UTC' })
+    expect(service.view(id)?.ddl).toBeUndefined()
+    expect(api.scriptObjects).toHaveBeenCalledTimes(billed)
+
+    await loadDdl()
+    expect(service.view(id)?.ddl).toEqual(ddl)
+    void service.refresh(id)
+    expect(service.view(id)?.ddl).toBeUndefined()
+
+    // A statement still loading belongs to the connection that went.
+    await answer({ ...richTableProps, modifiedUtc: '2031-01-01 00:00:00 UTC' })
+    void service.loadDdl(id)
+    expect(service.view(id)?.ddl?.status).toBe('loading')
+    connections.set([{ id: 'bq-4' }, { id: 'bq-5' }])
+    move('bq-5')
+    expect(service.view(id)?.ddl).toBeUndefined()
+    service.dispose()
+  })
+
   it('never runs billed DDL on selecting Definition, and runs estimate -> billedGate -> scriptObjects on explicit loadDdl', async () => {
     const { service, api, replies, scriptReplies, billedGate } = setupService()
     const id = service.open(node('bqTable'))!
