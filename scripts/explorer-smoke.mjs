@@ -150,6 +150,11 @@ const rowsInView = () => page.evaluate(() => {
   const tree = document.querySelector('[data-explorer-tree]'), box = tree.getBoundingClientRect(), style = getComputedStyle(tree)
   return [...tree.querySelectorAll('[role="treeitem"]')].filter(row => { const rect = row.getBoundingClientRect(); return rect.bottom > box.top + parseFloat(style.scrollPaddingTop) && rect.top < box.top + tree.clientHeight - parseFloat(style.scrollPaddingBottom) }).length
 })
+/** Whether the outermost left and right pixels of an element, where its focus outline is, show: nothing of the dock lies over them. */
+const edgesShow = locator => locator.evaluate(element => {
+  const box = element.getBoundingClientRect(), middle = box.top + box.height / 2
+  return [Math.ceil(box.left), Math.floor(box.right) - 1].map(x => element.parentElement.contains(document.elementFromPoint(x, middle)))
+})
 const liveRegion = () => page.locator('[data-explorer-tree] + [role="status"]')
 /** The enabled toolbar buttons' names, in order, and the focused one's. */
 const enabledTools = () => explorerToolbar(page).evaluate(toolbar => [...toolbar.querySelectorAll('button:not(:disabled)')].map(button => button.getAttribute('aria-label')))
@@ -1417,6 +1422,22 @@ try {
     await expect(tabHits.first()).toBeFocused()
     await page.keyboard.press('End')
     await expect(tabHits.nth(1)).toBeFocused()
+    // A focused result's outline, and the tree's, show both sides beside a splitter, whichever side Object Explorer is on.
+    await searchBox().fill('ORD')
+    await expect(explorerSearchHits(page)).toHaveCount(3)
+    const outlines = async () => ({ tab: await edgesShow(tabHits.nth(1).locator('..')), band: await edgesShow(explorerSearchHits(page).first().locator('..')), tree: await edgesShow(tree()) })
+    const whole = { tab: [true, true], band: [true, true], tree: [true, true] }
+    expect(await outlines()).toEqual(whole)
+    const toggleDetailsPane = page.locator(part.objectSearchTab).getByRole('button', { name: 'Details pane', exact: true })
+    await movePane(page, 'explorer', 'right')
+    await toggleDetailsPane.click()
+    await expect.poll(async () => (await tree().boundingBox()).x > (await tabHits.nth(1).boundingBox()).x).toBe(true)
+    expect(await outlines()).toEqual(whole)
+    await toggleDetailsPane.click()
+    await movePane(page, 'explorer', 'left')
+    await expect.poll(async () => (await tree().boundingBox()).x).toBe(0)
+    await searchBox().fill(bandText)
+    await tabHits.nth(1).focus()
     // Page Down goes to the last hit in view first, then a page on; Page Up to the first hit in view. Five hits, three in view.
     await page.keyboard.press('Escape')
     await page.keyboard.press('Control+A')
@@ -1767,11 +1788,8 @@ try {
   await expandExplorerPath(page, 'server-a', 'Server Objects')
   await select('server-a', 'Server Objects')
   await expect(explorerFreshnessScope(page)).toHaveText('Server Objects')
-  // The focused tree's outline is on its last pixel, which the pane's splitter, drawn over the pane's edge, leaves uncovered.
-  expect(await tree().evaluate(element => {
-    const box = element.getBoundingClientRect(), middle = box.top + box.height / 2
-    return [box.left + 1, box.right - 1].map(x => element.parentElement.contains(document.elementFromPoint(x, middle)))
-  })).toEqual([true, true])
+  // The focused tree's outline is on its last pixels, which the pane's splitter, drawn over the pane's edge, leaves uncovered.
+  expect(await edgesShow(tree())).toEqual([true, true])
   const footerFit = () => page.evaluate(part => {
     const footer = document.querySelector(part.explorerFooter), box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom)
     const count = footer.querySelector(part.explorerServers), servers = count.getBoundingClientRect(), clipped = element => element.scrollWidth > element.clientWidth

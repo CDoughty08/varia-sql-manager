@@ -5,8 +5,6 @@
  */
 export default function MiddleEllipsis({ start, end, spoken = false }: { readonly start: string; readonly end: string; readonly spoken?: boolean }) {
   if (!end) return start
-  return <>
-    {spoken && <span className="visually-hidden">{start}{end}</span>}
-    <span className="middle-ellipsis" aria-hidden={spoken || undefined}><span>{start}</span><span>{end}</span></span>
-  </>
+  const cut = <span className="middle-ellipsis" aria-hidden={spoken || undefined}><span>{start}</span><span>{end}</span></span>
+  return spoken ? <span className="middle-ellipsis-spoken"><span className="visually-hidden">{start}{end}</span>{cut}</span> : cut
 }

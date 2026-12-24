@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import FilterDialog from '../src/renderer/src/explorer/FilterDialog'
 import { folderSpecs } from '../src/shared/explorer/catalog'
 import { dateOpLabels, draftFilter, filterDraft, textOpLabels, type FilterDraft } from '../src/renderer/src/explorer/filter-form'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const tables = folderSpecs.tables.filter!, logins = folderSpecs.logins.filter!, jobs = folderSpecs.agentJobs.filter!
 const draft = (rows: Partial<{ [K in keyof FilterDraft]: Partial<FilterDraft[K]> }>): FilterDraft => {
@@ -30,6 +38,20 @@ describe('Filter Settings form', () => {
     expect(draftFilter(draft({ category: { op: 'equals', value: '[Uncategorized (Local)]' } }), jobs)).toEqual({ ok: true, filter: { category: { op: 'equals', value: '[Uncategorized (Local)]' } } })
     expect(draftFilter(draft({ category: { value: 'Report' } }), tables)).toEqual({ ok: true, filter: undefined })
     expect(Object.entries(folderSpecs).filter(([, spec]) => spec.filter?.includes('category')).map(([id]) => id)).toEqual(['agentJobs'])
+  })
+  it('says what is wrong with a date in a line that is always there, so it is heard with the focus already in that date', async () => {
+    const setFilter = vi.fn(), filter = { created: { op: 'between', value: '2026-01-01' } }
+    const explorer = { node: () => ({ id: 1, label: 'Tables' }), filterProperties: () => tables, filter: () => filter, setFilter }
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    try {
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { explorer } as unknown as Workbench, children: createElement(FilterDialog, { folderId: 1 }) })) })
+      const line = host.querySelector('.filter-problem')!, second = host.querySelector<HTMLInputElement>('[aria-label$=", second date"]')!
+      expect([line.getAttribute('role'), line.textContent]).toEqual(['status', ''])
+      second.focus()
+      await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+      expect([host.querySelector('.filter-problem') === line, line.textContent, document.activeElement === second, second.getAttribute('aria-describedby') === line.id]).toEqual([true, 'Enter the second date.', true, true])
+      expect(setFilter).not.toHaveBeenCalled()
+    } finally { await act(async () => { root.unmount() }); host.remove() }
   })
   it('names the row of each problem', () => {
     expect(draftFilter(draft({ created: { op: 'between', value: '2026-01-01' } }), tables)).toEqual({ ok: false, problems: { created: { field: 'value2', message: 'Enter the second date.' } } })

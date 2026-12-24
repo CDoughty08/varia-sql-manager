@@ -419,9 +419,9 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private status?: DatabaseRuntimeSource
   private longRuns?: AgentLongRunSource
   private jobs?: JobStatusSource
-  /** The child `reconcile` selects when a page of its folder brings it. */
   /** The row the selection fell back to when the one the user chose left the tree; the user's next choice, even of this same row, clears it. */
   private fellBackTo?: number
+  /** The child `reconcile` selects when a page of its folder brings it. */
   private pendingSelect?: { readonly folder: number; readonly key: string; readonly name: string | undefined }
   /** The node `seek` walks towards, re-tried as each page arrives. */
   private seeking?: Seeking

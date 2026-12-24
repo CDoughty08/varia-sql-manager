@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { nameEnds, serverNameParts } from '../../../shared/server-name.ts'
@@ -1253,13 +1253,14 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const paneSummary = result && asked && !state.requestId && !state.error && !result.problem && !result.partial
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
   const showHits = !pane || (searching && (!unanswered || open))
-  // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be.
+  // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be. What is
+  // wrong with the query is no server's.
   const liveServers = pane ? connectionList.filter(isLiveConnection) : []
-  const searched = liveServers.length > 1 ? workbench.connections.get(state.connectionId) : undefined
+  const searched = liveServers.length > 1 && (!result?.problem || state.requestId || state.error) ? workbench.connections.get(state.connectionId) : undefined
   const briefName = (server: { readonly displayName?: string; readonly server: string }) => server.displayName || serverNameParts(server.server).name
   // Beside a server of the same short name it is the whole address: only the domain tells the two apart.
   const sharesName = searched && !searched.displayName && liveServers.some(server => server.server !== searched.server && briefName(server).toLowerCase() === briefName(searched).toLowerCase())
-  const searchedName = searched && (sharesName ? { start: displayText(searched.server), end: '' } : nameEnds(displayText(briefName(searched))))
+  const searchedName = searched && (sharesName || searched.displayName ? { start: displayText(sharesName ? searched.server : searched.displayName!), end: '' } : nameEnds(displayText(briefName(searched))))
   const searchedTitle = searched && [...new Set([searched.displayName || searched.server, searched.server])].map(displayText).join('\n')
   // Object Explorer's band: a splitter under the hits sizes it; until it moves the band sizes by its content.
   const sized = pane && showHits && paneSize !== undefined
@@ -1441,7 +1442,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
         {!pane && diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}
       </>}
       {pane ? <div className="object-search-pane-status">
-        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">{showHits && paneSummary ? searchedName === undefined ? paneSummary : <>
+        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status" style={searchedName?.end ? { '--kept-end': [...searchedName.end].length } as CSSProperties : undefined}>{showHits && paneSummary ? searchedName === undefined ? paneSummary : <>
           <span className="object-search-scope-server" title={searchedTitle}><MiddleEllipsis {...searchedName} spoken /></span>
           <span className="object-search-scope-summary"> · {paneSummary}</span>
         </> : ''}</p>

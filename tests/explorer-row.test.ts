@@ -339,6 +339,11 @@ describe('Object Explorer row visuals', () => {
     expect(markup).toContain('<span class="oe-sublabel">corp.contoso.local · 16.0</span>')
     expect(markup).toMatch(/aria-label="PROD-SQLCLUSTER-EU-WEST-01\.corp\.contoso\.local \(SQL Server/)
     expect(markup).toMatch(/title="PROD-SQLCLUSTER-EU-WEST-01\.corp\.contoso\.local /)
+    // A connection's state reads the same with and without a domain; the accessible name keeps its parentheses.
+    const connecting = { connectionLifecycle: { state: 'connecting' } } as Partial<TreeNode>, withDomain = render({ ...own, ...connecting }), plain = render(server(connecting))
+    expect(withDomain).toContain('<span class="oe-sublabel">corp.contoso.local · Connecting…</span>')
+    expect(plain).toContain('<span class="oe-sublabel">Connecting…</span>')
+    expect([withDomain, plain].map(text => /aria-label="[^"]* \(Connecting…\)"/.test(text))).toEqual([true, true])
     expect(render(server({ label: 'Reporting for everyone in the west' }))).toContain('<bdi class="oe-label">Reporting for everyone in the west</bdi>')
   })
   it('puts the check box in the icon\'s place while servers are picked, so names stay where they are', () => {

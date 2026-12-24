@@ -658,8 +658,16 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     const server = summary().querySelector('.object-search-scope-server')!
     expect([server.getAttribute('title'), server.querySelector('.visually-hidden')!.textContent, server.querySelector('.middle-ellipsis')!.getAttribute('aria-hidden')]).toEqual(['PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local', 'PROD-SQLCLUSTER-EU-WEST-01', 'true'])
     expect(summary().querySelector('.object-search-scope-summary')!.textContent).toBe(' · 0 results · 1 database')
-    await act(async () => { connect([{ ...first, displayName: 'ERP' }, { ...first, id: 'c2', server: 'srv-2', displayName: 'srv-2' }]) })
-    expect([summary().textContent, summary().querySelector('.object-search-scope-server')!.getAttribute('title')]).toEqual(['ERP · 0 results · 1 database', 'ERP\nsrv-1'])
+    expect((summary() as HTMLElement).style.getPropertyValue('--kept-end')).toBe('8')
+    await act(async () => { connect([{ ...first, displayName: 'Staging warehouse' }, { ...first, id: 'c2', server: 'srv-2', displayName: 'srv-2' }]) })
+    expect([summary().textContent, summary().querySelector('.object-search-scope-server')!.getAttribute('title')]).toEqual(['Staging warehouse · 0 results · 1 database', 'Staging warehouse\nsrv-1'])
+    // A custom name reads from its start, so only its end is cut.
+    expect(summary().querySelector('.middle-ellipsis')).toBeNull()
+    // What is wrong with the query is no server's.
+    const answered = objectSearch.getSnapshot().documents.s1!.result!
+    await act(async () => { objectSearch.setQuery('s1', { result: { ...answered, problem: 'The regular expression is not valid.' } }) })
+    expect(summary().textContent).toBe('The regular expression is not valid.')
+    await act(async () => { objectSearch.setQuery('s1', { result: answered }) })
     // Two hosts of one name in two domains: the whole address, or neither could be told from the other.
     await act(async () => { connect([{ ...first, server: 'db01.east.contoso.com', displayName: '' }, { ...first, id: 'c2', server: 'db01.west.contoso.com', displayName: '' }]) })
     expect(summary().textContent).toBe('db01.east.contoso.com · 0 results · 1 database')

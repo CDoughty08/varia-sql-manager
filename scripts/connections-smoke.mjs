@@ -244,6 +244,16 @@ try {
   expect(JSON.parse(await readFile(workbenchProfile(profile, 'mssql-connections.json'), 'utf8')).profiles.some(item => item.options.server === 'label-server')).toBe(false)
   dialog = await open()
   await expect(savedConnections(dialog, 'recent-server')).toBeVisible()
+  // More connections with long names than fit scroll in their list, and the window itself stays as tall as its content.
+  expect(await savedConnections(dialog, 'recent-server').evaluate(choice => {
+    const row = choice.parentElement, page = document.scrollingElement
+    let list = row.parentElement
+    while (getComputedStyle(list).overflowY !== 'auto') list = list.parentElement
+    const copies = Array.from({ length: 40 }, () => row.parentElement.appendChild(row.cloneNode(true)))
+    const fits = { listScrolls: list.scrollHeight > list.clientHeight, pageScrolls: page.scrollHeight > page.clientHeight }
+    copies.forEach(copy => copy.remove())
+    return fits
+  })).toEqual({ listScrolls: true, pageScrolls: false })
   await dialog.getByRole('button', { name: 'Favorite recent-server', exact: true }).click()
   // Favoriting moves it from Recent Connections to Favorites, leaving a single row.
   await expect(dialog.getByRole('button', { name: 'Unfavorite recent-server', exact: true })).toHaveCount(1)

@@ -1,4 +1,7 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import MiddleEllipsis from '../src/renderer/src/kit/MiddleEllipsis'
 import { nameEnds, serverNameParts } from '../src/shared/server-name'
 import { selectorParts } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -31,10 +34,17 @@ describe('server names in narrow places', () => {
   const declared = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && selectorParts(rule.selector).includes(selector))
     .flatMap(rule => rule.declarations.filter(declaration => declaration.property === property).map(declaration => declaration.value))
   it('gives way before the counts beside it wrap, in Object Explorer\'s search summary', () => {
-    // From 5em up to its text, so a short name takes only its own width and nothing is between it and the counts.
-    expect(['flex', 'min-width', 'max-width'].flatMap(property => declared('.object-search-scope-server', property))).toEqual(['1 1 5em', '0', 'max-content'])
+    // From room for its first letter and the end it keeps, up to its text, so a short name takes only its own width and nothing is between it and the counts.
+    expect(['flex', 'min-width', 'max-width'].flatMap(property => declared('.object-search-scope-server', property))).toEqual(['1 1 max(5em, 1.25em + var(--kept-end, 0) * 0.65em)', '0', 'max-content'])
+    // Without that room the counts go below it whole, and neither half of the name is cut for them.
+    expect(declared('.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server)', 'flex-wrap')).toEqual(['wrap'])
     // Any shrink of its own would wrap the counts by a fraction of a pixel.
     expect(declared('.object-search-scope-summary', 'flex')).toEqual(['none'])
+  })
+  it('holds the text for screen readers in a positioned box, so a list that scrolls clips it', () => {
+    expect(renderToStaticMarkup(createElement(MiddleEllipsis, { start: 'PROD', end: '-WEST-01', spoken: true })))
+      .toBe('<span class="middle-ellipsis-spoken"><span class="visually-hidden">PROD-WEST-01</span><span class="middle-ellipsis" aria-hidden="true"><span>PROD</span><span>-WEST-01</span></span></span>')
+    expect(declared('.middle-ellipsis-spoken', 'position')).toEqual(['relative'])
   })
   it('cuts nothing that fits, and lets the start give way to its ellipsis before the end does', () => {
     expect(declared('.middle-ellipsis > span', 'text-overflow')).toEqual(['ellipsis'])

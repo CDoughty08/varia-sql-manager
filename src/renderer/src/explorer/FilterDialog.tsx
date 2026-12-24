@@ -24,7 +24,8 @@ export default function FilterDialog({ folderId }: { readonly folderId: number }
   const [problems, setProblems] = useState<FilterProblems>({})
   const [error, setError] = useState('')
   const form = useRef<HTMLFormElement>(null), refused = useRef(false)
-  // OK goes to the first field to correct, whose message is read with it; correcting one field leaves focus where it is.
+  // OK goes to the first field to correct, whose message is read with it, or as a status when that field has the focus already;
+  // correcting one field leaves focus where it is.
   useLayoutEffect(() => {
     if (!refused.current) return
     refused.current = false
@@ -77,7 +78,7 @@ export default function FilterDialog({ folderId }: { readonly folderId: number }
                   {isRange(row.op) && <input className="ui-field" type="date" aria-label={`${name}, second date`} min="1753-01-01" max="9999-12-31" value={row.value2} onChange={event => change(property, { value2: event.target.value })} {...invalid('value2')} />}
                 </div>
                 : <input className="ui-field" type="text" aria-label={`${name} value`} maxLength={maxIdentifierLength} spellCheck={false} autoComplete="off" autoFocus={index === 0} value={row.value} onChange={event => change(property, { value: event.target.value })} {...invalid('value')} />}
-              {(problem || property === 'created') && <div className="filter-problem" id={problemId}>{problem?.message}</div>}
+              {(problem || property === 'created') && <div className="filter-problem" id={problemId} role="status">{problem?.message}</div>}
             </td>
           </tr>
         })}</tbody>

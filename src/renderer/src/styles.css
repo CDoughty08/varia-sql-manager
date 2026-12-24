@@ -405,8 +405,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-servers:only-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Dockview's 4 px sash covers a docked pane's outer 2 px beside a neighbor. The tree, its rows' outline and the lists'
    scrollbars stay clear of it; at the window's left edge there is no sash, and rows reach the edge. */
-.dv-render-overlay :is(.explorer-tree-frame, .object-search-pane .object-search-hits) { margin-right: 2px; }
-.dv-render-overlay:not([style*="left: 0px"]) :is(.explorer-tree-frame, .object-search-pane .object-search-hits) { margin-left: 2px; }
+.dv-render-overlay :is(.explorer-tree-frame, .object-search-pane .object-search-hits, .object-search-results:last-child > .object-search-hits) { margin-right: 2px; }
+.dv-render-overlay:not([style*="left: 0px"]) :is(.explorer-tree-frame, .object-search-hits) { margin-left: 2px; }
 .explorer-tree-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 /* Windowed rows over a spacer as tall as every row: only the rows in view (and the selected one) are in the DOM. */
 /* The scrollbar's room is kept while nothing scrolls, so the ends of the rows hold still when it appears. */
@@ -1786,6 +1786,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* Text cut in its middle (MiddleEllipsis): where it does not fit, the start gives way, down to an ellipsis, and only then the end.
    The start's shrink factor dwarfs the end's, so rounding leaves the end whole until then. */
+/* Holds the text for screen readers, or a list that scrolls would not clip it and the page would grow by its rows. */
+.middle-ellipsis-spoken { display: block; position: relative; }
 .middle-ellipsis { display: flex; min-width: 0; white-space: pre; }
 .middle-ellipsis > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .middle-ellipsis > span:first-child { flex: 0 1000000 auto; min-width: calc-size(max-content, min(size, 1.25em)); }
@@ -4741,10 +4743,11 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .object-search-chosen-types > button { flex: none; padding: 0 var(--varia-space-1); color: var(--varia-chip-activeForeground); font-size: inherit; }
 .object-search-pane-status { display: flex; align-items: center; gap: var(--varia-space-1); }
 .object-search-pane-status > .object-search-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-/* With the searched server's name: the name gives way before the counts wrap. */
-.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server) { display: flex; white-space: pre; }
-.object-search-scope-server { flex: 1 1 5em; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
-.object-search-scope-summary { flex: none; max-width: calc(100% - 5em); white-space: pre-wrap; }
+/* With the searched server's name: the name gives way first, down to room for its first letter and the end it keeps (--kept-end,
+   in characters). Where that is still too long the counts take a line of their own, so the name is not cut twice. */
+.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server) { display: flex; flex-wrap: wrap; white-space: pre; }
+.object-search-scope-server { flex: 1 1 max(5em, 1.25em + var(--kept-end, 0) * 0.65em); min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
+.object-search-scope-summary { flex: none; max-width: 100%; white-space: pre-wrap; }
 .object-search-pane-status:has(> .object-search-summary:empty):not(:has(button)) { display: none; }
 .object-search-popover-button { flex: none; color: var(--varia-objectExplorer-actionForeground); }
 .object-search-popover-button[data-active], .object-search-type-button[data-active], .object-search-type-button[aria-expanded="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }

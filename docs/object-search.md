@@ -9,7 +9,8 @@ expressions).
 
 **Object Explorer's search box** (top of the pane). Search in Object Explorer (Ctrl+Shift+F, Cmd+Shift+F on macOS; Ctrl+F or
 Cmd+F while the Object Explorer pane has focus; or the palette) focuses it and selects its text. It searches the server of the tree's selection, or the first connected
-server; with more than one server connected, the line above the hits starts with the name of the one it searched. Hits show in a
+server; with more than one server connected, the line above the hits starts with the name of the one it searched (not when it
+reports a regular expression that is not valid). Hits show in a
 band above the tree; a hit reveals its object in the tree below. The band opens with the first answer, so the tree moves
 once; an answer that takes longer than a second opens it early, to say that it is searching. It then stays open until the box is
 empty: selecting another server in the tree keeps its height until that server answers.

@@ -356,8 +356,8 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
     ? 'Multi-server selection is locked to BigQuery connections. Use New Cross-Engine SELECT… to query SQL Server and BigQuery together.'
     : 'Multi-server selection is locked to SQL Server connections. Use New Cross-Engine SELECT… to query SQL Server and BigQuery together.'
   const showCheck = !!inMultiSelect && !node.lost && !incompatible
-  // A state in the brief's place leaves out the domain that the label leaves to this line. It comes first, as in the brief: the
-  // dot and the buttons say the state too, but only the domain tells two hosts of one name apart.
+  // A state takes the brief's place, without the parentheses it has in the accessible name. The domain that the label leaves to
+  // this line still comes first, as in the brief: the dot and the buttons say the state too, but only the domain tells two hosts of one name apart.
   const status = serverConnectionStatus(node), domain = node.serverName?.domain
   return <>
     <span className="oe-server-top">
@@ -372,7 +372,7 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
       </RowEnd>
     </span>
     <span className="oe-server-sub">
-      {sublabel && <span className="oe-sublabel">{displayText(status && domain ? `${domain} · ${status.label}` : sublabel)}</span>}
+      {sublabel && <span className="oe-sublabel">{displayText(status ? [domain, status.label].filter(Boolean).join(' · ') : sublabel)}</span>}
       {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}
       <span className="oe-server-sub-end">
         {incompatible && lockedProvider && <span className="oe-lock-tag" aria-hidden="true">
