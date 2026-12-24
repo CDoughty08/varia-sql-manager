@@ -6,7 +6,7 @@ export interface SsisHostMetadataRefreshClientDeps {
   readonly host: Pick<SsisHostSupervisor, 'supported' | 'stageSnapshot' | 'request'>
     & Partial<Pick<SsisHostSupervisor, 'abortStage'>>
     & { readonly supportsMetadataRefresh?: boolean }
-  /** Optional override for inline vs chunked stage threshold (defaults to 2 MiB per docs/ssis-studio-plan.md). */
+  /** Optional override for inline vs chunked stage threshold (defaults to 2 MiB). */
   readonly inlineThresholdBytes?: number
   /** Optional file reader (injectable for tests). */
   readonly readPackageBytes?: (canonicalPath: string) => Promise<Uint8Array>

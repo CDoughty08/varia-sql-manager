@@ -1,4 +1,4 @@
-// SQL Server Agent's Schedules document (AG-6c, docs/agent-ui-rethink.md › rx-schedules-doc): the toolbar (filter, All / Unused / Disabled,
+// SQL Server Agent's Schedules document (docs/sql-server-agent.md › Schedules document): the toolbar (filter, All / Unused / Disabled,
 // New schedule, Duplicate, Delete, Refresh), the schedules' grid with an Enabled switch that saves at once, and beside it the selected
 // schedule's editor (the job document's ScheduleEditor), the jobs that use it with Attach and Detach, and "Save · n changes"; or, with
 // Timeline chosen (AG-14), SchedulesTimeline: when the jobs run over the next 24 hours or 7 days. SchedulesService keeps every state; this

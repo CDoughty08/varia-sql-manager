@@ -1,4 +1,4 @@
-// The schedule editor (AG-6c, docs/agent-ui-rethink.md › rx-job-schedules) that the job document's Schedules section and the Schedules
+// The schedule editor (docs/sql-server-agent.md › Schedules section) that the job document's Schedules section and the Schedules
 // document share: SSMS's own fields (Frequency, Daily frequency, Duration) with presets that only fill them, SSMS's sentence, the next five
 // runs in server time and, where the caller has one, the free-slot check. Pure drawing: every change goes back through onChange as whole
 // fields, and problems come from scheduleProblems.

@@ -1,4 +1,4 @@
-// Create Job Like This (AG-6e, docs/agent-plan.md › Lanes, docs/agent-ui-rethink.md › Create from…, mock rx-create-from): a New Job
+// Create Job Like This (docs/sql-server-agent.md › New Job and Create Job Like This): a New Job
 // filled from another job's describe, with a Changes from source section first. This holds the parts that are not React: each source
 // schedule's Share, Copy or Leave out; Replace across the copy (one find and replace over names, step commands, which hold SSIS package
 // paths, and output file paths, previewed match by match); each step's key fields and whether they differ from the source; and Compare

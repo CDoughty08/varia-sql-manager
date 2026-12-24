@@ -1,4 +1,4 @@
-// The job document's Steps › Flow view (docs/sql-server-agent.md › Steps › Flow, docs/agent-ui-rethink.md › Flow view; mocks rx-flow*): a
+// The job document's Steps › Flow view (docs/sql-server-agent.md › Steps › Flow): a
 // job's steps as a graph, pure. Where each step goes on success and on failure, which steps the Start step reaches, the loops, the flow
 // checks (shared with the List, so they are not Flow-only) and the layout the canvas draws: steps stay in step order, top to bottom, and
 // jumps run in lanes beside the column, success on the left and failure on the right. No React or Pixi here.

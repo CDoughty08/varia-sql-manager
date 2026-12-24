@@ -1,5 +1,5 @@
-// agent.profile: what this login may do with SQL Server Agent, read once per connection (docs/agent-plan.md › Permissions
-// and how the UI degrades), and the login's Agent role the Agent documents degrade by. The backend reads it in one constant batch run in msdb, and the server facts at server scope when msdb refuses the login (Agent/AgentProfile.cs).
+// agent.profile: what this login may do with SQL Server Agent, read once per connection (docs/sql-server-agent.md ›
+// Permissions), and the login's Agent role the Agent documents degrade by. The backend reads it in one constant batch run in msdb, and the server facts at server scope when msdb refuses the login (Agent/AgentProfile.cs).
 import { z } from 'zod'
 import { explorerErrorCodes, type ExplorerError } from '../contracts'
 import { agentPlatforms, type AgentPlatform } from './catalog.ts'

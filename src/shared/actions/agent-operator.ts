@@ -1,5 +1,5 @@
-// The SQL Server Agent operator document and the Operators and notifications grid (AG-7, docs/agent-plan.md › Operators,
-// docs/agent-ui-rethink.md › rx-operators, rx-operator-delete): what their describes read, the operator draft and what Save sends (one
+// The SQL Server Agent operator document and the Operators and notifications grid
+// (docs/sql-server-agent.md › Operators and notifications): what their describes read, the operator draft and what Save sends (one
 // `agentOperator` action: New Operator's sp_add_operator, or an existing operator's sp_update_operator with only the changed arguments, then
 // each notification change, in one transaction), the grid's changes (one `agentAlert` save per changed alert), Delete with Reassign to
 // (sp_delete_operator @reassign_to_operator), Send test e-mail (sp_notify_operator through Agent's own profile) and the commands. Bounds are zod
