@@ -423,6 +423,17 @@ describe('Object Explorer drops at the end of a folder', () => {
       expect(rowOf('Beta').getAttribute('data-drop')).toBe('after')
       await fire(tree, 'drop', transfer)
       expect(service.getSnapshot().folders.map(folder => folder.id)).toEqual([folderBId, folderAId])
+
+      // A server dropped on a collapsed folder opens it and is selected there, so it is seen to have moved.
+      expect(rows().nodes.slice(0, rows().count).map(node => node?.label)).toEqual(['Beta', 'Alpha', 'end-srv-a', 'end-srv-b'])
+      transfer = dataTransfer()
+      box(rowOf('Beta'), 0, 22)
+      await fire(rowOf('end-srv-a'), 'dragstart', transfer)
+      await fire(rowOf('Beta'), 'dragover', transfer, 11)
+      expect(rowOf('Beta').getAttribute('data-drop')).toBe('into')
+      await fire(tree, 'drop', transfer)
+      expect(rows().nodes.slice(0, rows().count).map(node => node?.label)).toEqual(['Beta', 'end-srv-c', 'end-srv-a', 'Alpha', 'end-srv-b'])
+      expect(workbench.explorer.node(workbench.explorer.getSnapshot().selected!)?.label).toBe('end-srv-a')
     } finally {
       act(() => root.unmount())
       host.remove()

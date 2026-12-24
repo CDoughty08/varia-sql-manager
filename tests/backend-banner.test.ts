@@ -104,6 +104,8 @@ describe('BackendBanner single-crash Copy details', () => {
     // The report stays behind the chip until it is dismissed.
     await act(async () => { chip()!.click() })
     expect(popover()?.textContent).toContain('No connection is lost any more.')
+    // The notice's icon stands where the dot was, not beside it, so the text and the segments after it do not move.
+    expect([!!chip()!.querySelector('.backend-status-notice-icon'), !!chip()!.querySelector('.status-dot')]).toEqual([true, false])
     await press('Dismiss')
     expect([popover(), chip()]).toEqual([null, null])
     expect(document.activeElement).toBe(editor)

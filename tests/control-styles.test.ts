@@ -149,6 +149,19 @@ describe('shared control styles', () => {
     expect(value('.property-section.dependencies-choice', 'margin')).toBe('0')
   })
 
+  it('leaves a gap between a note and the fields or the note after it, and lines the compared details up with the dialog\'s text', () => {
+    expect(value('.environment-dialog .field-note + .property-grid', 'margin-top')).toBe('var(--varia-space-2)')
+    expect(value('.connection-details-dialog table + .field-note', 'margin-top')).toBe('var(--varia-space-2)')
+    expect(value('.connection-details-dialog tr > :first-child', 'padding-inline-start')).toBe('0')
+    expect(value('.connection-details-dialog tbody tr', 'border-top')).toBe('1px solid var(--varia-dialog-separatorBackground)')
+  })
+
+  it('starts the chevron of a connection folder where an ungrouped server\'s starts, and a grouped server\'s one step in', () => {
+    expect(value('.explorer-row.server', 'padding')).toMatch(/ var\(--varia-space-1\)$/)
+    expect(value('.explorer-row.oe-connection-folder', 'padding-inline-start')).toBe('var(--varia-space-1)')
+    expect(value('.explorer-row.oe-grouped-server', 'padding-inline-start')).toBe('calc(var(--varia-space-4) + var(--varia-space-1))')
+  })
+
   it('starts a dialog\'s title, text and buttons at one left edge', () => {
     const start = (selector: string) => { const sides = (value(selector, 'padding') ?? value(selector, 'margin'))?.split(' ') ?? []; return sides[3] ?? sides[1] }
     const starts = ['.connection-heading', '.connection-scroll', '.connection-footer', '.sub-dialog-body', '.dialog-titlebar',

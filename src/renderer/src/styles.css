@@ -520,8 +520,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-actions button.oe-star-button:hover { opacity: 1; background: var(--varia-list-hoverBackground); }
 .explorer-row[aria-selected="true"] .oe-actions button.oe-star-button { color: inherit; opacity: 0.92; }
 .explorer-row.oe-pinned-folder .oe-icon { color: var(--varia-focusBorder); }
-.explorer-row.oe-connection-folder { font-weight: 600; }
-.explorer-row.oe-grouped-server { padding-inline-start: 16px; }
+/* A server's chevron sits one space in from its band's edge: a folder's lines up with it, and a grouped server's is one indent step on. */
+.explorer-row.oe-connection-folder { font-weight: 600; padding-inline-start: var(--varia-space-1); }
+.explorer-row.oe-grouped-server { padding-inline-start: calc(var(--varia-space-4) + var(--varia-space-1)); }
 .oe-folder-count { font-size: var(--varia-size-xs); color: var(--varia-dialog-descriptionForeground); padding-inline: 4px; }
 .oe-actions button.oe-pin-button { background: transparent; border: none; border-radius: var(--varia-radius-sm); cursor: pointer; opacity: 0.65; }
 .explorer-row:hover .oe-actions button.oe-pin-button,
@@ -2813,6 +2814,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-bar > .backend-status { position: relative; display: flex; align-items: center; gap: 8px; }
 .status-bar > .backend-status.compact { align-self: stretch; gap: 0; padding: 0 2px; }
 .status-bar > .status-environment + .backend-status.compact { margin-left: 8px; }
+/* As a chip the segment keeps its place: the chip's padding hangs outside it, and a notice's icon with its gap is as wide
+   as the dot with its own, so the segments beside it stay put when a notice comes or goes. */
+.status-bar > .backend-status.state-chip-trigger { margin-inline: calc(-1 * var(--varia-space-1)); }
+.status-bar > .backend-status.notice { gap: var(--varia-space-0); }
+.status-bar > .backend-status.state-chip-trigger.compact { align-self: center; padding: 0 var(--varia-space-1); margin-inline: -5px; }
+.status-bar > .status-environment + .backend-status.state-chip-trigger.compact { margin-inline-start: 3px; }
 /* The outer segments keep their size. Scripting, in the middle, takes the space left over down to a floor that keeps
    Cancel and the start of its text; past that the server and database give way. The bar itself never widens the page.
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */
@@ -3698,6 +3705,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .status-environment { display: flex; align-items: center; min-width: 0; padding-left: 8px; border-left: 1px solid var(--varia-statusBar-border); }
 .status-bar > .status-environment { margin-left: 8px; }
 .status-bar > .status-environment:first-child { margin-left: 0; padding-left: 0; border-left: 0; }
+.environment-dialog .field-note + .property-grid { margin-top: var(--varia-space-2); }
 .environment-preview { display: inline-flex; align-items: center; gap: var(--varia-space-1); min-width: 0; max-width: 100%; white-space: nowrap; }
 .environment-preview .environment-tag { flex: 0 1 auto; }
 .connection-choice-title { display: flex; align-items: center; min-width: 0; }
@@ -4935,7 +4943,12 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 }
 .connection-details-dialog { width: min(680px, calc(100vw - 32px)); }
 .connection-details-dialog table { width: 100%; border-collapse: collapse; text-align: left; }
-.connection-details-dialog th, .connection-details-dialog td { padding: 8px; overflow-wrap: anywhere; }
+.connection-details-dialog th, .connection-details-dialog td { padding: var(--varia-space-2); overflow-wrap: anywhere; }
+.connection-details-dialog tr > :first-child { padding-inline-start: 0; }
+.connection-details-dialog tbody tr { border-top: 1px solid var(--varia-dialog-separatorBackground); }
+.connection-details-dialog table + .field-note { margin-top: var(--varia-space-2); }
+.connection-details-color { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
+.connection-details-color > .connection-swatch { width: 12px; height: 12px; border-radius: 50%; }
 /* The Compare popover (ComparePopover): the column filter's card, beside the toolbar's Compare or the Table's grid. */
 .compare-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; box-sizing: border-box; width: 380px; max-width: calc(100vw - 16px); min-height: 0; overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .compare-head { display: flex; flex-shrink: 0; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-1) 0 var(--varia-space-3); }

@@ -102,7 +102,7 @@ export default function QueryPopoutWindow({ record, controller }: {
       {appearance.environment && <span className="status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={appearance.environment} place="status" about={appearance.environmentAbout} /></span>}
       {activeTab ? <QueryStatusBar tab={activeTab} connection={connection} /> : <span className="query-status" />}
       <EditorStatus tab={activeTab} status={record.status} />
-      <NotificationBell />
+      <NotificationBell onFocusLost={() => documents.focusActive()} />
     </footer>
   </div>
 }

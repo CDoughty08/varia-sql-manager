@@ -15,7 +15,7 @@ function fixture() {
     { id: 'query-2', name: 'results.sql', targetId: id(1), connectionId: handle.id, database: 'Accounts', revision: 2, dirty: false, query: true, running: false },
     { id: 'designer', name: 'draft table', targetId: id(1), connectionId: handle.id, database: 'Sales', revision: 4, dirty: true, query: false, running: false }
   ] as DisconnectDocument[] }
-  const order: string[] = [], plan = { plan: new Map<'query-1', 'commit'>([['query-1', 'commit']]), stopping: [], current: vi.fn(() => true) }
+  const order: string[] = [], plan = { plan: new Map<'query-1', 'commit'>([['query-1', 'commit']]), stopping: [], current: vi.fn((_ids?: ReadonlySet<string>) => true) }
   const host = {
     targets, documents: () => state.docs, busy: vi.fn(() => false),
     runTask: vi.fn<DisconnectHost['runTask']>(async action => { await action() }),
@@ -70,7 +70,7 @@ describe('server disconnect coordinator', () => {
     f.state.docs = [...f.state.docs, { ...f.state.docs[0], id: 'remembered-only', connectionId: undefined }]
     f.host.closeQueries.mockImplementation(() => { f.state.docs = f.state.docs.filter(document => !['query-1', 'query-2'].includes(document.id)) })
     await f.coordinator.disconnect(id(1))
-    expect(f.host.confirm.mock.calls[0][0].tabs.map(tab => tab.id)).toEqual(['query-1', 'query-2'])
+    expect(f.host.confirm.mock.calls[0]![0].servers[0]!.tabs.map(tab => tab.id)).toEqual(['query-1', 'query-2'])
     expect(f.host.prepareClose).toHaveBeenCalledWith(['query-1', 'query-2'])
     expect(f.state.docs.some(document => document.id === 'remembered-only')).toBe(true)
   })
@@ -294,17 +294,94 @@ describe('server disconnect coordinator', () => {
     expect(await g.coordinator.disconnect(id(1))).toEqual({ status: 'disconnected', closed: [], removed: false })
     expect(g.host.prepareSessions).toHaveBeenCalledWith([])
   })
-  it('disconnectMany disconnects selected targets in sequence and stops early if cancelled', async () => {
-    const f = fixture()
-    const handle2 = { id: id(52), generation: 1 }
-    f.targets.add({ id: id(2), options: connectionTargetOptions({ server: 'second-server', database: 'Sales', authentication: 'sql', username: 'alex', trustServerCertificate: false }), details: { autoReconnect: 'inherit' }, inExplorer: true, resumeWanted: true })
-    f.targets.completeConnect(f.targets.beginConnect(id(2), 1, id(20))!, handle2, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'alex' } })
-    f.state.docs = []
-    f.host.prepareSessions.mockResolvedValue({ plan: new Map(), stopping: [], current: () => true })
-    const results = await f.coordinator.disconnectMany([id(1), id(2), id(1)])
-    expect([...results.keys()]).toEqual([id(1), id(2)])
-    expect(results.get(id(1))?.status).toBe('disconnected')
-    expect(results.get(id(2))?.status).toBe('disconnected')
-    expect(f.host.disconnect).toHaveBeenCalledTimes(2)
+  describe('several targets', () => {
+    /** Two connected servers with a query each, a query on both, and a third server still connecting. */
+    function several() {
+      const f = fixture(), handle2 = { id: id(52), generation: 1 }
+      const add = (n: number, server: string) => f.targets.add({ id: id(n), options: connectionTargetOptions({ server, database: 'Sales', authentication: 'sql', username: 'alex', trustServerCertificate: false }), details: { autoReconnect: 'inherit' }, inExplorer: true, resumeWanted: true })
+      add(2, 'second-server')
+      f.targets.completeConnect(f.targets.beginConnect(id(2), 1, id(20))!, handle2, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'alex' } })
+      add(3, 'connecting-server')
+      f.targets.beginConnect(id(3), 1, id(30))
+      const target = (n: number, connectionId: string) => ({ targetId: id(n), connectionId, database: 'Sales', enabled: true, provider: 'sqlserver' as const, attachWanted: true })
+      f.state.docs = [
+        { ...f.state.docs[0]!, id: 'one', name: 'one.sql' },
+        { ...f.state.docs[0]!, id: 'two', name: 'two.sql', targetId: id(2), connectionId: handle2.id },
+        { id: 'both', name: 'both.sql', database: '', revision: 1, dirty: false, query: true, running: false, multiMode: 'same', multiTargets: [target(1, f.handle.id), target(2, handle2.id)] }
+      ]
+      f.plan.plan.clear()
+      f.host.prepareClose.mockImplementation(async ids => { f.order.push('saves'); return { documents: ids.map(id => ({ document: f.state.docs.find(doc => doc.id === id) as never, revision: 1 })) } })
+      f.host.disconnect.mockImplementation(async handle => { f.order.push(`disconnect ${handle.id === f.handle.id ? 1 : 2}`) })
+      f.host.closeQueries.mockImplementation(plan => {
+        const closing = new Set(plan.documents.map(({ document }) => document.id))
+        f.order.push(`close ${[...closing].join()}`)
+        f.state.docs = f.state.docs.filter(doc => !closing.has(doc.id))
+      })
+      // As the workbench detaches: the server's own fields go, and its place in a multi-target query.
+      f.host.detached.mockImplementation(targetId => {
+        f.state.docs = f.state.docs.map(doc => doc.targetId === targetId ? { ...doc, connectionId: undefined }
+          : doc.multiTargets ? { ...doc, multiTargets: doc.multiTargets.map(item => item.targetId === targetId ? { ...item, connectionId: undefined } : item) } : doc)
+      })
+      const states = () => [1, 2, 3].map(n => f.targets.get(id(n))!.lifecycle.state)
+      return { ...f, states }
+    }
+    const everyone = [id(1), id(2), id(1), id(3)]
+
+    it('asks every question once for all of them, then disconnects each', async () => {
+      const f = several()
+      const results = await f.coordinator.disconnectMany(everyone, 'Finance')
+      expect(f.host.confirm).toHaveBeenCalledExactlyOnceWith({ folder: 'Finance', servers: [
+        { targetId: id(1), name: 'same-server', tabs: [{ id: 'one', name: 'one.sql', dirty: true, running: false }] },
+        { targetId: id(2), name: 'second-server', tabs: [{ id: 'two', name: 'two.sql', dirty: true, running: false }] }
+      ] })
+      expect(f.host.prepareClose).toHaveBeenCalledExactlyOnceWith(['one', 'two'])
+      expect(f.host.prepareSessions).toHaveBeenCalledExactlyOnceWith(['one', 'two'])
+      expect(f.order).toEqual(['confirm', 'saves', 'sessions', 'cancel', 'disconnect 1', 'close one', 'disconnect 2', 'close two'])
+      expect([...results]).toEqual([
+        [id(1), { status: 'disconnected', closed: ['one'], removed: false }], [id(2), { status: 'disconnected', closed: ['two'], removed: false }], [id(3), { status: 'disconnected', closed: [], removed: false }]
+      ])
+      expect(f.states()).toEqual(['disconnected', 'disconnected', 'disconnected'])
+      expect(f.state.docs.map(doc => doc.id)).toEqual(['both'])
+    })
+    it.each(['choice', 'save', 'session'] as const)('a cancel at %s leaves every one as it was', async stage => {
+      const f = several(), before = f.state.docs
+      if (stage === 'choice') f.host.confirm.mockResolvedValue('cancel')
+      if (stage === 'save') f.host.prepareClose.mockResolvedValue(undefined)
+      if (stage === 'session') f.host.prepareSessions.mockResolvedValue(undefined)
+      const results = await f.coordinator.disconnectMany(everyone)
+      expect([...results.values()].map(result => result.status)).toEqual(['cancelled', 'cancelled', 'cancelled'])
+      expect(f.states()).toEqual(['connected', 'connected', 'connecting'])
+      expect(f.host.disconnect).not.toHaveBeenCalled()
+      expect(f.state.docs).toBe(before)
+    })
+    it('disconnects none when one refuses or changes, naming it', async () => {
+      const f = several()
+      f.host.refusal.mockImplementation(targetId => targetId === id(2) ? 'Stop Restore Database first.' : undefined)
+      expect([...await f.coordinator.disconnectMany(everyone)]).toEqual([[id(1), { status: 'cancelled' }], [id(2), { status: 'blocked', error: 'second-server: Stop Restore Database first.' }], [id(3), { status: 'cancelled' }]])
+      expect(f.host.confirm).not.toHaveBeenCalled()
+      f.host.refusal.mockReturnValue(undefined)
+      f.host.confirm.mockImplementationOnce(async () => { f.state.docs = f.state.docs.map(doc => doc.id === 'two' ? { ...doc, revision: 2 } : doc); return 'keep-tabs' })
+      expect((await f.coordinator.disconnectMany(everyone)).get(id(1))).toMatchObject({ status: 'failed', error: expect.stringMatching(/^second-server: An affected document/) })
+      expect(f.states()).toEqual(['connected', 'connected', 'connecting'])
+    })
+    it('keeps the answers for the others when one fails to disconnect, and checks only its own sessions again', async () => {
+      const f = several()
+      f.plan.plan.set('one' as 'query-1', 'commit').set('two' as 'query-1', 'commit')
+      f.host.confirm.mockResolvedValue('keep-tabs')
+      f.host.disconnect.mockRejectedValueOnce(new Error('Teardown failed.'))
+      const results = await f.coordinator.disconnectMany(everyone)
+      expect(results.get(id(1))).toMatchObject({ status: 'failed', error: expect.stringMatching(/^same-server: Teardown failed\..* 1 query session already ended as selected/) })
+      expect(results.get(id(2))).toMatchObject({ status: 'disconnected' })
+      expect(f.plan.current.mock.lastCall).toEqual([new Set(['two'])])
+    })
+    it('waits for one that is already being disconnected instead of asking about it again', async () => {
+      const f = several(), answer = deferred<'keep-tabs'>()
+      f.host.confirm.mockReturnValueOnce(answer.promise)
+      const first = f.coordinator.disconnect(id(1)), many = f.coordinator.disconnectMany([id(1), id(2)])
+      answer.resolve('keep-tabs')
+      expect((await many).get(id(1))).toBe(await first)
+      expect(f.host.confirm.mock.calls.map(([request]) => request.servers.map(server => server.name))).toEqual([['same-server'], ['second-server']])
+      expect(f.states()).toEqual(['disconnected', 'disconnected', 'connecting'])
+    })
   })
 })

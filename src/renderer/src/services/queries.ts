@@ -160,7 +160,8 @@ export type SessionPlan = ReadonlyMap<string, SessionPlanEntry>
 export interface PreparedSessions {
   readonly plan: SessionPlan
   readonly stopping: readonly { readonly id: string; readonly queryId: string }[]
-  readonly current: () => boolean
+  /** Whether the reviewed tabs are as they were, or only those among `ids`: a disconnect of several servers detaches them in turn. */
+  readonly current: (ids?: ReadonlySet<string>) => boolean
 }
 /** An idle session's open transaction as read just before it ends; `unchecked` means it may hold one. */
 export interface TransactionState { readonly transactions: number; readonly unchecked?: true }
@@ -2209,7 +2210,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (tabs.length > sessionPromptLimits.tabs) throw new Error('Too many query sessions to review together. Disconnect fewer queries at a time.')
     const estimates = candidates.filter(tab => tab.estimating)
     const running = tabs.filter(tab => tab.running || tab.job), open = tabs.filter(tab => !tab.running && !tab.job)
-    const current = () => !this.disposed && candidates.every(tab => {
+    const current = (ids?: ReadonlySet<string>) => !this.disposed && candidates.every(tab => {
+      if (ids && !ids.has(tab.id)) return true
       const document = this.documents.get(tab.id)
       if (!document || !!document.readOnlyLock !== tab.locked || this.executionVersions.get(tab.id) !== tab.version) return false
       if (tab.multi) {

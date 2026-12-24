@@ -81,6 +81,15 @@
   responding, the status bar turns amber like the notice, not red.
 - **The right reason for a new session:** after you disconnect and reconnect, Messages says the old session ended because
   you disconnected, not because the SQL backend restarted.
+- **One question for a whole folder:** Disconnect Folder and Disconnect Selected ask once, listing every server with its
+  query tabs, and Cancel leaves all of them connected. Connect Folder is off when there is nothing left to connect.
+- **A shorter Disconnect prompt:** it lists the affected tabs and says in one line what each choice does. Keeping the tabs
+  is the highlighted choice.
+- **Moved servers stay in sight:** a server dropped on a collapsed connection folder opens the folder and stays selected.
+- **Colors shown as colors:** Use selected connection details? shows a color as its swatch and name, not as a code.
+- **A status bar that holds still:** nothing moves in the status bar when the backend's notice appears or is dismissed.
+  Dismissing the last notification puts the keyboard back in your query.
+- **BigQuery's Advanced tab matches SQL Server's:** Reset is off until something is set, and notes line up with the fields.
 - **Clear notes in Connect:** changing an expired password says what is wrong once, beside the fields, and keeps its buttons
   in view. Old messages go away once they no longer apply.
 

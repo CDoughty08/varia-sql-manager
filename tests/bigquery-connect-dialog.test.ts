@@ -422,7 +422,7 @@ describe('Connect dialog: BigQuery', () => {
     await second.click('Connect')
     expect(second.connect.mock.calls.at(-1)![0]).toMatchObject({ project: 'varia-beta', costThreshold: 50 })
   })
-  it("resets BigQuery cost prompt back to asking when Reset Advanced runs on a saved Don't ask again entry", async () => {
+  it("resets BigQuery cost prompt back to asking when Advanced's Reset runs on a saved Don't ask again entry", async () => {
     const profile: BigQueryConnectionProfile = {
       id: id(2),
       options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', costPrompt: false, maximumBytesBilled: 50 * 2 ** 30, costThreshold: 40 },
@@ -436,14 +436,35 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.$<HTMLInputElement>('#bq-cost-threshold')!.value).toBe('40')
     const box = () => [...view.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(input => input.parentElement?.textContent?.includes('cost threshold'))!
     expect(box().checked).toBe(false)
-    await view.click('Reset Advanced')
+    const reset = () => view.$<HTMLButtonElement>('.connect-advanced-toolbar button')!
+    expect(reset().textContent).toBe('Reset')
+    reset().focus()
+    await act(async () => reset().click())
     expect(box().checked).toBe(true)
+    // With nothing left to reset the button is off, and the keyboard is still in the dialog.
+    expect(reset().disabled).toBe(true)
+    expect(view.host.querySelector('[role="dialog"]')!.contains(document.activeElement)).toBe(true)
     expect(view.$<HTMLInputElement>('#bq-max-bytes')!.value).toBe('')
     expect(view.$<HTMLInputElement>('#bq-cost-threshold')!.value).toBe('')
     await view.click('Save')
     expect(view.api.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ options: expect.objectContaining({ costPrompt: true, costThreshold: 0 }) }))
     // A live connection with these settings follows what Save named at once.
     expect(connectedWith).toHaveBeenLastCalledWith(expect.objectContaining({ costPrompt: true, costThreshold: 0 }), true)
+  })
+  it("offers BigQuery Advanced's Reset only once something is set, and keeps each note under its field", async () => {
+    const view = await mount({ bigQuery: [] })
+    await view.click('BigQuery')
+    await view.click('Advanced')
+    const reset = () => view.$<HTMLButtonElement>('.connect-advanced-toolbar button')!
+    expect(reset().disabled).toBe(true)
+    await view.set('#bq-cost-threshold', '5')
+    expect(reset().disabled).toBe(false)
+    await view.set('#bq-cost-threshold', '')
+    expect(reset().disabled).toBe(true)
+    // A note is a row of the grid like the field above it, starting at the fields' edge.
+    const notes = [...view.host.querySelectorAll('.connect-advanced-toolbar ~ * .field-note')]
+    expect(notes.length).toBeGreaterThan(2)
+    expect(notes.filter(note => !note.closest('.connect-note-row')).map(note => note.textContent)).toEqual([])
   })
   it('focuses #connect-bq-project directly without jumping from #connect-server when fresh dialog loads BigQuery as last used (H30)', async () => {
     const recentBq: BigQueryConnectionProfile = {

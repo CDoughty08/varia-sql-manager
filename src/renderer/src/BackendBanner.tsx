@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { BackendState } from '../../shared/contracts'
 import { backendSeverity, type BackendNotice } from './services/backend'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { useCommandEnabled } from './core/useCommand'
 import Icon from './Icon'
+import { useFocusLost } from './kit/focus-lost'
 import StateChipPopover from './kit/StateChipPopover'
 
 const count = (n: number, noun: string, plural = noun + 's') => `${n} ${n === 1 ? noun : plural}`
@@ -38,16 +39,7 @@ function alertKeyFor(state: BackendState, notice: BackendNotice | undefined): st
 /** The notice's content. The notice goes away with whatever settles it (Dismiss, a restart, the last reconnect), so the
  *  focus one of its buttons had goes to the document rather than to the page, where keys reach nothing. */
 function NoticeContent({ onFocusLost, children }: { readonly onFocusLost?: () => void; readonly children: ReactNode }) {
-  const content = useRef<HTMLDivElement>(null)
-  const lost = useRef(onFocusLost)
-  lost.current = onFocusLost
-  useLayoutEffect(() => {
-    const element = content.current!
-    return () => {
-      const page = element.ownerDocument
-      if (element.contains(page.activeElement)) queueMicrotask(() => { if (!page.activeElement || page.activeElement === page.body) lost.current?.() })
-    }
-  }, [])
+  const content = useFocusLost<HTMLDivElement>(onFocusLost)
   return <div ref={content} className="backend-banner-content">{children}</div>
 }
 
@@ -61,7 +53,8 @@ export interface BackendBannerProps {
 /**
  * The persistent status-bar backend segment (fixed slot[1]): renders a plain inert `<span>` whenever healthy, and
  * promotes to an interactive `StateChipPopover` with an auto-opened pinned floating popover when the backend is
- * unresponsive, failed, or restarted with a notice.
+ * unresponsive, failed, or restarted with a notice. The chip takes the plain segment's place exactly (a notice's icon
+ * stands where the dot was), so nothing beside it moves when a notice comes or is dismissed.
  */
 export default function BackendBanner({ compact = false, tooltip, onFocusLost }: BackendBannerProps) {
   const { backend, commands } = useWorkbench()
@@ -94,7 +87,7 @@ export default function BackendBanner({ compact = false, tooltip, onFocusLost }:
   const tone = severity ?? 'error'
   const isReadyWithNotice = state.status === 'ready' && !!notice
   const triggerContent = isReadyWithNotice
-    ? <><span className="status-dot online" aria-hidden="true" /><Icon name="warning" className="backend-status-notice-icon" />Ready</>
+    ? <><Icon name="warning" className="backend-status-notice-icon" />{compact ? <span className="visually-hidden">Ready</span> : 'Ready'}</>
     : <><span className={dot} aria-hidden="true" />{backendStatusText(state)}</>
 
   let popoverBody: ReactNode
@@ -144,7 +137,7 @@ export default function BackendBanner({ compact = false, tooltip, onFocusLost }:
     align="start"
     dismissOnOutsideClick={false}
     dismissOnModal={false}
-    triggerClassName="backend-status"
+    triggerClassName={['backend-status', isReadyWithNotice && 'notice', compact && 'compact'].filter(Boolean).join(' ')}
     triggerTitle={state.status === 'ready' ? tooltip : undefined}
     triggerDataAttributes={{ 'data-has-notice': notice ? 'true' : undefined }}
     triggerContent={triggerContent}

@@ -376,8 +376,12 @@ try {
   await backendReady(page, 'fake').click()
   await expect(banner()).toContainText('nothing was re-run. No connection is lost any more.')
   await expect(banner().getByRole('button', { name: 'Reconnect…', exact: true })).toHaveCount(0)
+  const besideBackend = () => statusBar().evaluate(bar => bar.children[1].getBoundingClientRect().left)
+  const beside = await besideBackend()
   await banner().getByRole('button', { name: 'Dismiss', exact: true }).click()
   await expect(banner()).toHaveCount(0)
+  // The backend's segment is as wide without its notice, so the server beside it stays put.
+  expect(await besideBackend()).toBe(beside)
   // Dismiss gives the focus back to the query, whose next key works at once.
   await expect(editorTextbox(page)).toBeFocused()
   console.log('Crash during execute passed: BACKEND_LOST, lost Explorer row and its menu, Execute hint, restart with a new pid, nothing re-run, and Reconnect with the new-session line.')

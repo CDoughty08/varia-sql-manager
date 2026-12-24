@@ -449,7 +449,7 @@ explorer.context, for a pinned table
 explorer.context, for a Pinned Objects folder
   &Clear Pinned Objects  -+++
 explorer.context, for a Connection Folder
-  &Connect Folder  ++++
+  &Connect Folder  -+++
   &Disconnect Folder  -+++
   ---
   Re&fresh  F5  -+++

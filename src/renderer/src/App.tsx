@@ -292,7 +292,7 @@ function SqlFooterSegments({ queryStatusBar, queryStatus }: { readonly queryStat
 
 function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readonly activeWorkspace: string; readonly versions?: string; readonly onNoticeFocusLost: () => void }) {
   const workbench = useWorkbench()
-  const { state: backendState, notice: backendNotice } = useServiceSnapshot(workbench.backend)
+  const { state: backendState } = useServiceSnapshot(workbench.backend)
   const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
@@ -328,7 +328,7 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
   const statusEnvironmentTag = environmentTag(statusAppearance.environment)
     ? <span className="status-environment"><span className="visually-hidden">Active connection environment: </span><EnvironmentTag environment={statusAppearance.environment} place="status" about={statusAppearance.environmentAbout} /></span>
     : null
-  const compactConnection = backendState.status === 'ready' && !backendNotice && activeConnected && isQuery && !queryStatusBar
+  const compactConnection = backendState.status === 'ready' && activeConnected && isQuery && !queryStatusBar
   const queryStatus = active.id && !isCustom ? <QueryStatusBar tab={active} connection={connection} versions={versions} variant={queryStatusBar ? 'bar' : 'segment'} compact={compactConnection} /> : null
   const backendTooltip = backendState.status === 'ready' ? ['SQL backend: ' + backendState.runtime, versions].filter(Boolean).join('\n') : undefined
   const sqlDataState = severity ?? (activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready')
@@ -342,7 +342,7 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
     {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
     {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
     <ThemeNotice />
-    <NotificationBell />
+    <NotificationBell onFocusLost={onNoticeFocusLost} />
   </footer>
 }
 

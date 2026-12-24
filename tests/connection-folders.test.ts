@@ -454,9 +454,18 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       expect(folderMenu.connectionFolderId).toBe(folderAId)
       expect(fixture.explorer.folderServerNodes(folderAId)).toHaveLength(1)
 
-      // Connect Folder notifies calmly when all connections in the folder are already connected
-      await fixture.commands.execute('explorer.connectFolder', { target: { kind: 'explorer', node: folderMenu } }, 'api')
-      expect(fixture.notifications.getSnapshot().visible.some(item => item.message.includes('already connected'))).toBe(true)
+      // Connect Folder is off, and says why, while every connection of the folder is connected or it has none.
+      const onFolder = { target: { kind: 'explorer' as const, node: folderMenu } }
+      const offered = () => [fixture.commands.isEnabled('explorer.connectFolder', onFolder), fixture.commands.unavailableReason('explorer.connectFolder', onFolder)]
+      expect(offered()).toEqual([false, 'Every connection in this folder is already connected or connecting.'])
+      // One saved in the folder and not open turns it on.
+      const saved = connectionFolderMemberKey({ options: { server: 'srv-saved', database: '', authentication: 'windows', trustServerCertificate: false } })
+      fixture.connectionFolders.assignConnection(saved, folderAId)
+      expect(offered()[0]).toBe(true)
+      fixture.connectionFolders.assignConnection(saved, undefined)
+      expect(offered()[0]).toBe(false)
+      fixture.connectionFolders.assignConnection(serverKey, undefined)
+      expect(offered()).toEqual([false, 'This folder has no connections.'])
     } finally {
       fixture.dispose()
     }
@@ -632,6 +641,9 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       const folderNode = fixture.explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'connectionFolder')!
       const folderMenu = fixture.explorer.menuNode(folderNode.id)!
 
+      // With t1 and t2 connected and t3 on its way, there is nothing to connect until they are disconnected.
+      const canConnect = () => fixture.commands.isEnabled('explorer.connectFolder', { target: { kind: 'explorer', node: folderMenu } })
+      expect(canConnect()).toBe(false)
       // Disconnect Folder disconnects t1 & t2 and clears resumeWanted = false
       await fixture.commands.execute('explorer.disconnectFolder', { target: { kind: 'explorer', node: folderMenu } }, 'api')
       expect(fixture.connectionTargets.get(t1)?.lifecycle.state).toBe('disconnected')
@@ -643,6 +655,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
 
       // Connect Folder explicitly reconnects t1 & t2 (despite resumeWanted: false) and excludes t3 (connecting)!
       const reconnectSpy = vi.spyOn(fixture.startupReconnect, 'reconnectTargets')
+      expect(canConnect()).toBe(true)
       await fixture.commands.execute('explorer.connectFolder', { target: { kind: 'explorer', node: folderMenu } }, 'api')
       expect(reconnectSpy).toHaveBeenCalledTimes(1)
       expect(reconnectSpy.mock.calls[0]![1]).toEqual([t1, t2])

@@ -233,9 +233,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   settlement drains before approval, and no admission races an approved close. A renderer-only checkpoint comparison
   cannot prove that main's saved credential revision stayed current.
 - **Disconnect** lives in `services/disconnect.ts` behind `DisconnectHost` (`disconnect-workbench.ts` adapts services and
-  owns no connection state; App mounts one prompt service and coordinator for Explorer, palette and popouts). Save and
-  transaction choices finish before cancellation, session completion or teardown; revisions, associations, management
-  blockers and generations are revalidated at mutation boundaries. A failed save, cancel, commit or disconnect closes no
+  owns no connection state; App mounts one prompt service and coordinator for Explorer, palette and popouts). Several
+  targets (`disconnectMany`) are one review: every question is asked once for all of them, and none disconnects before the
+  last answer. Save and transaction choices finish before cancellation, session completion or teardown; revisions,
+  associations, management blockers and generations are revalidated at mutation boundaries. A failed save, cancel, commit or disconnect closes no
   tab, and completed session changes are reported, not called undone. Close Query Tabs closes only after successful
   teardown, through normal close events; Keep Tabs keeps output and immutable `QueryState.provenance`. Custom providers
   bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget` identity, reject replies from replaced

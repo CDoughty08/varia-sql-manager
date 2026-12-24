@@ -3,12 +3,16 @@ import { createPortal } from 'react-dom'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { trapFocus } from '../trap-focus'
 import DialogFooter from '../kit/DialogFooter'
-import type { DisconnectChoice, DisconnectPrompt, DisconnectPromptService } from './DisconnectPromptService'
+import type { DisconnectChoice, DisconnectPrompt, DisconnectPromptServer, DisconnectPromptService } from './DisconnectPromptService'
 
 /** Mount once in the main window; the shared service also accepts commands from popouts. */
 export default function DisconnectDialog({ service }: { readonly service: DisconnectPromptService }) {
   const prompt = useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
   return prompt ? <Prompt prompt={prompt} answer={choice => service.answer(prompt.promptId, choice)} /> : null
+}
+
+function Tabs({ server, label }: { readonly server: DisconnectPromptServer; readonly label: string }) {
+  return <ul aria-label={label}>{server.tabs.map(tab => <li key={tab.id}>{tab.name}{tab.dirty ? ' — unsaved changes' : ''}{tab.running ? ' — running' : ''}</li>)}</ul>
 }
 
 function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonly answer: (choice: DisconnectChoice) => void }) {
@@ -24,20 +28,22 @@ function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonl
     // Enter on explanatory text is safe too; a focused button retains its ordinary activation behavior.
     else if (event.key === 'Enter' && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); answer('cancel') }
   }
-  const running = prompt.tabs.some(tab => tab.running)
-  return createPortal(<div className="modal-backdrop"><div className="connection-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} tabIndex={-1} onKeyDown={keyDown}>
-    <div className="connection-heading"><h2 id={titleId}>Disconnect {prompt.name}?</h2></div>
+  const { servers, folder } = prompt, only = servers.length === 1 ? servers[0]! : undefined
+  const running = servers.some(server => server.tabs.some(tab => tab.running))
+  return createPortal(<div className="modal-backdrop"><div className="connection-modal disconnect-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} tabIndex={-1} onKeyDown={keyDown}>
+    <div className="connection-heading"><h2 id={titleId}>Disconnect {only ? only.name : `${servers.length} connections${folder ? ` in ${folder}` : ''}`}?</h2></div>
     <div className="connection-scroll" id={descriptionId}>
-      <p>These query tabs use this connection:</p>
-      <ul aria-label="Affected query tabs">{prompt.tabs.map(tab => <li key={tab.id}>{tab.name}{tab.dirty ? ' — unsaved changes' : ''}{tab.running ? ' — running' : ''}</li>)}</ul>
-      <p>Keep Tabs retains query text, unsaved changes, each tab’s database, connection target and completed results. Retained results belong to the previous SQL session.</p>
-      <p>Close Query Tabs asks about every unsaved query before closing any tabs. Custom-document drafts stay open.</p>
-      <p>Open transactions are checked and require a separate choice before disconnecting. Transactions are never committed automatically.</p>
-      {running && <p>Disconnecting cancels the running queries after confirmation. Cancellation may leave the outcome unknown; completed statements may already have taken effect.</p>}
-      <p>Cancel keeps the connection and all tabs. Files explicitly saved during review may remain saved.</p>
+      {only
+        ? <><p>{only.tabs.length === 1 ? 'This query tab uses' : 'These query tabs use'} the connection:</p><Tabs server={only} label="Affected query tabs" /></>
+        : <><p>These connections and their query tabs are affected:</p>
+          <ul aria-label="Affected connections">{servers.map(server => <li key={server.targetId}>{server.name}{server.tabs.length ? <Tabs server={server} label={`Query tabs of ${server.name}`} /> : ' — no query tabs'}</li>)}</ul></>}
+      <p><strong>Keep Tabs</strong> leaves them open with their text and results.</p>
+      <p><strong>Close Query Tabs</strong> asks about unsaved changes first.</p>
+      {running && <p>Running queries are canceled once you confirm. Statements that already completed may have taken effect.</p>}
+      <p>You will be asked about open transactions.</p>
     </div>
     <DialogFooter wrap trailing={<>
-      <button type="button" onClick={() => answer('keep-tabs')}>Disconnect and Keep Tabs</button>
+      <button type="button" className="primary" onClick={() => answer('keep-tabs')}>Disconnect and Keep Tabs</button>
       <button type="button" onClick={() => answer('close-query-tabs')}>Disconnect and Close Query Tabs</button>
       <button type="button" ref={cancel} onClick={() => answer('cancel')}>Cancel</button>
     </>} />

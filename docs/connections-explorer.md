@@ -66,7 +66,8 @@ password in both versions, remove it in each one. Treat both copies as private w
   Palette) to group connected and offline server roots under their folder headers in Object Explorer.
 - Folder headers show connected/total counts, support drag-to-reorder (for folders and servers between folders), and
   expose **Connect Folder** (reconnecting offline roots and opening saved connections assigned to the folder) and
-  **Disconnect Folder** in their context menu. Sticky server headers continue to pin the active server root while
+  **Disconnect Folder** in their context menu. Connect Folder is off while everything in the folder is connected or
+  connecting. Sticky server headers continue to pin the active server root while
   scrolling inside grouped folders.
 - In grouped Object Explorer, a server dropped on a folder's header (which is outlined), or on the lower half of the
   folder's last row (its last server, or that server's last open row), goes last in that folder, even when that row is
@@ -76,7 +77,7 @@ password in both versions, remove it in each one. Treat both copies as private w
   indented inside a folder, full width among the ungrouped servers. A folder dropped on an open folder's header goes
   above it; on a collapsed or empty folder's header, above it from the upper half and below it from the lower half.
   Dropped below a folder's last row it goes after that folder, and among the ungrouped servers or below the tree's last
-  row it goes last.
+  row it goes last. A moved server stays selected and in view: a collapsed folder it is dropped on opens.
 
 ## Server order and expansion
 
@@ -227,6 +228,10 @@ choose again from its latest state.
 
 When queries are attached, Disconnect asks to keep their tabs, close query tabs or cancel.
 
+- **Disconnect Folder** and **Disconnect Selected** ask once for all their connections, listing each with its query tabs.
+  Every answer (unsaved changes and transactions too) comes before the first connection closes, so Cancel leaves all of
+  them connected. While one of them cannot disconnect, such as during a restore, none does and the reason names it. Should
+  one fail to close, the others still disconnect and the error names it.
 - Closing asks about every unsaved query and transaction before disconnecting or removing any tab; explicit saves stay
   saved if a later choice is cancelled.
 - Running queries need an explicit cancellation choice (completed statements may already have taken effect). An active
