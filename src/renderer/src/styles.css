@@ -404,8 +404,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Alone on its line (no listing yet), the count may still ellipsize in a very narrow pane. */
 .explorer-servers:only-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Dockview's 4 px sash covers a docked pane's outer 2 px beside a neighbor. The tree, its rows' outline and the lists'
-   scrollbars stay clear of it; at the window's left edge there is no sash, and rows reach the edge. */
-.dv-render-overlay :is(.explorer-tree-frame, .object-search-pane .object-search-hits, .object-search-results:last-child > .object-search-hits) { margin-right: 2px; }
+   scrollbars stay clear of it, as Search Objects' results do of the one before their details; at the window's left edge
+   there is no sash, and rows reach the edge. */
+.dv-render-overlay :is(.explorer-tree-frame, .object-search-hits) { margin-right: 2px; }
 .dv-render-overlay:not([style*="left: 0px"]) :is(.explorer-tree-frame, .object-search-hits) { margin-left: 2px; }
 .explorer-tree-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 /* Windowed rows over a spacer as tall as every row: only the rows in view (and the selected one) are in the DOM. */
