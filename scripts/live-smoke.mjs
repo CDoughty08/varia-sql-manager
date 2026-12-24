@@ -253,47 +253,84 @@ try {
   expect(words.cut).toEqual([])
   expect(Math.min(words.whole, words.gone), JSON.stringify(words)).toBeGreaterThan(0)
   // So has the chip of a one-line row: a database's, pinned or not, and a login's, whose name keeps more of the row. A cut
-  // name reaches up to its chip, or to the row's end without one, at every width.
-  for (const kind of ['', part.explorerPinnedItem, part.explorerStaticChips]) {
-    const swept = await appData.evaluate((row, { part, kind }) => {
+  // name reaches up to its chip, or to the row's end without one, at every width. Words of several lengths, as each stops
+  // fitting at its own width; one without a count too.
+  const pinned = part.explorerPinnedItem, fixed = part.explorerStaticChips
+  for (const [kinds, word] of [[[]], [[pinned]], [[fixed]], [[pinned, fixed]], ...['SINGLE USER', 'RECOVERING', 'RECOVERY PENDING'].map(word => [[pinned], word]), [[pinned, fixed], 'CONNECT DENIED']]) {
+    const kind = [...kinds, word].join(' ')
+    const swept = await appData.evaluate((row, { part, kinds, word }) => {
       const pill = row.querySelector(part.statusPill), label = pill.querySelector(part.statusPillLabel), value = pill.querySelector(part.statusPillValue), glyph = pill.firstElementChild
       const end = row.querySelector(part.explorerEnd), name = row.querySelector(part.explorerLabel), text = name.textContent, before = row.style.width
       const range = row.ownerDocument.createRange(), seen = { whole: 0, gone: 0, cut: [], again: [], apart: [] }
-      const added = kind && !row.matches(kind) ? kind.slice(1) : undefined, button = row.ownerDocument.createElement('span')
+      const added = kinds.filter(kind => !row.matches(kind)).map(kind => kind.slice(1)), pinned = kinds.includes(part.explorerPinnedItem), button = row.ownerDocument.createElement('span')
+      const said = label.textContent, digits = row.style.getPropertyValue('--oe-first-digits')
+      if (word) {
+        label.textContent = word
+        value.style.display = 'none'
+        row.style.setProperty('--oe-first-digits', '0')
+      }
       range.selectNodeContents(label)
-      if (added) row.classList.add(added)
+      row.classList.add(...added)
       // A pinned row's button.
       button.className = part.explorerActions.slice(1)
       button.append(row.ownerDocument.createElement('button'))
-      if (kind === part.explorerPinnedItem) end.append(button)
+      if (pinned) end.append(button)
       name.textContent = 'Customer_Orders_Archive_2009'
-      for (let width = 170; width <= 480; width += 3) {
+      for (let width = 170; width <= 640; width += 2) {
         row.style.width = `${width}px`
         const box = pill.getBoundingClientRect(), outer = end.getBoundingClientRect(), inside = element => { const { left, right } = element.getBoundingClientRect(); return left >= box.left - 0.5 && right <= box.right + 0.5 }
         // The word's box holds the gap before it, which its text is indented by.
-        const words = range.getBoundingClientRect(), shown = label.getBoundingClientRect(), fits = inside(value) && box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5
+        const words = range.getBoundingClientRect(), shown = label.getBoundingClientRect(), fits = (word || inside(value)) && box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5
         const line = row.getBoundingClientRect(), shownName = name.getBoundingClientRect(), gone = box.top >= line.bottom - 0.5
         const space = (gone ? line.right - parseFloat(getComputedStyle(row).paddingRight) : box.left) - shownName.right
         if (name.scrollWidth > name.clientWidth + 1 && space > (gone ? 1.5 : 9)) seen.apart.push([width, space])
         // Without room for the glyph and the count the whole chip wraps out of the row, but never a pinned row's, with its
         // button, in a pane of the least width (its rows are some 185 px).
-        if (gone) { if (kind === part.explorerPinnedItem && width >= 185) seen.cut.push([width, 'gone']); continue }
+        if (gone) { if (pinned && width >= 185) seen.cut.push([width, 'gone']); continue }
         if (fits && shown.width <= parseFloat(getComputedStyle(label).textIndent) + 1 && inside(glyph)) { seen.gone++; if (seen.whole) seen.again.push(width) }
         else if (fits && shown.width >= words.width - 0.5 && words.right <= shown.right + 0.5) seen.whole++
         else seen.cut.push([width, box.width, shown.width, words.width])
       }
       button.remove()
       name.textContent = text
-      if (added) row.classList.remove(added)
+      row.classList.remove(...added)
+      if (word) {
+        label.textContent = said
+        value.style.display = ''
+        row.style.setProperty('--oe-first-digits', digits)
+      }
       row.style.width = before
       return seen
-    }, { part, kind })
+    }, { part, kinds, word })
     expect(swept.cut, kind).toEqual([])
     expect(swept.apart, kind).toEqual([])
     // Nor does a wider pane take a word away again.
     expect(swept.again, kind).toEqual([])
     expect(Math.min(swept.whole, swept.gone), `${kind} ${JSON.stringify(swept)}`).toBeGreaterThan(0)
   }
+  // A sublabel beside chips takes no room while the name is cut, and shows once it is whole.
+  const besides = await appData.evaluate((row, part) => {
+    const name = row.querySelector(part.explorerLabel), sublabel = row.ownerDocument.createElement('span'), named = name.textContent, before = row.style.width, seen = { cut: 0, early: [], shown: 0 }
+    sublabel.className = part.explorerSublabel.slice(1)
+    sublabel.textContent = 'Agent XPs disabled'
+    name.textContent = 'Customer_Orders_Archive_2009'
+    row.querySelector(part.explorerChipsRoom).before(sublabel)
+    for (let width = 170; width <= 640; width += 2) {
+      row.style.width = `${width}px`
+      const room = sublabel.getBoundingClientRect().width
+      if (name.scrollWidth > name.clientWidth) {
+        seen.cut++
+        if (room > 0.5) seen.early.push([width, room])
+      }
+      if (room > 1) seen.shown++
+    }
+    sublabel.remove()
+    name.textContent = named
+    row.style.width = before
+    return seen
+  }, part)
+  expect(besides.early).toEqual([])
+  expect(Math.min(besides.cut, besides.shown), JSON.stringify(besides)).toBeGreaterThan(0)
   // Beside a short name the word shows in the narrowest pane too: no width leaves it out where it fits.
   expect(await appData.evaluate((row, part) => {
     const label = row.querySelector(part.statusPillLabel), text = label.textContent, name = row.querySelector(part.explorerLabel), named = name.textContent, before = row.style.width, range = row.ownerDocument.createRange()

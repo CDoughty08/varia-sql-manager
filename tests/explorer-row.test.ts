@@ -391,10 +391,16 @@ describe('Object Explorer row styles', () => {
     expect([declared(row, 'flex-wrap'), declared(row, 'overflow'), declared('.oe-chips-room', 'width'), declared(row + ' > .oe-end', 'margin')]).toEqual([['wrap'], ['clip'], ['var(--oe-room)'], ['calc(-1 * var(--varia-row)) 0 0 calc(-1 * var(--oe-room) - var(--varia-space-1))']])
     expect([declared('.oe-chips > .status-pill', 'flex'), declared('.oe-end > .oe-chips', 'flex-wrap')]).toEqual([['none'], ['wrap']])
   })
-  it('leave out a pinned row\'s chip glyph beside its word in a narrow pane, where its pin button takes that room from the name', () => {
-    const narrow = stylesheetRules().filter(rule => rule.at.length === 1 && rule.at[0].startsWith('@container') && rule.selector.startsWith('.oe-pinned-item .oe-chips'))
-    expect(narrow.flatMap(rule => rule.declarations)).toContainEqual({ property: 'position', value: 'absolute' })
-    expect([...new Set(narrow.map(rule => rule.at[0]))]).toEqual(['@container explorer-row (width <= 24em)'])
+  it('leave out a pinned row\'s chip glyph beside its word at every width, as its return in a wider pane could take the word away', () => {
+    const pinned = stylesheetRules().filter(rule => rule.selector.startsWith('.oe-pinned-item .oe-chips'))
+    expect(pinned.flatMap(rule => rule.declarations)).toContainEqual({ property: 'position', value: 'absolute' })
+    expect(pinned.flatMap(rule => rule.at)).toEqual([])
+  })
+  it('give a sublabel beside chips room only once the name is whole, and before the row\'s end', () => {
+    const grow = (selector: string) => Number(declared(selector, 'flex')[0].split(' ')[0])
+    const row = '.explorer-row.has-chips', sublabel = Number(declared(`${row} > .oe-sublabel`, 'flex-grow')[0]), lead = grow('.oe-label') / grow('.oe-sublabel')
+    expect([grow(`${row} > .oe-label`) / sublabel, grow(`${row} > .explorer-rename`) / sublabel]).toEqual([lead, lead])
+    expect(sublabel / grow(`${row} > .oe-end`)).toBeGreaterThanOrEqual(100)
   })
   it('leave a chip its word at any width it fits in: no width hides it', () => {
     expect(stylesheetRules().filter(({ selector, declarations }) => selector.includes('.oe-chips') && selector.includes('.status-pill-label') && declarations.some(({ property }) => property === 'display'))).toEqual([])
