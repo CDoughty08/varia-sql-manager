@@ -29,6 +29,7 @@ import type {
 import type { ScriptDestination } from '../../../shared/scripting/catalog'
 import type { ComparisonInput } from '../plans/comparison-inputs'
 import type { ScriptContent } from '../kit/ScriptDrawer'
+import { findInWindows } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { NotificationService } from '../core/notifications'
@@ -37,6 +38,13 @@ import { CustomDocumentTargets, type FollowingDocumentTargetOptions } from '../s
 import type { ConnectionService } from '../services/connections'
 import type { FileService } from '../services/files'
 import type { GridViewState } from '../results/ResultsService'
+
+/** Puts the focus in a dashboard: on its queries, or on its View while it has none to show. In a plan comparison: on its first plan. */
+export function focusQueryStorePage(id: string): void {
+  const root = findInWindows(`[data-query-store="${CSS.escape(id)}"], [data-plan-comparison="${CSS.escape(id)}"]`)
+  // A narrow page's controls start with an arrow that scrolls them: a button only when there is no list.
+  ;(root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('select') ?? root?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus()
+}
 
 export interface QueryStoreScriptState {
   readonly open: boolean

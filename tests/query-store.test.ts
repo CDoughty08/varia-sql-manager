@@ -25,6 +25,7 @@ import { queryStoreChips } from '../src/shared/explorer/status'
 import {
   buildComparisonInput,
   buildQueryStorePlanAction,
+  focusQueryStorePage,
   formatQueryStoreMetricValue,
   formatQueryStoreNumericCell,
   QueryStoreService,
@@ -581,6 +582,20 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     expect(host.textContent).toContain('Read Write')
     expect(host.textContent).toContain('32 MB')
     expect(service.availableMetrics(docId)).not.toContain('waitTime')
+
+    // In a narrow pane the controls start with their scroll arrow. A disconnected page, with no queries to show, still gives
+    // the focus to its View.
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(900)
+    await act(async () => { root.render(null) })
+    service.seedDocument({ ...service.getSnapshot().documents[docId], view: 'regressed', disconnected: true })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
+    })
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(host.querySelector('select, button')?.getAttribute('aria-label')).toBe('Scroll Query Store controls left')
+    focusQueryStorePage(docId)
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Query Store view')
+    width.mockRestore()
 
     await act(async () => { root.unmount() })
     host.remove()

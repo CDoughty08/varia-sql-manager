@@ -66,7 +66,7 @@ import { RetainedPlansService } from '../plans/RetainedPlansService'
 import { PlanPreparationCache } from '../plans/preparation'
 import { ActivityMonitorService } from '../activity/ActivityMonitorService'
 import { activityContribution } from '../contributions/activity'
-import { QueryStoreService } from '../query-store/QueryStoreService'
+import { focusQueryStorePage, QueryStoreService } from '../query-store/QueryStoreService'
 import { queryStoreContribution } from '../contributions/query-store'
 import { DeadlockService } from '../deadlocks/DeadlockService'
 import { deadlocksContribution } from '../contributions/deadlocks'
@@ -1169,11 +1169,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const queryStore = new QueryStoreService({
     documents, connections, targetIdOf, notifications, files,
-    // Its queries, or its View while it has none to show; the first control of a plan comparison.
-    focus: id => focusLater(() => {
-      const root = findInWindows(`[data-query-store="${CSS.escape(id)}"], [data-plan-comparison="${CSS.escape(id)}"]`)
-      ;(root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('select, button:not(:disabled)'))?.focus()
-    })
+    focus: id => focusLater(() => { focusQueryStorePage(id) })
   })
   const jobDiff = new JobDiffService({
     api, documents, connections, quickInput, notifications,
