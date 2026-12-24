@@ -2,7 +2,7 @@ import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { explorerFault } from '../src/renderer/src/explorer/ExplorerErrorBoundary'
-import { Chip, ChipGroup } from '../src/renderer/src/kit/Chip'
+import { Chip, ChipGroup, ChipTag } from '../src/renderer/src/kit/Chip'
 import EmptyState from '../src/renderer/src/kit/EmptyState'
 import { copyStatus, copyText, errorDetailsText, formatAge, formatClock, formatInterval, liveIcon, liveLabel, maxErrorDetails, staleLabel, updatedLabel, type LiveStatus } from '../src/renderer/src/kit/format'
 import InlineError from '../src/renderer/src/kit/InlineError'
@@ -137,7 +137,18 @@ describe('states kit components', () => {
     const off = html(createElement(Chip, { label: 'Blocked', count: 1234, icon: 'lock', pressed: false, onToggle: () => {} }))
     expect(off).toBe('<button type="button" class="chip" aria-pressed="false"><span class="codicon codicon-lock" data-icon="lock" aria-hidden="true"></span><span>Blocked</span><span class="chip-count">1,234</span></button>')
     const on = html(createElement(Chip, { label: 'All', pressed: true, onToggle: () => {} }))
-    expect(on).toBe('<button type="button" class="chip" aria-pressed="true"><span class="codicon codicon-check" data-icon="check" aria-hidden="true"></span><span>All</span></button>')
+    expect(on).toBe('<button type="button" class="chip" data-plain="" aria-pressed="true"><span class="codicon codicon-check" data-icon="check" aria-hidden="true"></span><span>All</span></button>')
+    // On, a chip is as wide as off: the check takes its icon's place, or the room a chip without one keeps.
+    const blocked = html(createElement(Chip, { label: 'Blocked', icon: 'lock', pressed: true, onToggle: () => {} }))
+    expect(blocked.match(/data-icon="[^"]+"/g)).toEqual(['data-icon="check"'])
+    expect(html(createElement(Chip, { label: 'All', pressed: false, onToggle: () => {} }))).toContain(' data-plain=""')
+    const css = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
+    expect(css('.chip[data-plain]')['padding-inline']).toBe('calc(var(--chip-pad, 10px) + (var(--varia-glyph-sm) + var(--varia-space-1)) / 2)')
+    // The check's own box and its gap (glyph-sm + space-1) are taken back by its margins.
+    expect(css('.chip[data-plain] > .codicon:first-child')['margin-inline']).toBe('calc(-1px - var(--varia-glyph-sm)) calc(1px - var(--varia-space-1))')
+    // A tag is no toggle: its one icon takes it off.
+    expect(html(createElement(ChipTag, { label: 'Task: Load', title: 'Show every task', onRemove: () => {} })))
+      .toBe('<button type="button" class="chip chip-tag" title="Show every task"><span>Task: Load</span><span class="codicon codicon-close" data-icon="close" aria-hidden="true"></span></button>')
     expect(html(createElement(ChipGroup, { label: 'Filter sessions', children: 'x' }))).toBe('<div class="chip-group" role="group" aria-label="Filter sessions">x</div>')
   })
   it('draw the live state and the data\'s age', () => {

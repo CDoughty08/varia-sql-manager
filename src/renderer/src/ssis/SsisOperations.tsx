@@ -4,7 +4,7 @@ import { liveProbes } from '../../../shared/live/catalog'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { messageTypeOf, operationKinds, operationKindSpecs, operationStatuses, operationTiles, runCountTypes, ssisLimits, ssisRunHistoryCounts, type SsisRunHistoryCount } from '../../../shared/ssis/catalog'
 import {
-  durationText, executionRunning, executionSeconds, executionText, firstError, isProblems, messageEventName, problemCount, problemTypes, statusLabel, statusTone,
+  durationText, executionRunning, executionSeconds, executionText, firstError, isProblems, messageEventName, messageTone, problemCount, problemTypes, statusLabel, statusTone,
   sourceTypeLabel, toggleType, totalMessages, typeCounts, usualSeconds
 } from '../../../shared/ssis/execution.ts'
 import { findPreviousSucceededRun } from '../../../shared/ssis/execution-compare.ts'
@@ -18,11 +18,11 @@ import { windows } from '../core/windows'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
-import { Chip, ChipGroup } from '../kit/Chip'
+import { Chip, ChipGroup, ChipTag } from '../kit/Chip'
 import DocumentFrame, { type Fact, type Verb } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import FactGrid from '../kit/FactGrid'
-import { staleLabel } from '../kit/format'
+import { formatClock, staleLabel } from '../kit/format'
 import InlineError, { type ErrorAction } from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import Segmented from '../kit/Segmented'
@@ -46,7 +46,7 @@ import type { SsisCompareState, SsisPackageState, SsisPlaceError, SsisRunState }
 import { factItems, ssisTime } from './properties-view'
 import { Legend, PackageRunHistory, RunHistoryChart, runVerdict } from './RunHistory'
 import SsisExecutionCompare from './SsisExecutionCompare'
-import { dataFlowsTable, messagesMost, messagesTable, nameList, overviewRows, parametersTable, runHistory, runsTable, timeline, timelineRows, type RunHistory as RunHistoryModel } from './run-page'
+import { dataFlowsTable, messagesMost, messagesTable, nameList, overviewRows, parametersTable, runHistory, runHistoryTitle, runsTable, timeline, timelineRows, type RunHistory as RunHistoryModel } from './run-page'
 import { parameterOverrideKey } from './SsisExecutePackageService'
 import type { LiveGrid } from '../live/LiveGrid'
 
@@ -70,8 +70,8 @@ const windowFieldId = (documentId: string) => `${documentId}-filter-window`
  * A name filter: typing changes nothing until Enter or leaving the field (each change filters the window); Escape puts
  * back what applies.
  */
-function TextField({ id, field, label, value, draft, onDraft, onCommit }: {
-  readonly id: string; readonly field: TextFilter; readonly label: string; readonly value: string; readonly draft: string
+function TextField({ id, field, label, value, draft, disabled, onDraft, onCommit }: {
+  readonly id: string; readonly field: TextFilter; readonly label: string; readonly value: string; readonly draft: string; readonly disabled: boolean
   readonly onDraft: (text: string) => void; readonly onCommit: (text: string) => void
 }) {
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -81,7 +81,7 @@ function TextField({ id, field, label, value, draft, onDraft, onCommit }: {
   const inputId = `${id}-filter-${field}`
   return <span className="ssis-filter-field">
     <label htmlFor={inputId}>{label}</label>
-    <input id={inputId} type="text" spellCheck={false} value={draft} maxLength={filterBounds[field]} onChange={event => onDraft(event.target.value)} onKeyDown={keyDown}
+    <input id={inputId} type="text" spellCheck={false} disabled={disabled} value={draft} maxLength={filterBounds[field]} onChange={event => onDraft(event.target.value)} onKeyDown={keyDown}
       onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }
@@ -100,9 +100,10 @@ const emptyDrafts = (filters: SsisOperationsFilters): Record<TextFilter, string>
 
 const preventBlur = (event: { preventDefault(): void }) => event.preventDefault()
 
-/** The filter bar: kinds and statuses as chips (statuses in the tiles' order, open ones first), the names, the window and Clear filters. */
-function Filters({ state, drafts, onDraft, onChange, onChangeWithDrafts, onClear }: {
-  readonly state: SsisOperationsState; readonly drafts: Record<TextFilter, string>
+/** The filter bar: kinds and statuses as chips (statuses in the tiles' order, open ones first), the names, the window
+ *  and Clear filters. `disabled` while there is no server to read under them. */
+function Filters({ state, disabled, drafts, onDraft, onChange, onChangeWithDrafts, onClear }: {
+  readonly state: SsisOperationsState; readonly disabled: boolean; readonly drafts: Record<TextFilter, string>
   readonly onDraft: (field: TextFilter, text: string) => void
   readonly onChange: (change: (filters: SsisOperationsFilters) => SsisOperationsFilters) => void
   readonly onChangeWithDrafts: (change: (filters: SsisOperationsFilters) => SsisOperationsFilters) => void
@@ -114,23 +115,23 @@ function Filters({ state, drafts, onDraft, onChange, onChangeWithDrafts, onClear
   const windows = operationsWindows.some(choice => choice.hours === filters.windowHours) ? operationsWindows : [...operationsWindows, { hours: filters.windowHours, label: windowLabel(filters.windowHours) }].sort((a, b) => a.hours - b.hours)
   return <div className="ssis-filters" role="group" aria-label="Filters">
     <ChipRow label="Kind" onMouseDown={preventBlur}>
-      {operationKinds.map(kind => <Chip key={kind} label={operationKindSpecs[kind].label} pressed={!!filters.kinds?.includes(kind)} onToggle={() => onChangeWithDrafts(current => toggleKind(current, kind))} />)}
+      {operationKinds.map(kind => <Chip key={kind} label={operationKindSpecs[kind].label} disabled={disabled} pressed={!!filters.kinds?.includes(kind)} onToggle={() => onChangeWithDrafts(current => toggleKind(current, kind))} />)}
     </ChipRow>
     <ChipRow label="Status" onMouseDown={preventBlur}>
-      {statusChips.map(status => <Chip key={status.code} label={status.label} pressed={!!filters.statuses?.includes(status.code)} onToggle={() => onChangeWithDrafts(current => toggleStatus(current, status.code))} />)}
+      {statusChips.map(status => <Chip key={status.code} label={status.label} disabled={disabled} pressed={!!filters.statuses?.includes(status.code)} onToggle={() => onChangeWithDrafts(current => toggleStatus(current, status.code))} />)}
     </ChipRow>
     <div className="ssis-filter-fields">
-      {textFields.map(({ field, label }) => <TextField key={field} id={id} field={field} label={label} value={filters[field] ?? ''} draft={drafts[field]}
+      {textFields.map(({ field, label }) => <TextField key={field} id={id} field={field} label={label} value={filters[field] ?? ''} draft={drafts[field]} disabled={disabled}
         onDraft={text => onDraft(field, text)}
         onCommit={text => onChange(current => withText(current, field, text))} />)}
-      <label className="checkbox-label ssis-filter-prefix"><input type="checkbox" checked={!!filters.prefix} onChange={event => { const prefix = event.target.checked; onChangeWithDrafts(current => ({ ...current, prefix })) }} /><span>Names start with</span></label>
+      <label className="checkbox-label ssis-filter-prefix"><input type="checkbox" disabled={disabled} checked={!!filters.prefix} onChange={event => { const prefix = event.target.checked; onChangeWithDrafts(current => ({ ...current, prefix })) }} /><span>Names start with</span></label>
       <span className="ssis-filter-field">
         <label htmlFor={windowId}>Window</label>
-        <select id={windowId} value={filters.windowHours} onChange={event => { const hours = Number(event.target.value); onChangeWithDrafts(current => ({ ...current, windowHours: hours })) }}>
+        <select id={windowId} disabled={disabled} value={filters.windowHours} onChange={event => { const hours = Number(event.target.value); onChangeWithDrafts(current => ({ ...current, windowHours: hours })) }}>
           {windows.map(choice => <option key={choice.hours} value={choice.hours}>{choice.label}</option>)}
         </select>
       </span>
-      <button type="button" className="ssis-filter-clear" disabled={!filtered(filters) && !hasDraft} onMouseDown={preventBlur}
+      <button type="button" className="ssis-filter-clear" disabled={disabled || (!filtered(filters) && !hasDraft)} onMouseDown={preventBlur}
         onClick={onClear}><Icon name="clear-all" />Clear filters</button>
     </div>
   </div>
@@ -236,6 +237,14 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
   const [unfolded, setUnfolded] = useState<'filters' | 'window' | undefined>(undefined)
   const focusWindow = useCallback(() => findInWindows(`#${CSS.escape(windowFieldId(documentId))}`)?.focus(), [documentId])
   useLayoutEffect(() => { if (unfolded === 'window') focusWindow() }, [unfolded, focusWindow])
+  const connected = service.connected(documentId), page = useRef<HTMLDivElement>(null)
+  // The tiles and filters stop with the connection: focus on one goes to the list, not nowhere.
+  useLayoutEffect(() => {
+    if (connected) return
+    setUnfolded(undefined)
+    const active = windows.activeElement()
+    if (page.current?.contains(active) ? active!.matches(':disabled') : !!unfolded && (!active || active === active.ownerDocument.body)) service.focus(documentId)
+  }, [connected, service, documentId])
   const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'ssisOperations', tabId: documentId }))
   if (!handle) return <EmptyState className="workspace-empty" icon="pulse" title={operationsTitle} detail="This document has closed." />
   const probe = live.probes[operationsProbe]
@@ -256,9 +265,11 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
     { command: 'ssis.pauseOperations' as const, args: { tabId: documentId }, label: 'Pause' }
   ]
   // The pill says the view is live; the badge speaks only while its data is out of date, so the header keeps room for where it is.
-  const stale = !end && !failing && (probe?.state === 'stale' || probe?.state === 'failing') ? { since: probe.lastSampleAt ?? Date.now() } : undefined
+  const stale = connected && !end && !failing && (probe?.state === 'stale' || probe?.state === 'failing') ? { since: probe.lastSampleAt ?? Date.now() } : undefined
+  // Without the server the counts are of the last read, so they say when that was instead of Now.
+  const readAt = !connected && probe?.lastSampleAt !== undefined ? formatClock(probe.lastSampleAt) : undefined
   const isFiltered = filtered(state.filters), filtersOn = filterCount(state.filters)
-  const filters = <Filters state={state} drafts={drafts} onDraft={(field, text) => setDrafts(prev => prev[field] === text ? prev : { ...prev, [field]: text })}
+  const filters = <Filters state={state} disabled={!connected} drafts={drafts} onDraft={(field, text) => setDrafts(prev => prev[field] === text ? prev : { ...prev, [field]: text })}
     onChange={change => service.update(documentId, change)} onChangeWithDrafts={updateWithDrafts} onClear={clearAll} />
   const unfold = (open: boolean) => {
     setUnfolded(open ? 'filters' : undefined)
@@ -267,29 +278,31 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
   }
   return <DocumentFrame id={`ssis-operations-${documentId}`} title={operationsTitle} subtitle={operationsPresetSpecs[state.preset].title}
     state={<span className="ssis-run-state-pills">
-      {failing ? <HeaderChip documentId={documentId} tone="warning" label={staleLabel(probe?.lastSampleAt ?? Date.now(), Date.now())} name="Operations are out of date">{problem}</HeaderChip>
+      {!connected ? <StatusPill tone="warning" label="Disconnected" title={operationsText.disconnected(state.label)} />
+        : failing ? <HeaderChip documentId={documentId} tone="warning" label={staleLabel(probe?.lastSampleAt ?? Date.now(), Date.now())} name="Operations are out of date">{problem}</HeaderChip>
         : <LivePill {...probePillStatus(live, operationsProbe, probeSpec.intervalMs.default)} />}
       <StoppingChip state={state} />
     </span>}
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-ssis-operations': documentId }}>
-    <div className="ssis-operations">
+    <div ref={page} className="ssis-operations">
       {/* Why the view stopped, in place of its tiles, filters and rows. */}
       {end ? <CatalogProblem role="status" message={end.message} code={end.code} onRefresh={() => service.refresh(documentId)} /> : <>
         <div className="ssis-tiles" role="group" aria-label="Operation counts">
           {operationTiles.map((tile, index) => {
             const count = state.counts?.[index]
             const value = count === null || count === undefined ? undefined : formatCount(count)
-            const context = tile.lastHours ? `Last ${tile.lastHours} hours` : 'Now'
+            const clock = readAt?.slice(0, 5)
+            const context = tile.lastHours ? clock ? `${tile.lastHours} h to ${clock}` : `Last ${tile.lastHours} hours` : clock ? `As of ${clock}` : 'Now'
             const pressed = tilePressed(state.filters, tile)
-            return <button key={tile.series} type="button" className="ssis-tile" aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context })}
-              title={pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
+            return <button key={tile.series} type="button" className="ssis-tile" disabled={!connected} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context })}
+              title={readAt ? `Read at ${readAt}, before ${state.label} was disconnected` : pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
               onClick={() => updateWithDrafts(filters => toggleTile(filters, tile))}>
               <Tile caption={tile.label} value={value} context={context} />
             </button>
           })}
         </div>
         {compact ? <div className="ssis-filter-fold">
-          <StateChipPopover open={!!unfolded} onOpenChange={unfold} tone="info" placement="below" autoFocusOnKeyboard triggerButton={{ variant: 'secondary' }}
+          <StateChipPopover open={!!unfolded} onOpenChange={unfold} tone="info" placement="below" autoFocusOnKeyboard triggerButton={{ variant: 'secondary' }} triggerDisabled={!connected}
             triggerAriaLabel={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'}
             triggerContent={<><Icon name="filter" />Filters<span className="chip-count">{filtersOn || ''}</span><Icon name="chevron-down" /></>}
             popoverClassName="ssis-filters-popover" popoverAriaLabel="Filters">{filters}</StateChipPopover>
@@ -308,9 +321,9 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
         }}>
           {unavailable ? <EmptyState icon="pulse" title="Operations are not available" detail={unavailable} />
             : <>
-              <LiveGridPane live={handle} probe={operationsProbe} label="Operations" contextMenu={false} sortable={false} widest={operationsWidest} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)} />
+              <LiveGridPane live={handle} probe={operationsProbe} label="Operations" contextMenu={false} sortable={false} widest={operationsWidest} stopped={connected ? undefined : operationsText.disconnected(state.label)} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)} />
               {problem && !failing && <div className="ssis-operations-empty">{problem}</div>}
-              {rows === 0 && <EmptyState className="ssis-operations-empty" icon="pulse"
+              {connected && rows === 0 && <EmptyState className="ssis-operations-empty" icon="pulse"
                 title={isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
                 detail={emptyDetail(state.filters)}
                 actions={isFiltered ? [{ label: 'Clear filters', run: clearAll, primary: true }]
@@ -450,6 +463,17 @@ function Timeline({ all, source, onTask, onOpenInStudio }: {
   </div>
 }
 
+/** The task the messages are narrowed to, after the chips so that none of them moves; taken off, the focus on it goes to the
+ *  run's views, not nowhere. */
+function TaskTag({ task, disabled, onRemove }: { readonly task: string; readonly disabled: boolean; readonly onRemove: () => void }) {
+  const tag = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const own = tag.current, bar = own?.parentElement
+    return () => { if (own && windows.activeElement() === own) bar?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus() }
+  }, [])
+  return <ChipTag buttonRef={tag} label={`Task: ${displayText(task)}`} title="Show every task's messages" disabled={disabled} onRemove={onRemove} />
+}
+
 type DisplayMessage = SsisExecutionMessage & { readonly sourceTypeText?: string }
 
 /** The selected message whole, beside the grid: the grid's row shows one line, and a real message is often a paragraph. */
@@ -464,7 +488,7 @@ function MessagePane({ message, onShowErrors }: { readonly message?: DisplayMess
   const meta = [message.source && displayText(message.source), message.path && displayText(message.path), sourceType, message.code !== undefined && message.code !== null ? `Code ${message.code}` : ''].filter(Boolean).join(' · ')
   const copy = () => { void window.varia.writeClipboardText(message.message).then(result => setCopied(result.ok), () => setCopied(false)) }
   return <section className="ssis-message-pane" aria-label="Message">
-    <div className="ssis-message-head">
+    <div className="ssis-message-head" data-tone={messageTone(message.type)}>
       {icon && <Icon name={icon} />}
       <strong>{messageEventName(message.type)}</strong>
       <span className="ssis-message-time">{ssisTime(message.time)}</span>
@@ -898,7 +922,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
     {stepButtons(overview.package, runNeighbours(effectiveModel, here.executionId) ?? {})}
   </>
   const history = historyOf(effectiveModel)
-  const lastRuns = `${effectiveModel.runs.length.toLocaleString('en-US')} ${effectiveModel.runs.length === 1 ? 'run' : 'runs'}`
+  const historyTitle = (name?: string) => runHistoryTitle(effectiveModel.runs.filter(run => run.id !== overview.id).length, effectiveModel.newer !== undefined, name)
   const verdict = runVerdict(history)
   const failedAt = taskRows.filter(row => row.failed && row.depth > 0).map(row => row.name)
   const notRun = taskRows.filter(row => row.left === undefined && row.depth > 0).map(row => row.name)
@@ -963,7 +987,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
       </button>
     </div>}
     <div className="ssis-run-summary">
-      <RunSection name={`This run against the last ${lastRuns}`} className="ssis-run-history" expanded={values['integrationServices.runHistoryExpanded']}
+      <RunSection name={historyTitle()} className="ssis-run-history" expanded={values['integrationServices.runHistoryExpanded']}
         onToggle={() => void settings.toggle('integrationServices.runHistoryExpanded')} folded={verdict}
         tools={<span className="ssis-run-section-tools">
           {prevSucceeded && <button type="button" className="ssis-tool" disabled={!connected || !canNavigate}
@@ -979,7 +1003,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
           <button type="button" className="ssis-tool" disabled={!canNavigate} title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>
         </span>}>
         <div className="ssis-history-verdict-row"><p className="ssis-history-verdict">{verdict}</p><Legend history={history} /></div>
-        <RunHistoryChart history={history} height={112} label={`This run against the last ${lastRuns} of ${overview.package}`} onOpen={canNavigate ? id => open(id, 'history') : undefined} />
+        <RunHistoryChart history={history} height={96} label={historyTitle(overview.package)} onOpen={canNavigate ? id => open(id, 'history') : undefined} />
       </RunSection>
       <RunSection name="Tasks" className="ssis-run-tasks" expanded={values['integrationServices.runTasksExpanded']} onToggle={() => void settings.toggle('integrationServices.runTasksExpanded')}
         folded={tasksFolded}>
@@ -995,7 +1019,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
         <button type="button" role="tab" aria-selected={view === 'dataFlows'} onClick={() => operations.setRunView(documentId, 'dataFlows')}><span className="ssis-view-label" data-label="Data Flows">Data Flows</span>{flowList.length > 0 && <span className="chip-count">{formatCount(flowList.length)}</span>}</button>
         <button type="button" role="tab" aria-selected={view === 'details'} onClick={() => operations.setRunView(documentId, 'details')}><span className="ssis-view-label" data-label="Details">Details</span></button>
       </div>
-      {view === 'messages' && <ChipGroup label="Message events" scroll>
+      {view === 'messages' && <ChipGroup label="Message events" dense scroll>
         <Chip label="All" count={total} pressed={place.types === undefined} disabled={!canFilter(undefined, place.source)} onToggle={() => set({ types: null })} />
         {problems > 0 && <Chip label="Problems" count={problems} icon="warning" pressed={isProblems(place.types)} disabled={!canFilter(isProblems(place.types) ? undefined : problemTypes, place.source)} title="Warnings, errors and failed tasks"
           onToggle={() => set({ types: isProblems(place.types) ? null : problemTypes })} />}
@@ -1004,8 +1028,8 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
           return <Chip key={type} label={messageEventName(type)} count={count} {...icon ? { icon } : {}} pressed={place.types?.includes(messageTypeOf(type)) ?? false} disabled={!canFilter(toggleType(place.types, type), place.source)}
             title={`${messageEventName(type)} messages (message type ${type})`} onToggle={() => set({ types: toggleType(place.types, type) ?? null })} />
         })}
-        {place.source && <Chip label={`Task: ${displayText(place.source)}`} pressed icon="close" disabled={!canFilter(place.types, undefined)} title="Show every task's messages" onToggle={() => set({ source: null })} />}
       </ChipGroup>}
+      {view === 'messages' && place.source && <TaskTag task={place.source} disabled={!canFilter(place.types, undefined)} onRemove={() => set({ source: null })} />}
     </div>
     {view === 'messages' ? <>
       <div className="ssis-run-messages">

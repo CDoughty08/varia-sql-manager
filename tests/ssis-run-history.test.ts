@@ -27,7 +27,22 @@ it('gives every run its whole column to point at, and a failure a bar no short r
   expect([least(2), least(3), least(4)]).toEqual(['3', '8', '8'])
   expect(chart).toContain(`--ssis-history-height:${height}px`)
   const area = stylesheetRules().find(rule => rule.selector === '.ssis-history-bar::before')!.declarations
-  expect(area).toContainEqual({ property: 'height', value: 'calc(var(--ssis-history-height) - 19px)' })
+  expect(area).toContainEqual({ property: 'height', value: 'var(--ssis-history-plot)' })
+  expect(stylesheetRules().find(rule => rule.selector === '.ssis-history-chart')!.declarations).toContainEqual({ property: '--ssis-history-plot', value: 'calc(var(--ssis-history-height) - 19px)' })
+})
+
+it('writes nothing over the bars: This run, and the numbers of the runs picked to compare, stand in the row over the plot', () => {
+  const ran = (id: number, seconds: number) => ({ id, status: 7, started: '2026-12-10T01:00:00Z', ended: new Date(Date.parse('2026-12-10T01:00:00Z') + seconds * 1000).toISOString() })
+  const history = runHistory([ran(3, 60), ran(2, 60), ran(1, 60)], 3)
+  document.body.innerHTML = renderToStaticMarkup(createElement(RunHistoryChart, { history, height: 112, label: 'Runs', compareSelection: [2, 1], onOpen: vi.fn() }))
+  expect([...document.querySelectorAll('.ssis-history-bar')].map(bar => bar.textContent)).toEqual(['1', '2', 'This run'])
+  // The median is a line; its value is in the legend.
+  expect(document.querySelector('.ssis-history-median')!.textContent).toBe('')
+  const css = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
+  expect(css('.ssis-history-mark')).toMatchObject({ position: 'absolute', bottom: 'var(--ssis-history-plot)' })
+  expect(css('.ssis-history-chart')['margin-top']).toBe('calc(var(--varia-line-xs) + var(--varia-space-1))')
+  // A picked run is outlined inside its bar, the grid's run around it.
+  expect(css('.ssis-history-plot > .ssis-history-bar[data-compare-selected]')['box-shadow']).toMatch(/^inset /)
 })
 
 describe('RunHistory card placement regression coverage', () => {

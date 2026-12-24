@@ -3662,14 +3662,20 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connection-choice .connection-choice-title strong { flex: 0 1 auto; min-width: 0; }
 .environment-field input { flex: 1; min-width: 0; }
 .chip-group { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
-.chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 10px; border: 1px solid var(--varia-chip-border); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--chip-pad, 10px); border: 1px solid var(--varia-chip-border); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .chip[aria-pressed="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 /* An on chip stays filled under the pointer, so the click that turned it on shows at once, as a key press does. */
 .chip[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
+/* A chip without an icon has the check's room, half on each side of its words, so they are centred off and stay put on. */
+.chip[data-plain] { padding-inline: calc(var(--chip-pad, 10px) + (var(--varia-glyph-sm) + var(--varia-space-1)) / 2); }
+.chip[data-plain] > .codicon:first-child { margin-inline: calc(-1px - var(--varia-glyph-sm)) calc(1px - var(--varia-space-1)); }
+.chip-tag { min-width: 0; }
+.chip-tag > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-tag > .codicon { flex: none; }
 .chip-count { font-weight: 600; font-variant-numeric: tabular-nums; }
 /* A pane toolbar's chips (ChipGroup dense): shorter than its controls, tighter, never wrapping their label. */
 .chip-group.dense { gap: var(--varia-space-0); }
-.chip-group.dense .chip { flex: none; height: calc(var(--varia-control) - var(--varia-space-1)); padding: 0 var(--varia-space-2); white-space: nowrap; }
+.chip-group.dense .chip { --chip-pad: var(--varia-space-2); flex: none; height: calc(var(--varia-control) - var(--varia-space-1)); white-space: nowrap; }
 /* A scroll row (ChipGroup scroll) shrinks instead of wrapping its toolbar; its last chip shows cut at the edge, and a focused
    chip scrolls into view. */
 .chip-group.scroll { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
@@ -3758,6 +3764,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-filter-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-filter-field input { width: 14ch; padding: var(--varia-space-0) var(--varia-space-2); }
 .ssis-filter-field select { padding: var(--varia-space-0) var(--varia-space-1); }
+.ssis-filters :is(input, select):disabled { opacity: .5; }
 .ssis-filter-prefix { gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .ssis-filter-clear { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
 .ssis-operations-grid { position: relative; display: flex; flex: 1; min-height: 160px; border: 1px solid var(--varia-panel-border); }
@@ -5605,7 +5612,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-run-history > .ssis-run-section-head { flex-wrap: wrap; }
 .ssis-run-section-tools { display: inline-flex; flex: none; flex-wrap: wrap; max-width: 100%; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .ssis-run-section-tools > .ssis-tool { padding: var(--varia-space-1) var(--varia-space-2); }
-.ssis-run-history .ssis-history-chart { margin-top: var(--varia-space-1); }
 .ssis-run-section[data-expanded] > .ssis-run-section-head { margin-bottom: var(--varia-space-1); }
 /* The Task column takes what its names need up to almost half the width; a longer name ends in an ellipsis. */
 .ssis-run-summary .ssis-timeline { grid-template-columns: fit-content(45%) minmax(200px, 1fr) max-content max-content; }
@@ -5614,7 +5620,16 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-timeline-more { margin-top: var(--varia-space-1); padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; font-size: var(--varia-size-sm); cursor: pointer; }
 .ssis-timeline-more:hover { text-decoration: underline; }
 .ssis-callout-first { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The bar keeps one line, whatever it filters by: the chips give way to a chosen task's tag and scroll. In a narrow tab the
+   chips have a line of their own, and the tag takes the room after the views. */
 .ssis-run-messages-bar { align-items: center; }
+.ssis-run-messages-bar > .chip-group { flex: 0 1000 auto; flex-wrap: nowrap; }
+.ssis-run-messages-bar > .chip-tag { flex: 0 1 auto; max-width: 280px; height: calc(var(--varia-control) - var(--varia-space-1)); }
+@container (max-width: 760px) {
+  .ssis-run-messages-bar { flex-wrap: wrap; }
+  .ssis-run-messages-bar > .chip-group { order: 1; flex: 1 1 100%; }
+  .ssis-run-messages-bar > .chip-tag { flex: 1 1 0; max-width: max-content; }
+}
 .ssis-view-switch { display: inline-flex; flex: none; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); overflow: hidden; }
 .ssis-view-switch > button { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-3); height: var(--varia-control); border: 0; border-radius: 0; background: none; color: var(--varia-foreground); font-size: var(--varia-size-sm); }
 .ssis-view-switch > button + button { border-left: 1px solid var(--varia-button-border); }
@@ -5633,6 +5648,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-message-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-message-head { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-message-head > .codicon { flex: none; color: var(--varia-errorForeground); }
+.ssis-message-head[data-tone="warning"] > .codicon { color: var(--varia-warningForeground); }
 .ssis-message-head > .ssis-tool { margin-left: auto; }
 .ssis-message-time { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-message-meta { flex: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-2) 0; color: var(--varia-descriptionForeground); overflow-wrap: anywhere; user-select: text; }
@@ -5677,7 +5693,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-history-verdict-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--varia-space-1) var(--varia-space-3); margin: 0 0 var(--varia-space-1); }
 .ssis-history-verdict { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* The chart: a value axis, the plot and the day labels under it; the plot's height is the chart's less the labels. */
-.ssis-history-chart { display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 18px; margin-top: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+/* Over the plot, room for the top axis label and the runs' marks. The plot is the chart less its axis row and its own line. */
+.ssis-history-chart { --ssis-history-plot: calc(var(--ssis-history-height) - 19px); display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 18px; margin-top: calc(var(--varia-line-xs) + var(--varia-space-1)); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .ssis-history-y { position: relative; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-history-y > span { position: absolute; right: var(--varia-space-2); transform: translateY(50%); white-space: nowrap; }
 .ssis-history-plot { position: relative; display: flex; align-items: flex-end; gap: 2px; min-width: 0; border-bottom: 1px solid var(--varia-panel-border); }
@@ -5685,11 +5702,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-history-grid { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--varia-panel-border); pointer-events: none; }
 .ssis-history-band { position: absolute; left: 0; right: 0; background: var(--varia-list-highlightForeground); opacity: .16; pointer-events: none; }
 .ssis-history-median { position: absolute; z-index: 2; left: 0; right: 0; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); pointer-events: none; }
-.ssis-history-median > span { position: absolute; right: 0; bottom: 1px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-descriptionForeground); white-space: nowrap; }
 .ssis-history-bar { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; max-width: 48px; padding: 0; border: none; border-top-left-radius: var(--varia-radius-sm); border-top-right-radius: var(--varia-radius-sm); opacity: .75; cursor: pointer; }
 .ssis-history-plot[data-dense] .ssis-history-bar { min-width: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
-/* A run is pointed at anywhere in its column, however short its bar: the plot is the chart less its axis row and its own line. */
-.ssis-history-bar::before { content: ''; position: absolute; bottom: 0; inset-inline: -1px; height: calc(var(--ssis-history-height) - 19px); }
+/* A run is pointed at anywhere in its column, however short its bar. */
+.ssis-history-bar::before { content: ''; position: absolute; bottom: 0; inset-inline: -1px; height: var(--ssis-history-plot); }
 .ssis-history-plot[data-dense] .ssis-history-bar::before { inset-inline: 0; }
 .ssis-history-bar:hover, .ssis-history-bar:focus-visible { opacity: 1; }
 .ssis-history-bar[aria-disabled="true"] { cursor: default; }
@@ -5723,12 +5739,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-history-bar[aria-current="true"] { opacity: 1; outline: 1px solid var(--varia-foreground); outline-offset: 1px; cursor: default; }
 /* Focus wins over the outlines that mark this run and the grid's run, which would otherwise hide where the keyboard is. */
 .ssis-history-bar:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
-/* This run's label, over its bar (clear of the warning dot), ending at the bar's right edge so the newest bar keeps it inside
-   the plot; beside the bar's top when the bar is nearly full height. With this run at the right, the median's label moves
-   to the left so the two never meet. */
-.ssis-history-this { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; pointer-events: none; }
-.ssis-history-this[data-beside] { top: 0; right: calc(100% + 4px); bottom: auto; }
-.ssis-history-median[data-start] > span { right: auto; left: 0; }
+/* A run's mark, in the row over the plot: This run ends at its bar's right edge, so the newest bar keeps it inside the plot.
+   The numbers of two compared runs lie over their bars and grow away from each other where the bars are narrower. */
+.ssis-history-mark { position: absolute; right: 0; bottom: var(--ssis-history-plot); min-width: 100%; text-align: center; color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; pointer-events: none; }
+.ssis-history-bar[data-compare-selected="right"] > .ssis-history-mark { right: auto; left: 0; }
 .ssis-timeline { display: grid; grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content; column-gap: var(--varia-space-3); row-gap: 1px; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-timeline.has-studio-col { grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content max-content; }
 .ssis-timeline-studio-head { text-align: center; }
@@ -5743,8 +5757,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-history-compare-clear.is-hidden { visibility: hidden; pointer-events: none; }
 .ssis-history-compare-hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-history-compare-hint.is-hidden { visibility: hidden; }
-.ssis-history-bar[data-compare-selected="left"] { outline: 2px solid var(--varia-list-highlightForeground); outline-offset: 1px; }
-.ssis-history-bar[data-compare-selected="right"] { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; }
+/* A run picked to compare: numbered, its column tinted up to the number, and outlined inside the bar, so it is not taken for
+   the grid's run and never covers the bars beside it. */
+.ssis-history-plot > .ssis-history-bar[data-compare-selected] { opacity: 1; box-shadow: inset 0 0 0 2px var(--varia-foreground); }
+.ssis-history-bar[data-compare-selected]::before { box-sizing: border-box; border-inline: 1px solid transparent; background: var(--varia-foreground) padding-box; opacity: .12; }
 .ssis-timeline-head, .ssis-timeline-row { display: contents; }
 .ssis-timeline-head > span { color: var(--varia-descriptionForeground); padding-bottom: var(--varia-space-1); }
 .ssis-timeline-head > span:nth-child(n+3), .ssis-task-duration, .ssis-task-delta { text-align: right; font-variant-numeric: tabular-nums; }
@@ -6007,7 +6023,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .ssis-history-bar[aria-current="true"] { outline-color: CanvasText; }
   .ssis-history-bar[data-selected] { outline: 1px dashed CanvasText; }
   .ssis-history-bar:focus-visible { outline: 2px solid Highlight; }
-  .ssis-history-this { forced-color-adjust: none; background: Canvas; color: CanvasText; }
+  .ssis-history-mark { forced-color-adjust: none; color: CanvasText; }
+  .ssis-history-bar[data-compare-selected]:not(:focus-visible) { outline: 2px solid CanvasText; outline-offset: -2px; }
   .ssis-history-band { background: none; opacity: 1; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
   .ssis-history-legend { forced-color-adjust: none; color: CanvasText; }
   .ssis-history-legend i, .ssis-history-legend .ssis-history-key-warnings { background: Highlight; opacity: 1; }

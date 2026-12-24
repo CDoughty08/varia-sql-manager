@@ -65,6 +65,9 @@ export interface LiveGridPaneProps {
   readonly startMost?: Readonly<Record<string, number>>
   /** Find in Results (Ctrl+F) in this grid: the owner's own filter box, since a live view has no Find. */
   onFind?(): void
+  /** Why the owner's view reads nothing, once it knows (its server is disconnected): shown in place of the rows, in the
+   *  owner's words instead of the grid's. */
+  readonly stopped?: string
   /** The owner's actions on the active row, offered in Query Output's menu and by their commands (an Activity Monitor
    *  pane's Details and Kill Process). Its presence and kind are read when the grid is built. */
   readonly rows?: LiveRowActions
@@ -87,7 +90,7 @@ const indexesOf = (ids: readonly string[], columns: readonly { readonly id: stri
  * the source's args, and the grid says so when its rows are gone. This adds the "n new rows" button. Until the view's
  * first sample the grid area is empty.
  */
-function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, widest, startMost, onFind, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
+function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, widest, startMost, onFind, stopped, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
   const { commands, settings } = useWorkbench()
   const columns = liveProbes[probe]?.tables?.[table]?.columns ?? []
   const [grid, setGrid] = useState<LiveGrid>()
@@ -203,7 +206,7 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
     funnelOpener.current?.(api ? columnId => { const column = columns.findIndex(item => item.id === columnId); if (column >= 0) apiRef.current?.openFunnel(column) } : undefined)
   }, [columns])
   // The grid can no longer read its rows: say why, rather than leave cells that read as loading.
-  const gone = snapshot.lost ? liveGridText.lost : snapshot.released ? liveGridText[snapshot.released] : undefined
+  const gone = stopped ?? (snapshot.lost ? liveGridText.lost : snapshot.released ? liveGridText[snapshot.released] : undefined)
   return <GridShell mountKey={`${probe}|${table}|${instanceKey(live)}|${state ? instanceKey(state) : 0}`} mount={mount} onApi={onApi} contents="rows"
     frameProps={{ className: 'live-grid', 'data-live-probe': probe, 'data-live-table': table }}
     rootProps={{ 'aria-label': label, ...contextMenu ? { 'data-output-view': 'live' } : {} }} rootRef={setRoot}

@@ -9,6 +9,7 @@ import type { GridViewOptions } from '../src/renderer/src/grid/GridView'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
 import { messagesMost } from '../src/renderer/src/ssis/run-page'
 import { liveProbes } from '../src/shared/live/catalog'
+import { stylesheetRules } from './fixtures/css-rules'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -352,6 +353,73 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   expect(picker()).toBeNull()
   expect(focused).toEqual([id])
   expect(host.querySelector('.ssis-filters')).not.toBeNull()
+})
+
+it('says as of when its counts are once the server is disconnected, and turns the filters off where they are', async () => {
+  const { operations, connections, live, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const id = operations.open('source', 'operations')
+  await mount([id])
+  const handle = live.handles.at(-1) as FakeLiveHandle, probe = 'ssis.operations.list' as const
+  const lastSampleAt = new Date(2026, 11, 23, 9, 41, 7).getTime()
+  await act(async () => handle.set({ status: 'live', probes: { [probe]: { state: 'ok', intervalMs: 2000, effectiveIntervalMs: 2000, lastSampleAt, series: [] } } } as never))
+  const contexts = () => [...host.querySelectorAll('.ssis-tile')].map(tile => tile.textContent!.split('—').at(-1))
+  const controls = () => [...host.querySelectorAll<HTMLButtonElement>('.ssis-tile, .ssis-filters button, .ssis-filters input, .ssis-filters select')]
+  expect(contexts()).toEqual(['Now', 'Now', 'Last 24 hours', 'Last 24 hours', 'Last 24 hours'])
+  const shown = controls()
+  host.querySelector<HTMLInputElement>('.ssis-filters input')!.focus()
+  const focused: string[] = []
+  const focus = operations.focus.bind(operations)
+  operations.focus = target => { focused.push(target); focus(target) }
+  await act(async () => connections.remove('source'))
+  expect(contexts()).toEqual(['As of 09:41', 'As of 09:41', '24 h to 09:41', '24 h to 09:41', '24 h to 09:41'])
+  expect(host.querySelector('.document-header .status-pill')!.textContent).toBe('Disconnected')
+  expect(host.querySelector<HTMLElement>('.document-header .status-pill')!.dataset.tone).toBe('warning')
+  expect(host.querySelector('.ssis-operations-grid')!.textContent).toContain('is not connected. Connect to it again to refresh these operations.')
+  expect(host.querySelector('.ssis-operations-grid')!.textContent).not.toContain('This live view stopped')
+  // The same controls, off; the focus on one goes to the list.
+  expect(controls()).toEqual(shown)
+  expect(controls().filter(control => !control.disabled)).toEqual([])
+  expect(focused).toEqual([id])
+})
+
+it('moves no chip when a task narrows the messages, and names a warning in its own colour', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const answer = run(103)
+  Object.assign(answer.value.model, {
+    counts: [{ type: 110, count: 1 }, { type: 120, count: 1 }],
+    messages: [{ id: 2, time: '2026-05-01T10:00:02Z', type: 110, message: 'Slow', source: 'Load facts' }, { id: 1, time: '2026-05-01T10:00:01Z', type: 120, message: 'Broken', source: 'Load facts' }]
+  })
+  api.executionSsis.mockImplementation((async () => answer) as never)
+  const id = operations.openExecution('source', 103)
+  await mount([id])
+  await settle()
+  const group = host.querySelector('.ssis-run-messages-bar .chip-group')!, before = group.innerHTML
+  await act(async () => operations.setRunFilters(id, { source: 'Load facts' }))
+  await settle()
+  expect(group.innerHTML).toBe(before)
+  const tag = button(host, 'Task: Load facts')
+  expect(group.nextElementSibling).toBe(tag)
+  expect(tag.hasAttribute('aria-pressed')).toBe(false)
+  expect([...tag.querySelectorAll('.codicon')].map(icon => (icon as HTMLElement).dataset.icon)).toEqual(['close'])
+  // Taken off with the focus on it, the focus stays beside it.
+  tag.focus()
+  await act(async () => tag.click())
+  await settle()
+  expect(button(host, 'Task: Load facts')).toBeUndefined()
+  expect(document.activeElement!.textContent).toMatch(/^Messages/)
+  const select = (row: number) => act(async () => grids.filter(({ label }) => label === 'Messages').at(-1)!
+    .onSelection({ entry: 'document', active: { row, column: 1 }, anchor: { row, column: 1 }, blocks: [{ anchor: { row, column: 1 }, focus: { row, column: 1 } }] } as never))
+  const head = () => host.querySelector<HTMLElement>('.ssis-message-head')!.dataset.tone
+  await select(1)
+  expect(head()).toBe('error')
+  await select(0)
+  expect(head()).toBe('warning')
+  const icon = (selector: string) => stylesheetRules().find(rule => rule.selector === selector)!.declarations.find(({ property }) => property === 'color')!.value
+  expect(icon('.ssis-message-head[data-tone="warning"] > .codicon')).toBe('var(--varia-warningForeground)')
 })
 
 it('leaves the messages room beside a long source name, in the page\'s grid as in a live run\'s', async () => {

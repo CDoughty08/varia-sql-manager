@@ -660,6 +660,29 @@ describe('Integration Services Operations documents', () => {
     expect(service.ended(id)).toBeUndefined()
     expect(commands.isEnabled('ssis.refreshOperations')).toBe(false)
   })
+  it('logs nothing when the rows a selected operation is read from are gone, only what went wrong otherwise', async () => {
+    const { operations: service, connections } = operations()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    cleanups.push(() => log.mockRestore())
+    const id = service.open('c1', 'operations')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    const fail = async (error: Error, meanwhile?: () => void) => {
+      const read = deferred<void>()
+      grid.select(String(80 + log.mock.calls.length), [], read.promise.then(() => { throw error }))
+      meanwhile?.()
+      read.resolve()
+      await settled()
+    }
+    await fail(Object.assign(new Error('These results were closed.'), { code: 'RESULT_RELEASED' }))
+    expect(service.get(id)!.selected).toBeUndefined()
+    expect(log).not.toHaveBeenCalled()
+    await fail(new Error('broken'))
+    expect(log).toHaveBeenCalledTimes(1)
+    // The disconnect that closed them answers for the read too.
+    await fail(new Error('closed'), () => connections.remove('c1'))
+    expect(log).toHaveBeenCalledTimes(1)
+  })
   it('pauses and resumes, and copies the selected rows', async () => {
     const { operations: service, handle, context, commands, notifications } = operations()
     const id = service.open('c1', 'operations')

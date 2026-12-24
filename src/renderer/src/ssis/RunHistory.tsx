@@ -13,15 +13,13 @@ import Icon from '../Icon'
 import Tile from '../kit/Tile'
 import { formatSpanShort } from '../live/chart-format'
 import { ssisTime } from './properties-view'
-import { deltaText, runHistory, shareText, trendMinimum, trendRuns, type RunBar, type RunHistory as RunHistoryModel } from './run-page'
+import { deltaText, packageRunsTitle, runHistory, shareText, trendMinimum, trendRuns, type RunBar, type RunHistory as RunHistoryModel } from './run-page'
 
 /** The trend past which its tile warns: the newest runs' median a tenth longer than the ones before. */
 const trendWarning = 0.1
 const outcomeWords = { succeeded: 'Succeeded', failed: 'Failed', canceled: 'Canceled or not started', running: 'Running' } as const
 /** A value axis label; the middle of a 15 s scale keeps its half ("7.5 s"), which the short format would round. */
 const axisDuration = (seconds: number) => seconds === 0 ? '0' : seconds < 60 && !Number.isInteger(seconds) ? `${seconds.toFixed(1)} s` : formatSpanShort(seconds * 1000)
-/** How near the plot's right end (px) the bars must reach before this run's label would meet the median's. */
-const crowdedEnd = 140
 /** Past this many bars they lose their gaps, rounded tops and warning dots, which would no longer fit. */
 const denseBars = 120
 const day = (iso?: string) => iso ? ssisTime(iso).slice(0, 10) : ''
@@ -40,11 +38,11 @@ export function RunHistoryTiles({ history }: { readonly history: RunHistoryModel
   </div>
 }
 
-/** The legend: what each colour and mark means, in words. */
+/** The legend: what each colour and mark means, in words, and the median's value, which has no clear space among the bars. */
 export function Legend({ history }: { readonly history: RunHistoryModel }) {
   return <span className="ssis-history-legend" aria-hidden="true">
     {(['succeeded', 'failed', 'canceled', 'running'] as const).map(outcome => <span key={outcome}><i data-outcome={outcome} />{outcome === 'canceled' ? 'Canceled' : outcomeWords[outcome]}</span>)}
-    <span><i className="ssis-history-key-median" />Median</span>
+    {history.median !== undefined && <span><i className="ssis-history-key-median" />Median {durationText(history.median)}</span>}
     {history.band && <span><i className="ssis-history-key-band" />Middle half</span>}
     {history.bars.length <= denseBars && history.bars.some(bar => bar.warnings) && <span><i className="ssis-history-key-warnings" />Warnings</span>}
   </span>
@@ -133,9 +131,10 @@ const Bar = memo(function Bar({ bar, stop, selected, canCompare, compareMode, co
     data-compare-selected={compareSlot}
     data-warnings={bar.warnings ? '' : undefined} style={{ height: `max(${bar.outcome === 'failed' ? 8 : 3}px, ${(bar.height * 100).toFixed(2)}%)` }}
     onMouseEnter={event => onShow(bar.id, event.currentTarget)} onFocus={event => { onShow(bar.id, event.currentTarget); onFocusRun(bar.id) }} onClick={event => { if (!bar.current) onActivate?.(bar.id, event) }}>
-    {/* Named in words as well as outlined: a fast failure against a median of minutes is a sliver. Over the bar, or beside its
-        top when it reaches the top of the plot. */}
-    {bar.current && <span className="ssis-history-this" data-beside={bar.height > 0.8 ? '' : undefined} aria-hidden="true">This run</span>}
+    {/* Named as well as outlined, in the row over the plot, which no bar reaches: a fast failure against a median of minutes
+        is a sliver, and the runs picked to compare are told apart by their number. */}
+    {bar.current && <span className="ssis-history-mark" aria-hidden="true">This run</span>}
+    {compareSlot && <span className="ssis-history-mark" aria-hidden="true">{compareSlot === 'left' ? 1 : 2}</span>}
   </button>
 })
 
@@ -187,21 +186,13 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
     page.addEventListener('scroll', close, { passive: true })
     return () => page.removeEventListener('scroll', close)
   }, [carded])
-  // Whether the bars reach the plot's right end, under the median's label: then, with this run (the newest, at the right)
-  // labelled, the median's label moves to the left. A few runs leave the right end empty, so it stays there.
-  const [crowded, setCrowded] = useState(false)
-  const measure = useCallback(() => {
-    const element = plot.current, last = element?.querySelector<HTMLElement>('.ssis-history-bar:last-of-type')
-    setCrowded(!!element && !!last && last.offsetLeft + last.offsetWidth > element.clientWidth - crowdedEnd)
-  }, [])
-  useLayoutEffect(measure, [barIds, measure])
   useEffect(() => {
     const element = plot.current
     if (!element) return
     let width = element.clientWidth
-    const observer = observeResize(element, () => { if (element.clientWidth !== width) { width = element.clientWidth; setShown(undefined); measure() } })
+    const observer = observeResize(element, () => { if (element.clientWidth !== width) { width = element.clientWidth; setShown(undefined) } })
     return () => observer.dispose()
-  }, [drawn, measure])
+  }, [drawn])
   const current = bars.findIndex(bar => bar.current)
   const focused = focus === undefined ? -1 : bars.findIndex(bar => bar.id === focus)
   // The tab stop: the bar last moved to, else this run, else the newest.
@@ -227,7 +218,7 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
       <b className="ssis-history-grid" aria-hidden="true" style={{ bottom: '50%' }} />
       <b className="ssis-history-grid" aria-hidden="true" style={{ bottom: '100%' }} />
       {band && <b className="ssis-history-band" aria-hidden="true" style={{ bottom: at(band[0]), height: at(band[1] - band[0]) }} />}
-      {median !== undefined && <b className="ssis-history-median" aria-hidden="true" data-start={current >= 0 && crowded ? '' : undefined} style={{ bottom: at(median) }}><span>median {durationText(median)}</span></b>}
+      {median !== undefined && <b className="ssis-history-median" aria-hidden="true" style={{ bottom: at(median) }} />}
       {bars.map((bar, index) => {
         const orderedSelection = compareSelection && compareSelection.length === 2
           ? (compareSelection[0]! <= compareSelection[1]! ? compareSelection : [compareSelection[1]!, compareSelection[0]!])
@@ -313,7 +304,7 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, on
   return <section className="ssis-history" aria-label="Run history">
     <div className="ssis-history-head">
       <h3 className="ssis-history-title">Run history</h3>
-      <span className="ssis-history-sub">The last {count.toLocaleString('en-US')} runs of {packageName}</span>
+      <span className="ssis-history-sub">{packageRunsTitle(count, packageName)}</span>
       <Legend history={history} />
       {countControl}
       {canCompare && <div className="ssis-history-compare-controls" role="toolbar" aria-label="Compare runs">
@@ -364,7 +355,7 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, on
     <RunHistoryChart
       history={history}
       height={120}
-      label={`The last ${count} runs of ${packageName}`}
+      label={packageRunsTitle(count, packageName)}
       selected={selected}
       compareSelection={canCompare ? compareSelection : undefined}
       compareMode={activeCompareMode}

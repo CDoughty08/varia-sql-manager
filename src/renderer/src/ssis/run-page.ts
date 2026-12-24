@@ -4,7 +4,7 @@
 import { displayText } from '../../../shared/explorer/refs.ts'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { parameterObjectTypes, succeededStatus } from '../../../shared/ssis/catalog.ts'
-import { durationText, executionRunning, executionSeconds, messageColumns, secondsBetween, statusLabel, usualSeconds } from '../../../shared/ssis/execution.ts'
+import { durationText, executionRunning, executionSeconds, messageColumns, messageTone, secondsBetween, statusLabel, statusTone, usualSeconds } from '../../../shared/ssis/execution.ts'
 import type { SsisExecutionDataFlow, SsisExecutionMessage, SsisExecutionModel, SsisExecutionOverview, SsisExecutionParameter, SsisExecutionTask, SsisPackageRun } from '../../../shared/ssis/schema.ts'
 import { ssisTime } from './properties-view'
 
@@ -12,9 +12,15 @@ import { ssisTime } from './properties-view'
  *  characters named, as every local table names them. */
 export const messageCell = (text: string): string => text.split(/(\r\n|\r|\n|\t)/).map((part, index) => index % 2 ? part : displayText(part)).join('')
 
+/** The last column of the runs and the messages: a failed run or an error is tinted as the live lists tint it. */
+const toneColumn = { name: 'Tone', role: 'tone' as const }
+const rowTone = (type: number) => { const tone = messageTone(type); return tone === 'info' ? null : tone }
 /** The messages as the grid shows them, newest first (the read's order). */
 export function messagesTable(messages: readonly SsisExecutionMessage[]): LocalTableData {
-  return { columns: messageColumns.map(column => ({ name: column.title })), rows: messages.map(message => messageColumns.map(column => messageCell(column.value(message)))) }
+  return {
+    columns: [...messageColumns.map(column => ({ name: column.title })), toneColumn],
+    rows: messages.map(message => [...messageColumns.map(column => messageCell(column.value(message))), rowTone(message.type)])
+  }
 }
 /** The messages' first Source width: a long task name leaves the message in view, and the pane beside the grid names the task
  *  whole. By name for the page's grid, by the catalogue's id for the live one. */
@@ -24,9 +30,18 @@ const count = (value: number | undefined) => value === undefined ? null : String
 /** A package's runs as the package page's grid shows them, newest first. */
 export function runsTable(runs: readonly SsisPackageRun[]): LocalTableData {
   return {
-    columns: [{ name: 'ID', kind: 'number' }, { name: 'Status' }, { name: 'Started' }, { name: 'Duration' }, { name: 'Errors', kind: 'number' }, { name: 'Warnings', kind: 'number' }, { name: 'Caller' }],
-    rows: runs.map(run => [String(run.id), statusLabel(run.status), ssisTime(run.started ?? run.created), durationText(secondsBetween(run.started, run.ended)), count(run.errors), count(run.warnings), run.caller === undefined ? null : displayText(run.caller)])
+    columns: [{ name: 'ID', kind: 'number' }, { name: 'Status' }, { name: 'Started' }, { name: 'Duration' }, { name: 'Errors', kind: 'number' }, { name: 'Warnings', kind: 'number' }, { name: 'Caller' }, toneColumn],
+    rows: runs.map(run => [String(run.id), statusLabel(run.status), ssisTime(run.started ?? run.created), durationText(secondsBetween(run.started, run.ended)), count(run.errors), count(run.warnings), run.caller === undefined ? null : displayText(run.caller), statusTone(run.status) ?? null])
   }
+}
+
+/** What a package's run history covers: "The last 50 runs of Daily.dtsx", "The only run of Daily.dtsx". */
+export const packageRunsTitle = (count: number, name: string): string => count === 1 ? `The only run of ${name}` : `The last ${count.toLocaleString('en-US')} runs of ${name}`
+/** What a run's own history covers: the run and those of its package before it. `newer`: the package ran again since. */
+export function runHistoryTitle(before: number, newer: boolean, name?: string): string {
+  const of = name === undefined ? '' : ` of ${name}`
+  if (before === 0) return newer ? `This run${of}, with none before it` : `The only run${of}`
+  return `This run${of} and the ${before === 1 ? 'one' : before.toLocaleString('en-US')} before it`
 }
 
 /** Task rows the run page's timeline shows before Show all (failed tasks and the chosen one always show). */

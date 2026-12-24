@@ -185,9 +185,12 @@ try {
   await expect(frame()).toContainText('All Operations')
   await expect.poll(async () => (await rows()).some(row => row.id === '101')).toBe(true)
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status).toBe('Canceled')
-  // A kind chip reads the window again: only the deployment.
+  // A kind chip reads the window again: only the deployment. Chosen, it is checked, and no chip moves.
+  const chipBoxes = () => frame().getByRole('group', { name: 'Filters', exact: true }).evaluate(filters => [...filters.querySelectorAll('button[aria-pressed]')].map(item => { const { x, y, width, height } = item.getBoundingClientRect(); return [x, y, width, height] }))
+  const chipsAt = await chipBoxes()
   await chip('Kind', 'Deployments').click()
   await expect(chip('Kind', 'Deployments')).toHaveAttribute('aria-pressed', 'true')
+  expect(await chipBoxes()).toEqual(chipsAt)
   await expect.poll(async () => (await rows()).map(row => row.type)).toEqual(['Deploy project'])
   expect((await operationsUpdates()).at(-1)?.args).toEqual({ kinds: ['deploy'], windowHours: 24, limit: 1000 })
   await chip('Kind', 'Deployments').click()
@@ -313,8 +316,13 @@ try {
     return scrolling
   })).toEqual([])
   await events.getByRole('button', { name: /^All/ }).click()
+  // A task narrows the messages with a tag after the chips: the grid under them, and the chips, stay where they are.
+  const eventBoxes = () => events.getByRole('button').evaluateAll(items => items.map(item => { const { x, y, width } = item.getBoundingClientRect(); return [x, y, width] }))
+  const eventsAt = await eventBoxes(), messagesAt = (await messages.boundingBox()).y
   await execution.getByRole('table', { name: 'Tasks', exact: true }).getByRole('button', { name: 'Load facts', exact: true }).click()
-  await expect(events.getByRole('button', { name: 'Task: Load facts' })).toBeVisible()
+  await expect(execution.getByRole('button', { name: 'Task: Load facts', exact: true })).toBeVisible()
+  expect(await eventBoxes()).toEqual(eventsAt)
+  expect((await messages.boundingBox()).y).toBe(messagesAt)
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 4 rows, 7 columns$/)
   expect((await calls('ssis.execution')).length).toBe(execReadsAfterOpen)
   // Details shows the run's facts and the parameters it used in place of the messages, without reading again.
@@ -333,20 +341,21 @@ try {
   await runView.getByRole('tab', { name: /^Messages/ }).click()
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 4 rows, 7 columns$/)
   // This run against the package's runs before it: a bar per run, this one marked; hovering a bar shows its card.
-  const runHistory = execution.getByRole('region', { name: 'This run against the last 2 runs', exact: true })
-  const runBars = runHistory.getByRole('group', { name: 'This run against the last 2 runs of Daily.dtsx', exact: true }).getByRole('button')
+  const runHistory = execution.getByRole('region', { name: 'This run and the one before it', exact: true })
+  const runBars = runHistory.getByRole('group', { name: 'This run of Daily.dtsx and the one before it', exact: true }).getByRole('button')
   await expect(runBars).toHaveCount(2)
   await expect(runBars.nth(1)).toHaveAttribute('aria-current', 'true')
-  // This run is named in words over its bar, inside the plot, and the bar's accessible name stays its run's description.
+  // This run is named in words over the plot, where no bar reaches, and within its width, and the bar's accessible name stays its run's description.
   const thisRun = runBars.nth(1).getByText('This run', { exact: true })
   await expect(thisRun).toBeVisible()
   await expect(runBars.nth(1)).toHaveAccessibleName(/^Execution 103 \(this run\): Failed/)
-  const [labelBox, barBox, plotBox] = await Promise.all([thisRun.boundingBox(), runBars.nth(1).boundingBox(), runHistory.getByRole('group', { name: /runs of Daily\.dtsx$/ }).boundingBox()])
-  expect(labelBox.y + labelBox.height).toBeLessThanOrEqual(barBox.y + 1)
+  const [labelBox, barBox, plotBox] = await Promise.all([thisRun.boundingBox(), runBars.nth(1).boundingBox(), runHistory.getByRole('group', { name: /^This run of Daily\.dtsx/ }).boundingBox()])
+  expect(labelBox.y + labelBox.height).toBeLessThanOrEqual(plotBox.y + 1)
+  expect(labelBox.x + labelBox.width).toBeGreaterThanOrEqual(barBox.x)
   expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(plotBox.x + plotBox.width + 1)
-  // Two runs leave the plot's right end empty: the median's label stays there, clear of the bars.
-  const medianLabel = runHistory.getByText(/^median /)
-  expect((await medianLabel.boundingBox()).x).toBeGreaterThan(barBox.x + barBox.width)
+  // The median's value is in the legend, over the plot and the marks.
+  const medianLabel = await runHistory.getByText('Median 00:00:03', { exact: true }).boundingBox()
+  expect(medianLabel.y + medianLabel.height).toBeLessThanOrEqual(labelBox.y)
   await runBars.nth(0).hover()
   await expect(runHistory.getByRole('tooltip')).toContainText('Execution 102')
   await expect(runHistory).toContainText('Failed after 00:00:06, +100% against the median 00:00:03')
@@ -413,7 +422,7 @@ try {
   await expect(history()).toContainText('1 of 3')
   await history().getByRole('button', { name: 'Forward', exact: true }).click()
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Execution 103'])
-  await expect(events.getByRole('button', { name: 'Task: Load facts' })).toBeVisible()
+  await expect(execution.getByRole('button', { name: 'Task: Load facts', exact: true })).toBeVisible()
   expect((await calls('ssis.execution')).length).toBe(reads)
   await execution.getByRole('region', { name: 'Tasks', exact: true }).dispatchEvent('mouseup', { button: 3, bubbles: true })
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB'])
@@ -440,6 +449,17 @@ try {
   await expect(runsShown.getByRole('radio', { name: 'All 4', exact: true })).toHaveAttribute('aria-checked', 'true')
   const packageBars = packageHistory.getByRole('group', { name: 'The last 4 runs of Daily.dtsx', exact: true }).getByRole('button')
   await expect(packageBars).toHaveCount(4)
+  // Two runs picked to compare are numbered over the plot, and picking them moves no bar.
+  const barBoxes = () => packageBars.evaluateAll(bars => bars.map(bar => { const { x, y, width, height } = bar.getBoundingClientRect(); return [x, y, width, height] }))
+  const barsAt = await barBoxes()
+  await packageHistory.getByRole('button', { name: 'Select 2 Runs', exact: true }).click()
+  await packageBars.nth(2).click()
+  await packageBars.nth(1).click()
+  await expect(packageBars).toHaveText(['', '1', '2', ''])
+  expect(await barBoxes()).toEqual(barsAt)
+  expect(await packageBars.nth(1).evaluate(bar => bar.firstElementChild.getBoundingClientRect().bottom <= bar.parentElement.getBoundingClientRect().top + 1)).toBe(true)
+  await packageHistory.getByRole('button', { name: 'Cancel Pick', exact: true }).click()
+  await expect(packageBars).toHaveText(['', '', '', ''])
   // A hovered bar keeps its outcome's colour (the buttons' hover background does not replace it).
   const resting = await packageBars.nth(1).evaluate(bar => getComputedStyle(bar).backgroundColor)
   await packageBars.nth(1).hover()

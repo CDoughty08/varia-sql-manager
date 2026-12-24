@@ -28,7 +28,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, type LiveHandle, type LiveService } from '../live/LiveService'
+import { documentOwner, isTransientResultError, type LiveHandle, type LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { PaneService } from '../services/panes'
@@ -160,6 +160,7 @@ export const operationsText = {
   notStoppable: (id: number) => `Operation ${id} cannot be stopped: only an execution or validation that is running or pending can be.`,
   noCatalog: 'This server has no SSIS Catalog. Create it on the Integration Services Catalogs node, or connect to a server that has one, then open Operations again.',
   failed: 'Operations stopped reading the catalog.',
+  disconnected: (server: string) => `${server} is not connected. Connect to it again to refresh these operations.`,
   noRuns: (name: string) => `The catalog has no runs of ${name} that this login may read.`,
   copyFailed: (message: string) => `Could not copy the rows: ${message}`,
   permissions: 'The catalog shows each login only the operations it has permission to read.',
@@ -1437,8 +1438,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (before?.pending || before?.status !== selected.status || !sameOperation(before, selected))
         this.patch(id, { selected })
     }, error => {
-      if (currentRead()) this.patch(id, { selected: undefined })
-      onUnexpectedError(error)
+      if (!currentRead()) return
+      this.patch(id, { selected: undefined })
+      if (!isTransientResultError(error)) onUnexpectedError(error)
     })
   }
 

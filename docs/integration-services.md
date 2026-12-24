@@ -143,10 +143,12 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   stale; choose that for the reason and **Refresh**. Stop results appear in a toast. Changing the selection or navigating to another page
   dismisses an unanswered confirmation and tells you which operation was left alone. During refresh or after a
   timeout you can still stop a running execution using the last known package path. The catalog check verifies
-  the path before sending the request.
+  the path before sending the request. When you disconnect the server and keep the tab, the header says **Disconnected**, the
+  tiles keep their last counts, dimmed, with the time they were read, and the filters turn grey until you connect again.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
-  a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
+  a row goes to that run, and the grid's selected run is outlined in the chart. Failed runs are tinted as in Operations, and
+  so are the errors and warnings among a run's messages. `ssis.packageRuns` reads it.
 - **A run** (Open on an operation, the package node's **Last Execution** — or **Current Live Execution** while the package is
   running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
@@ -158,7 +160,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   `OnProgress` / `PostExecute` events, and live **Data Flows** row counts from `catalog.execution_data_statistics`. Two ticks
   after reaching a final status, it settles cleanly into a finalized static view, whose live controls turn grey where they are.
   Below the header: a callout with where a failed run failed, which tasks never ran (the first three, then how many more) and
-  its first error (Show errors keeps only the errors); this run against the package's 29 runs before it (the run history, with
+  its first error (Show errors keeps only the errors); this run and the package's 29 before it (the run history, with
   a line saying how this run compares with the median, the success rate and the failures, and All runs to go to the package's
   runs) and the task timeline (each task's bar against the run, its usual end dashed, its time and how far it is from usual; a
   task in a loop says how many times it ran; the first 8 tasks, running ones, failed ones and the chosen one show, and Show all
@@ -169,6 +171,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   - **Messages**: chips for the SSIS events the run logged, in the order a run logs them (All, Problems, then PreValidate,
     PostValidate, PreExecute, Information, Warning, Error, TaskFailed and the rest, each with its count), and the messages in a
     core grid filling the rest of the page, newest first, with the grid's column filters, sort, Copy and Save Results As.
+    A task chosen on the timeline shows as a tag after the chips; its cross brings every task's messages back.
     Beside it (below it in a narrow document) the selected message reads whole, with its source, path, source type and code,
     and its own Copy: the grid shows one line of a message, and real ones run to paragraphs.
   - **Data Flows**: aggregated row counts and buffer counts per Data Flow path (`catalog.execution_data_statistics`, populated at
@@ -191,9 +194,11 @@ taller one, so it is not missed.
 A dashed line is the median of the succeeded (and completed) runs (between two middle runs, their mean; on a run page the
 header's usual duration), and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without reading
 numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out).
-The legend names each colour and mark. On a run page this run is outlined and labelled This run, so even a run of seconds
-against a median of minutes is easy to find (when the bars reach the right end, the median's label moves to the left, clear of it), and measured against the
-others (it is left out of the median).
+The legend names each colour and mark, and gives the median. On a run page this run is outlined and labelled This run in the
+row over the plot, clear of every bar, so even a run of seconds against a median of minutes is easy to find, and it is measured
+against the others (it is left out of the median).
+Two runs picked to compare (**Select 2 Runs**, or Shift+Click on a bar) carry their numbers, 1 for the older and 2 for the newer,
+in the same row, and are outlined inside their bars, where the grid's selected run is outlined around its own.
 
 Hovering anywhere in a run's column, or focusing its bar, shows its card: ID, status, start, duration against the median, errors, warnings (every operation
 message, as the package's runs count them, so a run that failed before its package logged can show an error the run's own

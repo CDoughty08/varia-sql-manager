@@ -65,6 +65,12 @@
 - **Short runs are easy to point at:** In the run history, anywhere in a run's column shows its card and opens it, and a run that failed within seconds has a bar you can see.
 - **Messages stay in view beside long task names:** The Source column of an execution's messages starts no wider than 200 pixels, so the message beside it shows. You can still widen it.
 - **Operations works in a narrow tab:** The filters fold behind a Filters button that says how many are on, so most of the height goes to the rows. Choose another execution appears only with a preview open, and takes the focus when the preview replaces the list.
+- **The run history's labels stay off its bars:** The median's value is in the legend, and This run stands over the chart, so neither covers a run or the text above.
+- **See which two runs you picked:** Runs chosen to compare are numbered 1 and 2 over their bars and outlined inside them, so they no longer look like the run selected in the grid.
+- **Filters no longer move when you choose one:** A filter's check mark has its own room or takes its icon's place, here and in Activity Monitor, Search Objects and the other panes with such filters. A task you choose on a run's timeline shows as a tag after the message filters, with one cross to take it off, and the messages stay where they are.
+- **Operations says when it is disconnected:** After Disconnect and Keep Tabs the header says Disconnected, the counts are dimmed and dated instead of saying Now, and the filters turn off. No error is logged any more.
+- **A run's history says what it covers:** The heading reads "This run and the 29 before it", or "The only run", instead of counting the run among the ones it is compared with.
+- **Failed runs stand out everywhere:** Failed runs in a package's list, and the errors and warnings among a run's messages, are tinted as in Operations. A warning's icon beside the messages is in the warning colour instead of the error red.
 - **The preview has the execution page's header:** It names the run once and has the same buttons, with Stop Operation in red and only while the run is live. Close stays at the top right.
 
 - **Clone and property override tables are visible:** Clone Environment shows its variables, with the fields for sensitive values and Skip, and Execute Package's Property overrides show their rows. Both were collapsed to nothing. Add override goes to the new row's Property path, also in a long list.

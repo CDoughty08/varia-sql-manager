@@ -1,4 +1,4 @@
-import type { ReactNode, WheelEvent } from 'react'
+import type { ReactNode, Ref, WheelEvent } from 'react'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import { formatCount } from '../results/status'
@@ -15,14 +15,25 @@ interface ChipProps {
   readonly title?: string
 }
 
-/** A filter toggle (`aria-pressed`): on, it is filled, outlined in the accent and checked, so the state is not color alone. */
+/**
+ * A filter toggle (`aria-pressed`): on, it is filled, outlined in the accent and checked, so the state is not color alone.
+ * It is as wide off as on, so choosing one never moves the others: the check takes the icon's place, and a chip without an
+ * icon (`data-plain`) keeps room for it.
+ */
 export function Chip({ label, pressed, onToggle, count, icon, disabled, title }: ChipProps) {
-  return <button type="button" className="chip" aria-pressed={pressed} disabled={disabled} title={title} onClick={onToggle}>
-    {pressed && <Icon name="check" />}
-    {icon && <Icon name={icon} />}
+  return <button type="button" className="chip" data-plain={icon ? undefined : ''} aria-pressed={pressed} disabled={disabled} title={title} onClick={onToggle}>
+    {pressed ? <Icon name="check" /> : icon && <Icon name={icon} />}
     <span>{label}</span>
     {count !== undefined && <span className="chip-count">{formatCount(count)}</span>}
   </button>
+}
+
+/** What a list is narrowed to by something other than the chips (a task chosen on a timeline), as a tag that takes it off: its
+ *  only icon is the cross, since it is there only while it applies. */
+export function ChipTag({ label, title, onRemove, disabled, buttonRef }: {
+  readonly label: string; readonly title: string; readonly onRemove: () => void; readonly disabled?: boolean; readonly buttonRef?: Ref<HTMLButtonElement>
+}) {
+  return <button ref={buttonRef} type="button" className="chip chip-tag" disabled={disabled} title={title} onClick={onRemove}><span>{label}</span><Icon name="close" /></button>
 }
 
 /** A labelled row of chips; each chip is its own button and tab stop, as a row of toggle buttons is. `dense` chips fit a

@@ -13,7 +13,7 @@ import { ssisExecutionSchema, ssisPackageRunsSchema, type SsisExecutionModel, ty
 import { cellPasses, keptRows, localFacet, withFilter } from '../src/renderer/src/grid/local-filter'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { SnapshotStore } from '../src/renderer/src/core/store'
-import { deltaText, durationCeiling, messageCell, messagesTable, nameList, overviewRows, parametersTable, percentile, runAxisLabels, runHistory, runOutcome, runsTable, shareText, timeline } from '../src/renderer/src/ssis/run-page'
+import { deltaText, durationCeiling, messageCell, messagesTable, nameList, overviewRows, packageRunsTitle, parametersTable, percentile, runAxisLabels, runHistory, runHistoryTitle, runOutcome, runsTable, shareText, timeline } from '../src/renderer/src/ssis/run-page'
 import { runVerdict } from '../src/renderer/src/ssis/RunHistory'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -118,9 +118,12 @@ describe('SSIS run page helpers', () => {
   })
   it('lists messages in the mock\'s columns, keeping line breaks and naming other control characters', () => {
     const table = messagesTable(model().messages)
-    expect(table.columns.map(column => column.name)).toEqual(['Time', 'Event', 'Source', 'Message', 'Execution path', 'Source type', 'Package'])
-    expect(table.columns.map(column => column.name)).toEqual(messageColumns.map(column => column.title))
-    expect(table.rows[0]).toEqual(['2026-11-15 02:32:05.123 +01:00', 'Error', 'Load facts', 'Line one\r\nLine two\tcol⟨U+0007⟩', '\\Daily\\Load facts', 'Control flow task', 'Daily.dtsx'])
+    expect(table.columns.map(column => column.name)).toEqual(['Time', 'Event', 'Source', 'Message', 'Execution path', 'Source type', 'Package', 'Tone'])
+    expect(table.columns.slice(0, -1).map(column => column.name)).toEqual(messageColumns.map(column => column.title))
+    expect(table.rows[0]).toEqual(['2026-11-15 02:32:05.123 +01:00', 'Error', 'Load facts', 'Line one\r\nLine two\tcol⟨U+0007⟩', '\\Daily\\Load facts', 'Control flow task', 'Daily.dtsx', 'error'])
+    // Tinted as the live list tints them, by a column the grid hides: a plain message is not.
+    expect(table.columns.at(-1)!.role).toBe('tone')
+    expect(messagesTable([110, 120, 70].map((type, index) => ({ id: index + 1, time: '2026-11-15T02:32:05Z', type, message: 'm' }))).rows.map(row => row.at(-1))).toEqual(['warning', 'error', null])
     expect(messageCell('a‮b')).not.toContain('‮')
   })
   it('lays out the run\'s details, its parameters (never a sensitive value) and a package\'s runs', () => {
@@ -129,8 +132,18 @@ describe('SSIS run page helpers', () => {
     const parameters = parametersTable(model().parameters)
     expect(parameters.rows).toEqual([['BatchSize', '5000', 'Int32', 'Package', 'Set for this run', 'No'], ['Password', 'Sensitive (not shown)', 'String', 'Project', 'Configured', 'Yes']])
     const runs = runsTable([{ id: 7, status: 7, started: '2026-11-15T02:31:00+01:00', ended: '2026-11-15T02:32:05+01:00', errors: 0, warnings: 2, caller: 'agent' }, { id: 6, status: 1, created: '2026-11-15T01:00:00+01:00' }])
-    expect(runs.columns.map(column => column.name)).toEqual(['ID', 'Status', 'Started', 'Duration', 'Errors', 'Warnings', 'Caller'])
-    expect(runs.rows).toEqual([['7', 'Succeeded', '2026-11-15 02:31:00 +01:00', '00:01:05', '0', '2', 'agent'], ['6', 'Created', '2026-11-15 01:00:00 +01:00', '', null, null, null]])
+    expect(runs.columns.map(column => column.name)).toEqual(['ID', 'Status', 'Started', 'Duration', 'Errors', 'Warnings', 'Caller', 'Tone'])
+    expect(runs.rows).toEqual([['7', 'Succeeded', '2026-11-15 02:31:00 +01:00', '00:01:05', '0', '2', 'agent', null], ['6', 'Created', '2026-11-15 01:00:00 +01:00', '', null, null, null, 'muted']])
+    // A failed run is tinted as in Operations.
+    expect(runs.columns.at(-1)!.role).toBe('tone')
+    expect(runsTable([4, 6, 3].map(status => ({ id: status, status }))).rows.map(row => row.at(-1))).toEqual(['error', 'error', 'muted'])
+  })
+  it('says which runs a history covers, whatever their number', () => {
+    expect([packageRunsTitle(1, 'Daily.dtsx'), packageRunsTitle(2, 'Daily.dtsx'), packageRunsTitle(1500, 'Daily.dtsx')])
+      .toEqual(['The only run of Daily.dtsx', 'The last 2 runs of Daily.dtsx', 'The last 1,500 runs of Daily.dtsx'])
+    expect([0, 1, 29].map(before => runHistoryTitle(before, false))).toEqual(['The only run', 'This run and the one before it', 'This run and the 29 before it'])
+    expect(runHistoryTitle(0, true)).toBe('This run, with none before it')
+    expect([0, 1].map(before => runHistoryTitle(before, false, 'Daily.dtsx'))).toEqual(['The only run of Daily.dtsx', 'This run of Daily.dtsx and the one before it'])
   })
   it('lists at most three task names in the run\'s callout, then how many more', () => {
     expect(nameList(['A'])).toBe('A')
