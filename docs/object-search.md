@@ -956,10 +956,11 @@ child's parent) show at once; reads start once the selection has rested 80 ms.
   server is asked again and merged in (its group keeps its previous answer meanwhile). A server that disconnects drops
   out, named in the summary.
 - **Results.** Each server's hits are a list "Results on *server*" under a collapsible header: colour, name,
-  environment tag (red PROD for Production) and its results or why it has none (indexing, an error, a problem with the
-  query), with "… *n* more" when the cap cut it short. Every hit starts with its kind's badge (T tables, V views,
+  environment tag (red PROD for Production) and its results or why it has none (indexing, an error, a regular
+  expression that took too long there), with "… *n* more" when the cap cut it short. Every hit starts with its kind's badge (T tables, V views,
   P procedures and triggers, F functions, C columns; `searchKind.*` theme keys; "?" for an unknown kind, shown as an
-  Object in details and not revealable) and ends with its path.
+  Object in details and not revealable) and ends with its path. A pattern that is not valid is the same on every server:
+  the summary says so once, the box is marked invalid, and no headers show.
 - **Keys.** The list is one tab stop, roving to a header while focused, walked as a tree grid: ↑ and ↓ move through
   headers and shown hits (↑ on a group's first hit reaches its header); ← on a hit goes to its header; ← and → on a
   header collapse and expand (→ on an expanded header goes to its first hit); Page keys, Home and End walk the hits. A

@@ -689,10 +689,10 @@ internal sealed record ObjectSearchHit(ObjectRefDto Object, string Folder, strin
 internal sealed record BigQueryShardsDto(string Prefix, int Count, string First, string Last);
 internal sealed record ViaRefDto(string Schema, string Name, string Folder);
 /// <summary>The best Limit hits of Total; Partial when the search stopped at its budget or candidate cap. Problem: why the
-/// pattern cannot be searched for (no hits then). Cold carries continuation state for tab: searches with on-disk tiers;
+/// pattern cannot be searched for (no hits then), or with TimedOut that a valid one took too long here. Cold carries continuation state for tab: searches with on-disk tiers;
 /// OnDisk names what relevant items remain on disk ("objects", "columns", or "definitions") for Ctrl+Q and Object Explorer's box.</summary>
 internal sealed record ObjectSearchResult(List<ObjectSearchHit> Hits, int Total, bool Partial, long ElapsedMs, ObjectIndexStatus Index, string? Problem = null,
-    ObjectSearchColdState? Cold = null, string? OnDisk = null);
+    ObjectSearchColdState? Cold = null, string? OnDisk = null, bool? TimedOut = null);
 
 /// <summary>scripting.script: one object for Script As (the wizard will send many), a verb of the catalogue, and every
 /// scripting option (src/shared/scripting/schema.ts). Cancellation is a CANCEL frame for the request.</summary>

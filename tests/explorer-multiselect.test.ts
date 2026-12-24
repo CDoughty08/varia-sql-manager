@@ -11,7 +11,8 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import ExplorerPane from '../src/renderer/src/explorer/ExplorerPane'
 import ExplorerTree from '../src/renderer/src/explorer/ExplorerTree'
 import { ExplorerService } from '../src/renderer/src/explorer/ExplorerService'
-import { PinnedServerRow } from '../src/renderer/src/explorer/ExplorerRow'
+import ExplorerRow, { PinnedServerRow, type RowActions } from '../src/renderer/src/explorer/ExplorerRow'
+import { RowKind, type TreeNode } from '../src/renderer/src/explorer/tree-model'
 import { stylesheetRules } from './fixtures/css-rules'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -1110,6 +1111,34 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     }
   })
 
+  it('selects a row by a right-click on its star, Unpin, Reconnect or Remove button, and takes a click on an empty arrow slot as the row\'s', async () => {
+    const harness = createExplorerHarness('win32'), { workbench } = harness
+    const { targetId } = connectSql(workbench, 'buttons-sql')
+    workbench.connectionTargets.completeDisconnect(workbench.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())!)
+    workbench.explorer.settle()
+    const lost = workbench.explorer.node(serverRowId(workbench, 'buttons-sql'))!
+    const leaf: TreeNode = { ...lost, kind: 'login', ref: { type: 'object', object: { kind: 'login', name: 'app' } }, label: 'app', icon: 'person', level: 2, hasChildren: false, expanded: false, lost: false, connectionLifecycle: undefined }
+    const rows: TreeNode[] = [lost, { ...leaf, id: 901, kind: 'bqProject', ref: { type: 'object', object: { kind: 'bqProject', name: 'shop' } }, label: 'shop', bigQueryProjectRole: 'starred' }, { ...leaf, id: 902, label: 'pinned', pinnedItem: true }, { ...leaf, id: 903 }]
+    const actions = { select: vi.fn(), toggle: vi.fn(), click: vi.fn(), unpin: vi.fn(), toggleProjectStar: vi.fn(), reconnect: vi.fn(), remove: vi.fn() }
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); workbench.dispose() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: harness.renderer, children: rows.map(node => createElement(ExplorerRow, {
+      key: node.id, rowId: node.id, kind: RowKind.Node, top: 0, level: node.level, posinset: 1, setsize: 1, node, rev: 0, text: '', selected: false, draggable: false, active: false, color: undefined, actions: actions as unknown as RowActions, menuTarget: () => {}
+    })) })) })
+    for (const [id, name] of [[lost.id, 'Reconnect buttons-sql'], [lost.id, 'Remove buttons-sql from Explorer'], [901, 'Star shop'], [902, 'Unpin pinned']] as const) {
+      const button = host.querySelector(`[data-row-id="${id}"] button[aria-label="${name}"]`)!
+      actions.select.mockClear()
+      // The button's own press leaves the selection alone.
+      await act(async () => { button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })) })
+      expect(actions.select, name).not.toHaveBeenCalled()
+      await act(async () => { button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 })) })
+      expect(actions.select.mock.calls, name).toEqual([[id]])
+    }
+    await act(async () => { host.querySelector('[data-row-id="903"] .oe-twistie')!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1, ctrlKey: true })) })
+    expect(actions.click.mock.calls).toEqual([[903, expect.objectContaining({ ctrlKey: true })]])
+    expect(actions.toggle).not.toHaveBeenCalled()
+  })
+
   it('gives a right-click on the Rename box\'s schema the box\'s own menu, so the row\'s cannot commit a half-typed name', async () => {
     const table: ExplorerNode = { ref: { type: 'object', object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' } }, label: 'dbo.Orders', icon: 'table', hasChildren: false }
     const harness = createExplorerHarness('win32', () => ({ nodes: [table], elapsedMs: 1, total: 1 })), { workbench } = harness
@@ -1254,6 +1283,21 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       pinnedBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, ctrlKey: true }))
     })
     expect(workbench.explorer.getSnapshot().multiSelected).toEqual([s2, s1])
+    // While servers are picked, each picked one is filled and named selected; one that is not picked, or is disconnected, is neither.
+    const targets = ['band-sql-3', 'band-sql-4'].map(server => connectSql(workbench, server).targetId)
+    await act(async () => {
+      workbench.connectionTargets.completeDisconnect(workbench.connectionTargets.beginDisconnect(targets[1], crypto.randomUUID())!)
+      workbench.explorer.settle()
+    })
+    const filled = () => [...host.querySelectorAll('.explorer-pin-band .explorer-pinned-server')].map(button => {
+      const name = button.getAttribute('aria-label')!
+      return [/band-sql-\d/.exec(name)![0], button.hasAttribute('data-selected'), /, selected\b/.test(name)]
+    })
+    const picked = [['band-sql-1', true, true], ['band-sql-2', true, true], ['band-sql-3', false, false], ['band-sql-4', false, false]]
+    for (const server of ['band-sql-1', 'band-sql-3', 'band-sql-4']) {
+      await act(async () => { workbench.explorer.select(serverRowId(workbench, server), { preserveMultiSelect: true }) })
+      expect(filled(), server).toEqual(picked)
+    }
   })
 
   it('coalesces rapid ExplorerTree scroll bursts into a single rAF update landing on the final scroll offset', async () => {

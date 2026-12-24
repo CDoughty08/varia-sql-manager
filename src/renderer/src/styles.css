@@ -553,10 +553,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* A length, so its ch is the chip's font's wherever it is read, the glyph's included. */
 @property --oe-chip-least { syntax: '<length>'; inherits: true; initial-value: 0px; }
 /* On a one-line row a chip shows its word whole, or only its glyph and count (--oe-chip-least) where the end has no room for
-   the word; a chip after the first then wraps away. While
-   the end measures what it needs, 100% is nothing, and the chip then asks for its whole word. */
+   the word; a chip after the first then wraps away. While the end measures what it needs, 100% is nothing, and the chip then
+   asks for its whole word. In a narrow pane its padding shrinks, more slowly than the row, so a wider pane never takes a word
+   away again. */
 .oe-end > .oe-chips {
-  --oe-chip-pad: 6px; --oe-chip-glyph: calc(2 * var(--oe-chip-pad) + var(--varia-glyph-sm)); --oe-chip-count: calc(var(--oe-chip-glyph) + var(--varia-space-1) + var(--oe-chip-digits, 0) * 1ch + 1px);
+  --oe-chip-pad: clamp(3px, 12cqw - 25px, 6px); --oe-chip-glyph: calc(2 * var(--oe-chip-pad) + var(--varia-glyph-sm)); --oe-chip-count: calc(var(--oe-chip-glyph) + var(--varia-space-1) + var(--oe-chip-digits, 0) * 1ch + 1px);
   flex: 1 1 var(--oe-chip-glyph); flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; height: 18px; max-width: max-content;
   font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums;
 }
@@ -570,17 +571,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @container explorer-row (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
 /* A pinned row also holds its pin button, so in a narrow pane a chip leaves out its glyph beside its word: out of the flow, the
    glyph is inside only a chip as narrow as one without its word, and the word only in a wider one. */
-@container explorer-row (18em < width <= 24em) {
+@container explorer-row (width <= 24em) {
   .oe-pinned-item .oe-chips > .status-pill { position: relative; justify-content: flex-end; }
   .oe-pinned-item .oe-chips > .status-pill > :is(.codicon, .icon) { position: absolute; inset-inline-start: clamp(-100px, (var(--oe-chip-least) + 0.5px - 100%) * 9999, var(--oe-chip-pad)); }
   .oe-pinned-item .oe-chips > .status-pill > .status-pill-label { max-width: clamp(0px, (100% + 2 * var(--oe-chip-pad) - var(--oe-chip-least) - 0.5px) * 9999, 100vw); }
-}
-/* In the narrowest pane a chip is its glyph, with its count when it has one: a letter or two of its word says nothing. A
-   server's chip has a line with only the address on it, so it keeps its word for as long as that fits. */
-@container explorer-row (width <= 18em) {
-  .oe-end > .oe-chips { --oe-chip-pad: 3px; }
-  .oe-end > .oe-chips > .status-pill { justify-content: center; }
-  .oe-end > .oe-chips > .status-pill > .status-pill-label { display: none; }
 }
 /* Chips whose view waits for a live slot are its last read's: faded and outlined, so a stale Running never reads as current. */
 .oe-chips.waiting > .status-pill { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
@@ -4745,10 +4739,12 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .object-search-pane-status { display: flex; align-items: center; gap: var(--varia-space-1); }
 .object-search-pane-status > .object-search-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* With the searched server's name: the name gives way first, down to room for its first letter and the end it keeps (--kept-end,
-   in characters). Where that is still too long the counts take a line of their own, so the name is not cut twice. */
-.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server) { display: flex; flex-wrap: wrap; white-space: pre; }
-.object-search-scope-server { flex: 1 1 max(5em, 1.25em + var(--kept-end, 0) * 0.65em); min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
-.object-search-scope-summary { flex: none; max-width: 100%; white-space: pre-wrap; }
+   in characters). Where that is still too long the counts take a line of their own, so the name is not cut twice. The dot is in
+   the name's margin, before the counts: on a line of their own that is outside the summary, which clips it. */
+.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server) { display: flex; flex-wrap: wrap; overflow-x: clip; white-space: pre; }
+.object-search-scope-server { flex: 1 1 max(5em, 1.25em + var(--kept-end, 0) * 0.65em); min-width: 0; max-width: max-content; margin-inline-end: 1em; overflow: hidden; text-overflow: ellipsis; }
+.object-search-scope-summary { position: relative; flex: none; max-width: 100%; white-space: pre-wrap; }
+.object-search-scope-dot { position: absolute; inset-inline-end: 100%; width: 1em; text-align: center; white-space: pre; }
 .object-search-pane-status:has(> .object-search-summary:empty):not(:has(button)) { display: none; }
 .object-search-popover-button { flex: none; color: var(--varia-objectExplorer-actionForeground); }
 .object-search-popover-button[data-active], .object-search-type-button[data-active], .object-search-type-button[aria-expanded="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }

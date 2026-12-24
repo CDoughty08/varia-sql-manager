@@ -40,6 +40,9 @@ describe('server names in narrow places', () => {
     expect(declared('.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server)', 'flex-wrap')).toEqual(['wrap'])
     // Any shrink of its own would wrap the counts by a fraction of a pixel.
     expect(declared('.object-search-scope-summary', 'flex')).toEqual(['none'])
+    // The dot before them is in the name's margin: beside the name it takes that room, on a line of their own it is outside the summary.
+    expect([declared('.object-search-scope-dot', 'position'), declared('.object-search-scope-dot', 'inset-inline-end'), declared('.object-search-scope-dot', 'width')]).toEqual([['absolute'], ['100%'], declared('.object-search-scope-server', 'margin-inline-end')])
+    expect(declared('.object-search-pane-status > .object-search-summary:has(> .object-search-scope-server)', 'overflow-x')).toEqual(['clip'])
   })
   it('holds the text for screen readers in a positioned box, so a list that scrolls clips it', () => {
     expect(renderToStaticMarkup(createElement(MiddleEllipsis, { start: 'PROD', end: '-WEST-01', spoken: true })))

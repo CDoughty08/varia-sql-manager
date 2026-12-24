@@ -6,6 +6,7 @@ import ConnectDialog, { sqlRowText } from '../src/renderer/src/ConnectDialog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ConnectionLibrary, ConnectionProfile, ConnectionProfileInput } from '../src/shared/connections'
+import type { BigQueryConnectionProfile } from '../src/shared/bigquery-connections'
 import type { ConnectionOptions, VariaApi } from '../src/shared/contracts'
 import { connectionDefaults, connectionKey } from '../src/shared/connections'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -22,7 +23,7 @@ const profile = (name: string, value: number, autoReconnect?: ConnectionProfile[
 
 async function mount(initialAutoReconnect?: 'inherit' | 'on' | 'off', setup: {
   initial?: ConnectionOptions; initialTargetId?: string; holdLibrary?: boolean
-  profiles?: ConnectionProfile[]; savedPasswords?: string[]; rejectedPasswords?: string[]
+  profiles?: ConnectionProfile[]; savedPasswords?: string[]; rejectedPasswords?: string[]; bigQueryProfiles?: BigQueryConnectionProfile[]
   beforeRender?: (workbench: ReturnType<typeof workbenchFixture>) => Promise<void> | void
 } = {}) {
   const workbench = workbenchFixture(), host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
@@ -32,7 +33,7 @@ async function mount(initialAutoReconnect?: 'inherit' | 'on' | 'off', setup: {
   const held = deferred<void>()
   const loadConnectionLibrary = vi.fn<VariaApi['loadConnectionLibrary']>(async () => {
     if (setup.holdLibrary) await held.promise
-    return { ok: true, value: { library, savedPasswords: setup.savedPasswords ?? [], ...(setup.rejectedPasswords?.length ? { rejectedPasswords: setup.rejectedPasswords } : {}), windowsIdentity: 'DOMAIN\\reader', passwordStorage: { available: true }, bigQuery: { profiles: [] } } }
+    return { ok: true, value: { library, savedPasswords: setup.savedPasswords ?? [], ...(setup.rejectedPasswords?.length ? { rejectedPasswords: setup.rejectedPasswords } : {}), windowsIdentity: 'DOMAIN\\reader', passwordStorage: { available: true }, bigQuery: { profiles: setup.bigQueryProfiles ?? [] } } }
   })
   const saveConnectionProfile = vi.fn<VariaApi['saveConnectionProfile']>(async value => {
     const input = value as ConnectionProfileInput
@@ -1041,14 +1042,17 @@ describe('closing with a new, unsaved connection', () => {
 })
 
 describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
-  it('keeps the end of a server\'s own name in the lists and leads the second line with its domain', async () => {
+  it('keeps the end of a server\'s own name, and of a BigQuery project, in the lists and leads the second line with its domain', async () => {
     const own = (value: number, server: string, displayName = ''): ConnectionProfile => ({ ...profile('', value, 'inherit'), options: { ...connectionDefaults('win32'), server, displayName, authentication: 'sql', username: 'reader' } })
-    const view = await mount(undefined, { profiles: [own(20, 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local'), own(21, 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local', 'Reporting'), own(22, 'sql-07')] })
+    const view = await mount(undefined, { profiles: [own(20, 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local'), own(21, 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local', 'Reporting'), own(22, 'sql-07')],
+      bigQueryProfiles: ['', 'Shop'].map((displayName, index) => ({ id: id(30 + index), options: { provider: 'bigquery', project: 'contoso-analytics-warehouse-prod', authentication: 'gcloud', ...displayName ? { displayName } : {} }, favorite: false, lastConnected: '2026-11-12T10:00:00.000Z' })) })
     const rows = [...view.host.querySelectorAll('.connection-choice')].map(row => ({ parts: [...row.querySelectorAll('strong .middle-ellipsis > span')].map(part => part.textContent), spoken: row.querySelector('strong .visually-hidden')?.textContent, detail: row.querySelector('small')!.textContent }))
     expect(rows).toEqual(expect.arrayContaining([
       { parts: ['PROD-SQLCLUSTER-EU', '-WEST-01'], spoken: 'PROD-SQLCLUSTER-EU-WEST-01', detail: 'corp.contoso.local · reader' },
       { parts: [], spoken: undefined, detail: 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local · reader' },
-      { parts: [], spoken: undefined, detail: 'reader' }
+      { parts: [], spoken: undefined, detail: 'reader' },
+      expect.objectContaining({ parts: ['contoso-analytics-wareho', 'use-prod'], spoken: 'contoso-analytics-warehouse-prod' }),
+      { parts: [], spoken: undefined, detail: expect.stringMatching(/^contoso-analytics-warehouse-prod · /) }
     ]))
   })
   it('deduplicates Favorites out of Recent Connections, clears filter via the clear button, and restores removed recent profiles with recency and password notice on Undo', async () => {

@@ -247,7 +247,8 @@ bidirectional-text characters are removed from names, and the window chrome only
   `busy` while a choice is applied, which keeps the focus `disabled` would lose; icon-only toggles, cards with a description and choices of more
   than four are drawn otherwise), the `page-tab` class for a page's or dialog's tabs, the smaller filled
   `ssis-sub-tab` for views of one thing (a package's canvases, a comparison's surfaces), both with `TabLabel`, which keeps
-  the room of the selected weight, `Tile` with `failureTone` for a count of failures, `ZoomControls` for a graph's zoom, and `document-verb` for the actions in a page's header. Two kinds of box
+  the room of the selected weight, `Tile` with `failureTone` for a count of failures, `ZoomControls` for a graph's zoom, `MiddleEllipsis`
+  with `nameEnds` for a name whose end tells it apart (with `spoken`, unless an accessible name already has the full text), and `document-verb` for the actions in a page's header. Two kinds of box
   are not search boxes: the typed line of a picker (the command palette, Go to Result), where Escape closes the picker, and
   the labelled fields of a filter form (Folder or Project in Integration Services Operations), where Escape puts back what
   applies. One search box does not use the component: the results toolbar's, which holds a match count, steps and what to

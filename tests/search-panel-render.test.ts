@@ -7,7 +7,7 @@ import type { ObjectSearchHit } from '../src/shared/explorer/search'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import { hitKey, serverHitKey, type ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
+import { hitKey, mergeAnswers, serverHitKey, type ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
 import SearchPanel, { captureLogicalAnchor, pageFromLogical, searchVirtualThreshold, sliceVirtualWindow, slowAnswerMs } from '../src/renderer/src/search/SearchPanel'
 import { stylesheetRules } from './fixtures/css-rules'
 import { selectorParts } from './fixtures/css-cascade'
@@ -740,5 +740,31 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     const right = { ...invalid, problem: undefined }
     await put({ text: 'x', servers: servers.map(server => ({ ...server, result: right })), result: right })
     expect(input().hasAttribute('aria-invalid')).toBe(false)
+  })
+
+  it('keeps every server\'s group when a valid regular expression took too long on one, and does not call the box invalid', async () => {
+    const { host, objectSearch, asked, indexStatus, render } = searchPanel()
+    const problem = 'The regular expression took too long on one definition.', slow = { hits: [], total: 0, partial: true, elapsedMs: 1, index: indexStatus, problem, timedOut: true as const }
+    const query = { text: '(a+)+$', regex: true }, put = (patch: object) => act(async () => { objectSearch.setQuery('s1', patch as Record<string, unknown>) })
+    const first = { connectionId: 'c1', label: 'srv-1', result: slow }, invalid = () => host.querySelector('[data-object-search-focus]')!.hasAttribute('aria-invalid')
+    const notes = () => [...host.querySelectorAll('.object-search-group-note')].map(note => note.textContent), summary = () => host.querySelector('.object-search-summary')!.textContent
+    await render('tab')
+    const search = (second: object) => {
+      const servers = [first, { connectionId: 'c2', label: 'srv-2', ...second }]
+      return put({ ...query, allServers: true, asked: { ...asked, ...query }, servers, result: mergeAnswers(servers) })
+    }
+    await search({ error: 'The connection was lost.' })
+    expect([notes(), invalid()]).toEqual([[problem, 'The connection was lost.'], false])
+    expect(summary()).toContain('srv-1 could not be searched · srv-2 could not be searched')
+    await search({ pending: true })
+    expect([notes(), invalid()]).toEqual([[problem, 'searching…'], false])
+    expect(summary()).toContain('srv-1 could not be searched · srv-2 searching…')
+    // Nor does a server without a match hide it behind "No objects match".
+    await search({ result: { ...slow, partial: false, problem: undefined, timedOut: undefined } })
+    expect([notes(), invalid()]).toEqual([[problem, '0 results'], false])
+    // One server, in Object Explorer's band: said of that server.
+    await put({ allServers: false, servers: undefined, result: slow })
+    await render('pane')
+    expect([summary(), invalid()]).toEqual([`srv-1 · ${problem}`, false])
   })
 })

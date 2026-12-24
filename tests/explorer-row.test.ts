@@ -391,8 +391,14 @@ describe('Object Explorer row styles', () => {
   it('leave out a pinned row\'s chip glyph beside its word in a narrow pane, where its pin button takes that room from the name', () => {
     const narrow = stylesheetRules().filter(rule => rule.at.length === 1 && rule.at[0].startsWith('@container') && rule.selector.startsWith('.oe-pinned-item .oe-chips'))
     expect(narrow.flatMap(rule => rule.declarations)).toContainEqual({ property: 'position', value: 'absolute' })
-    // Where the narrowest pane leaves out the words instead, the glyph is all the chip has.
-    expect([...new Set(narrow.map(rule => rule.at[0]))]).toEqual(['@container explorer-row (18em < width <= 24em)'])
+    expect([...new Set(narrow.map(rule => rule.at[0]))]).toEqual(['@container explorer-row (width <= 24em)'])
+  })
+  it('leave a chip its word at any width it fits in: no width hides it', () => {
+    expect(stylesheetRules().filter(({ selector, declarations }) => selector.includes('.oe-chips') && selector.includes('.status-pill-label') && declarations.some(({ property }) => property === 'display'))).toEqual([])
+  })
+  it('put a live status notice before the listing\'s name and age in the footer, which wrap away from it', () => {
+    const footer = '.explorer-footer:has(> .explorer-live)'
+    expect([declared('.explorer-footer', 'flex-wrap'), declared(footer, 'flex-wrap'), declared(footer, 'align-content')]).toEqual([['wrap'], ['wrap-reverse'], ['flex-end']])
   })
   it('keep a preset environment whole at any width: the server\'s name gives way beside it', () => {
     expect([declared('.oe-end > .environment-tag:not([data-custom])', 'flex'), declared('.oe-end > .environment-tag:not([data-custom])', 'max-width')]).toEqual([['none'], ['none']])

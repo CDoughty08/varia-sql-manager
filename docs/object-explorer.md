@@ -459,7 +459,7 @@ accessible name say as of when; they come back by themselves once a slot frees. 
 end that gives way: a preset environment's tag (PROD, STAGING), the item count and connection dot keep their size, a custom
 environment's tag is capped, and the label gives up the row's empty space first. A narrowing pane drops whole parts
 instead of cutting them: a chip becomes its glyph and count (its words are in the row's tooltip) as soon as its word does
-not fit whole, or in the narrowest pane, and is not shown without room for those. A pinned row's chips leave out their
+not fit whole, and is not shown without room for those. In a narrow pane a pinned row's chips leave out their
 glyphs first, to keep their words. In the footer, the listing's name shortens first, then the count of connected
 servers is not shown; how old the listing is shows whole, except that a live status notice comes before both.
 

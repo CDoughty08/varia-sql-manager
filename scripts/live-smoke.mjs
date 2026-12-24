@@ -259,19 +259,19 @@ try {
     const swept = await appData.evaluate((row, { part, kind }) => {
       const pill = row.querySelector(part.statusPill), label = pill.querySelector(part.statusPillLabel), value = pill.querySelector(part.statusPillValue), glyph = pill.firstElementChild
       const end = row.querySelector(part.explorerEnd), name = row.querySelector(part.explorerLabel), text = name.textContent, before = row.style.width
-      const range = row.ownerDocument.createRange(), seen = { whole: 0, gone: 0, cut: [] }
+      const range = row.ownerDocument.createRange(), seen = { whole: 0, gone: 0, cut: [], again: [] }
       const added = kind && !row.matches(kind) ? kind.slice(1) : undefined
       range.selectNodeContents(label)
       if (added) row.classList.add(added)
       name.textContent = 'Customer_Orders_Archive_2009'
-      for (let width = 190; width <= 480; width += 3) {
+      for (let width = 170; width <= 480; width += 3) {
         row.style.width = `${width}px`
         const box = pill.getBoundingClientRect(), outer = end.getBoundingClientRect(), inside = element => { const { left, right } = element.getBoundingClientRect(); return left >= box.left - 0.5 && right <= box.right + 0.5 }
         // The word's box holds the gap before it, which its text is indented by.
         const words = range.getBoundingClientRect(), shown = label.getBoundingClientRect(), fits = inside(value) && box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5
         // Without room for the glyph and the count the whole chip wraps out of the row's end.
         if (box.top >= outer.bottom - 0.5 || box.bottom <= outer.top + 0.5) continue
-        if (fits && shown.width <= parseFloat(getComputedStyle(label).textIndent) + 1 && inside(glyph)) seen.gone++
+        if (fits && shown.width <= parseFloat(getComputedStyle(label).textIndent) + 1 && inside(glyph)) { seen.gone++; if (seen.whole) seen.again.push(width) }
         else if (fits && shown.width >= words.width - 0.5 && words.right <= shown.right + 0.5) seen.whole++
         else seen.cut.push([width, box.width, shown.width, words.width])
       }
@@ -281,8 +281,21 @@ try {
       return seen
     }, { part, kind })
     expect(swept.cut, kind).toEqual([])
+    // Nor does a wider pane take a word away again.
+    expect(swept.again, kind).toEqual([])
     expect(Math.min(swept.whole, swept.gone), `${kind} ${JSON.stringify(swept)}`).toBeGreaterThan(0)
   }
+  // Beside a short name the word shows in the narrowest pane too: no width leaves it out where it fits.
+  expect(await appData.evaluate((row, part) => {
+    const label = row.querySelector(part.statusPillLabel), text = label.textContent, before = row.style.width, range = row.ownerDocument.createRange()
+    label.textContent = 'RO'
+    row.style.width = '200px'
+    range.selectNodeContents(label)
+    const whole = range.getBoundingClientRect().right <= label.getBoundingClientRect().right + 0.5
+    label.textContent = text
+    row.style.width = before
+    return whole
+  }, part)).toBe(true)
   // A server's name with room beside it is whole, however short the part before its cut; without room, that part goes first.
   const cuts = await statusServer.evaluate((row, part) => {
     const name = row.querySelector(part.explorerLabel), kept = [...name.childNodes], box = row.ownerDocument.createElement('span'), before = row.style.width

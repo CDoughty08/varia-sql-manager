@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiResult, ExplorerChildrenResult, ExplorerNode, VariaApi } from '../src/shared/contracts'
-import { folderSpecs, kindSpecs, type FolderId } from '../src/shared/explorer/catalog'
+import { folderSpecs, kindSpecs, schemaGroupList, type FolderId } from '../src/shared/explorer/catalog'
 import type { ExplorerChildrenParams, ObjectRef } from '../src/shared/explorer/refs'
 import { explorerChildrenParamsSchema } from '../src/shared/explorer/schema'
 import { EventBus } from '../src/renderer/src/core/events'
@@ -205,6 +205,54 @@ describe('Object Explorer: Group by Schema', () => {
     for (let turn = 0; turn < 4; turn++) await settle()
     expect(f.labels().slice(3)).toEqual(['      Tables', '      Programmability'])
     expect(f.explorer.getSnapshot().selected).toBe(f.find('Tables'))
+  })
+
+  /** Lists AppData's last schema, hr, on a second page of its own; `hold` keeps that page back. */
+  const pageSchemas = (f: ReturnType<typeof fixture>, hold?: Promise<void>) => {
+    const answer = f.api.explorerChildren.getMockImplementation()!
+    f.api.explorerChildren.mockImplementation(async params => {
+      const whole = await answer(params)
+      if (!whole.ok || !params.groupBySchema || params.node.type !== 'object') return whole
+      if (!params.cursor) return { ok: true, value: { ...whole.value, nodes: whole.value.nodes.slice(0, -1), cursor: `v1.${schemaGroupList}.page2` } }
+      await hold
+      return { ok: true, value: { ...whole.value, nodes: whole.value.nodes.slice(-1) } }
+    })
+  }
+  const settled = async () => { for (let turn = 0; turn < 8; turn++) await settle() }
+
+  it('waits for a database\'s last page before it selects again, when the row selected now goes with that page', async () => {
+    const f = fixture(true)
+    await f.open('a.example', 'Databases', 'AppData', 'dbo')
+    f.explorer.select(f.find('dbo'))
+    f.toggle(false)
+    await settled()
+    f.explorer.select(f.find('Tables'))
+    pageSchemas(f)
+    f.toggle(true)
+    await settled()
+    expect(f.labels().slice(3)).toEqual(['      Programmability', '      dbo', '        Tables', '        Programmability', '      hr'])
+    expect(f.explorer.getSnapshot().selected).toBe(f.find('dbo'))
+  })
+
+  it('opens and selects nothing more in a database whose server the user collapses while its rows are on their way back', async () => {
+    const f = fixture(true)
+    await f.open('a.example', 'Databases', 'AppData', 'hr', 'Tables')
+    f.explorer.select(f.find('People'))
+    f.toggle(false)
+    await settled()
+    let release = () => {}
+    pageSchemas(f, new Promise<void>(resolve => { release = resolve }))
+    f.toggle(true)
+    await settled()
+    const server = f.find('a.example'), database = f.find('AppData')
+    f.explorer.close(server)
+    release()
+    await settled()
+    f.explorer.open(server)
+    f.explorer.continueLoading(database)
+    await settled()
+    expect(f.labels().slice(3)).toEqual(['      Programmability', '      dbo', '      hr'])
+    expect(f.explorer.getSnapshot().selected).toBe(server)
   })
 
   it('opens a database collapsed meanwhile as it was, without moving the selection to it', async () => {

@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { nameEnds, serverNameParts } from '../../../shared/server-name.ts'
-import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexLeftOutCause, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectIndexStoreState, type ObjectSearchHit, type ObjectSearchOnDiskKind } from '../../../shared/explorer/search.ts'
+import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexLeftOutCause, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectIndexStoreState, type ObjectSearchHit, type ObjectSearchOnDiskKind, type ObjectSearchResult } from '../../../shared/explorer/search.ts'
 import { pagePath, settingDef } from '../../../shared/settings/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
 import { observeResize } from '../core/windows'
@@ -577,6 +577,9 @@ export function noMatchDetail(entries: readonly IndexEntry[], typed: boolean): s
 /** D15 note shown in Ctrl+Q and Object Explorer's search box when relevant index parts are on disk. */
 export const onDiskNote = (kind: ObjectSearchOnDiskKind): string => `Some ${kind} are on disk. Search Objects searches them.`
 
+/** Why the query itself cannot be searched for, on any server; a valid pattern that took too long on one is that server's own problem. */
+const refusedQuery = (result: ObjectSearchResult | undefined): string | undefined => result?.timedOut ? undefined : result?.problem
+
 /** A group's own note, beside its server's name: its results, or what kept them back, and whether its answer is on its way. */
 export function groupNote(group: ServerGroup, entry: IndexEntry | undefined): string {
   if (group.error) return group.error
@@ -610,7 +613,7 @@ export function allServersSummary(document: SearchDocumentState, indexes: Readon
         parts.push(`${group.label} still indexing (${numbers.format(entry.done)} of ${count(entry.total, unit)})`)
       }
     }
-    if (group.error) parts.push(`${group.label} could not be searched`)
+    if (group.error || group.result?.problem && !group.pending) parts.push(`${group.label} could not be searched`)
   }
   if (document.coldScanning) parts.push('scanning on disk…')
   if (result?.partial) parts.push('a search stopped early; narrow it to see everything')
@@ -877,7 +880,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     let firstHitStop: number | undefined
     if (spanning) {
       // The query itself is wrong (an invalid regular expression): every server says the same, and the status line says it once.
-      const groups = state.result?.problem ? [] : serverGroups(state)
+      const groups = refusedQuery(state.result) ? [] : serverGroups(state)
       const collapsedSet = new Set(state.collapsed ?? [])
       const groupLayouts: GroupLayout[] = []
       const headIds: string[] = []
@@ -1225,10 +1228,11 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const asked = !!(result && state.asked?.text)
   // An All servers search on its way shows what has landed, its pending servers named, once one server has answered.
   const landing = spanning && !!state.servers?.some(answer => answer.pending) && state.servers.some(answer => !answer.pending)
-  const summary = landing && !state.error ? result?.problem ?? allServersSummary(state, indexes)
+  const refused = refusedQuery(result)
+  const summary = landing && !state.error ? refused ?? allServersSummary(state, indexes)
     : state.requestId ? 'Searching…'
     : state.error ? state.error
-    : result?.problem ? result.problem
+    : refused || result?.problem && !spanning ? result!.problem!
     : spanning && result && asked ? allServersSummary(state, indexes)
     : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing ${numbers.format(result.hits.length)}` : ''}${state.coldScanning ? ` · scanning on disk (${numbers.format(state.coldUnitsDone ?? 0)} of ${numbers.format(state.coldUnitsTotal ?? 0)})…` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
     : ''
@@ -1256,7 +1260,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be. What is
   // wrong with the query is no server's.
   const liveServers = pane ? connectionList.filter(isLiveConnection) : []
-  const searched = liveServers.length > 1 && (!result?.problem || state.requestId || state.error) ? workbench.connections.get(state.connectionId) : undefined
+  const searched = liveServers.length > 1 && (!refused || state.requestId || state.error) ? workbench.connections.get(state.connectionId) : undefined
   const briefName = (server: { readonly displayName?: string; readonly server: string }) => server.displayName || serverNameParts(server.server).name
   // Beside a server of the same short name it is the whole address: only the domain tells the two apart.
   const sharesName = searched && !searched.displayName && liveServers.some(server => server.server !== searched.server && briefName(server).toLowerCase() === briefName(searched).toLowerCase())
@@ -1384,7 +1388,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     }
   }
   const pinHitIndex = focusInList.current ? current : undefined
-  const hitsView = asked && !result!.problem && result!.hits.length === 0 && !state.requestId && !state.coldScanning
+  const hitsView = asked && !result!.problem && !(spanning && state.servers?.some(answer => answer.result?.problem)) && result!.hits.length === 0 && !state.requestId && !state.coldScanning
     ? <EmptyState icon="search" title="No objects match" detail={noMatchDetail(Object.values(indexes), state.types.length > 0)} />
     : spanning
       // Each server's hits are a list of their own, named by the server, below a header that collapses it; the arrows walk
@@ -1417,7 +1421,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     <div className="object-search-query">
       <div className="object-search-bar">
         <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
-          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} aria-invalid={!!result?.problem || undefined} onChange={text => set({ text })} onKeyDown={onInputKey}>
+          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} aria-invalid={!!refused || undefined} onChange={text => set({ text })} onKeyDown={onInputKey}>
           {pane ? <SearchPopover label={`Search options${optionsActive ? ': active' : ''}`} title="Search options" icon="settings-gear" compact active={optionsActive}>
             {(['caseSensitive', 'wholeWord', 'regex'] as const).map((key, index) => <label key={key} className="object-search-check">
               <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match Case', 'Match Whole Word', 'Use Regular Expression'][index]}</span>
@@ -1444,7 +1448,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       {pane ? <div className="object-search-pane-status">
         <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status" style={searchedName?.end ? { '--kept-end': [...searchedName.end].length } as CSSProperties : undefined}>{showHits && paneSummary ? searchedName === undefined ? paneSummary : <>
           <span className="object-search-scope-server" title={searchedTitle}><MiddleEllipsis {...searchedName} spoken /></span>
-          <span className="object-search-scope-summary"> · {paneSummary}</span>
+          <span className="object-search-scope-summary"><span className="object-search-scope-dot"> · </span>{paneSummary}</span>
         </> : ''}</p>
         {showHits && <SearchPopover label="Search and index details" title="Search details" icon="info" compact>
           <p className="object-search-index" title={freshnessTitle(index)}>{indexText}</p>{memoryNote && <p className="object-search-index">{memoryNote}</p>}{diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}{summary && <p className="object-search-index">{summary}</p>}

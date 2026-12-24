@@ -25,7 +25,6 @@ import { nameEnds } from '../../../shared/server-name.ts'
 
 const numbers = new Intl.NumberFormat('en-US')
 
-/** Row actions the tree carries out: selection, the chevron, and a lost server's buttons. */
 /**
  * Whether a primary press or click belongs to a part of the row with its own action, which leaves the selection alone: the
  * arrow of a row that expands, or a button at its end. The arrow's slot in a row without one is the row's, as its name is.
@@ -47,6 +46,7 @@ export function recoveryLabel(action: TreeAction): string | undefined {
 /** Pointer mousedown fields forwarded to GestureService and secondary-click checks (never raw modifier reads). */
 export type RowMouseEvent = GestureEvent & { readonly button: number; readonly target?: EventTarget | null; readonly preventDefault?: () => void }
 
+/** Row actions the tree carries out: selection, the chevron, and a lost server's buttons. */
 export interface RowActions {
   select(rowId: number): void
   /** Top-level server row press: handles checkbox toggle, `grid.secondaryClick`, and plain selection; defers draggable `mod+click` to `serverClick`. */

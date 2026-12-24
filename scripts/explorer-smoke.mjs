@@ -1896,27 +1896,32 @@ try {
   // 40% rule, is what cuts the label.
   await pane.evaluate(element => { element.style.width = '200px' })
   const narrow = await tagFit('PRODUCTION EU WEST')
-  // A preset's word is never cut, and a database's chip is its whole glyph there, or gone, never a slice.
+  // A preset's word is never cut, and a database's chip has its whole word there where that fits, or its glyph, or is gone, never a slice.
   expect(await tagFit('STAGING')).toMatchObject({ whole: true, dotInside: true })
-  const chipFit = await (await explorerRow(page, 'server-a', 'Databases', 'AppData')).evaluate((row, part) => ['', '15px'].map(room => {
+  const chipFit = await (await explorerRow(page, 'server-a', 'Databases', 'AppData')).evaluate((row, part) => [['RO', ''], ['OFFLINE', '30px'], ['OFFLINE', '15px']].map(([word, room]) => {
     const end = row.querySelector(part.explorerEnd), chips = document.createElement('span'), pill = document.createElement('span'), glyph = document.createElement('span'), label = document.createElement('span')
     chips.className = part.explorerChips.slice(1)
     pill.className = part.statusPill.slice(1) + ' small'
     glyph.className = 'codicon codicon-warning'
     label.className = part.statusPillLabel.slice(1)
-    label.textContent = 'OFFLINE'
+    label.textContent = word
     pill.append(glyph, label)
     chips.append(pill)
     end.append(chips)
     // A deeper row leaves its end less room.
     end.style.maxWidth = room
     const box = end.getBoundingClientRect(), shown = pill.getBoundingClientRect(), mark = glyph.getBoundingClientRect()
-    const state = shown.top >= box.bottom || shown.bottom <= box.top ? 'gone' : mark.left >= Math.max(box.left, shown.left) && mark.right <= Math.min(box.right, shown.right) && !label.getClientRects().length ? 'glyph' : 'slice'
+    // The word's box holds the gap before it, which its text is indented by.
+    const range = row.ownerDocument.createRange()
+    range.selectNodeContents(label)
+    const letters = range.getBoundingClientRect(), wordBox = label.getBoundingClientRect(), whole = mark.left >= Math.max(box.left, shown.left) - 0.5 && mark.right <= Math.min(box.right, shown.right) + 0.5
+    const state = shown.top >= box.bottom || shown.bottom <= box.top ? 'gone' : !whole ? 'slice' : wordBox.width <= parseFloat(getComputedStyle(label).textIndent) + 1 ? 'glyph'
+      : letters.right <= Math.min(wordBox.right, box.right) + 0.5 ? 'word' : 'slice'
     chips.remove()
     end.style.maxWidth = ''
     return state
   }), part)
-  expect(chipFit).toEqual(['glyph', 'gone'])
+  expect(chipFit).toEqual(['word', 'glyph', 'gone'])
   await pane.evaluate(element => { element.style.width = '' })
   expect(narrow).toMatchObject({ whole: false, capped: true, dotInside: true })
   exact(narrow)
