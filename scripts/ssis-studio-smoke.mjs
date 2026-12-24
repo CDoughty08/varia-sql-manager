@@ -863,8 +863,8 @@ try {
   await expect(varsGrid).toBeVisible()
   await expect(varsGrid.getByLabel('Variable name BatchDate')).toHaveValue('BatchDate')
   await expect(varsGrid.getByLabel('Variable name RowThreshold')).toHaveValue('RowThreshold')
-  // The whole bar fits and Add Variable, the pane's main action, is always in it; at the default window size the grid fits
-  // too, so its last column needs no scrolling. In a narrower pane the bar may scroll, but never under or over More actions.
+  // The whole bar fits and Add Variable, the pane's main action, is always in it. In a narrower pane the bar may scroll,
+  // but never under or over More actions.
   const varsBar = page.getByRole('toolbar', { name: 'Package Variables toolbar' })
   for (const width of [1440, 1200]) {
     await resizeContent(application, page, width, 900)
@@ -874,17 +874,15 @@ try {
     }
     await expect.poll(reach, { timeout: 15_000 }).toEqual(width === 1440 ? { width, overflow: 0, covered: [] } : { width, covered: [] })
     await expect(varsBar.getByRole('button', { name: 'Add Variable', exact: true })).toBeInViewport({ ratio: 1 })
-    if (width === 1440) {
-      const [grid, remove] = await Promise.all([varsGrid.locator('xpath=..').boundingBox(), varsGrid.getByRole('button', { name: 'Delete variable User::BatchDate', exact: true }).boundingBox()])
-      expect(remove.x + remove.width).toBeLessThanOrEqual(grid.x + grid.width)
-    }
   }
   await resizeContent(application, page, 1600, 1000)
   // The pane says what it is for as long as that leaves Save in view.
   const varsPane = page.getByRole('region', { name: /^Package Variables — / })
-  for (const [width, titled] of [[660, true], [610, true], [500, false]]) {
+  for (const [width, titled] of [[830, true], [660, true], [610, true], [500, false]]) {
     await varsPane.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
     await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: titled })
+    // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
+    if (width === 830) await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
     if (titled) await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
   }
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
