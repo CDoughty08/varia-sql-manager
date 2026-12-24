@@ -500,7 +500,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-twistie { flex: none; width: 16px; height: 16px; display: grid; place-items: center; margin-left: 4px; color: var(--varia-objectExplorer-chevronForeground); }
 .oe-icon { position: relative; flex: none; width: 16px; height: 16px; display: grid; place-items: center; color: var(--varia-objectExplorer-objectIconForeground); }
 .oe-icon.folder { color: var(--varia-objectExplorer-folderIconForeground); }
-:is(.oe-icon, .oe-filtered) > .oe-badge { position: absolute; right: -3px; bottom: -3px; font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
+.oe-icon .oe-badge { position: absolute; right: -3px; bottom: -3px; font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
 .oe-badge[data-badge="disabled"], .oe-badge[data-badge="error"] { color: var(--varia-errorForeground); }
 .oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-descriptionForeground); }
 .oe-badge[data-badge="noAccess"] { color: var(--varia-warningForeground); }
@@ -576,7 +576,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  * row and clipped. So a folder never looks unfiltered.
  */
 .oe-filtered { position: relative; flex: none; height: var(--varia-row); line-height: var(--varia-row); }
-.oe-filtered > .oe-badge { inset: calc((var(--varia-row) - 16px) / 2 - 2px - var(--varia-row)) auto auto calc(var(--oe-indent) + 47px - var(--varia-glyph-badge)); }
+.oe-filtered .oe-badge { position: absolute; top: calc((var(--varia-row) - 16px) / 2 - 2px - var(--varia-row)); left: calc(var(--oe-indent) + 47px - var(--varia-glyph-badge)); font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
 .oe-filtered, .explorer-row.progress .oe-text { color: var(--varia-objectExplorer-countForeground); }
 .explorer-row[aria-selected="true"] .oe-label, .explorer-row[aria-selected="true"] .oe-filtered, .explorer-row[aria-selected="true"] .oe-text, .explorer-row[aria-selected="true"] .oe-actions button, .explorer-row[aria-selected="true"] .oe-count { color: inherit; }
 .oe-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
