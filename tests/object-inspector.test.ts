@@ -653,7 +653,7 @@ describe('FactGrid, CapabilityChips, RatioBar and FieldHintStrip clearing', () =
     expect(decls('.inspector-pane-flow .property-field').find(d => d.property === 'column-gap')?.value).toBe('0')
     expect(decls('.varia-sash').find(d => d.property === 'touch-action')?.value).toBe('none')
     expect(decls('.inspector-vitals-rail, .inspector-vitals-sash, .inspector-vitals-toggle', '@container inspector-frame (max-width: 680px)').find(d => d.property === 'display')?.value).toBe('none')
-    expect(decls('.page-tab[aria-selected="true"]', '@media (forced-colors: active)').find(d => d.property === 'border-bottom-color')?.value).toBe('Highlight')
+    expect(decls('.page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled)', '@media (forced-colors: active)').find(d => d.property === 'background')?.value).toBe('Highlight')
     expect(decls('.ratio-bar-seg, .ratio-bar-swatch', '@media (forced-colors: active)').find(d => d.property === 'forced-color-adjust')?.value).toBe('none')
     expect(decls('.ratio-bar-seg[data-series="2"], .ratio-bar-swatch[data-series="2"]', '@media (forced-colors: active)').some(d => d.property === 'background')).toBe(true)
   })
