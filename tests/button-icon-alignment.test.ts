@@ -131,7 +131,7 @@ describe('button-icon alignment CSS contract', () => {
   it('centers Agent split-caret, icon-only, and timeline zoom buttons while leaving left-aligned and status buttons intact', () => {
     expect(valueOf('.agent-job-start-split > button + button', 'justify-content')).toBe('center')
     expect(valueOf('.agent-alert-chip > button[aria-label^="Remove"], .agent-proxy-chip > button', 'justify-content')).toBe('center')
-    expect(valueOf('.agent-step-banner > button[aria-label="Dismiss"], .agent-last-run-head > button, .lfv-deleted > button', 'justify-content')).toBe('center')
+    expect(valueOf('.agent-step-banner > button[aria-label="Dismiss"], .agent-last-run-head > button', 'justify-content')).toBe('center')
     expect(valueOf('.agent-timeline-zoom', 'display')).toBe('inline-flex')
     expect(valueOf('.agent-timeline-zoom', 'align-items')).toBe('center')
     expect(valueOf('.agent-timeline-zoom', 'justify-content')).toBe('center')
@@ -204,7 +204,7 @@ describe('button-icon alignment DOM structure', () => {
     expect(directIcon(button).map(el => el.getAttribute('data-icon'))).toEqual(['warning'])
   })
 
-  it('renders direct-child SVG .icon on OperatorsDocument Send test e-mail button', async () => {
+  it('renders a direct-child envelope codicon on OperatorsDocument Send test e-mail button', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -218,9 +218,8 @@ describe('button-icon alignment DOM structure', () => {
     const sendButton = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(btn => btn.textContent?.includes('Send test e-mail'))!
     const icons = directIcon(sendButton)
     expect(icons).toHaveLength(1)
-    expect(icons[0].tagName.toLowerCase()).toBe('svg')
-    expect(icons[0].classList.contains('icon')).toBe(true)
-    expect(icons[0].getAttribute('data-icon')).toBe('agent-operator')
+    expect(icons[0].classList.contains('codicon')).toBe(true)
+    expect(icons[0].getAttribute('data-icon')).toBe('mail')
   })
 
   it('keeps TitleBar mnemonic buttons free of direct-child icons', async () => {

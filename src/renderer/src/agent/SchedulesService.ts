@@ -23,6 +23,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
 import { decodeKeptState, encodeKeptState, keptAgentText } from '../../../shared/agent/kept.ts'
 import type { QueryDocument } from '../documents'
+import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
 export type SchedulesView = 'all' | 'unused' | 'disabled'
@@ -51,10 +52,11 @@ export interface SchedulesState {
   /** Delete's confirmation is showing for the selected schedule. */
   readonly confirmDelete?: boolean
   readonly error?: ActionError
-  readonly notice?: string
   readonly revision: number
   /** Reopened by hot exit or AutoRecover (AG-6g) and not read since: the drafts keep the schedules they began from (their save guards). */
   readonly restored?: true
+  /** A save, switch or delete went through but the schedules have not been read since: the list is older than the server until a Refresh. */
+  readonly unread?: true
   /** Grid (the default) or Timeline, and the Timeline's window (AG-14). */
   readonly mode?: SchedulesMode
   readonly span?: TimelineSpan
@@ -68,6 +70,8 @@ export interface SchedulesServiceOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'describeObject' | 'executeObjectAction' | 'cancelObjectActions'> & Partial<Pick<VariaApi, 'agentProfile'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'setDirty' | 'activate' | 'getSnapshot'> & Partial<Pick<DocumentService, 'openKeptCustom' | 'subscribe' | 'update'>>
   readonly connections: ExternalStore<readonly LiveConnection[]>
+  /** Where what the last action did, or why it failed, is said. */
+  readonly notices?: DocumentNotices
   /** Opens a job's document (the Timeline's click and Enter, AG-14); throws when it cannot. */
   readonly openJob?: (connectionId: string, name: string) => void
   /** Focus the document: its filter, or (`name`) the selected schedule's Name field, where New schedule puts the caret. */
@@ -78,6 +82,8 @@ export interface SchedulesServiceOptions extends CustomDocumentTargetOptions {
 
 export const schedulesText = {
   readFailed: "The schedules could not be read.",
+  reading: 'Reading the schedules…',
+  busy: { saving: 'Saving the schedule…', toggling: 'Saving the schedule…', deleting: 'Deleting the schedule…' },
   lost: 'The connection closed; whether the change was saved is unknown. Refresh to check.',
   disconnected: 'The connection is closed. Reconnect, then Refresh.',
   saved: (name: string) => `Saved ${name}.`,
@@ -85,6 +91,7 @@ export const schedulesText = {
   deleted: (name: string) => `Deleted ${name}.`,
   enabled: (name: string, on: boolean) => `${on ? 'Enabled' : 'Disabled'} ${name}.`,
   savedUnread: 'Saved, but the schedules could not be read again:',
+  unreadLabel: 'Refresh to see changes',
   inUse: (count: number) => `${count === 1 ? 'A job uses' : `${count} jobs use`} it: detach ${count === 1 ? 'it' : 'them'} first, or keep the schedule. Varia never forces a delete.`,
   deleteConfirm: (name: string) => `Delete the schedule ${name}? It cannot be undone.`,
   readOnly: (owner: string | undefined) => `Owned by ${owner ?? 'another login'}: only its owner and sysadmin can change its settings. You can still attach and detach your own jobs.`,
@@ -116,6 +123,8 @@ export const schedulesText = {
 } as const
 
 const sameGuard = (a: AgentScheduleRecord, b: AgentScheduleRecord) => a.version === b.version && a.modified === b.modified
+/** A save whose draft is kept on top of the schedule as read again when someone changed it first. */
+const keepsStale = (save: AgentScheduleSave) => save.op === 'update' || save.op === 'create'
 const fallback = (code: ActionError['code'], message: string): ActionError => ({ code, message, retryable: code !== 'STALE' && code !== 'NOT_FOUND' })
 /** The schedules a view and filter show, in the read's order (including loaded non-sysadmin "Used by" job names). */
 export function visibleSchedules(model: AgentSchedulesModel | undefined, view: SchedulesView, filter: string, scheduleJobs?: SchedulesState['scheduleJobs']): readonly AgentScheduleRecord[] {
@@ -171,6 +180,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   readonly kind = 'agentSchedules' as const
   readonly inSaveAll = false
   private readonly newId: () => string
+  private readonly feedback: DocumentFeedback
   private readonly registration: Disposable
   private readonly stopConnections: () => void
   private readonly requests = new Map<string, Set<string>>()
@@ -178,6 +188,8 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   private readonly generations = new Map<string, number>()
   /** Each document's latest schedules read: an older one that answers later is dropped. */
   private readonly reads = new Map<string, number>()
+  /** The connection a reopened document last tried its first read on (AG-6g), until a read lands: a failed one is tried again only on a new connection or by Refresh. */
+  private readonly rereadOn = new Map<string, string>()
   /** Each schedule's jobs read under way (below sysadmin), by document and schedule. */
   private readonly jobReads = new Map<string, Promise<void>>()
   /** A schedule name asked for before the first describe lands (Search Objects › Open in Schedules). */
@@ -187,6 +199,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
 
   constructor(private readonly options: SchedulesServiceOptions) {
     super({ documents: {} })
+    this.feedback = new DocumentFeedback(options.notices)
     this.targetBindings = new CustomDocumentTargets(options)
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.registration = options.documents.registerProvider(this)
@@ -239,11 +252,13 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   /** Refresh: the schedules read again; drafts stay (a save then meets the version guard), except those of schedules that are gone. */
   refresh(id: string): void {
     if (!this.canRefresh(id)) return
-    this.patch(id, { phase: 'loading', error: undefined, notice: undefined })
-    void this.describe(id)
+    this.feedback.clear(id)
+    this.patch(id, { phase: 'loading', error: undefined })
+    void this.describe(id, undefined, undefined, !!this.get(id)?.restored)
   }
-  /** Reads the schedules; true when this read landed (not failed, dropped for a later one, or closed). */
-  private async describe(id: string, notice?: string, select?: string): Promise<boolean> {
+  /** Reads the schedules; true when this read landed (not failed, dropped for a later one, or closed). With `reread`, it is there to put
+   *  a reopened document's kept drafts on the schedules as read now (AG-6g), and says so. */
+  private async describe(id: string, notice?: string, select?: string, reread = false): Promise<boolean> {
     const connectionId = this.connectionOf(id)
     if (!this.get(id) || !connectionId) return false
     // Only the latest read lands: one started before a later one (a Refresh and then a toggle's read) is dropped.
@@ -256,7 +271,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     if (!model) {
       this.pendingNames.delete(id)
       const error = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error ?? fallback('SQL_ERROR', schedulesText.readFailed)
-      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...error, message: `${schedulesText.savedUnread} ${error.message}` } : error })
+      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: reread || notice ? { ...error, message: `${reread ? keptAgentText.rereadFailed('schedules') : schedulesText.savedUnread} ${error.message}` } : error })
       return false
     }
     const ids = new Set(model.schedules.map(record => String(record.id)))
@@ -267,11 +282,18 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
       ? model.schedules.find(record => record.name === wantedName) ?? model.schedules.find(record => record.name.toLowerCase() === wantedName.toLowerCase())
       : undefined
     const selected = select ?? (matched ? String(matched.id) : current.selected === newScheduleKey || (current.selected && ids.has(current.selected)) ? current.selected : undefined)
+    // Kept drafts wait for the first read that lands, whatever asked for it: a Refresh or the read after a save as much as the reconnect's.
+    const kept = !!current.restored || this.rereadOn.has(id)
+    this.rereadOn.delete(id)
+    const gone = kept ? Object.keys(current.drafts).filter(key => !(key in drafts) && this.draftChanged(id, key)).length : 0
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1)
     this.patch(id, {
-      phase: 'ready', model, drafts, selected, scheduleJobs: undefined, error: undefined, notice, revision: current.revision + 1,
+      phase: 'ready', restored: undefined, unread: undefined, model, drafts, selected, scheduleJobs: undefined, error: undefined, revision: current.revision + 1,
       ...matched ? { mode: 'grid' as const, view: 'all' as const, filter: '' } : {}
     })
+    if (gone) this.feedback.sayLost(id, namedNotice(this.noticeName(id), keptAgentText.schedulesGone(gone)))
+    if (reread && this.isDirty(id)) this.feedback.say(id, namedNotice(this.noticeName(id), gone ? keptAgentText.schedulesOthers : keptAgentText.reread('schedules')))
+    if (notice) this.feedback.say(id, notice)
     this.dirtyChanged(id)
     if (matched) this.options.focus?.(id, 'selected')
     if (current.operatorRole && this.roleReads.get(id) !== connectionId) this.patch(id, { operatorRole: undefined })
@@ -475,7 +497,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
       if (!connectionId || !this.live(id) || !this.options.openJob) throw new Error(schedulesText.disconnected)
       this.options.openJob(connectionId, name)
     } catch (error) {
-      this.patch(id, { error: fallback('SQL_ERROR', error instanceof Error ? error.message : schedulesText.openFailed), notice: undefined })
+      this.patch(id, { error: fallback('SQL_ERROR', error instanceof Error ? error.message : schedulesText.openFailed) })
     }
   }
   /** The Timeline's Open schedule: back to the grid with the schedule selected (the filter and view cleared where they would hide it). */
@@ -501,9 +523,9 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     if (!state || state.busy) return
     this.pendingNames.delete(id)
     // The editor shows only in the grid view, so New schedule (and Duplicate, and New › Schedule… on the Agent node) switches to it.
-    if (state.drafts[newScheduleKey]) { this.patch(id, { mode: 'grid', selected: newScheduleKey, confirmDelete: undefined, notice: schedulesText.newPending }); this.options.focus?.(id, 'name'); return }
+    if (state.drafts[newScheduleKey]) { this.patch(id, { mode: 'grid', selected: newScheduleKey, confirmDelete: undefined }); this.feedback.say(id, namedNotice(this.noticeName(id), schedulesText.newPending), 'info'); this.options.focus?.(id, 'name'); return }
     const fields = from ? { ...from, name: schedulesText.copyName(from.name) } : defaultSchedule(this.now(id).date)
-    this.patch(id, { mode: 'grid', drafts: { ...state.drafts, [newScheduleKey]: { fields, jobs: [] } }, selected: newScheduleKey, confirmDelete: undefined, error: undefined, notice: undefined })
+    this.patch(id, { mode: 'grid', drafts: { ...state.drafts, [newScheduleKey]: { fields, jobs: [] } }, selected: newScheduleKey, confirmDelete: undefined, error: undefined })
     this.dirtyChanged(id)
     this.options.focus?.(id, 'name')
   }
@@ -526,7 +548,8 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     // A name the user changed is theirs to keep; an unchanged one gets "(copy)", as Duplicate names it.
     const created = this.get(id)?.drafts[newScheduleKey]
     const renamed = msdbTrim(draft.fields.name) !== (draft.base ?? record).name
-    this.patch(id, { notice: schedulesText.savedAsNew(record.name, draft.jobs.length > 0), ...created && renamed ? { drafts: { ...this.get(id)!.drafts, [newScheduleKey]: { ...created, fields: { ...created.fields, name: draft.fields.name } } } } : {} })
+    if (created && renamed) this.patch(id, { drafts: { ...this.get(id)!.drafts, [newScheduleKey]: { ...created, fields: { ...created.fields, name: draft.fields.name } } } })
+    this.feedback.say(id, schedulesText.savedAsNew(record.name, draft.jobs.length > 0), 'info')
   }
   /** Drops the selected schedule's unsaved edits (the new one's draft goes). */
   discard(id: string): void {
@@ -580,7 +603,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const name = save.name ?? this.record(id, key)?.name ?? ''
     const outcome = await this.execute(id, 'saving', save)
     if (!outcome) {
-      if ((save.op === 'update' || save.op === 'create') && this.get(id)?.error?.code === 'STALE') await this.keepStale(id, key)
+      try { if (keepsStale(save) && this.get(id)?.error?.code === 'STALE') await this.keepStale(id, key) } finally { this.feedback.release(id) }
       return false
     }
     const current = this.get(id)
@@ -588,9 +611,9 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const { [key]: _saved, ...drafts } = current.drafts
     this.patch(id, { drafts })
     this.dirtyChanged(id)
-    // A created schedule is selected once read: the newest of that name (sp_add_schedule allows duplicates).
-    await this.readAfter(id, 'saving', save.op === 'create' ? schedulesText.created(name) : schedulesText.saved(name), save.op === 'create' ? undefined : key)
-    if (save.op === 'create') {
+    // A created schedule is selected once read: the newest of that name (sp_add_schedule allows duplicates, so an older read may hold another).
+    const read = await this.readAfter(id, 'saving', save.op === 'create' ? schedulesText.created(name) : schedulesText.saved(name), save.op === 'create' ? undefined : key)
+    if (read && save.op === 'create') {
       const created = this.get(id)?.model?.schedules.filter(record => record.name === name).sort((a, b) => b.id - a.id)[0]
       if (created) this.select(id, String(created.id))
     }
@@ -673,13 +696,13 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   /** The read after a save, toggle, delete or STALE, with the document still busy: neither an edit begun from the schedules as they
    *  were nor another toggle (whose read would drop this one) can start until it lands. */
   private async readAfter(id: string, busy: NonNullable<SchedulesState['busy']>, notice?: string, select?: string): Promise<boolean> {
-    this.patch(id, { busy })
+    this.patch(id, { busy, ...notice ? { unread: true as const } : {} })
     try { return await this.describe(id, notice, select) } finally { this.patch(id, { busy: undefined }) }
   }
   private async execute(id: string, busy: NonNullable<SchedulesState['busy']>, save: AgentScheduleSave): Promise<boolean> {
     const connectionId = this.connectionOf(id)
     if (!connectionId || !this.live(id)) { this.patch(id, { error: fallback('CONNECTION_LOST', schedulesText.disconnected) }); return false }
-    this.patch(id, { busy, error: undefined, notice: undefined })
+    this.patch(id, { busy, error: undefined })
     const result = await this.request(id, requestId => this.options.api.executeObjectAction({ action: 'agentSchedule', connectionId, requestId, target: { kind: 'agent' }, agentSchedule: save }))
     if (!this.get(id)) return false
     this.patch(id, { busy: undefined })
@@ -687,6 +710,8 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined
     if (value && !value.error) return true
     if (value?.error) {
+      // Said once keepStale knows what changed (saveSelected releases it).
+      if (keepsStale(save) && value.error.code === 'STALE') this.feedback.hold(id)
       const record = save.schedule ? this.get(id)?.model?.schedules.find(item => item.id === save.schedule!.id) : undefined
       this.patch(id, { error: value.error.code === 'IN_USE' && record ? { ...value.error, message: schedulesText.inUse(record.jobCount) } : value.error })
       return false
@@ -720,8 +745,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const selected = typeof extra['selected'] === 'string' && (extra['selected'] === newScheduleKey || extra['selected'] in drafts || model.schedules.some(record => String(record.id) === extra['selected'])) ? extra['selected'] : undefined
     const document = this.options.documents.openKeptCustom('agentSchedules', agentSchedulesTabName, kept.database ?? 'msdb', kept.targetId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
-    this.put({ id: document.id, server: value.server, phase: 'ready', model, view, filter, ...selected !== undefined ? { selected } : {}, drafts, revision: 1, restored: true,
-      error: fallback('CONNECTION_LOST', keptAgentText.restored('schedules', value.server)) })
+    this.put({ id: document.id, server: value.server, phase: 'ready', model, view, filter, ...selected !== undefined ? { selected } : {}, drafts, revision: 1, restored: true })
     this.options.documents.setDirty(document.id, true)
     const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
     if (live) this.options.documents.update?.(document.id, { connectionId: live })
@@ -731,18 +755,18 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   /** Reopened documents whose target is now connected read the schedules again; drafts of schedules still there stay. */
   private readRestored(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
-      if (!state.restored || !this.live(state.id) || this.requests.get(state.id)?.size) continue
-      const model = state.model, kept = Object.keys(state.drafts).filter(key => key !== newScheduleKey)
-      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined, notice: undefined })
-      void this.describe(state.id, keptAgentText.reread('schedules')).then(landed => {
+      const connectionId = this.connectionOf(state.id)
+      if (!state.restored || !connectionId || this.requests.get(state.id)?.size) continue
+      if (!this.live(state.id)) { this.rereadOn.delete(state.id); continue }
+      if (this.rereadOn.get(state.id) === connectionId) continue
+      this.rereadOn.set(state.id, connectionId)
+      const model = state.model
+      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
+      void this.describe(state.id, undefined, undefined, true).then(landed => {
         const after = this.get(state.id)
-        if (!landed && after && after.model === model && !this.live(state.id)) this.patch(state.id, { restored: true, ...after.phase === 'loading' ? { phase: 'ready' as const } : {} })
-        else if (landed && after) {
-          // Drafts of schedules deleted on the server since are dropped by the read; the notice says so rather than claiming them restored.
-          const gone = kept.filter(key => !(key in after.drafts)).length
-          if (gone) this.patch(state.id, { notice: keptAgentText.schedulesGone(gone) })
-          this.dirtyChanged(state.id)
-        }
+        if (!this.live(state.id)) this.rereadOn.delete(state.id)
+        // As kept until a read lands: the next connection's, or a Refresh.
+        if (!landed && after && after.model === model) this.patch(state.id, { restored: true, ...after.phase === 'loading' ? { phase: 'ready' as const } : {} })
       })
     }
   }
@@ -758,6 +782,8 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.feedback.clear(id)
+    this.rereadOn.delete(id)
     this.pendingNames.delete(id)
     this.cancel([...this.requests.get(id) ?? []])
     this.requests.delete(id)
@@ -788,7 +814,12 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const next = { ...state, ...patch } as SchedulesState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
+    this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({
+      name: this.noticeName(id), context: this.noticeName(id), ...next.unread ? { actions: [{ label: 'Refresh', run: () => this.refresh(id) }] } : {}
+    }))
   }
+  /** What a notification about the list, or an error that names no schedule, is named for. */
+  private noticeName(id: string): string { return `${agentSchedulesTabName} on ${this.get(id)?.server ?? ''}` }
   private put(state: SchedulesState): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
   live(id: string): boolean {

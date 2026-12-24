@@ -2211,6 +2211,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .rg-rn.cur { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 .rg-c { position: absolute; top: 0; height: 20px; box-sizing: border-box; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: clip; unicode-bidi: isolate; contain: strict; border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
+/* A live value outgrows its column between one look and the next, so a cut one says so. */
+.rg[data-grow-columns] .rg-c { text-overflow: ellipsis; }
 .rg-c.is-num { text-align: right; font-variant-numeric: tabular-nums; }
 .rg-c.is-null { color: var(--varia-resultsGrid-nullForeground); background-color: var(--varia-resultsGrid-nullBackground); font-style: italic; }
 /* The ellipsis hides the text under it, so it is opaque: the grid's colour under the cell's own layers. */
@@ -3746,19 +3748,41 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
    is, its name and state, its controls and verbs), a fact line, sections with their list, and the Script drawer. */
 .document-frame { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; background: var(--varia-editor-background); color: var(--varia-foreground); }
 /* One row wherever the document is wider than the narrow layout: a live document's pill changes its words while people
-   read, so the header's height must not follow them. The crumbs give way first, then the subtitle, then the title:
-   the crumbs by so much more that the others lose no fraction of a pixel, which would cut their last letters. */
+   read, so the header's height must not follow them. The crumbs give way first, then the subtitle, the state's words and last the
+   title: the shrink factors are so far apart that what falls to the next one rounds to nothing (a hair would already end it in an ellipsis) before the one ahead has given all. */
 .document-header { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); flex: none; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-2); }
 .document-heading { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--varia-space-0) var(--varia-space-2); flex: 1 1 0; min-width: 0; }
-.document-crumbs { flex: 0 1000000 auto; min-width: 0; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
+.document-crumbs { flex: 0 1e15 auto; min-width: 0; overflow: hidden; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
 /* Each chevron sits as far from the crumb before it as from what follows it, the title included. */
-.document-crumbs ol { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: var(--varia-space-0); margin: 0; padding: 0; list-style: none; }
-.document-crumbs li { display: inline-flex; align-items: center; gap: var(--varia-space-0); min-width: 0; max-width: 32ch; color: var(--varia-breadcrumb-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.document-crumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
+/* One line of whole steps, the connection first: each is cut down to a few letters, and one without room for those goes with its chevron
+   to a line below, out of view. The empty box before them is what leaves the line empty rather than the first one cut through. */
+.document-crumbs ol { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: baseline; column-gap: var(--varia-space-0); height: var(--varia-line-sm); margin: 0; padding: 0; list-style: none; }
+.document-crumbs ol::before { content: '\200b'; flex: none; width: 0; margin-inline-end: calc(-1 * var(--varia-space-0)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.document-crumbs li { display: inline-flex; flex: 1 0 7ch; align-items: center; gap: var(--varia-space-0); min-width: 0; max-width: max-content; color: var(--varia-breadcrumb-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* The room of a step that went is not left before the title (DocumentFrame.tsx, placeAfterPath). */
+.document-crumbs ~ :not(.visually-hidden) { position: relative; inset-inline-start: calc(-1 * var(--document-path-gap, 0px)); }
+.document-crumb { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .document-crumbs .codicon { flex: none; color: var(--varia-breadcrumb-separatorForeground); font-size: var(--varia-size-sm); }
 .document-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-tab-activeForeground); unicode-bidi: isolate; }
-.document-subtitle { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
-.document-heading > .status-pill, .document-heading > .live-pill { flex: none; align-self: center; }
+.document-subtitle { flex: 0 1e10 auto; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
+.document-heading > .status-pill, .document-heading > .live-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
+/* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
+.document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e5; min-width: 30px; }
+/* A pill without an icon would leave a cut letter, so its word or two stay whole. */
+.document-heading > .status-pill:not(:has(> .icon, > .codicon)) { flex-shrink: 0; }
+/* As tall as a state pill, so a header without buttons does not grow with it. */
+.document-heading > .state-chip-trigger.document-kept-chip { height: 20px; }
+.document-kept-chip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The gap before it, inside it so that it goes with it. */
+.document-subtitle::before { content: ''; display: inline-block; width: var(--varia-space-2); }
+/* Only the room the header has left over, whatever the progress says: an idle header keeps its whole path, and nothing moves as
+   progress comes and goes. Without room for the pill the spinner stands alone in the gap before the controls. */
+.document-progress { container: document-progress / inline-size; position: relative; display: flex; flex: 1 1 0; align-self: center; min-width: 0; height: 20px; margin-inline-start: calc(-1 * var(--varia-space-2)); }
+.document-progress > .status-pill { flex: 0 1 auto; margin-inline-start: var(--varia-space-2); }
+@container document-progress (max-width: 35px) {
+  .document-progress > .status-pill { position: absolute; inset-inline-start: var(--varia-space-0); max-width: none; margin: 0; padding: 0; border: 0; background: transparent; }
+  .document-progress .status-pill-label { display: none; }
+}
 .document-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .document-verb { display: inline-flex; align-items: center; gap: 6px; height: var(--varia-control); padding: 0 10px; }
 /* Secondary verbs are borderless, as Calm Pro's are; an outline verb (and a danger one) has the neutral button border. */
@@ -3846,10 +3870,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .bq-jobs-pinned { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-pinned > button { padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
 .message-job-line { display: flex; align-items: center; gap: var(--varia-space-2); }
-/* SQL Server Agent's Job Activity Monitor (AG-3): the SSIS Operations document's layout, with Agent's banner, a bulk bar, the
+/* SQL Server Agent's Job Activity Monitor (AG-3): the SSIS Operations document's layout, with a bulk bar, the
    expanded job's last run under the grid and the bulk verbs' result lines. */
 .agent-jobs { display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; height: 100%; min-height: 360px; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
-.agent-banner { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--varia-space-2); }
 .agent-tile { display: block; min-width: 0; padding: 0; border: none; border-radius: var(--varia-radius-lg); background: none; color: inherit; text-align: left; }
 .agent-tile:hover:not(:disabled) .tile { border-color: var(--varia-chip-activeBorder); }
@@ -4151,6 +4174,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 @container (max-width: 640px) {
   .document-header, .document-heading, .document-crumbs ol { flex-wrap: wrap; }
   .document-heading { flex: 1 1 auto; }
+  .document-crumbs ol { height: auto; }
+  .document-crumbs ~ :not(.visually-hidden) { inset-inline-start: auto; }
   .document-body { flex-direction: column; }
   /* Thinner than the standard bar, so the horizontal strip does not crowd the current section's underline. */
   .document-nav { flex: none; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 0 var(--varia-space-2); border-right: 0; border-bottom: 1px solid var(--varia-panel-border); }
@@ -5096,7 +5121,6 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .lfv-running { color: var(--varia-descriptionForeground); }
 .lfv-main { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-2); min-width: 0; min-height: 0; }
 .lfv-select { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
-.lfv-step { width: 64px; }
 .lfv-grid { position: relative; display: flex; flex: 1; min-height: 140px; border: 1px solid var(--varia-panel-border); }
 .lfv-empty { position: absolute; inset: var(--varia-space-5) 0 0; background: var(--varia-resultsGrid-background); }
 .lfv-ended { display: flex; flex: 1; flex-direction: column; justify-content: center; min-height: 0; }
@@ -5110,9 +5134,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .lfv-details-head > button { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .lfv-message { flex: 1; margin: 0; padding: var(--varia-space-1) var(--varia-space-2); overflow: auto; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .lfv-message-empty { margin: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
-.lfv-deleted { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); font-size: var(--varia-size-sm); }
-.lfv-deleted > span { flex: 1; min-width: 0; }
-.agent-step-banner > button[aria-label="Dismiss"], .agent-last-run-head > button, .lfv-deleted > button { justify-content: center; }
+.agent-step-banner > button[aria-label="Dismiss"], .agent-last-run-head > button { justify-content: center; }
 .lfv-delete-jobs { max-height: 140px; margin: var(--varia-space-2) 0; overflow: auto; }
 .lfv-delete-scope { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0; padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); }
 .lfv-delete-older { display: flex; gap: var(--varia-space-1); padding-left: var(--varia-space-5); }
@@ -5197,6 +5219,12 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-schedules-grid { width: 100%; border-collapse: collapse; font-size: var(--varia-size-sm); }
 .agent-schedules-grid th { position: sticky; top: 0; padding: 0 var(--varia-space-2); text-align: left; font-weight: normal; color: var(--varia-descriptionForeground); background: var(--varia-panel-background); line-height: var(--varia-row); }
 .agent-schedules-grid td { padding: 0 var(--varia-space-2); line-height: var(--varia-row); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32ch; }
+/* Every cell's text sits on the row's one baseline, whatever its font and size, with room to spare under it: no value, muted or not,
+   makes a row taller. The switch sits on the letters' middle. */
+.agent-schedules-grid tr > :is(th, td) { box-sizing: border-box; height: calc(var(--varia-row) + 1px); padding-block: calc((var(--varia-row) - var(--varia-line-sm)) / 2) 0; line-height: var(--varia-line-sm); vertical-align: baseline; }
+/* The monospaced cells set the row's baseline lower than the header's: less above them keeps the text on the row's middle. */
+.agent-schedules-grid tbody td { padding-top: calc((var(--varia-row) - var(--varia-line-sm)) / 2 - 2px); }
+.agent-schedules-grid td > .switch-field { height: var(--varia-line-sm); vertical-align: middle; }
 .agent-schedules-grid tbody tr:hover { background: var(--varia-list-hoverBackground); }
 .agent-schedules-grid tr[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
 .agent-schedules-grid tr[data-disabled] { color: var(--varia-descriptionForeground); }
@@ -5291,7 +5319,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 @media (max-width: 720px) { .agent-job-history-body { grid-template-columns: 1fr; } }
 /* Create Job Like This (AG-6e): the copy banner, Changes from source and Compare with source. */
 .agent-copy-banner { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); font-size: var(--varia-size-sm); border-left: 2px solid var(--varia-focusBorder); }
-.agent-copy-banner .link-button { margin-left: auto; }
+.agent-copy-banner > button { flex: none; margin-left: auto; }
 .agent-copy { display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .agent-copy-group { display: flex; flex-direction: column; gap: var(--varia-space-2); padding-bottom: var(--varia-space-3); border-bottom: 1px solid var(--varia-widget-border); }
 .agent-copy-group > h3 { display: flex; align-items: baseline; gap: var(--varia-space-2); margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
@@ -5312,7 +5340,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-copy-warn { display: flex; align-items: center; gap: var(--varia-space-1); }
 .agent-copy-more summary { font-weight: 600; }
 .agent-copy-more p { margin: var(--varia-space-1) 0 0; color: var(--varia-descriptionForeground); }
-.agent-copy-compare { padding: var(--varia-space-2) var(--varia-space-4); max-height: 40vh; overflow: auto; }
+.state-chip-popover.agent-copy-compare { max-width: min(880px, calc(100vw - 16px)); max-height: 60vh; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* Unified Object Inspector kit (OP-0): ObjectInspectorFrame, FactGrid, CapabilityChips, RatioBar and Vitals rail.
    Single 16 px left alignment rail, strict zero scroll-within-a-scroll flow/fill archetypes, and Calm Pro tokens. */
 .inspector-frame { container: inspector-frame / inline-size; position: relative; }
@@ -5537,6 +5565,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-timeline-zoom { display: inline-flex; align-items: center; justify-content: center; }
 .agent-timeline-zoom[aria-disabled="true"], .agent-timeline-scroll[aria-disabled="true"] { opacity: .4; cursor: default; pointer-events: none; }
 .agent-timeline-scroll { flex: 0 1 200px; min-width: 80px; }
+/* The whole window shows, so there is nothing to scroll: the slider keeps its place without a thumb that will not move. */
+.agent-timeline-scroll[aria-disabled="true"] { visibility: hidden; }
 .agent-timeline-hint { flex: 1 1 260px; min-width: 0; }
 .agent-timeline { position: relative; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overflow-x: hidden; font-size: var(--varia-size-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
 .agent-timeline-row { display: flex; flex: none; height: calc(var(--varia-row) + var(--varia-space-1)); border-bottom: 1px solid var(--varia-panel-border); }
@@ -5894,7 +5924,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 @container (640px < width <= 960px) {
   .document-frame[data-ssis-execute] .document-heading:has(> .ssis-exec-state) { position: relative; padding-bottom: calc(20px + var(--varia-space-1)); }
   .document-frame[data-ssis-execute] .document-actions { align-self: flex-start; }
-  .ssis-exec-state { position: absolute; bottom: 0; left: 0; }
+  /* By way of the heading, so it outranks the place what follows a path otherwise takes. */
+  .document-heading > .ssis-exec-state { position: absolute; bottom: 0; left: 0; }
 }
 .document-frame[data-ssis-execute] .document-facts > :last-child dd { min-width: 4ch; }
 /* Focused only by script (as the form opens or is prepared again); its first field is one Tab away. */
@@ -6645,9 +6676,25 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-jobs .agent-tile[data-tone="warning"] .tile-value { color: var(--varia-tile-warningBorder); }
 .agent-jobs .agent-tile[aria-pressed="true"] { transition: none; }
 .agent-jobs .agent-tile[aria-pressed="true"] .tile { border-color: var(--varia-chip-activeBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }
-.agent-jobs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
-.agent-jobs-toolbar .activity-filter-box { margin-left: 0; flex: 1 1 120px; max-width: 210px; min-width: 110px; }
-.agent-jobs-toolbar .agent-bulk-count { margin-right: var(--varia-space-1); white-space: nowrap; }
+/* One row whatever is selected: verbs fold into More actions by the bar's width, and its right end keeps a width of its own. */
+.agent-jobs-toolbar { display: flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
+.agent-jobs-toolbar .activity-filter-box { margin-left: 0; flex: 1 100 120px; max-width: 210px; min-width: 110px; }
+.agent-jobs-toolbar-end { display: flex; flex: 1 1 44ch; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); min-width: 24ch; container: agent-toolbar-end / inline-size; }
+.agent-jobs-toolbar[data-fleet] .agent-jobs-toolbar-end { flex-basis: 60ch; }
+.agent-jobs-toolbar .agent-category-tool { flex: 0 100 auto; min-width: 12ch; }
+.agent-jobs-toolbar-end > :not(.agent-bulk-count) { flex: none; }
+/* Whatever chips show, they stay in the end's own width: their words go first, then a chip cuts its text, never the selection count. */
+.agent-jobs-toolbar-end > .state-chip-trigger { flex: 0 1 auto; min-width: 30px; }
+.agent-jobs-toolbar-end > .state-chip-trigger > .chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@container agent-toolbar-end (max-width: 660px) {
+  .agent-jobs-toolbar-end:has([data-warns] ~ [data-warns] ~ [data-warns]) .chip-word { display: none; }
+}
+@container agent-toolbar-end (max-width: 540px) {
+  .agent-jobs-toolbar-end:has([data-warns] ~ [data-warns]) .chip-word, .agent-jobs-toolbar-end:has([data-warns] ~ [data-warns] ~ [data-warns]) .fleet-config-chip > .chip-text { display: none; }
+}
+.agent-jobs-toolbar-end .agent-bulk-count { flex: 1 1 0; min-width: 10ch; margin: 0 var(--varia-space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-jobs-toolbar[data-stacked] { flex-wrap: wrap; }
+.agent-jobs-toolbar[data-stacked] .agent-jobs-toolbar-end { flex-basis: 100%; min-width: 0; }
 .agent-jobs-toolbar-sep { flex: none; width: 1px; height: var(--varia-space-4); background: var(--varia-panel-border); }
 .agent-jobs-toolbar .activity-tool { border-color: var(--varia-button-border); background: transparent; color: var(--varia-foreground); }
 .agent-jobs-toolbar .activity-tool:hover:not(:disabled) { border-color: var(--varia-descriptionForeground); background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), border-color var(--varia-motion-fast) var(--varia-motion-ease); }
@@ -6678,14 +6725,23 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-last-run-preview-meta { flex: none; white-space: nowrap; }
 .agent-last-run-copy { padding: 0 var(--varia-space-1); border-color: var(--varia-button-border); font-size: var(--varia-size-xs); }
 .agent-last-run-message { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: var(--varia-space-2); color: var(--varia-input-foreground); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-/* The form may shrink in a short window: its head and footer stay, and only its body scrolls (the list keeps its own minimum). */
-.agent-bulk-form { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); overflow: hidden; }
+/* In a short window the last run and an earlier action's results give their room to an open form first, down to their heads; then the form
+   shrinks: its head and footer stay and its body scrolls, never to less than one field, or the search and one schedule to pick. The list keeps a few rows, and past all of them the monitor scrolls. */
+.agent-jobs:has(> .agent-bulk-form) > .agent-jobs-grid { min-height: 140px; }
+.agent-jobs:has(> .agent-bulk-form) > .agent-last-run { flex: 0 1000 auto; min-height: 44px; }
+.agent-jobs:has(> .agent-bulk-form) > .agent-bulk:not(.agent-bulk-form) { display: flex; flex-direction: column; flex: 0 1000 auto; min-height: 40px; overflow: hidden; }
+.agent-jobs:has(> .agent-bulk-form) > .agent-bulk:not(.agent-bulk-form) > .agent-bulk-head { flex: none; }
+.agent-jobs:has(> .agent-bulk-form) > .agent-bulk:not(.agent-bulk-form) > .agent-bulk-lines { flex: 0 1 auto; min-height: 0; }
+.agent-bulk-form { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 136px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); overflow: hidden; }
+.agent-bulk-form[data-bulk-form="attachSchedule"] { min-height: 180px; }
 .agent-bulk-form > .agent-bulk-head { flex: none; }
-.agent-bulk-form > .agent-bulk-form-body { flex: 0 1 auto; min-height: 0; overflow: auto; }
+.agent-bulk-form > .agent-bulk-form-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .agent-bulk-form-footer { padding: var(--varia-space-2) var(--varia-space-3); border-top-color: var(--varia-panel-border); }
 .agent-bulk-form .agent-bulk-head { border-bottom: 1px solid var(--varia-panel-border); padding: var(--varia-space-2) var(--varia-space-3); }
 .agent-bulk-form .agent-bulk-form-body { padding: var(--varia-space-2) var(--varia-space-3); gap: var(--varia-space-2); }
 .agent-bulk-form .property-field { grid-template-columns: 160px minmax(0, 1fr); }
+/* Beside a tall picker the label stands by its search box, in view however little of the picker shows. */
+.agent-bulk-form[data-bulk-form="attachSchedule"] .property-field-label { align-self: start; align-items: center; min-height: var(--varia-control); margin-top: calc(var(--varia-space-2) + 1px); }
 .agent-bulk-owner-input { max-width: 360px; }
 .agent-bulk-category-select { max-width: 360px; }
 /* Change category may name every job the list holds: the preview scrolls under its sticky header. */
@@ -6732,8 +6788,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 
 /* === QOL-19: Fleet Job Activity Monitor & Maintenance Suspend === */
-.state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip { background: var(--varia-statusPill-warningBackground); border: 1px solid var(--varia-notificationsWarning-border); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); font-weight: 600; height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); }
-.state-chip-trigger.agent-suspend-chip[aria-expanded="true"], .state-chip-trigger.fleet-cap-chip[aria-expanded="true"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); transition: none; }
+.state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .state-chip-trigger.document-kept-chip { background: var(--varia-statusPill-warningBackground); border: 1px solid var(--varia-notificationsWarning-border); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); font-weight: 600; height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); }
+.state-chip-trigger.agent-suspend-chip[aria-expanded="true"], .state-chip-trigger.fleet-cap-chip[aria-expanded="true"], .state-chip-trigger.document-kept-chip[aria-expanded="true"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); transition: none; }
 .state-chip-trigger.fleet-config-chip { border: 1px solid var(--varia-button-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); }
 .state-chip-trigger.fleet-config-chip[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 .state-chip-popover.agent-suspend-popover, .state-chip-popover.fleet-cap-popover, .state-chip-popover.fleet-config-popover { min-width: 300px; max-width: min(440px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -6754,7 +6810,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-suspend-list-title { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .agent-suspend-list-block > ul { margin: 0; padding: var(--varia-space-1) var(--varia-space-2); list-style: none; max-height: 120px; overflow: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .agent-suspend-list-block li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-suspend-diff-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1) var(--varia-space-2); margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
+.agent-suspend-diff-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1) var(--varia-space-5); margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
 .agent-suspend-diff-counts > div { display: flex; justify-content: space-between; align-items: baseline; gap: var(--varia-space-1); }
 .agent-suspend-diff-counts dt { color: var(--varia-descriptionForeground); }
 .agent-suspend-diff-counts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -6770,7 +6826,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .fleet-server-chip[data-issue] { border-color: var(--varia-notificationsWarning-border); }
 .fleet-server-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fleet-server-chip-count { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.fleet-toolbar-spacer { flex: 1 1 8px; }
 .fleet-outcome-select { height: 24px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); }
 .fleet-config-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .fleet-config-row > select { padding: 2px var(--varia-space-1); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
@@ -6793,10 +6848,29 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .fleet-server-chip, .rg-cell-badge { border-color: CanvasText; }
 }
 
+/* In a narrow document the two ways to another server show as their icons, their words kept in the tooltip and for assistive
+   technology, so the job's name and state keep their room. */
+@container (max-width: 860px) {
+  .agent-job-tool { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .agent-job-tool > .agent-job-tool-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+
 /* === AP-4: LFV & Schedules === */
 /* Log File Viewer Option A */
+/* The viewer's name is short and always whole: in a narrow document the verbs show as their icons (their words kept in the
+   tooltip and for assistive technology), and the path before the name gives way. */
+.document-frame[data-lfv] .document-title { flex-shrink: 0; }
+@container (max-width: 860px) {
+  .document-frame[data-lfv] .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .document-frame[data-lfv] .document-verb-menu { width: auto; gap: var(--varia-space-0); padding: 0 var(--varia-space-1); }
+  .document-frame[data-lfv] .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* The filters keep one row beside Select logs, and the text filter takes the room the others can spare around their words. */
+  .lfv-tools > .segmented > .segmented-option { padding: 0 var(--varia-space-1); }
+  .document-frame[data-lfv] .lfv-tools > .lfv-outcome { width: 96px; padding: 0 var(--varia-space-0); }
+  .document-frame[data-lfv] .lfv-tools > .lfv-step { width: 68px; padding: 0 var(--varia-space-1); }
+  .document-frame[data-lfv] .lfv-tools > .activity-filter-box > [data-icon] { display: none; }
+}
 .document-body.lfv { flex: 1; flex-direction: column; min-height: 0; height: auto; padding: 0; gap: 0; overflow: hidden; }
-.lfv-banners { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 .lfv-body { flex: 1; min-height: 0; gap: 0; }
 .varia-split-rail.lfv-sources { flex: 0 0 auto; overflow: hidden; border: 0; background: var(--varia-sideBar-background); color: var(--varia-foreground); }
 .lfv-sources-inner { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; font-size: var(--varia-size-sm); }
@@ -6805,6 +6879,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .lfv-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--varia-space-1) 0; }
 .lfv-source-kinds { display: flex; flex-direction: column; gap: 2px; padding: var(--varia-space-1) var(--varia-space-2) var(--varia-space-2); margin-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-panel-border); }
 .lfv-source-kind { display: flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); font-weight: 500; cursor: default; }
+/* Centred on the letters, not on the line's box, which leaves room above them. */
+.lfv-source > input, .lfv-source-kind > input { position: relative; top: 1px; }
 .lfv-source-kind:has(input:disabled) { color: var(--varia-disabledForeground); }
 .lfv-rail-scroll > ul { margin: 0; padding: 0 0 var(--varia-space-1) var(--varia-space-4); list-style: none; }
 .lfv-rail-scroll > .inline-error, .lfv-rail-scroll > .lfv-note { margin: var(--varia-space-1) var(--varia-space-2); }
@@ -6819,7 +6895,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .lfv-tools .segmented-option { padding: 0 var(--varia-space-2); }
 .lfv-outcome { width: 108px; max-width: 100%; text-overflow: ellipsis; }
 .lfv-tools > .activity-filter-box { flex: 1 1 76px; min-width: 72px; max-width: 240px; margin-left: 0; }
-.lfv-step { width: 64px; }
+.lfv-step { width: 80px; }
 .lfv-grid { border: 0; flex: 1 1 88px; min-height: 88px; }
 .lfv-main > .lfv-note { padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); }
 /* Removed last runs: one warning line under the filters, wrapping on narrow panes; the action keeps its size at the line's end. */
@@ -6852,10 +6928,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-tools { padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 .agent-schedules-tools > .activity-filter-box { margin-left: 0; flex: 0 1 220px; min-width: 140px; }
 .agent-schedules-tools button.danger { color: var(--varia-errorForeground); border-color: var(--varia-button-border); }
-.agent-schedules-doc > .inline-error, .agent-schedules-doc > .document-status, .agent-schedules-doc > .field-note { margin: var(--varia-space-2) var(--varia-space-3) 0; }
+.agent-schedules-doc > .inline-error, .agent-schedules-doc > .field-note { margin: var(--varia-space-2) var(--varia-space-3) 0; }
 .agent-schedules-split { flex: 1; min-height: 0; }
 .agent-schedules-grid-wrap { flex: 1; min-width: 0; min-height: 0; overflow: auto; border: 0; }
+.agent-schedules-note { padding: var(--varia-space-3) var(--varia-space-2); }
 .agent-schedules-grid th { font-weight: 600; }
+/* As wide as a run's date and time, so switching a schedule off or on does not move the columns before it. */
+.agent-schedules-grid .agent-schedules-next { min-width: 22ch; }
 @media (forced-colors: none) {
   .agent-schedules-grid tbody tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
   .agent-schedules-grid tbody tr[data-disabled]:not([aria-selected="true"]) { color: var(--varia-descriptionForeground); }
@@ -6910,7 +6989,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 /* === AP-5: Operators, Alerts, Proxies & Props === */
 .inspector-pane-flow[hidden], .inspector-pane-fill[hidden] { display: none; }
-.inspector-frame:is([data-agent-operators], [data-agent-alert], [data-agent-operator], [data-agent-proxy], [data-credential]) .document-crumbs { overflow: hidden; }
 .inspector-frame:is([data-agent-operators], [data-agent-alert], [data-agent-operator], [data-agent-proxy], [data-credential]) .field-note:has(> .codicon, > .icon) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
 .inspector-frame:is([data-agent-operators], [data-agent-alert], [data-agent-operator], [data-agent-proxy], [data-credential]) .field-note > .codicon { flex: none; font-size: var(--varia-size-sm); margin-top: 2px; }
 .inspector-frame:is([data-agent-operators], [data-agent-alert], [data-agent-operator], [data-agent-proxy], [data-credential]) .field-note > .icon { margin-top: 2px; }

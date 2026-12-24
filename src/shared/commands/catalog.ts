@@ -751,8 +751,8 @@ export const commandCatalog = {
     title: 'Compare With…', category: 'Object Explorer', icon: 'git-compare', keywords: ['compare', 'diff', 'schema', 'object', 'ddl', 'server', 'database'], methods: ['scripting.script'], providers: both,
     precondition: "backendReady && explorerScriptCreate == 'enabled'", unavailableHint: 'Select a scriptable object in Object Explorer to compare.',
     menus: [
-      { menu: 'explorer.context', group: '2_script', order: 3, mnemonic: 'c', when: "explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost" },
-      { menu: 'search.hit.context', group: '2_script', order: 2, mnemonic: 'm', when: "explorerScriptCreate == 'enabled'" }
+      { menu: 'explorer.context', group: '2_script', order: 3, mnemonic: 'c', when: "explorerScriptCreate == 'enabled' && explorerNode != 'background' && explorerNode != 'agentJob' && !explorerMultiSelected && !explorerServerLost" },
+      { menu: 'search.hit.context', group: '2_script', order: 2, mnemonic: 'm', when: "explorerScriptCreate == 'enabled' && explorerSelectionKind != 'agentJob'" }
     ]
   },
   // SSMS's Modify: ALTER to a new query window, for modules and triggers.

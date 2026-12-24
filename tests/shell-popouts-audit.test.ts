@@ -12,6 +12,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import CrossEngineEditor from '../src/renderer/src/CrossEngineEditor'
 import EditorStatus from '../src/renderer/src/EditorStatus'
 import RecoveryDialog from '../src/renderer/src/RecoveryDialog'
+import { DocumentHeader } from '../src/renderer/src/kit/DocumentFrame'
 import ResizableSplit from '../src/renderer/src/kit/ResizableSplit'
 import TimeField from '../src/renderer/src/kit/TimeField'
 import TabShelves from '../src/renderer/src/editor-groups/TabShelves'
@@ -157,6 +158,13 @@ describe('H21: popout ResizeObserver and ownerDocument fixes', () => {
     // observeResize used the child window's ResizeObserver on the room element, never main window's ResizeObserver.
     expect(resizeObservers.some(ro => ro.observed.includes(room!))).toBe(true)
     expect(mainRoSpy).not.toHaveBeenCalled()
+  })
+
+  it('DocumentHeader watches its path with the child window ResizeObserver, so what follows the path keeps its place in popouts', () => {
+    const { childDoc, resizeObservers } = makeFakeChildWindow()
+    const view = mountIn(createElement(DocumentHeader, { id: 'd', title: 'Job', crumbs: [{ label: 'server-a' }] }), childDoc.body)
+    const path = view.host.querySelector<HTMLElement>('.document-crumbs')!
+    expect(resizeObservers.some(observer => observer.observed.includes(path))).toBe(true)
   })
 
   it('RunHistoryChart uses observeResize and ownerDocument.activeElement in popouts', () => {

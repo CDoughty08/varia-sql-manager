@@ -166,7 +166,7 @@ export const guideCatalog = {
     sections: [{ id: 'find', title: 'Find SQL Server Agent' }, { id: 'watch', title: 'Watch jobs and read history' }, { id: 'jobs', title: 'Create and change jobs' }, { id: 'objects', title: 'Alerts, operators and proxies' }, { id: 'trouble', title: 'If Agent is unavailable' }],
     related: ['connect', 'run-query'],
     commands: [{ id: 'agent.jobActivity', context: 'workbench' }, { id: 'agent.fleetJobActivity', context: 'workbench' }, { id: 'agent.suspendJobs', context: 'workbench' }, { id: 'agent.viewHistory', context: 'workbench' }, { id: 'server.viewErrorLog', context: 'workbench' }, { id: 'server.recycleErrorLog', context: 'workbench' }, { id: 'agent.newJob', context: 'workbench' }, { id: 'agentJob.save', context: 'workbench' }, { id: 'agent.createJobLike', context: 'workbench' }, { id: 'agent.compareJob', context: 'workbench' }, { id: 'agent.copyJobToServer', context: 'workbench' }, { id: 'agent.changeJobCategory', context: 'workbench' }, { id: 'agent.schedules', context: 'workbench' }, { id: 'agent.newAlert', context: 'workbench' }, { id: 'agent.newOperator', context: 'workbench' }, { id: 'agent.newProxy', context: 'workbench' }, { id: 'explorer.startAgent', context: 'workbench' }, { id: 'agent.overview', context: 'workbench' }],
-    settings: [], gestures: [],
+    settings: ['liveData.fleetMaxServers', 'liveData.fleetPollIntervalSeconds'], gestures: [],
     sourceAreas: ['src/shared/agent/', 'src/shared/actions/agent-job.ts', 'src/renderer/src/agent/', 'src/renderer/src/contributions/agent.ts', 'src/shared/explorer/catalog.ts', 'backend/Varia.Backend/Agent/', 'docs/sql-server-agent.md']
   },
   'activity-monitor': {

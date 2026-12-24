@@ -16,7 +16,7 @@ import { buildUnifiedDiff } from '../src/renderer/src/diff/unified-diff'
 import ObjectDiffDocument from '../src/renderer/src/diff/ObjectDiffDocument'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
-import type { ObjectMenuNode } from '../src/renderer/src/menus/targets'
+import type { ExplorerMenuNode, ObjectMenuNode } from '../src/renderer/src/menus/targets'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { argsFor } from '../src/renderer/src/menus/targets'
@@ -1486,6 +1486,17 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     await flush()
     expect(fixture.quickInput.getSnapshot().visible).toBe(true)
     expect(fixture.quickInput.getSnapshot().title).toBe('Compare dbo.Orders (sql-prod) With…')
+
+    // An Agent job has a comparison of its own: this one is off on it, wherever it is run from, and says which to use.
+    const node = (kind: 'agentJob' | 'view', name: string) => argsFor({ kind: 'explorer', node: {
+      id: 9, lost: false, engine: 'box', connectionId: 'prod-cmd', kind, label: name, ref: { type: 'object', object: { kind, name, ...kind === 'view' ? { database: 'Sales', schema: 'dbo' } : {} } }
+    } as unknown as ExplorerMenuNode })
+    // Both kinds can be scripted as CREATE, which is all the catalogue asks of the selection.
+    const keys = fixture.explorer.context.getSnapshot()
+    vi.spyOn(fixture.explorer.context, 'getSnapshot').mockReturnValue({ ...keys, explorerScriptCreate: 'enabled' })
+    expect(fixture.commands.isEnabled('explorer.compareWith', node('view', 'Totals'))).toBe(true)
+    expect(fixture.commands.isEnabled('explorer.compareWith', node('agentJob', 'Nightly'))).toBe(false)
+    expect(fixture.commands.unavailableReason('explorer.compareWith', node('agentJob', 'Nightly'))).toBe('Choose Compare Job… to compare a SQL Server Agent job.')
 
     // Workbench fixture wires ObjectDiffService.billedGate -> bigQueryCost.beforeScript.
     const bqInfo = { ...connectionInfo('bq-cmd'), server: 'proj-prod', database: 'sales', providerId: 'bigquery' as const }

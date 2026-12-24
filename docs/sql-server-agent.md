@@ -37,7 +37,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   with no Agent (Express, the cloud editions) answers `NOT_SUPPORTED` without connecting; msdb refusing the login (916)
   is a profile with no role and no msdb permission, whose server facts a second read at server scope still fills in. The renderer derives the login's Agent role from it (`agentRoleOf`: sysadmin, operator,
   reader, user, none; unknown before the read, profileFailed after a failed one), which the context keys `agentRole`
-  (Object Explorer's menu) and `explorerSelectionAgentRole` carry for Agent nodes.
+  (Object Explorer's menu) and `explorerSelectionAgentRole` are for. Object Explorer does not fill them yet, so no menu item may depend on them; the documents say what a login may not do.
 - **Job verbs** (object actions, docs/object-actions.md). A job's context menu offers Start Job at Step… and Stop Job, then
   Disable (Enable on a disabled job), Rename and Delete. Start Job at Step… reads the job and its steps (`sp_help_jobstep`):
   a job with one step requests a start as the dialog opens, and one with more lists its steps, the first chosen.
@@ -87,8 +87,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   (every 10 s) lists every job the login may see from `sp_help_job`, with SSMS's columns, how long a running job has run
   and a tone per row (last run failed, running, disabled). Slim KPI tiles count Running, Last run failed, Between retries and
   Disabled, and pressing one filters to those jobs; only a failure count above zero is red, with an icon; a single grouped toolbar holds the filter box (matching the
-  job's own columns, never the last run), Clear filters, selection count, Start, Stop, Enable / Disable ▾, More actions ▾
-  (Change owner…, Attach schedule…, Change category…, View history, Create Job Like This…) and the right-pinned Last run drawer toggle. The Last run drawer
+  job's own columns, never the last run), Clear filters, Category, Start, Stop, Enable / Disable ▾, Suspend Jobs…, More actions ▾
+  (Change Owner…, Attach Schedule…, Change Category…, View History, Create Job Like This…) and, at the right end, the selection count, the Suspended chip and
+  the Last run drawer toggle. The bar never moves its buttons or the list as jobs are picked (`JobToolbar.tsx`): its right end has a width of its own, and verbs move
+  into More actions ▾ by the bar's width alone. The Last run drawer
   shows the selected job's last run in a resizable split pane (`agent.jam.lastRunMessage`, persisted in localStorage) with the steps grid beside an inline step message preview (fetching full truncated messages via `agent.historyMessage`, with Copy, Open Job, and Log File Viewer shortcuts; `args.expand` reads the job outcome and step rows from the newest
   `lastRunRows` rows of `sp_help_jobhistory`; when that read stops inside the run, the panel says only its newest steps
   show, or that no finished run is among those rows; a job that left the list says so).
@@ -106,11 +108,15 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   job. While following a run, each refresh reads up to 10,000 history rows for that job and returns the selected
   run and its steps. The drawer releases the read when the run finishes, you hide the drawer or a tab takes over.
 
+  No job is selected until you pick one (a click, or an arrow key for the first job in view), and the selection holds only
+  those jobs: a job that leaves the list, because a filter hides it or it was deleted, leaves the selection too, and no other
+  job takes its place. Fleet works the same. Columns widen when a sample brings longer values, unless you sized them, and never shrink.
+
   Start, Stop, Enable and Disable act on the selected jobs (at most `startJobs`), one AG-2 request per job in turn with
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.
   **Stop** on the results for other actions sends no more. A login msdb
-  refuses sees "No access to SQL Server Agent" with the roles that grant it; Change owner… and Attach schedule… (AG-3b)
-  open a form below the bulk bar for the jobs selected then. Change owner reads New Job's describe for the logins (a login
+  refuses sees "No access to SQL Server Agent" with the roles that grant it; Change Owner… and Attach Schedule… (AG-3b)
+  open a form under the list, where the results then show, for the jobs selected then, so the list keeps its place; it moves up only to keep the picked job in view above the form, and back once the form closes. In a short window an open Last run drawer and the results of an earlier action give their room to the form, down to their headers, until the form closes, and Attach Schedule always shows at least one schedule to pick. Change owner reads New Job's describe for the logins (a login
   that is not sysadmin is told msdb lets only sysadmin change an owner, and Change stays off) and sends one `changeJobOwner`
   per job: AG-2's identity guard, then `sp_update_job @owner_login_name` as a parameter (`AgentSql.ChangeOwner`, under the
   write lint); a job the list already shows with that owner gets "Already owned by …" and no request. Attach schedule reads
@@ -119,14 +125,15 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and that job's `version_number` guard and the one job attach (AG-6c's save; `sp_attach_schedule` leaves the schedule's
   version and date as they are, so every job's request passes the same guard); a job sysadmin's links show already on the
   schedule gets "Already uses this schedule" and no request, and one the read did not list fails its line unsent. Each
-  result is its own line, a refusal fails only that job, and Stop and Escape (which closes a form) work as for Start; Agent stopped or Agent XPs off is a banner,
-  a note below the list says Status is msdb's last reading, and the list refreshes once Agent runs again. The Agent-stopped
-  banner has **Start Agent…**, which runs the Agent node's Start (`explorer.startAgent`, with its confirmation and rules: greyed
+  result is its own line, a refusal fails only that job, and Stop and Escape (which closes a form) work as for Start; **Agent stopped**, **Agent XPs off** and **Agent unavailable** are a chip in the header, in place of the live interval, whose popover says what it means,
+  a note below the list says Status is msdb's last reading, and the list refreshes once Agent runs again. A **Jobs not read** chip (with Retry) stands over the jobs read before when a later
+  read fails; only a first read that failed shows in the list's place. None of them moves the list. The **Agent stopped**
+  popover has **Start Agent…**, which runs the Agent node's Start (`explorer.startAgent`, with its confirmation and rules: greyed
   with the reason where the node's would be, or while a dialog is open; the monitor's own `agent.jobs.service` reading, which
   carries the cluster fact too, stands in for one the tree has not sampled). Double-click, Enter or Open on the selected job
   opens its job document, and F5 in it refreshes the list (Refresh Jobs). View › Job Activity Monitor opens it too, on the active
   tab's server or Object Explorer's selected one, else asking which server when more than one is connected. The list's row menu (right-click, Shift+F10 or the context-menu
-  key; `agent.jobs.context` through MenuService) acts on the selected jobs: Open, Create Job Like This and Script Job as CREATE
+  key; `agent.jobs.context` through MenuService; a column header keeps the grid's own menu, with Sort and Fit Column, and selects nothing, as Ctrl+Space does here; Ctrl+A and the corner select every job) acts on the selected jobs: Open, Create Job Like This and Script Job as CREATE
   (a new query window, through Object Explorer's Script As) on one job, Start Job, Stop Job, Enable Job, Disable Job, and Suspend Jobs… as the
   bar runs them, View History, and Refresh. The row menu replaces Query Output's, but the grid keeps Query Output's keys
   (Ctrl+C, Ctrl+Shift+C, Ctrl+A, Ctrl+S, and Alt+Down for a column's filter).
@@ -134,15 +141,26 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   **View › Fleet Job Activity Monitor**, the Command Palette, or Object Explorer server multi-select (**Open Fleet Job Activity…**).
   Candidate connected servers are filtered strictly through `agentPlatform()` (Standard, Enterprise/Developer, Personal, and Managed Instance;
   Express, Azure SQL Database, Synapse, Fabric, and BigQuery are excluded automatically). To protect Varia's live-stream and statement budgets
-  (`live.portStreams` and `live.statements`), active concurrent subscriptions default to **16** servers (configurable 1–24 via
-  **Environment › Live Data › Fleet Job Activity** or the toolbar picker) with a fleet poll interval of **15–300 s** (30 s minimum for
+  (`live.portStreams` and `live.statements`), active concurrent subscriptions default to **16** servers (1–24, **Servers read at once** in
+  **Environment › Live Data › Fleet Job Activity** and on the toolbar) with **Refresh every** at **15–300 s** (30 s minimum for
   `agent.jobs.service`), opening initial slots in staggered waves of 3 servers (≤ 6 concurrent statements) and surfacing a zero-shift toolbar
-  chip whenever additional connected Agent-capable servers wait past the active cap. The dashboard reuses Varia's pooled `GridView` (displaying
+  chip whenever more Agent-capable servers are connected than Fleet reads at once. The dashboard reuses Varia's pooled `GridView` (displaying
   up to 10,000 rows with an explicit zero-shift truncation chip and per-server popover whenever more rows match) with a prepended `Server` column
   showing each connection's color dot and `[ENV]` badge, clickable Fleet KPI tiles (`Running`, `Failed`, `Disabled`, `Servers`), server filter
   chips, deferred search and outcome filters, double-click/Enter to open a server's native Job Document, a global **`Suspended (N)`** chip
   listing all active snapshots across servers, and safe per-server bulk Start, Stop, Enable, Disable (and single-server Maintenance Suspend)
-  through `ActionService` with Production confirmation.
+  through `ActionService` with Production confirmation. The toolbar is Job Activity Monitor's (`JobToolbar.tsx`): Start, Stop,
+  Enable / Disable ▾, Suspend Jobs…, View run and More actions ▾ (Change Owner…, Attach Schedule…, Change Category…, Open Job, View History,
+  Create Job Like This…, Compare Job…, Copy Job to Server…). So is the list's row menu (`agent.jobs.context`), which Shift+F10 opens at the picked job, or at the column headers while none is picked: it acts on the jobs selected here, each on its own server, F5 refreshes (Refresh Fleet Jobs), and an
+  item that needs one job or jobs of one server says so (`contributions/agent.ts`). Production is asked about first from either
+  (`FleetJobActivityService`'s `request`). Whatever chips show, the toolbar's end keeps to its own width: chips drop their words, then cut their text, before they reach the commands or the selection count. Change Owner…, Attach Schedule… and Change Category… open their form in the Job Activity Monitor of the jobs' server. A value a server has none of reads NULL.
+- **Messages from Agent documents** (`document-feedback.ts`, `DocumentState.tsx`). Jobs, schedules, alerts, operators, proxies, credentials,
+  Agent Overview and the Log File Viewer say what a save, a switch, a send, a delete or a recycle did, and why one failed, in a notification named for the object (or, for a list or an object not created yet, for the document and its server), one per document
+  with the newest replacing the last; an error stays until the document no longer has it (for a link or a fix that failed, until one works), and Reload clears what it made out of date. Only the warning that kept schedule changes were dropped, because their schedule was deleted, stands beside it. A started job has the one notification every Start has
+  (**View activity**). Except in Agent Overview and the Log File Viewer, the header shows work in progress in the room it has left over, or as a spinner alone before the controls, so nothing in it moves. In a narrow header the path gives way first, a whole step at a time with the server's name last, then the words after the title and the state's words (down to its icon; a state without one stays whole), and the title last; a narrow job header draws **Compare…** and **Copy to Server…** as icons. It also shows
+  **Reload to edit** after a save whose result could not be read back (in Schedules **Refresh to see changes**, as its other schedules can still be edited; both stay after the notification is dismissed, and its **Reload** or **Refresh** reads again), **Kept from last session** (its popover says what the document waits for) until the server connects and the document is read again, in Create several **Disconnected** while its server is gone, and in the
+  Log File Viewer **Agent stopped** and **History not read** (with Retry, over the runs read before) while they last. None of these is added above the content, so grids and forms keep their place. Only an error with no content to show, the choice a save against
+  a changed object asks for, and the Log File Viewer's line about removed last runs are in the document.
 - **Maintenance Suspend & Restore Snapshots** (`src/shared/agent/suspend-snapshot.ts`, `src/main/suspend-snapshot.ts`, `SuspendSnapshotChip.tsx`).
   The confirmation shows enabled and already disabled counts separately. On a Production server, **Cancel** takes focus and Enter in the snapshot label field cannot suspend jobs.
   **Suspend Jobs…** in Job Activity Monitor (or for a single-server selection in Fleet Job Activity Monitor) validates the label, re-reads fresh
@@ -156,18 +174,18 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   `.state-chip-popover` offering **Restore Jobs…** (which gates filter clearing on `argsState.appliedSeq`, diffs live job state, retains
   unlisted jobs when truncated or when the login's msdb role below `SQLAgentReaderRole`/`SQLAgentOperatorRole`/`sysadmin` cannot see every job,
   prompts confirmation on `Production` servers, and enables only still-disabled originally-enabled jobs—never already-disabled jobs),
-  **Inspect Snapshot**, and **Dismiss**.
+  **Inspect Snapshot**, and **Dismiss**. Each view puts its main button first and Cancel or Back last, as dialogs do.
 - **Job categories** (`src/shared/agent/categories.ts`, `src/renderer/src/agent/job-categories.ts`). The `agentJobCategories`
   describe (`AgentSql.JobCategoryCounts`) lists every job category from `msdb.dbo.syscategories` with how many jobs the login may
   see in each (`sysjobs_view` filters by role; SQLAgentUserRole may read both). Job Activity Monitor's toolbar has a
   **Category** button after Clear filters that opens the Category column's funnel (the same filter as Alt+Down on that column)
-  and shows the category filtered on. **Change category…** (More actions ▾, the row menu, or the palette's Change Job
-  Category…) opens a form below the bulk bar for the selected jobs: a category picker with each category's job count and a
+  and shows the category filtered on. **Change Category…** (More actions ▾, the row menu, or the palette's Change Job
+  Category…) opens a form under the list for the selected jobs: a category picker with each category's job count and a
   preview that lists every job with its current category → the new one, so nothing is sent until Change N jobs is pressed. A
   job already in the chosen category shows "Already in this category" and gets no request; the others get one
   `changeJobCategory` each: AG-2's identity guard, then `sp_update_job @category_name` as a parameter (`AgentSql.ChangeCategory`,
   under the write lint), with one result line per job as for Change owner. Unlike the other bulk verbs (`startJobs`), Change
-  category takes every job selected, up to the list's own cap (`listRows`); past `startJobs` the bar says only Change category
+  Category takes every job selected, up to the list's own cap (`listRows`); past `startJobs` the bar says only Change Category
   takes them, and the preview scrolls. In Object Explorer, **Change Category…** on a job row opens the same form in Job
   Activity Monitor for that job; several jobs change from the monitor. The Jobs folder's filter has a Category property (Equals,
   Contains, Does not contain on `syscategories.name`), and its menu's **Filter by category ›** lists All categories and each
@@ -190,15 +208,15 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     them opens Job Activity Monitor on its Failed view, which lists every job whose last run failed, as the check's detail says.
   - **Owners that cannot log in**: a job owner whose login is disabled, missing (a SQL login's SID no longer in
     `sys.server_principals`; a Windows SID is not checked, as the domain may know it) or denied CONNECT SQL; a sysadmin owner
-    such as a disabled `sa` passes, as Agent runs its jobs' steps as the service account. Change owner… opens Job Activity
+    such as a disabled `sa` passes, as Agent runs its jobs' steps as the service account. Change Owner… opens Job Activity
     Monitor's AG-3b form for exactly those jobs (the first `startJobs` of more, saying so; a monitor running a bulk action or
     off its server says why no form opened). Sysadmin only.
   - **Jobs that notify no one**: an enabled job with no e-mail, pager or net send notification on failure or completion
-    (the event log and success-only notifications count as no one); Set notifications… opens the first job's Notifications.
+    (the event log and success-only notifications count as no one); Set Notifications… opens the first job's Notifications.
   - **History retention**: a job at its per-job cap, or every job together at the total cap, whose history covers less than
-    a week, unless the job was created within the week; History settings… opens SQL Server Agent Properties' History page.
+    a week, unless the job was created within the week; History Settings… opens SQL Server Agent Properties' History page.
     Unlimited history passes. Sysadmin only.
-  - **Recommended alerts**: the alerts Add recommended alerts… would create (counted as its own dialog counts them); the
+  - **Recommended alerts**: the alerts Add Recommended Alerts… would create (counted as its own dialog counts them); the
     fix opens Operators and Notifications with it, for sysadmin. A recommended alert that exists but is disabled is named, and
     is a warning even when none is missing. Windows only; elsewhere the check says the server has no alerts.
   - **Agent mail**: the job document's Database Mail check (Database Mail XPs, a profile, Agent's mail profile set and still
@@ -348,7 +366,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   SSIS step's package and environment, any other type's command) with Edit command and Change package going to Steps, and an SSIS
   step whose package differs from the source's reads that package so its required parameters without a value show with Set it now;
   each schedule's Share, Copy or Leave out; then what else is copied and what is not. Fields that differ from the source are marked
-  Changed, and **Compare with source** in the banner lists every difference (the job's fields, each step added, removed, moved or
+  Changed, and **Compare with source** in the banner opens a popover with every difference (the job's fields, each step added, removed, moved or
   edited, and each schedule copied, left out or new). The copy saves through New Job's own save; no backend write was added. A source
   with more steps than Varia reads (`stepsPerJob`) cannot be copied from here (Script Job As › CREATE copies it whole). The save batches have
   their own exact-shape lint, `AgentSql.LintJobSave`. **Steps** save inside the same transaction after the job and its
@@ -362,7 +380,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   `sp_add_jobserver`. A refused step call lands on Steps ("Saving step 2 was refused"). The Schedules section's calls follow the steps (below).
   Pager duty is not yet checked against the job's schedules.
   **Create several…** (AG-6f; mocks `rx-create-several`, `rx-create-several-review`) on Changes from source turns the copy into a full-height table in
-  the same tab ("Create several jobs", `fill` layout without nested vertical scrollbars), one row per new job; the copy as it stands is the template. An empty cell uses the template's value
+  the same tab ("Create several jobs", `fill` layout without nested vertical scrollbars), one row per new job; the copy as it stands is the template.
+  While its server is gone the header says **Disconnected** and the rows stay where they are. An empty cell uses the template's value
   (grey); a typed one overrides that field for that row only (accent edge); clearing it goes back to the template's. Columns opens with Name,
   each step's key fields but its command, each schedule's Share, Copy or Leave out, and Enabled, and offers every other field: Owner
   (sysadmin only), Category, Description, the e-mail and pager operators and levels, the event log and delete levels, and each step's
@@ -450,7 +469,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   - **Compare Job Across Servers…** (`agent.compareJob`, available from Object Explorer's job menu, Job Activity Monitor, Fleet Job Activity Monitor — including direct 2-job comparison when two rows are selected — Job Properties, and the Command Palette) opens a Quick-Picker gated strictly via `agentPlatform()` (with bounded concurrency) that defaults to same-name jobs on other connected Agent-capable servers while letting you pick any job on any connected Agent server. The structured `JobDiffDocument` tab compares **General**, **Steps** (with step alignment, metadata diffs, truncation detection when either job exceeds 50 steps or any step command was cut so truncated jobs never report Identical, and an inline read-only Monaco Diff Editor for step command text), **Schedules**, and **Notifications & Alerts**, with **Swap Sides**, **Refresh**, **Copy Diff Summary**, and either **Update Right Job…** (when the same-name job already exists on the right server: matches steps by name onto destination step IDs, preserves the destination job's owner, enabled state, notification/cleanup settings, schedules, and matched step proxies when the source step has no proxy, notes proxy changes by name, flags destination-only steps that will be removed — blocking on Production until confirmed or kept, restoring predecessor flow when kept and blocking Production Save if a kept step remains unreachable, and naming removed steps and proxy changes in the Production confirmation modal — under the existing `ActionService` update and STALE guard) or **Copy Job to Right Server…** (when creating a new job on the right server, enabled whenever the left job is loaded including when the right job is missing).
   - **Copy Job to Server…** (`agent.copyJobToServer`) opens a New Job draft bound to the destination server (disabled by default, remapping proxies by name and creating local copies of schedules) with a live **Destination Preflight** panel. Preflight strictly validates platform subsystem compatibility against `platformSubsystems` (flagging `PowerShell`/`CmdExec`/`SSIS` on Linux and `CmdExec`/`PowerShell`/proxies/alerts/CPU-idle on Azure SQL Managed Instance), destination job name collisions (offering Rename or **Update existing**), missing databases, missing/cleared/unsupported proxies (blocking Save on non-T-SQL steps — including Azure SQL Managed Instance — until mapped to an active destination proxy or explicitly confirmed to run under the Agent Service Account), destination-only step deletions in update mode (blocking on Production until confirmed or kept), operators, categories, and SSISDB packages (via `describeSsis`, cached per package path & connection with explicit **Re-check package**), respects the Script drawer (`actions.script`), and requires explicit confirmation before creating or updating a job on a Production-tagged server.
 - **Schedules document** (Manage Schedules on the Jobs folder's menu and the palette; New › Schedule… on the Agent node). One
-  document per connection replaces SSMS's Manage Schedules dialog inside a `DocumentFrame` header with connection breadcrumbs, a shared-count pill, a `Grid | Timeline` switch, `Refresh`, and primary `New schedule`: a Calm Pro grid of the shared schedules (name, when, inline `Switch` Enabled toggle, tabular Jobs count, **Used by** with a **Shared** tag where more than one job uses it (the Jobs count, or the schedule's own jobs read when that lists more), the first job's name and how many more (or the count, below sysadmin, until the schedule is selected and its jobs read), all of them in its tooltip and hidden text for screen readers, monospace **Next Run**, owner) with All, Unused and Disabled views and a filter that matches schedule names, job names (sysadmin, whose read has the links) and when schedules run, and
+  document per connection replaces SSMS's Manage Schedules dialog inside a `DocumentFrame` header with connection breadcrumbs, a pill with the number of schedules, a `Grid | Timeline` switch, `Refresh`, and primary `New schedule`: a Calm Pro grid of the shared schedules (name, when, inline `Switch` Enabled toggle, tabular Jobs count, **Used by** with a **Shared** tag where more than one job uses it (the Jobs count, or the schedule's own jobs read when that lists more), the first job's name and how many more (or the count, below sysadmin, until the schedule is selected and its jobs read), all of them in its tooltip and hidden text for screen readers, monospace **Next Run**, owner) with All, Unused and Disabled views and a filter that matches schedule names, job names (sysadmin, whose read has the links) and when schedules run, and
   beside a persisted resizable splitter the selected schedule's editor (with a leading tinted summary bar, aligned form rows, and side-by-side **Next 5 runs** and **Jobs using it** cards), Detach and Attach a
   job (only jobs the login owns, or any for sysadmin, as msdb allows, on any schedule the login can see; another login's schedule takes only these job changes), and Save. Edits are kept per schedule until saved, each guarded by the schedule as its edit began, so neither Refresh nor
   the read after another save lets it pass over someone else's change; a STALE save reads again and shows their change with the
@@ -501,7 +520,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   stops checking overlaps after two million row checks, and says each cut; runs closer than two pixels draw as one bar. The filter applies to it; All, Unused and Disabled do not.
 - **Alerts and operators** (`actions` dialogs `agentAlert`, `agentOperator`, `agentOperators`; `src/renderer/src/agent/`). An alert or
   operator opens in its own tab from its node (Enter, double-click or Properties) or the palette's Open Alert… and Open Operator…;
-  the Agent node's New › Alert… and Operator…, the Alerts and Operators folders' New, and the palette open New Alert and New Operator,
+  the Agent node's New › Alert… (SQL Server on Windows) and Operator…, the Alerts and Operators folders' New, and the palette open New Alert and New Operator,
   which create nothing until Create. The **alert document** is one inspector tab: **When** (a SQL Server event: an error number or a
   severity, a database and a "Message contains" text; or a performance condition: object, counter, instance, comparison and value,
   with the counter's current values read through `agent.counterValues`; msdb wants a value that starts with a digit, and an instance for a counter that has them), **Then** (a job to run, and the operators to notify as chips
@@ -515,7 +534,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   edits kept. The Script drawer shows the same calls with literal values. **Operators and Notifications…** (the Alerts and Operators folders'
   menus or the palette) opens a two-tab inspector (**Alerts Matrix** and **Jobs Notifying Operators**, read-only past the notifications it reads at once): one row per alert, one column per operator, each pill cell cycling none, E-mail, E-mail and Pager,
   Pager; Save sends one `agentAlert` save per changed alert, in turn, and says how many saved if one is refused. Its resizable side pane opens
-  the selected operator, sends a test e-mail or deletes and reassigns it (not while the grid is read-only, when it cannot count what notifies the operator), and the **Jobs Notifying Operators** tab lists the jobs that notify operators. **Add recommended alerts…**
+  the selected operator, sends a test e-mail or deletes and reassigns it (not while the grid is read-only, when it cannot count what notifies the operator), and the **Jobs Notifying Operators** tab lists the jobs that notify operators. **Add Recommended Alerts…**
   creates any of severity 17 and 19 to 25 and errors 823 to 825 the server has no alert for (any name), each with an operator if
   one is picked. **Send test e-mail** runs `sp_notify_operator` through Agent's own Database Mail profile, refused before anything
   is sent when Agent has none, the operator is disabled or Database Mail XPs is off; the Agent mail check (Database Mail XPs, a profile, Agent using it) shows on the operator document
@@ -552,8 +571,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   Object reads the proxy's id; Rename from the tree finds it by name). Each batch has an exact-shape lint
   (`AgentSql.LintProxySave`, `CredentialSql.Lint`).
 - **Log File Viewer** (`agent.history`, docs/live.md). Job › View History, the Agent node's and the Jobs folder's View
-  History, Job Activity Monitor's View history (the selected jobs) and the palette's SQL Server Agent: View History open one
-  document per connection ("Log File Viewer - server"), focused if open with its sources replaced. Its header offers a collapsible **Sources** toggle (with focus rescue on collapse), `Refresh`, `Delete History…`, `Recycle…` (sysadmin), and the `Live` pill. A persisted resizable **Select logs** rail includes inline source search (`Filter jobs & logs…`), grouped **Jobs** and **Agent Error Logs** counts, and a compact retention footer, listing every
+  History, Job Activity Monitor's View History (the selected jobs, at most `historyJobs`) and the palette's SQL Server Agent: View History open one
+  document per connection ("Log File Viewer - server"), focused if open with its sources replaced. Its header offers a collapsible **Sources** toggle (with focus rescue on collapse), a **Recycle** menu (**Agent log…** and **SQL Server log…**, always there; one that does not apply is greyed and says why), `Refresh`, `Delete History…`, and the `Live` pill. In a narrow document these show as icons and the path gives way, so the title stays whole. Every list's Message column takes the width the others leave (`fillColumn` in `GridView.ts`), unless you size it. A persisted resizable **Select logs** rail includes inline source search (`Filter jobs & logs…`), grouped **Jobs** and **Agent Error Logs** counts, and a compact retention footer, listing every
   job the login may see, with All jobs; at most `historyJobs` may be checked unless all are. The runs grid (newest first) reads
   `sp_help_jobhistory` with `@mode = N'FULL'`, which every Agent role may call, for each checked job by its id (a multi-server job, which msdb answers by id with its target servers, from the every-job read) or for all, with
   `@start_run_date` for the window (24 h, Last 7 days, 30 days, All; the server's clock, read in the same sample), at most
@@ -583,8 +602,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   batch calls `sp_purge_jobhistory` once per job with `@job_id` (and `@oldest_date` from the server's own clock for "older than")
   in one transaction, checked by its own exact-shape lint (`AgentSql.LintHistoryDelete`), and reports msdb's messages. Below
   sysadmin and SQLAgentOperatorRole it is offered only with EXECUTE on `sp_purge_jobhistory`, and msdb lets such a login delete only
-  its own jobs' history; msdb's 14392 is `PERMISSION_DENIED` and Agent XPs off `AGENT_STOPPED`. Agent stopped is the same banner as Job Activity
-  Monitor's.
+  its own jobs' history; msdb's 14392 is `PERMISSION_DENIED` and Agent XPs off `AGENT_STOPPED`. While Agent cannot run jobs, a chip in the header (**Agent stopped**, **Agent XPs off**)
+  says why, as Job Activity Monitor's chip does but without **Start Agent…**; with Agent stopped it says that no new job history is written.
 - **SQL Server & Agent error logs** (`server.errorLog`, `agent.errorLog`, `agent.errorLogs`). The Log File Viewer
   offers a **Log sources** checkboxes rail (`SQL Server`, `SQL Server Agent`, `Job History`) sharing the window and message
   text filters. When both SQL Server and Agent error logs are checked, their rows merge newest first by date into one error
@@ -597,7 +616,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     budget (skipping rotated archives whose `xp_enumerrorlogs 1` last-write date predates the active date window; with Managed
     Instance oldest-first truncation notice via `sp_readmierrorlog`, and Linux `xp_enumerrorlogs` fallback to Current alone). Row
     tones classify parsed `Severity:` first (`>= 16` error, `11–15` warning, `<= 10` none) and fall back to keyword heuristics only
-    when no severity is present. **Recycle SQL Server Error Log…**
+    when no severity is present. **Recycle SQL Server Error Log…** (Recycle ▾ › SQL Server log… in the viewer)
     runs `master.dbo.sp_cycle_errorlog` via `ActionService` (`recycleServerErrorLog`, target `server`) behind a destructive Cancel-focused
     confirmation on box SQL Server only (refused on Managed Instance and Azure SQL Database), then reloads Management › SQL Server Logs.
   - **Agent error logs** (`agent.errorLog`, `agent.errorLogs`). For sysadmin, Select logs lists SQL Server Agent's error logs
@@ -609,7 +628,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     `xp_readerrorlog`'s search argument (`sp_readmierrorlog` on Managed Instance, which reads oldest first, so its truncation note
     says the oldest rows were kept). A read holds at most `logRows` rows; the selected row's whole message shows in **Log row
     details** with Copy. The rows are a separate grid from the runs rather than the same one because their columns differ (no
-    duration, steps or outcome); with logs checked and no job, only the log grid shows. **Recycle…** (the viewer's header, the
+    duration, steps or outcome); with logs checked and no job, only the log grid shows. **Recycle Agent Error Log…** (Recycle ▾ › Agent log… in the viewer's header, the
     Error Logs folder or a log, or the palette) runs `msdb.dbo.sp_cycle_agent_errorlog` after a destructive confirmation whose
     Cancel takes focus, so Enter recycles nothing. It is the `recycleAgentErrorLog` object action (target the Agent node, one
     exact-shape batch, `AgentSql.LintRecycle`), sysadmin only and not offered on Managed Instance; Agent stopped or Agent XPs off

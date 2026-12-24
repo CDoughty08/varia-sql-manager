@@ -8,7 +8,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, seeToast, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -213,7 +213,7 @@ try {
 
   step = 'save'
   await documentVerb(job, 'Nightly', /^Save/).click()
-  await expect(job.getByRole('status').filter({ hasText: 'The job was saved.' })).toBeVisible()
+  await seeToast(page, 'The job was saved.')
   await expect(documentVerb(job, 'Nightly', 'Save')).toBeDisabled()
   await expect.poll(async () => (await saves()).length).toBe(1)
   const writes = (await saves())[0].agentJob.steps.writes

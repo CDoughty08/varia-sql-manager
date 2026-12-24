@@ -223,9 +223,10 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(page).toContain('state={<span className="ssis-exec-state">{headerState}</span>}')
     expect(css).toMatch(/@container \(max-width: 640px\) \{\s*\.document-frame\[data-ssis-execute\] \.document-heading, \.ssis-exec-state \{ flex: 1 0 100%; min-width: 0; \}/)
     // Where the path and the longest state do not both fit, the state goes below them and the path keeps the room; and the
-    // path gives way without taking a fraction of the title's last letter with it.
-    expect(css).toMatch(/@container \(640px < width <= 960px\) \{[^@]*\.document-heading:has\(> \.ssis-exec-state\) \{ position: relative; padding-bottom: [^@]*\.ssis-exec-state \{ position: absolute; bottom: 0; left: 0; \}/)
-    expect(css).toMatch(/\n\.document-crumbs \{ flex: 0 1000000 auto;/)
+    // path gives way without taking a fraction of the title's last letter with it. The state is placed by way of the heading, or
+    // the rule that moves what follows a path would outrank it and leave it in the row.
+    expect(css).toMatch(/@container \(640px < width <= 960px\) \{[^@]*\.document-heading:has\(> \.ssis-exec-state\) \{ position: relative; padding-bottom: [^@]*\n  \.document-heading > \.ssis-exec-state \{ position: absolute; bottom: 0; left: 0; \}/)
+    expect(css).toMatch(/\n\.document-crumbs \{ flex: 0 1e15 auto;/)
     expect(css).toMatch(/\n\.ssis-exec-state \{ flex: 0 10 \d+px;[^}]*min-width: max-content;/)
     expect(sliceBetween(page, 'const facts: Fact[]', '] : []', 'SsisExecutePackage.tsx').trimEnd()).toMatch(/\{ label: 'Overrides', value: `\$\{overrideCount\}` \}$/)
     expect(css).toMatch(/\.document-frame\[data-ssis-execute\] \.document-facts > :last-child dd \{ min-width: \dch; \}/)

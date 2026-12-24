@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { agentJobSave, agentJobSaveProblems, uncategorizedCategory, type AgentJobDocumentModel, type AgentJobRecord } from '../src/shared/actions/agent-job'
 import type { AgentScheduleRecord } from '../src/shared/actions/agent-schedule'
 import type { ActionDescribeResult, ActionExecuteRequest, ActionExecuteResult, ActionRequest } from '../src/shared/actions/schema'
@@ -12,7 +12,8 @@ import { defaultSchedule } from '../src/shared/agent/schedule'
 import { parseSsisCommand } from '../src/shared/agent/ssis-step'
 import type { AgentJobStepRecord } from '../src/shared/agent/steps'
 import type { ApiResult } from '../src/shared/contracts'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToastKey } from '../src/renderer/src/agent/document-feedback'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
@@ -310,7 +311,7 @@ function opened(first = model()) {
 
 describe('Create several: the document', () => {
   it('turns the copy into a table, creates each row on its own with its own result, and enables the created jobs', async () => {
-    const { jobDocuments, documents, executes, answers, jobIds } = opened()
+    const { jobDocuments, documents, executes, answers, jobIds, notifications } = opened()
     const id = jobDocuments.createLike('c1', 'ETL – Load warehouse')
     await settled()
     jobDocuments.createSeveral(id)
@@ -318,7 +319,7 @@ describe('Create several: the document', () => {
     expect(jobDocuments.get(id)?.several).toMatchObject({ phase: 'table', selected: 'r1' })
     jobDocuments.pasteSeveral(id, 'ETL – Load HR\nETL – Load Payroll\nETL – Load warehouse\nETL – Load Finance\n')
     jobDocuments.setSeveralCell(id, 'r1', 'name', 'ETL – Load Ops')
-    expect(jobDocuments.get(id)?.several?.notice).toBeUndefined()
+    expect(documentToast(notifications, id)).toBe(`${createSeveralText.tab} on c1.example: ${createSeveralText.pasted(4, 0)}`)
     const checks = jobDocuments.severalChecks(id)
     expect(checks.get('r4')?.blocking).toEqual([createSeveralText.existingName])
     jobDocuments.reviewSeveral(id)
@@ -338,6 +339,12 @@ describe('Create several: the document', () => {
     expect(several.phase).toBe('done')
     expect(several.skipped).toEqual([{ key: 'r4', reason: createSeveralText.existingName }])
     expect(several.table.rows.map(row => row.result?.state)).toEqual(['created', 'created', 'created', undefined, 'failed'])
+    // A created job that does not open says why until one does.
+    vi.spyOn(jobDocuments, 'openJob').mockImplementationOnce(() => { throw new Error('Connect to the server first.') }).mockReturnValueOnce('job')
+    jobDocuments.openSeveralCreated(id, 'ETL – Load HR')
+    expect(notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))).toMatchObject({ severity: 'error', autoHide: false, message: expect.stringContaining('Connect to the server first.') })
+    jobDocuments.openSeveralCreated(id, 'ETL – Load HR')
+    expect(documentToast(notifications, id)).toBeUndefined()
     expect(severalDoneText(several.table, 1)).toBe('Done: 3 jobs created (disabled), 1 failed and rolled back, 1 skipped. Each row was its own transaction.')
     expect(documents.get(id)?.dirty).toBe(true)
     // Enable the created jobs: one list read for their ids, then one enable per job.
@@ -346,7 +353,7 @@ describe('Create several: the document', () => {
     expect(enables.map(request => request.action === 'enable' ? [request.target, request.agentIdentity] : [])).toEqual([
       [{ kind: 'agentJob', name: 'ETL – Load Ops' }, { jobId: jobIds[1] }], [{ kind: 'agentJob', name: 'ETL – Load HR' }, { jobId: jobIds[2] }], [{ kind: 'agentJob', name: 'ETL – Load Payroll' }, { jobId: jobIds[3] }]
     ])
-    expect(jobDocuments.get(id)?.several).toMatchObject({ notice: createSeveralText.enabled(3) })
+    expect(documentToast(notifications, id)).toBe(`${createSeveralText.tab} on c1.example: ${createSeveralText.enabled(3)}`)
     // Back to the table: created rows are locked; the failed and skipped rows stay to fix and retry.
     jobDocuments.severalToTable(id)
     jobDocuments.setSeveralCell(id, 'r1', 'name', 'Changed')
@@ -408,6 +415,22 @@ describe('Create several: the document', () => {
     jobDocuments.removeSeveralRow(id, 'r1')
     expect(jobDocuments.rowLinked(again)).toBe(false)
     expect(jobDocuments.canSave(again)).toBe(true)
+  })
+  it('says so when a row is added to or duplicated in a full table, which stays as it is', async () => {
+    const { jobDocuments, notifications } = opened()
+    const id = jobDocuments.createLike('c1', 'ETL – Load warehouse')
+    await settled()
+    jobDocuments.createSeveral(id)
+    while (jobDocuments.get(id)!.several!.table.rows.length < createSeveralLimits.rows) jobDocuments.addSeveralRow(id)
+    const table = jobDocuments.get(id)!.several!.table
+    expect(documentToast(notifications, id)).toBeUndefined()
+    for (const more of [() => jobDocuments.addSeveralRow(id), () => jobDocuments.duplicateSeveralRow(id, 'r1')]) {
+      more()
+      const toast = notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))
+      expect(toast).toMatchObject({ severity: 'warning', message: `${createSeveralText.tab} on c1.example: ${createSeveralText.tooMany}` })
+      expect(jobDocuments.get(id)!.several!.table).toBe(table)
+      notifications.dismissByKey(documentToastKey(id))
+    }
   })
   it('refuses to close while the jobs are being created', async () => {
     const { jobDocuments, api } = opened()

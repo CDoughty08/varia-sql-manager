@@ -227,7 +227,7 @@ export const contextKeys = {
   explorerSelectionDependencies: { type: 'boolean', scope: 'state', description: 'The selected Object Explorer node offers View Dependencies (`dependencyKinds` in `src/shared/explorer/dependencies.ts`).' },
   explorerSelectionAgentRole: {
     type: 'enum', scope: 'state', values: ['', ...agentRoleValues],
-    description: "The login's SQL Server Agent role on the server of the selected Object Explorer node, when that node is an Agent node (`agentRoleOf` in `src/shared/agent/profile.ts`): 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' while `agent.profile` is being read, or 'profileFailed' when it failed; '' for any other node. Keep it out of keybinding `when` clauses."
+    description: "Always '' for now: Object Explorer does not read the login's SQL Server Agent role, so no `when` clause may depend on this key. The other values are the roles `agentRoleOf` (`src/shared/agent/profile.ts`) gives for the selected node's server."
   },
   ...actionKeys,
   ...ssisVerbKeys,
@@ -277,7 +277,7 @@ export const contextKeys = {
   explorerConnectionFolder: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for a Connection Folder group header in Object Explorer.' },
   agentRole: {
     type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', ...agentRoleValues],
-    description: "The login's SQL Server Agent role on the server of the Object Explorer node the menu is for, when that node is an Agent node: 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' (not read yet) or 'profileFailed'; '' for any other node."
+    description: "Always '' for now, as `explorerSelectionAgentRole` is: no menu item may depend on it. The other values are the roles `agentRoleOf` (`src/shared/agent/profile.ts`) gives for the server of the node the menu is for."
   },
   outputView: { type: 'enum', scope: 'target', menu: 'output.context', values: ['grid', 'messages', 'live', ''], description: "The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list)." },
   outputGridTransposable: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set." },

@@ -25,6 +25,7 @@ import { SecretSlot, type SecretSlotField } from './SecretSlot'
 import { decodeKeptState, encodeKeptState, keptAgentText, rebaseKeptDraft, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
+import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
 export type AgentObjectDocumentPhase = 'loading' | 'loadFailed' | 'ready' | 'saving'
@@ -47,7 +48,6 @@ export interface AgentObjectDocumentState<Model, Draft> {
   readonly edits: number
   readonly changes: number
   readonly error?: ActionError
-  readonly notice?: string
   /** A save went through but the object has not been read since (the re-read failed or was dropped): the model is older than the server,
    *  so nothing can change until a read succeeds (a New document would otherwise create the object again). */
   readonly unread?: boolean
@@ -68,6 +68,8 @@ export interface AgentObjectDocumentServiceOptions extends CustomDocumentTargetO
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'update' | 'setDirty' | 'activate' | 'getSnapshot' | 'subscribe'> & Partial<Pick<DocumentService, 'openKeptCustom'>> & DeliverScriptDeps['documents']
   readonly files: DeliverScriptDeps['files']
   readonly connections: ExternalStore<readonly LiveConnection[]>
+  /** Where what the last action did, or why it failed, is said. */
+  readonly notices?: DocumentNotices
   readonly focus?: (id: string) => void
   readonly timers?: Timers
   readonly newId?: () => string
@@ -97,6 +99,7 @@ const typedSecret: SecretFacts = { secret: 'set', matches: true, wellFormed: tru
 export abstract class AgentObjectDocumentService<Model, Draft, Field extends string> extends SnapshotStore<AgentObjectDocumentSnapshot<Model, Draft>> implements Disposable, CustomDocumentProvider {
   readonly inSaveAll = false
   protected readonly newId: () => string
+  private readonly feedback: DocumentFeedback
   private readonly timers: Timers
   private readonly registration: Disposable
   private readonly unsubscribe: (() => void)[]
@@ -115,6 +118,8 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   protected abstract readonly sectionIds: readonly { readonly id: string; readonly title: string }[]
   /** The tab's name for a target (New until saved). */
   protected abstract tabName(target: ObjectRef): string
+  /** The label of the field a refused save names. */
+  protected abstract fieldLabel(field: string): string | undefined
   /** Whether a target is an existing object (else New's node). */
   protected abstract existing(target: ObjectRef): boolean
   protected abstract modelOf(result: ActionDescribeResult): Model | undefined
@@ -136,6 +141,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     this.targetBindings = new CustomDocumentTargets(options)
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.timers = options.timers ?? browserTimers
+    this.feedback = new DocumentFeedback(options.notices)
     this.registration = options.documents.registerProvider(this)
     const changed = () => { try { this.connectionsChanged(); this.readRestored() } catch (failure) { onUnexpectedError(failure) } }
     this.unsubscribe = [options.connections.subscribe(changed), options.documents.subscribe(changed)]
@@ -181,7 +187,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const draft = { ...state.draft, ...patch }
     const field = state.error?.field as Field | undefined
     const fieldError = field !== undefined && this.changedFields(state.draft, draft).includes(field)
-    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, notice: undefined, ...fieldError ? { error: undefined } : {} })
+    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, ...fieldError ? { error: undefined } : {} })
     this.afterDraft(id)
   }
   /** A password field changed: its value goes to the slot; the snapshot learns only what it is. */
@@ -224,7 +230,8 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   reload(id: string): void {
     if (!this.canReload(id)) return
     this.emptySlot(id)
-    this.patch(id, { phase: 'loading', error: undefined, notice: undefined })
+    this.feedback.clear(id)
+    this.patch(id, { phase: 'loading', error: undefined })
     void this.describe(id)
   }
   /** With `kept` (a reopened document's first read, AG-6g), the user's draft is put on the object as read now rather than replaced. */
@@ -240,18 +247,20 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const model = result.ok ? this.modelOf(result.value) : undefined
     if (failure || !model) {
       const shown = failure ?? fallback('NOT_FOUND', this.text.readFailed)
-      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...shown, message: `${this.text.savedUnread} ${shown.message}` } : shown })
+      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice || kept ? { ...shown, message: `${kept ? keptAgentText.rereadFailed(this.noun) : this.text.savedUnread} ${shown.message}` } : shown })
       return
     }
     if (kept) {
       const rebased = rebaseKeptDraft(this.initialDraft(kept.model, current), this.initialDraft(model, current), kept.draft)
-      this.patch(id, { phase: 'ready', model, draft: rebased.draft, revision: current.revision + 1, error: undefined, unread: undefined, notice: rebased.conflicts.length ? keptAgentText.conflicts(this.noun) : keptAgentText.reread(this.noun) })
+      this.patch(id, { phase: 'ready', model, draft: rebased.draft, revision: current.revision + 1, error: undefined, unread: undefined })
+      this.sayRestored(id, rebased.conflicts.length > 0)
       this.afterDraft(id)
       return
     }
     // A read that replaces the draft (Reload) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
-    this.patch(id, { phase: 'ready', model, draft: this.initialDraft(model, current), revision: current.revision + 1, changes: 0, error: undefined, unread: undefined, restored: undefined, notice, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
+    this.patch(id, { phase: 'ready', model, draft: this.initialDraft(model, current), revision: current.revision + 1, changes: 0, error: undefined, unread: undefined, restored: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
+    if (notice) this.feedback.say(id, namedNotice(this.noticeName(state), notice))
     this.options.documents.setDirty(id, !this.hasObject(model))
     this.schedulePreview(id, 0)
   }
@@ -281,7 +290,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     if (!built) return true
     const connectionId = this.connectionOf(id)!
     const requestId = this.begin(id, 'save'), request = this.requests.get(id)
-    this.patch(id, { phase: 'saving', error: undefined, notice: undefined })
+    this.patch(id, { phase: 'saving', error: undefined })
     // The secret leaves the slot only here, in the one request that sends it.
     const secrets = built.secret ? { secrets: { secret: this.slot.value(id) } } : {}
     const result = await this.call(() => this.options.api.executeObjectAction({ ...built.request, ...secrets, connectionId, requestId } as ActionRequest))
@@ -308,10 +317,13 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
       this.patch(id, { phase: 'loading', target, changes: 0, unread: true })
       this.options.documents.setDirty(id, false)
       this.options.documents.update(id, { name: this.tabName(target) })
-      await this.describe(id)
-      // A failed re-read keeps its own words too: the document then shows the model read before the save.
-      const reread = this.get(id)?.error
-      this.patch(id, { error: { ...value.error, message: `${value.error.message} ${this.text.partlySaved}${reread ? ` ${this.text.savedUnread} ${reread.message}` : ''}` } })
+      this.feedback.hold(id)
+      try {
+        await this.describe(id)
+        // A failed re-read keeps its own words too: the document then shows the model read before the save.
+        const reread = this.get(id)?.error
+        this.patch(id, { error: { ...value.error, message: `${value.error.message} ${this.text.partlySaved}${reread ? ` ${this.text.savedUnread} ${reread.message}` : ''}` } })
+      } finally { this.feedback.release(id) }
       return false
     }
     if (value?.error) { this.patch(id, { phase: 'ready', error: value.error }); return false }
@@ -319,6 +331,13 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     this.patch(id, { phase: 'ready', error: lost ? fallback('CONNECTION_LOST', !result.ok && result.code === 'BACKEND_LOST' ? this.text.backendLost : this.text.lost) : fallback('SQL_ERROR', result.ok ? this.text.unsaved : result.error) })
     return false
   }
+  /** The kept draft is back on the object as read now; where both sides changed a value the person has to look, so that stays. */
+  private sayRestored(id: string, conflicts: boolean): void {
+    const state = this.get(id)
+    this.feedback.say(id, namedNotice(state && this.noticeName(state), conflicts ? keptAgentText.conflicts(this.noun) : keptAgentText.reread(this.noun)), conflicts ? 'warning' : 'info', conflicts)
+  }
+  private objectName(target: ObjectRef | undefined): string | undefined { return target && this.existing(target) && 'name' in target ? target.name : undefined }
+  private noticeName(state: AgentObjectDocumentState<Model, Draft>): string { return this.objectName(state.target) ?? `${this.tabName(state.target)} on ${state.server}` }
   /** Whether a refused save changed the object all the same, so the document reads it again: by default when a step was done. */
   protected partlySaved(result: ActionExecuteResult): boolean { return result.steps.some(step => step.status === 'done') }
   /** Empties a document's password fields (a credential that will not be sent after all). */
@@ -420,7 +439,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
       id: document.id, target: value.target, server: value.server, ...value.login ? { login: value.login } : {}, phase: 'ready', model, draft, secrets: emptySecretFacts, secretEpoch: 0,
-      revision: 1, edits: 0, changes: 0, ...preset ? { preset } : {}, restored: true, error: fallback('CONNECTION_LOST', keptAgentText.restored(this.noun, value.server)),
+      revision: 1, edits: 0, changes: 0, ...preset ? { preset } : {}, restored: true,
       frame: initialFrameState(this.sectionIds), script: { state: 'idle', message: noScriptNotice }
     })
     this.afterDraft(document.id)
@@ -437,7 +456,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
       if (!state.restored || !state.model || state.draft === undefined || !connectionId || !this.live(state.id) || this.requests.has(state.id) || this.rereadOn.get(state.id) === connectionId) continue
       this.rereadOn.set(state.id, connectionId)
       const kept = { model: state.model, draft: state.draft }
-      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined, notice: undefined })
+      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
       void this.describe(state.id, undefined, kept).finally(() => {
         // A read that did not land (the connection lost, or a refusal or failure while connected) leaves the document as kept: Save
         // waits, since the draft is still on last session's read, and the next connection reads again.
@@ -456,6 +475,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     this.targetBindings.forget(id)
     this.rereadOn.delete(id)
     this.slot.clear(id)
+    this.feedback.clear(id)
     const request = this.requests.get(id), preview = this.previews.get(id)
     this.cancel([request?.id, preview].filter((value): value is string => !!value))
     this.requests.delete(id)
@@ -487,6 +507,10 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const next = { ...state, ...patch } as AgentObjectDocumentState<Model, Draft> & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
+    this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({
+      name: this.noticeName(next), ...next.error?.field ? { field: this.fieldLabel(next.error.field) ?? next.error.field } : {}, context: `${this.tabName(next.target)} on ${next.server}`,
+      ...next.unread || next.error?.code === 'NOT_FOUND' || next.error?.code === 'STALE' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
+    }))
   }
   private put(state: AgentObjectDocumentState<Model, Draft>): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
   protected connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }

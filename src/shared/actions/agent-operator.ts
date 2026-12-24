@@ -302,7 +302,7 @@ export function agentOperatorCommandEntries(): { readonly [K in AgentOperatorCom
     'agent.newOperatorOnAgent': {
       title: 'Operator…', category: 'SQL Server Agent', icon: 'add', keywords: [], palette: false,
       precondition: connected, unavailableHint: connectFirst,
-      menus: [{ menu: 'explorer.new', group: '2_agent', order: 3, mnemonic: 'o', when: "explorerNode == 'agent' && agentRole == 'sysadmin' && !explorerServerLost" }]
+      menus: [{ menu: 'explorer.new', group: '2_agent', order: 3, mnemonic: 'o', when: "explorerNode == 'agent' && !explorerServerLost" }]
     },
     'agent.openOperator': {
       title: 'Open Operator…', category: 'SQL Server Agent', icon: 'go-to-file', keywords: ['agent', 'operator', 'properties', 'edit', 'sqlserveragent'],
@@ -322,7 +322,7 @@ export function agentOperatorCommandEntries(): { readonly [K in AgentOperatorCom
       precondition: 'backendReady && activeDocumentIsAgentOperator', unavailableHint: 'Open an operator first (Properties on an operator in Object Explorer).'
     },
     'agentOperator.sendTest': {
-      title: 'Send Test E-mail', category: 'SQL Server Agent', icon: 'agent-operator', keywords: ['agent', 'operator', 'mail', 'test', 'databasemail', 'notify'],
+      title: 'Send Test E-mail', category: 'SQL Server Agent', icon: 'mail', keywords: ['agent', 'operator', 'mail', 'test', 'databasemail', 'notify'],
       precondition: 'backendReady && activeDocumentIsAgentOperator', unavailableHint: 'Open an operator with an e-mail address first.'
     },
     'agentOperators.save': {

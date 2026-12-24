@@ -420,7 +420,7 @@ export type AgentProxyCommandId = 'agent.newProxy' | 'agent.newProxyOnAgent' | '
 export interface AgentProxyCommandEntry {
   readonly title: string
   readonly category: 'SQL Server Agent' | 'Object Explorer'
-  readonly icon: 'add' | 'save' | 'refresh' | 'agent-proxy' | 'key'
+  readonly icon: 'add' | 'save' | 'refresh' | 'key'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -442,13 +442,13 @@ const serverEngines = "(explorerServerEngine == 'box' || explorerServerEngine ==
 export function agentProxyCommandEntries(): { readonly [K in AgentProxyCommandId]: AgentProxyCommandEntry } {
   return {
     'agent.newProxy': {
-      title: 'New Proxy…', category: 'SQL Server Agent', icon: 'agent-proxy', keywords: ['agent', 'proxy', 'create', 'credential', 'cmdexec', 'powershell', 'sqlserveragent'],
+      title: 'New Proxy…', category: 'SQL Server Agent', icon: 'add', keywords: ['agent', 'proxy', 'create', 'credential', 'cmdexec', 'powershell', 'sqlserveragent'],
       precondition: 'backendReady && hasConnection', unavailableHint: 'Connect to a SQL Server where you are sysadmin first.',
       menus: [{ menu: 'explorer.context', group: '0_new', order: 1, mnemonic: 'n', when: `${proxyNodes} && !explorerServerLost` }]
     },
     // The same document as New Proxy…: a command of its own because macOS context menus show placements by command id.
     'agent.newProxyOnAgent': {
-      title: 'Proxy…', category: 'SQL Server Agent', icon: 'agent-proxy', keywords: ['agent', 'proxy', 'create'], palette: false,
+      title: 'Proxy…', category: 'SQL Server Agent', icon: 'add', keywords: ['agent', 'proxy', 'create'], palette: false,
       precondition: "backendReady && explorerSelectionKind == 'agent'", unavailableHint: 'Select SQL Server Agent in Object Explorer.',
       menus: [{ menu: 'explorer.new', group: '2_agent', order: 4, mnemonic: 'p', when: "explorerNode == 'agent' && explorerServerEngine == 'box'" }]
     },

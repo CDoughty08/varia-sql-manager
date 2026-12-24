@@ -18,7 +18,7 @@ import { agentObjectText } from '../src/renderer/src/agent/AlertOperatorDocument
 import { alertsNote, deleteBlocked, gridStep, nextMethods } from '../src/renderer/src/agent/OperatorsDocument'
 import { testBlocked } from '../src/renderer/src/agent/OperatorDocument'
 import { deleteObjectDefinition } from '../src/renderer/src/dialogs/definitions'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
@@ -207,7 +207,7 @@ describe("the operator document's and grid's shared rules", () => {
   })
   it('needs no release gate for any command (AG-9), and Properties on an alert or operator a document', () => {
     for (const [id, entry] of Object.entries({ ...agentAlertCommandEntries(), ...agentOperatorCommandEntries() })) expect(entry.precondition, id).not.toContain('agentEnabled')
-    expect(commandDescriptor('agent.newAlertOnAgent').menus?.some(menu => menu.menu === 'explorer.new' && menu.when?.includes("agentRole == 'sysadmin'") && menu.when.includes('!explorerServerLinux'))).toBe(true)
+    expect(commandDescriptor('agent.newAlertOnAgent').menus?.some(menu => menu.menu === 'explorer.new' && menu.when?.includes('!explorerServerLinux'))).toBe(true)
     expect(commandDescriptor('agent.newOperatorOnAgent').menus?.some(menu => menu.menu === 'explorer.new')).toBe(true)
     expect(commandDescriptor('agent.newAlert').menus?.some(menu => menu.menu === 'explorer.context' && menu.when?.includes("explorerFolder == 'agentAlerts'"))).toBe(true)
     expect(actionMenuState({ kind: 'agentAlert' })).toMatchObject({ properties: 'enabled', rename: 'enabled', delete: 'enabled', disable: 'enabled' })
@@ -255,7 +255,7 @@ function opened() {
 
 describe('the alert and operator documents', () => {
   it('opens one tab per alert, saves the changes with its id and reads it again', async () => {
-    const { alertDocuments, documents, executes, setAlert } = opened()
+    const { alertDocuments, documents, executes, setAlert, notifications } = opened()
     const id = alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' })
     expect(documents.active).toMatchObject({ id, kind: 'agentAlert', name: 'Alert Properties - Severity 017', connectionId: 'c1' })
     await settled()
@@ -267,11 +267,12 @@ describe('the alert and operator documents', () => {
     setAlert(alertModel({ alert: alertRecord({ enabled: false, delay: 300 }) }))
     expect(await alertDocuments.save(id)).toBe(true)
     expect(executes()).toEqual([{ action: 'agentAlert', target: { kind: 'agentAlert', name: 'Severity 017' }, agentObjectId: 7, agentAlert: { enabled: false, delay: 300 }, connectionId: 'c1', requestId: expect.any(String) }])
-    expect(alertDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0, notice: agentObjectText.saved('alert'), model: { alert: { enabled: false } } })
+    expect(alertDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0, model: { alert: { enabled: false } } })
+    expect(documentToast(notifications, id)).toContain(agentObjectText.saved('alert'))
     expect(documents.get(id)?.dirty).toBe(false)
   })
   it('creates New Alert for a job on the SQL Server Agent node and becomes its document', async () => {
-    const { alertDocuments, documents, executes } = opened()
+    const { alertDocuments, documents, executes, notifications } = opened()
     const id = alertDocuments.openNew('c1', { jobId: '11111111-1111-1111-1111-111111111111', jobName: 'Nightly load' })
     await settled()
     expect(documents.get(id)).toMatchObject({ name: 'New Alert', dirty: false })
@@ -281,7 +282,8 @@ describe('the alert and operator documents', () => {
     expect(executes()[0]).toMatchObject({ action: 'agentAlert', target: { kind: 'agent' }, agentAlert: { name: 'Sev 19', severity: 19, jobId: '11111111-1111-1111-1111-111111111111' } })
     expect(executes()[0]).not.toHaveProperty('agentObjectId')
     expect(documents.get(id)?.name).toBe('Alert Properties - Sev 19')
-    expect(alertDocuments.get(id)).toMatchObject({ target: { kind: 'agentAlert', name: 'Sev 19' }, notice: agentObjectText.created('alert') })
+    expect(alertDocuments.get(id)).toMatchObject({ target: { kind: 'agentAlert', name: 'Sev 19' } })
+    expect(documentToast(notifications, id)).toContain(agentObjectText.created('alert'))
   })
   it('offers no second Save when the saved object cannot be read again', async () => {
     const { alertDocuments, api, executes } = opened()
@@ -422,19 +424,19 @@ describe('the Operators and notifications grid', () => {
     expect(executes()).toEqual([])
   })
   it('deletes an operator with Reassign to and adds recommended alerts, each reading the grid again', async () => {
-    const { operatorsDocuments, executes, api } = opened()
+    const { operatorsDocuments, executes, api, notifications } = opened()
     const id = operatorsDocuments.open('c1', { kind: 'agent' })
     await settled()
     const reads = api.describeObject.mock.calls.length
     expect(await operatorsDocuments.deleteOperator(id, { id: 9, name: 'DBA' }, 'Backup')).toBe(true)
     expect(executes()[0]).toEqual({ action: 'delete', target: { kind: 'agentOperator', name: 'DBA' }, closeConnections: false, deleteHistory: false, agentObjectId: 9, reassignTo: 'Backup', connectionId: 'c1', requestId: expect.any(String) })
     expect(api.describeObject.mock.calls.length).toBe(reads + 1)
-    expect(operatorsDocuments.get(id)?.notice).toBe(agentObjectText.deleted('DBA'))
+    expect(documentToast(notifications, id)).toContain(agentObjectText.deleted('DBA'))
     const chosen = operatorsDocuments.recommended(id).filter(entry => !entry.exists).slice(0, 2).map(({ name, messageId, severity }) => ({ name, messageId, severity }))
     expect(operatorsDocuments.recommended(id).find(entry => entry.messageId === 823)?.exists).toBe(true)
     expect(await operatorsDocuments.addRecommended(id, { alerts: chosen, operator: 'Backup', methods: notifyEmail, delay: 300 })).toBe(true)
     expect(executes()[1]).toMatchObject({ action: 'addRecommendedAlerts', target: { kind: 'agent' }, agentRecommended: { alerts: chosen, operator: 'Backup', methods: notifyEmail, delay: 300 } })
-    expect(operatorsDocuments.get(id)?.notice).toBe(agentObjectText.recommendedDone(2))
+    expect(documentToast(notifications, id)).toContain(agentObjectText.recommendedDone(2))
   })
   it("lists a server's alert and operator names for the palette", async () => {
     const { operatorsDocuments } = opened()
