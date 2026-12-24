@@ -292,7 +292,7 @@ try {
     name.textContent = 'A'
     row.style.width = '200px'
     range.selectNodeContents(label)
-    const whole = range.getBoundingClientRect().right <= label.getBoundingClientRect().right + 0.5
+    const letters = range.getBoundingClientRect(), whole = letters.width > 0 && letters.right <= label.getBoundingClientRect().right + 0.5
     label.textContent = text
     name.textContent = named
     row.style.width = before
