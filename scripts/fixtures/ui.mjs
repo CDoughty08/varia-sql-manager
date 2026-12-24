@@ -833,6 +833,26 @@ export async function clickToolbarAction(toolbar, name) {
   await toolbar.page().getByRole('menu', { name: 'More actions', exact: true }).locator('[role="menuitem"], [role="menuitemcheckbox"]').filter({ hasText: label }).first().click()
 }
 export const ssisPane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="ssis"]`)
+/** How a Solution Explorer tree fits its pane, or one `width` pixels wide: the pixels it scrolls sideways, the rows wider than it, and the row names cut short. */
+export const ssisTreeFit = (tree, width) => tree.evaluate((el, limit) => {
+  const pane = el.parentElement
+  if (limit) Object.assign(pane.style, { flex: 'none', height: pane.clientHeight + 'px', width: limit + 'px' })
+  const fit = {
+    overflow: el.scrollWidth - el.clientWidth,
+    wide: [...el.querySelectorAll('[role="treeitem"]')].filter(row => row.scrollWidth > row.clientWidth).map(row => row.textContent),
+    cut: [...el.querySelectorAll('.ssis-tree-lbl')].filter(label => label.scrollWidth > label.clientWidth).map(label => label.textContent)
+  }
+  if (limit) for (const property of ['flex', 'height', 'width']) pane.style.removeProperty(property)
+  return fit
+}, width)
+/** What keeps a toolbar's visible buttons from being clicked at their centre, by name, and the pixels it scrolls sideways. */
+export const toolbarReach = toolbar => toolbar.evaluate(bar => ({
+  overflow: bar.scrollWidth - bar.clientWidth,
+  covered: [...bar.querySelectorAll('button')].filter(button => button.checkVisibility()).filter(button => {
+    const box = button.getBoundingClientRect()
+    return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+  }).map(button => button.getAttribute('aria-label') ?? button.textContent)
+}))
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))

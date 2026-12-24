@@ -235,7 +235,8 @@ export class SsisConnectionsService {
       connectionString: sanitizedConnectionString,
       ...(input.clearPassword ? { clearPassword: true } : {}),
       ...(input.secretSlotOwnerId ? { secretSlotOwnerId: input.secretSlotOwnerId } : {}),
-      propertyExpressions: input.propertyExpressions
+      propertyExpressions: input.propertyExpressions,
+      ...(input.baseSha256 ? { baseSha256: input.baseSha256 } : {})
     }, input.requestId)
 
     const mapped = this.mapDto(ctx, result.connection)
@@ -264,6 +265,11 @@ export class SsisConnectionsService {
       await this.deps.session.refreshProjectSummary(input.projectId).catch(() => {})
     }
     return mapped.view
+  }
+
+  /** A project connection manager's own `.conmgr`, relative to its project folder. */
+  connectionFile(projectId: string, connectionManagerId: string): string | undefined {
+    return this.cache.get(projectId)?.get(connectionManagerId)?.view.relativePath
   }
 
   async deleteConnection(input: SsisDeleteConnectionManagerInput): Promise<{ readonly deleted: boolean }> {
@@ -590,7 +596,8 @@ export class SsisConnectionsService {
       parsedFields,
       propertyExpressions: dto.propertyExpressions,
       isSqlServerTarget,
-      ...(dto.relativePath ? { relativePath: dto.relativePath } : {})
+      ...(dto.relativePath ? { relativePath: dto.relativePath } : {}),
+      ...(dto.fileSha256 ? { fileSha256: dto.fileSha256 } : {})
     }
     return {
       view,

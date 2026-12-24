@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState, type MouseEvent } from 'react'
 import type {
-  SsisHostStatusView,
+  SsisProjectSummary,
   SsisRecentView,
   SsisScriptNode,
   SsisVaultListResult,
@@ -8,7 +8,6 @@ import type {
 } from '../../../../shared/ssis-studio/contracts'
 import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
-import type { Platform } from '../../../../shared/commands/keybindings'
 import type { IconId } from '../../../../shared/icons'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -20,7 +19,6 @@ import SolutionFavoritesBand from './SolutionFavoritesBand'
 import SolutionTree from './SolutionTree'
 
 export interface SolutionExplorerProps {
-  readonly platform: Platform
   readonly workspace: SsisWorkspaceSnapshot
   readonly workspaces?: readonly SsisWorkspaceSnapshot[]
   readonly activeSolutionId?: string | null
@@ -32,9 +30,9 @@ export interface SolutionExplorerProps {
   readonly selectedNodeKey: string | null
   readonly busy: boolean
   readonly restoringWorkspaceName?: string | null
-  readonly error: string
   readonly onFilterChange: (value: string) => void
   readonly onSelectNode: (key: string) => void
+  readonly onOpenNode?: (key: string) => void
   readonly onOpenSolution: () => void
   readonly onNewProject: (solutionId?: string) => void
   readonly onImportSsisdb: () => void
@@ -49,7 +47,6 @@ export interface SolutionExplorerProps {
   readonly onUnlockProject: (projectId: string) => void
   readonly onTrustWorkspace: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
   readonly onManageVault: () => void
-  readonly onDismissError: () => void
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
   readonly onDeploy?: (projectId?: string, solutionId?: string) => void
@@ -62,23 +59,11 @@ export interface SolutionExplorerProps {
   readonly onCheckBlueprintUpdates?: (filter?: { readonly packageId?: string; readonly blueprintName?: string; readonly solutionId?: string }) => void
 }
 
-function hostFooterText(platform: Platform, hostState: SsisHostStatusView): { readonly label: string; readonly meta: string } {
-  if (platform !== 'win32' || !hostState.supported) {
-    return { label: 'Varia.Ssis.Core · Ready', meta: 'net11' }
-  }
-  const statusLabel = hostState.status === 'ready'
-    ? 'Ready'
-    : hostState.status === 'starting'
-      ? 'Starting'
-      : hostState.status === 'failed'
-        ? 'Unavailable'
-        : 'Standby'
-  const meta = hostState.installedBands?.length
-    ? `v${hostState.installedBands.join('/')}`
-    : hostState.status === 'standby'
-      ? '0 MB'
-      : 'net48'
-  return { label: `Varia.SsisHost · ${statusLabel}`, meta }
+/** What the tree holds. The SSIS host's state is the status bar's to tell. */
+function footerText(workspaces: readonly SsisWorkspaceSnapshot[], projects: readonly SsisProjectSummary[]): string {
+  if (workspaces.length === 0) return 'No solution open'
+  if (projects.length === 0) return workspaces.every(w => w.kind === 'standalone') ? 'Standalone package' : 'No projects'
+  return `${projects.filter(p => p.state === 'loaded').length} of ${projects.length} ${projects.length === 1 ? 'project' : 'projects'} loaded`
 }
 
 function recentIcon(kind: SsisRecentView['kind']): IconId {
@@ -93,7 +78,6 @@ function recentIcon(kind: SsisRecentView['kind']): IconId {
  * filter bar, multi-root ARIA `SolutionTree`, and shared `.explorer-footer`.
  */
 export default function SolutionExplorerPane({
-  platform,
   workspace,
   workspaces: workspacesProp,
   activeSolutionId,
@@ -105,9 +89,9 @@ export default function SolutionExplorerPane({
   selectedNodeKey,
   busy,
   restoringWorkspaceName,
-  error,
   onFilterChange,
   onSelectNode,
+  onOpenNode,
   onOpenSolution,
   onNewProject,
   onImportSsisdb,
@@ -122,7 +106,6 @@ export default function SolutionExplorerPane({
   onUnlockProject,
   onTrustWorkspace,
   onManageVault,
-  onDismissError,
   onOpenPackage,
   onOpenScript,
   onDeploy,
@@ -150,13 +133,13 @@ export default function SolutionExplorerPane({
       ?? openWorkspaces.find(w => !w.trusted),
     [openWorkspaces, activeSolutionId]
   )
-  const footer = hostFooterText(platform, workspace.hostState)
 
+  const anyLoaded = allProjects.some(p => p.state === 'loaded')
   const secondaryTools = <div className="explorer-toolbar explorer-inline-toolbar ssis-pane-actions" role="toolbar" aria-label="Solution Explorer actions">
     <button type="button" className="icon-button" title="Import from SSISDB or .ispac…" aria-label="Import from SSISDB or .ispac" disabled={busy} onClick={onImportSsisdb}>
       <Icon name="ssis-import" />
     </button>
-    {hasWorkspace && allProjects.some(p => p.state === 'loaded') && onDeploy && <button type="button" className="icon-button" title="Build & Deploy to SSISDB…" aria-label="Build and Deploy to SSISDB" disabled={busy} onClick={() => onDeploy()}>
+    {hasWorkspace && allProjects.length > 0 && onDeploy && <button type="button" className="icon-button" title={anyLoaded ? 'Build & Deploy to SSISDB…' : 'Load a project first.'} aria-label="Build and Deploy to SSISDB" disabled={busy || !anyLoaded} onClick={() => onDeploy()}>
       <Icon name="ssis-deploy" />
     </button>}
     {hasWorkspace && onCompareGitDiff && <button type="button" className="icon-button" title="Compare with Git HEAD / Branch / PR…" aria-label="Compare with Git HEAD, Branch, or PR" disabled={busy} onClick={() => onCompareGitDiff()}>
@@ -174,7 +157,16 @@ export default function SolutionExplorerPane({
     </button>
   </div>
 
-  return <aside className="ssis-explorer" aria-label="Solution Explorer" data-ssis-solution-explorer="">
+  // The first click of a double-click can move the pane's contents, as the Favorites band does when it appears. The
+  // second then lands on another button or row, which nobody meant to press.
+  const pressed = useRef<Element | null>(null)
+  const ignoreStrayClick = (event: MouseEvent) => {
+    const hit = (event.target as Element).closest('button, [role="treeitem"]')
+    if (event.detail <= 1) pressed.current = hit
+    else if (hit !== pressed.current) event.stopPropagation()
+  }
+
+  return <aside className="ssis-explorer" aria-label="Solution Explorer" data-ssis-solution-explorer="" onClickCapture={ignoreStrayClick} onDoubleClickCapture={ignoreStrayClick}>
     <div className="explorer-header pane-header">
       <span className="pane-title">Solution Explorer</span>
       <div className="explorer-toolbar ssis-pane-actions" role="toolbar" aria-label="Solution Explorer toolbar">
@@ -198,14 +190,6 @@ export default function SolutionExplorerPane({
       {workbench && <PaneMenuButton workspace="ssis" pane="solutionExplorer" />}
     </div>
 
-    {error && <div className="ssis-explorer-error" role="alert">
-      <Icon name="warning" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={onDismissError}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
     <SolutionFavoritesBand
       recent={recent}
       openWorkspaces={openWorkspaces}
@@ -217,7 +201,7 @@ export default function SolutionExplorerPane({
     />
 
     {hasWorkspace ? <>
-      <div className="ssis-search-row">
+      <div className="ssis-explorer-filter-row">
         <div className="ssis-search-box">
           <Icon name="search" />
           <input
@@ -270,6 +254,7 @@ export default function SolutionExplorerPane({
         busy={busy}
         collapseSeq={collapseSeq}
         onSelectNode={onSelectNode}
+        onOpenNode={onOpenNode}
         onSetActiveSolution={onSetActiveSolution}
         onOpenOverview={onOpenOverview}
         onCloseSolution={onCloseSolution}
@@ -341,10 +326,8 @@ export default function SolutionExplorerPane({
     </>}
 
     <div className="explorer-footer">
-      <span className="ssis-pane-footer-label">{footer.label}</span>
-      <span className="explorer-servers ssis-pane-footer-meta">
-        {openWorkspaces.length > 1 ? `${openWorkspaces.length} solutions · ${footer.meta}` : footer.meta}
-      </span>
+      <span className="ssis-pane-footer-label">{restoringWorkspaceName && !hasWorkspace ? 'Restoring…' : footerText(openWorkspaces, allProjects)}</span>
+      {openWorkspaces.length > 1 && <span className="explorer-servers ssis-pane-footer-meta">{openWorkspaces.length} solutions</span>}
     </div>
   </aside>
 }

@@ -143,19 +143,20 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     // Attempting to switch to Properties Grid prompts confirmation instead of silently dropping edits
     const toggleBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Properties Grid'))!
     act(() => { toggleBtn.click() })
-    expect(host.querySelector('[role="alertdialog"]')).toBeTruthy()
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).toBeTruthy()
+    expect(document.activeElement?.textContent).toBe('Keep Editing')
     expect(host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')?.value).toBe('Task A Edited')
 
     // Clicking "Keep Editing" dismisses prompt and preserves edits
     const keepBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Keep Editing'))!
     act(() => { keepBtn.click() })
-    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).toBeNull()
 
     // Clicking Close when dirty prompts confirmation
     const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close Editor"]')!
     act(() => { closeBtn.click() })
     expect(onClose).not.toHaveBeenCalled()
-    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('Closing this editor will discard them')
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')?.textContent).toContain('Closing discards your unsaved changes.')
 
     // Confirm Discard & Close closes the modal
     const discardCloseBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Discard & Close'))!

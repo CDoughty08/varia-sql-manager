@@ -75,7 +75,25 @@
 
 #### SSIS Studio
 
-<!-- ui-fixes:ssisfiles -->
+- **Packages keep outside changes:** Saving an SSIS package, its variables, properties, data flows or connection managers no longer silently replaces what another program wrote to the file. Varia asks whether to overwrite, reload or cancel, for the native Windows editors too, and also checks open packages when the window gets focus.
+- **Trusting an SSIS folder asks first:** Trust Folder now names the folder and waits for your answer, so double-clicking the favorites star can no longer trust it by accident. Connections can be tested once the folder is trusted, and refusals from before are cleared.
+- **Clicking no longer opens tabs in SSIS Solution Explorer:** A single click selects and shows properties. Double-click or press Enter to open a package, script, connection or Project.params, and folders just open and close. The arrow keys now select too, with a clear outline on the focused row.
+- **Menus for scripts and blueprints in SSIS Solution Explorer:** Right-clicking a script offers Open and, for a project's own script, Find All References; a blueprint offers Insert and Delete. Only the row you right-clicked is outlined, and deleting a blueprint asks first.
+- **Readable names in SSIS Solution Explorer:** Row buttons appear over the row on hover instead of reserving space, so project and package names are cut far less often. The favorites star keeps its place when you click it, so a double-click no longer lands on another button.
+- **Variables follow the open package:** The SSIS Variables pane shows the package whose tab is active. With unsaved edits it stays and highlights which package it belongs to until you save or discard them. In a narrow pane its Close and More actions buttons stay in reach.
+- **SQL and script comparisons keep their height:** The code comparison in SSIS Semantic Diff no longer shrinks to a sliver after you switch tabs. Its headers show both compared names in full, and Local File mode says to pick two files.
+- **The SSIS solution overview stays put:** Loading, unloading or unlocking a project no longer adds or removes buttons. Those that need a loaded project are disabled and say so, the keyboard focus stays on the card, and shared scripts and blueprints stay listed in Solution Explorer. Only Build & Deploy is highlighted, and the Projects tile counts what is loaded.
+- **Keep Editing is the safe default in SSIS editors:** Closing an editor with unsaved changes asks in its button row, without moving the form. Keep Editing is highlighted and focused, and Discard is marked as the destructive choice, there and in Options. Discarding queries in Recover Unsaved Queries now starts on Cancel as well.
+- **Steadier Find in Solution results:** Result rows in SSIS Studio have one height and one hover color, and the filter bar in SSIS Solution Explorer no longer lights up on hover.
+- **Fresh blueprints are not Local Edits:** Checking for blueprint updates right after inserting a blueprint no longer reports local edits. Only real changes to the inserted tasks or components count.
+- **Try a rejected password again at once:** After a wrong SSIS project password, the field keeps the focus with the text selected and the message says what happened. A rejected name in Promote to Shared Script does the same.
+- **SSIS dialogs cover the whole window:** Blueprint, shared script, environment and similar dialogs opened from a package or script now dim and block the whole window, not just their own pane.
+- **SSIS errors no longer push the page down:** Errors in SSIS Solution Explorer and Connection Managers show as notifications. A package name that is taken is explained only in the name dialog, and the message goes away as you type.
+- **Solutions open in one step:** The SSIS solution tree appears complete instead of jumping as shared scripts and blueprints arrive, and connection managers are only reported missing once they have been read.
+- **Properties and Column Lineage name their package:** Column Lineage shows which package it describes, and Properties does when that package is not the one in front, including when it is open in another window.
+- **Restricted Mode is said once:** Solution Explorer has the notice with the Trust Folder button, the status bar repeats it, and the solution overview shows it only in its Workspace Trust tile. The button is called Trust Folder everywhere, and Solution Explorer's footer now counts loaded projects while the status bar shows the SSIS host, including when it is unavailable.
+- **Plain words in the SSIS connection editor:** The password note and hints say what happens to a saved password, and badges in section headings are no longer in capitals.
+- **Honest SSIS start page:** The start page no longer shows the .NET SDK and the SSIS runtime as ready without having looked for them.
 
 <!-- ui-fixes:ssisdesign -->
 

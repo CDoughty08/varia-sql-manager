@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { focusToReturn } from '../core/focus'
 
 export interface DialogFooterConfirm {
   readonly message: string
@@ -20,7 +21,10 @@ export interface DialogFooterProps {
   readonly children?: ReactNode
   /** Wrap buttons onto additional lines cleanly inside narrow dialogs. */
   readonly wrap?: boolean
-  /** In-place confirmation state that temporarily replaces the footer actions without changing dialog height. */
+  /**
+   * In-place confirmation state that temporarily replaces the footer actions without changing dialog height. Keep is the
+   * filled, focused choice and Discard the danger one; focus goes back to where it was when the question is dismissed.
+   */
   readonly confirm?: DialogFooterConfirm
   readonly className?: string
 }
@@ -32,9 +36,31 @@ export interface DialogFooterProps {
  */
 export default function DialogFooter({ leading, status, trailing, children, wrap, confirm, className }: DialogFooterProps) {
   const keepRef = useRef<HTMLButtonElement>(null)
+  const footerRef = useRef<HTMLDivElement>(null)
+  const beforeRef = useRef<{ readonly focused: HTMLElement | null; readonly button: number; readonly height: number } | null>(null)
   const confirming = !!confirm
+  // Read while the footer's own buttons are still there: the question replaces them, the focused one included.
+  if (confirming && !beforeRef.current) {
+    const focused = focusToReturn(), footer = footerRef.current
+    beforeRef.current = {
+      focused,
+      button: footer && focused ? [...footer.querySelectorAll<HTMLElement>('button')].indexOf(focused) : -1,
+      height: footer?.offsetHeight ?? 0
+    }
+  }
   useEffect(() => {
-    if (confirming) keepRef.current?.focus()
+    if (!confirming) return
+    const footer = footerRef.current
+    keepRef.current?.focus()
+    return () => {
+      const before = beforeRef.current
+      beforeRef.current = null
+      if (!before || !footer) return
+      const active = footer.ownerDocument.activeElement
+      if (active?.isConnected && active !== footer.ownerDocument.body) return
+      const target = before.focused?.isConnected ? before.focused : footer.isConnected ? footer.querySelectorAll<HTMLElement>('button')[before.button] : undefined
+      target?.focus()
+    }
   }, [confirming])
 
   const classes = [
@@ -46,21 +72,22 @@ export default function DialogFooter({ leading, status, trailing, children, wrap
   ].filter(Boolean).join(' ')
 
   if (confirm) {
-    return <div className={classes} role="alert">
-      <span className="dialog-footer-message">{confirm.message}</span>
-      <button ref={keepRef} type="button" className="ui-button" data-control-variant="secondary" autoFocus disabled={confirm.disabled} onClick={confirm.onKeep}>
+    // Keyed, so React never turns Keep Editing into one of the footer's own buttons and leaves the focus on it.
+    return <div ref={footerRef} className={classes} role="alert" style={beforeRef.current?.height ? { minHeight: beforeRef.current.height } : undefined}>
+      <span key="message" className="dialog-footer-message">{confirm.message}</span>
+      <button key="keep" ref={keepRef} type="button" className="ui-button primary" disabled={confirm.disabled} onClick={confirm.onKeep}>
         {confirm.keepLabel ?? 'Keep Editing'}
       </button>
-      <button type="button" className="ui-button primary" disabled={confirm.disabled} onClick={confirm.onDiscard}>
+      <button key="discard" type="button" className="ui-button danger" data-control-variant="secondary" disabled={confirm.disabled} onClick={confirm.onDiscard}>
         {confirm.discardLabel ?? 'Discard Changes'}
       </button>
     </div>
   }
 
-  if (children !== undefined) return <div className={classes}>{children}</div>
+  if (children !== undefined) return <div ref={footerRef} className={classes}>{children}</div>
 
   const spacer = status !== undefined ? status : (!wrap || leading ? <span className="dialog-footer-spacer" /> : null)
-  return <div className={classes}>
+  return <div ref={footerRef} className={classes}>
     {leading}
     {spacer}
     {trailing}

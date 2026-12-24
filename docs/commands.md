@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (700)
+## Commands (703)
 
 ### File
 
@@ -591,7 +591,10 @@ keys it uses are listed below.
 | Edit Connection Manager… (not in the palette) | `ssisStudio.editConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Edit… |
 | Test Connection Manager (not in the palette) | `ssisStudio.testConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Test Connection |
 | Open Connection in SQL Workbench (not in the palette) | `ssisStudio.openConnectionInSqlWorkbench` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open in SQL Workbench |
-| Delete Connection Manager (not in the palette) | `ssisStudio.deleteConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete |
+| Delete Connection Manager… (not in the palette) | `ssisStudio.deleteConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete… |
+| Open SSIS Script (not in the palette) | `ssisStudio.openScript` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open |
+| Insert Blueprint into the Open Package… (not in the palette) | `ssisStudio.insertBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Insert… |
+| Delete Blueprint… (not in the palette) | `ssisStudio.deleteBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete… |
 | Open Project.params (not in the palette) | `ssisStudio.openProjectParams` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open Project.params |
 | Properties (not in the palette) | `ssisStudio.openProperties` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Properties |
 | Undo Canvas Change | `ssisCanvas.undo` | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | ⌘Z (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
@@ -1555,6 +1558,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `0_solution` | Set Co**l**or and Alias… | `ssisStudio.setSolutionAppearance` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite'` |
 | `0_solution` | Add to **F**avorites | `ssisStudio.addSolutionFavorite` | `ssisNodeKind == 'solution' && !ssisSolutionFavorite` |
 | `0_solution` | Remove **f**rom Favorites | `ssisStudio.removeSolutionFavorite` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite') && ssisSolutionFavorite` |
+| `1_blueprint` | **I**nsert… | `ssisStudio.insertBlueprint` | `ssisNodeKind == 'blueprint'` |
 | `1_connection` | **E**dit… | `ssisStudio.editConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connection` | **T**est Connection | `ssisStudio.testConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connections` | **N**ew Connection Manager… | `ssisStudio.newConnectionManager` | `ssisNodeKind == 'folder' && ssisFolderKind == 'connections'` |
@@ -1568,6 +1572,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `1_project` | **L**oad Project | `ssisStudio.loadProject` | `ssisNodeKind == 'project' && ssisProjectState == 'unloaded'` |
 | `1_project` | **U**nload Project | `ssisStudio.unloadProject` | `ssisNodeKind == 'project' && ssisProjectState != 'unloaded'` |
 | `1_project` | Unloc**k** Project… | `ssisStudio.unlockProject` | `ssisNodeKind == 'project' && ssisProjectState == 'locked'` |
+| `1_script` | **O**pen | `ssisStudio.openScript` | `ssisNodeKind == 'script'` |
 | `2_bridge` | Open in SQL **W**orkbench | `ssisStudio.openConnectionInSqlWorkbench` | `ssisNodeKind == 'connection'` |
 | `2_edit` | **R**ename… | `ssisStudio.renamePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
 | `2_edit` | D**u**plicate | `ssisStudio.duplicatePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
@@ -1576,7 +1581,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
 | `3_deploy` | Build and **D**eploy… | `ssisStudio.buildDeploy` | `ssisNodeKind == 'solution' \|\| (ssisNodeKind == 'project' && ssisProjectState == 'loaded')` |
 | `3_entry` | Set as **E**ntry Point | `ssisStudio.setEntryPointPackage` | `ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint` |
-| `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection'` |
+| `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection' \|\| (ssisNodeKind == 'script' && ssisProjectState != '')` |
 | `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'blueprints')` |
 | `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
 | `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
@@ -1586,7 +1591,8 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `8_tree` | **C**ollapse | `ssisStudio.collapseFolder` | `ssisNodeKind == 'folder' && ssisFolderExpanded` |
 | `8_tree` | **E**xpand | `ssisStudio.expandFolder` | `ssisNodeKind == 'folder' && !ssisFolderExpanded` |
 | `9_close` | **C**lose Solution | `ssisStudio.closeSolution` | `ssisNodeKind == 'solution'` |
-| `9_delete` | **D**elete | `ssisStudio.deleteConnectionManager` | `ssisNodeKind == 'connection'` |
+| `9_delete` | **D**elete… | `ssisStudio.deleteConnectionManager` | `ssisNodeKind == 'connection'` |
+| `9_delete` | **D**elete… | `ssisStudio.deleteBlueprint` | `ssisNodeKind == 'blueprint'` |
 | `z_properties` | **P**roperties | `ssisStudio.openProperties` | `ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'connection'` |
 
 #### SSIS Control Flow canvas context menu (`ssisCanvas.context`)

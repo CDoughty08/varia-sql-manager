@@ -33,12 +33,12 @@ export const documentSettings = [
   {
     key: 'environment.documents.detectExternalChanges', page: 'environment.documents', group: 'Files changed outside Varia', label: 'Detect when file is changed outside the environment', type: 'boolean', default: true,
     keywords: ['reload', 'external', 'modified', 'changed on disk', 'deleted'],
-    description: 'When the window gets focus, checks whether another program changed or deleted an open file, and asks whether to reload a changed one. Save also asks before replacing such changes.'
+    description: 'When the window gets focus, checks whether another program changed or deleted an open file or SSIS package, and asks whether to reload a changed one. Save also asks before replacing such changes.'
   },
   {
     key: 'environment.documents.autoReload', page: 'environment.documents', group: 'Files changed outside Varia', label: 'Reload modified files unless there are unsaved changes', type: 'boolean', default: false,
     enabledBy: 'environment.documents.detectExternalChanges', keywords: ['reload', 'external', 'modified', 'automatic'],
-    description: 'Reloads a file changed outside Varia SQL Manager without asking when its query has no unsaved changes. A query with unsaved changes still asks.'
+    description: 'Reloads a file changed outside Varia SQL Manager without asking when its query or SSIS package has no unsaved changes. One with unsaved changes still asks.'
   },
   {
     key: 'environment.documents.saveWithSpecificEncoding', page: 'environment.documents', group: 'Saving', label: 'Save files with a specific encoding', type: 'boolean', default: false,

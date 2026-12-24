@@ -920,14 +920,12 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
         {
           workbench: fixture as unknown as Workbench,
           children: createElement(SolutionExplorer, {
-            platform: 'win32',
             workspace,
             recent: [],
             vault: { available: false, entries: [] },
             filter: '',
             selectedNodeKey: null,
             busy: false,
-            error: '',
             onFilterChange: () => {},
             onSelectNode: () => {},
             onOpenSolution: () => {},
@@ -940,7 +938,6 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
             onUnlockProject: () => {},
             onTrustWorkspace: () => {},
             onManageVault: () => {},
-            onDismissError: () => {},
             sharedScripts: sampleSharedEntries,
             onOpenSharedScript
           })

@@ -1147,14 +1147,26 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     shares, NT device paths, ADS, Windows reserved device names, and `.git`. External sibling `.dtproj` paths require explicit
     user authorization and open Untrusted. `.ispac` unpacking enforces per-entry Zip-Slip containment, allowlisted extensions,
     `.git` refusal, and a 256 MiB streaming uncompressed cap.
+  - **Saves never replace outside changes unasked.** Every load of a package or `.conmgr` returns the file's SHA-256, the
+    editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
+    file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
+    behind Varia's own writes through. In the renderer every such save goes through `saveUnlessChanged`; a new editor of a
+    package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on `onDidReloadPackage`. An
+    Overwrite answer covers only the versions editors held when it was given, so every load reports its version to
+    `PackageChangeGuard.give`. The native Windows editors, whose package main holds, save only through `savePackageXml`
+    (`src/main/ssis-studio/package-xml-save.ts`), which asks the same question; the renderer opens them through
+    `nativeEditor`, so their answers count for the package's other editors too. The check on focus leaves out a package
+    whose save (or native editor) is still running and comes back to it when that ends.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
-    `profilePathsRefused(smokeProfile)`. Newly opened workspaces default to Restricted Mode, blocking script builds, Test
-    Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms editors. `SsisProjectVault`
-    (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses `SecretCipher` (async `safeStorage`,
-    honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an authenticated SHA-256 `sealCheck` (`timingSafeEqual`)
-    inside the ciphertext; decrypted `Project.params` / connection secrets never reach the renderer (write-only
-    `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse` wire-frame zeroing).
+    `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the
+    folder it named, so no renderer call or stray click trusts one alone. Newly opened workspaces default to Restricted
+    Mode, blocking script builds, Test Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms
+    editors. `SsisProjectVault` (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses
+    `SecretCipher` (async `safeStorage`, honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an
+    authenticated SHA-256 `sealCheck` (`timingSafeEqual`) inside the ciphertext; decrypted `Project.params` / connection
+    secrets never reach the renderer (write-only `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse`
+    wire-frame zeroing).
   - **SQL Folder Trust (`sql-format-trust.json`).** Kept explicitly separate from `SsisWorkspaceTrustStore`:
     `SqlFormatTrustStore` (`src/main/sql-format-trust.ts`) and `varia-format-config.ts` default every folder to untrusted
     (ignoring `.varia-format.json` only, never restricting user profiles or Rewrite rules). Main resolves script paths
@@ -1448,6 +1460,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
+    SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
+  - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
+    its window's `body`: Dockview panes are containing blocks, so a `position: fixed` backdrop left in one covers only that pane.
+  - A dialog asks about unsaved changes in its footer (`DialogFooter`'s `confirm`), never in a banner above the form. Keep Editing
+    is the filled, focused button, and focus returns to where it was when the question is dismissed.
   - **Tier 2 (Persistent active states):** Surface as a compact semantic chip inside an already-mounted fixed-height bar
     (persistent fixed-slot `AppStatusBar`, `RunBar`, or `EditorStatus`) paired with `StateChipPopover`
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned

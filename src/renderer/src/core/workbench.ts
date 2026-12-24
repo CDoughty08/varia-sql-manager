@@ -540,13 +540,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   let connectionRestored!: () => void
   const connectionReady = new Promise<void>(resolve => { connectionRestored = resolve })
   const notifications = new NotificationService()
-  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events)
+  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events, { detectExternalChanges: () => settings.get('environment.documents.detectExternalChanges') })
   const ssisDocuments = new SsisDocumentService({
     ssisStudio,
     monaco,
     ...(api.ssisStudio ? { scriptApi: api.ssisStudio } : {}),
     getModelOptions: () => settingsDocumentOptions(() => settings.getSnapshot().values).modelOptions(),
     canPopOutDocument: () => true,
+    autoReload: () => settings.get('environment.documents.autoReload'),
     notify: input => { notifications.notify(input) }
   })
   const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
@@ -1590,7 +1591,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       void recovery.flush()
     },
     attachWindow: (target, scope = 'sql', popoutKind) => {
-      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), watchExternalChanges(target, ssisDocuments, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
@@ -1841,7 +1842,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     guardNumberWheel(window),
     trackWindowFocus(window, document.documentElement),
     reducedMotion,
-    watchExternalChanges(window, files, () => settings.getSnapshot().values['environment.documents.detectExternalChanges'])
+    watchExternalChanges(window, files, () => settings.getSnapshot().values['environment.documents.detectExternalChanges']),
+    watchExternalChanges(window, ssisDocuments, () => settings.getSnapshot().values['environment.documents.detectExternalChanges'])
   ]
   // SettingsService.create started the load: services use the defaults until main's settings arrive. A warning about the
   // file, or a failed load, shows in the command banner, including one from before the workbench existed.
