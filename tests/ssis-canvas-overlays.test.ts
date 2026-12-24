@@ -221,6 +221,9 @@ describe('designer layout rules', () => {
     // In half a window the run bar keeps its icons.
     expect(inContainer('ssis-designer (max-width: 439px)')).toMatch(/\.ssis-run-package > span:not\(\.codicon\) \{ position: absolute;/)
     expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-designer-bar > .ssis-bar-sep')
+    expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-studio-run-bar { padding-inline: var(--varia-space-1); }')
+    expect(inContainer('ssis-designer (max-width: 239px)')).toMatch(/\[aria-label="Toggle SSIS Toolbox"\] \{ display: none; \}\s*\.ssis-studio-run-bar > \.ssis-run-status-chip \{ position: absolute;/)
+    expect(toolboxHasRoom(239)).toBe(false)
   })
 
   it('keeps More actions in the Data Flow bar of the narrowest half', () => {

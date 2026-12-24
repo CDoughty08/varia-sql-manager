@@ -971,6 +971,9 @@ try {
   }
   await expect(dfToolbar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
   await freePane(dfPane)
+  const designerBar = page.getByRole('toolbar', { name: 'LoadSales designer toolbar' }), designerBars = [designerBar, page.getByRole('toolbar', { name: 'Local SSIS execution controls' })]
+  for (const width of [340, 243, 208]) await barsFitAt(designerBar.locator('..'), designerBars, width)
+  await freePane(designerBar.locator('..'))
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
   await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()

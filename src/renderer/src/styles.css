@@ -8444,7 +8444,15 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   & > .ssis-bar-sep, & > .ssis-run-timer > [data-icon] { display: none; }
   & > .ssis-run-status-chip > span:not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
-@container ssis-designer (max-width: 299px) { .ssis-studio-run-bar .ssis-port-target-label-compact { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+@container ssis-designer (max-width: 299px) {
+  .ssis-studio-run-bar { padding-inline: var(--varia-space-1); }
+  .ssis-studio-run-bar .ssis-port-target-label-compact { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+/* The Toolbox has no room this narrow anyway, and Stop says whether a package runs; More actions stays. */
+@container ssis-designer (max-width: 239px) {
+  .ssis-designer-bar > [aria-label="Toggle SSIS Toolbox"] { display: none; }
+  .ssis-studio-run-bar > .ssis-run-status-chip { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 @container ssis-designer (max-width: 439px) { .ssis-run-package > span:not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 .ssis-run-btn.is-pressed { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .ssis-run-status-chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; }
