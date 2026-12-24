@@ -238,8 +238,8 @@ describe('designer layout rules', () => {
     for (const text of ['title="Reload Project.params"', '<span>Env Matrix</span>']) expect(button(text), text).toContain('{...overflowItem}')
     for (const text of ['title="Add Parameter"', "'Save Changes' : 'Saved'}"]) expect(button(text), text).not.toContain('overflowItem')
     expect(rule('.ssis-params-tab > .ssis-studio-toolbar')).toContain('overflow-x: visible;')
-    expect(inContainer('ssis-params (max-width: 599px)')).toMatch(/\.ssis-params-add-label, \.ssis-params-tab \.reserved-label \{ position: absolute;/)
-    expect(inContainer('ssis-params (max-width: 399px)')).toContain('flex-wrap: wrap;')
+    expect(inContainer('ssis-params (max-width: 639px)')).toMatch(/\.ssis-params-add-label, \.ssis-params-tab \.reserved-label \{ position: absolute;/)
+    expect(inContainer('ssis-params (max-width: 419px)')).toContain('flex-wrap: wrap;')
   })
 
   it('keeps the traced column and the button that ends the trace on a small canvas', () => {

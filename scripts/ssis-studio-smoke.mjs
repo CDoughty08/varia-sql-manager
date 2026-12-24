@@ -823,7 +823,7 @@ try {
   }
   const freePane = pane => pane.evaluate(node => { node.style.removeProperty('flex'); node.style.removeProperty('width') })
   const paramsPane = page.getByRole('region', { name: /^Project Parameters — / })
-  for (const width of [600, 599, 400, 399, 243]) await barsFitAt(paramsPane, [paramsBar], width)
+  for (const width of [640, 639, 420, 419, 243]) await barsFitAt(paramsPane, [paramsBar], width)
   await expect(paramsBar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
   await freePane(paramsPane)
 
