@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { activityIntervalsSeconds, grantStatement, serverStatePermission, tileSpecs, unavailableMessage } from '../src/shared/activity/catalog'
 import { liveProbes } from '../src/shared/live/catalog'
 import { defaultSettings, settingDef, settingDefs } from '../src/shared/settings/catalog'
-import { chartScaleOf, crossings, gridRows, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewNotice, seriesIndex, tileReading, tileReadings, tileTone, toneAnnouncement } from '../src/renderer/src/activity/tiles'
+import { chartScaleOf, crossings, gridRows, latestValue, monitorFacts, monitorNotice, nextAnnouncement, lateProbes, overviewNotice, seriesIndex, tileReading, tileReadings, tileTone, toneAnnouncement } from '../src/renderer/src/activity/tiles'
 import type { LiveSnapshot } from '../src/renderer/src/live/LiveService'
 import { MetricRing, scaledRing } from '../src/renderer/src/live/ring'
 import { freshness, pillStatus } from '../src/renderer/src/live/status'
@@ -99,9 +99,11 @@ describe('Activity Monitor header state', () => {
     const probes = { 'activity.overview': probe('fresh', 2_000, { lastSampleAt: 9_000 }), 'activity.sessions': probe('paused', 2_000, { lastSampleAt: 9_500 }) }
     expect(freshness(snapshot('live', probes), 10_000)).toEqual({ updatedAt: 9_000 })
     expect(freshness(snapshot('live', { ...probes, 'activity.overview': probe('failing', 2_000, { lastSampleAt: 4_000 }) }), 10_000)).toEqual({ updatedAt: 4_000, stale: { since: 4_000 } })
-    // Paused is not stale: the pill says why nothing new arrives.
-    expect(freshness(snapshot('paused', { 'activity.overview': probe('paused', 2_000, { lastSampleAt: 4_000 }) }), 10_000)).toEqual({})
+    // Paused is not stale: the pill says why nothing new arrives, and the time says how old the figures are.
+    expect(freshness(snapshot('paused', { 'activity.overview': probe('paused', 2_000, { lastSampleAt: 4_000 }) }), 10_000)).toEqual({ updatedAt: 4_000 })
     expect(freshness(snapshot('live', {}), 10_000)).toEqual({})
+    // The overview runs but has no sample yet: the panes' last one, though their probe is paused now.
+    expect(freshness(snapshot('live', { 'activity.overview': probe('fresh', 2_000), 'activity.sessions': probe('paused', 2_000, { lastSampleAt: 3_000 }) }), 10_000)).toEqual({ updatedAt: 3_000 })
   })
   it('says why the overview shows nothing new: no permission at open or found later, a server it does not cover, a failed sample', () => {
     const error = (code: 'PERMISSION_DENIED' | 'BLOCKED', terminal: boolean) => ({ probe: 'activity.overview' as const, code, message: code === 'BLOCKED' ? 'Blocked by a lock.' : 'No permission.', retryInMs: 4_000, terminal })
@@ -111,9 +113,12 @@ describe('Activity Monitor header state', () => {
     // AM1's sampler stops a server-state probe for good when the session probe finds the permission gone after open.
     expect(overviewNotice(overview({ error: error('PERMISSION_DENIED', true) }, 'failing'))).toEqual({ kind: 'permission' })
     expect(overviewNotice(overview({ reason: 'NOT_SUPPORTED', note: 'Some note.' }, 'unavailable'))).toEqual({ kind: 'unavailable', message: unavailableMessage })
-    expect(overviewNotice(overview({ error: error('BLOCKED', false) }, 'failing'))).toEqual({ kind: 'failing', code: 'BLOCKED', message: 'Blocked by a lock.' })
-    // A probe that recovered keeps no notice, and a view without the probe has none.
-    expect(overviewNotice(overview({ error: error('BLOCKED', false) }, 'fresh'))).toBeUndefined()
+    // A failed sample takes no room above the tiles, which would move them: the header's Stale chip gives its reason.
+    const failing = overview({ error: error('BLOCKED', false) }, 'failing')
+    expect(overviewNotice(failing)).toBeUndefined()
+    expect(lateProbes(failing)).toEqual([{ title: 'Overview', code: 'BLOCKED', message: 'Blocked by a lock.' }])
+    expect(lateProbes(overview({}, 'stale'))).toEqual([{ title: 'Overview', message: 'No new sample has arrived in time.' }])
+    expect(lateProbes(overview({ error: error('BLOCKED', false) }, 'fresh'))).toEqual([])
     expect(overviewNotice(snapshot('live', {}))).toBeUndefined()
   })
   it('says why a view that ended shows nothing, offering Retry only where it can help', () => {

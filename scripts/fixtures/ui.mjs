@@ -261,9 +261,8 @@ export const part = {
   fieldHint: '.field-hint',
   /** The frame's scrolling content under the header and fact line. */
   documentContent: '.document-content',
-  // The Activity Monitor (src/renderer/src/activity): a banner (the kit's InlineError in a box), and a tile's caption, which
+  // The Activity Monitor (src/renderer/src/activity): a tile's caption, which
   // assistive technology hears in the tile's name instead.
-  activityBanner: '.activity-banner',
   tileCaption: '.tile-caption-text',
   designerText: '.designer-text',
   bookmarkGlyph: '.varia-bookmark',
@@ -1704,9 +1703,6 @@ export const documentActions = (frame, title) => frame.getByRole('group', named(
 export const documentContent = frame => frame.locator(part.documentContent)
 /** Scrolling SSIS operations/execution page inside a document frame. */
 export const ssisPage = frame => frame.locator(part.ssisPage)
-/** An Activity Monitor's banner, and its error glyph. */
-export const activityBanner = frame => frame.locator(part.activityBanner)
-export const bannerGlyph = banner => banner.locator(':scope > .codicon')
 export const tileCaptions = frame => frame.locator(part.tileCaption)
 /** TempDB & Memory pane toolbar, grids, and manual Buffer Pool state surface. */
 export const tempdbMemoryTools = frame => frame.getByRole('toolbar', { name: 'TempDB and Memory views', exact: true })

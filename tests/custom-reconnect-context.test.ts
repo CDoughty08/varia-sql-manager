@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
@@ -81,11 +81,12 @@ describe('custom document reconnect context', () => {
     expect(f.activity.killOffer(monitor, session).allowed).toBe(false)
     f.completeDisconnect(operation)
     f.accept(id(51)); f.targets.attachTarget(f.targetId, id(51), true)
+    const said = vi.spyOn(f.notifications, 'notify')
     const refreshes = f.liveViews.last.calls.filter(call => call.method === 'refresh').length
     pending.resolve({ ok: true, value: { results: [{ sessionId: 57, outcome: 'killed' }], elapsedMs: 3 } })
     await killing
     expect(f.activity.get(monitor)?.kill).toBeUndefined()
-    expect(f.activity.get(monitor)?.killReport).toBeUndefined()
+    expect(said).not.toHaveBeenCalled()
     expect(f.liveViews.last.calls.filter(call => call.method === 'refresh')).toHaveLength(refreshes)
     expect(f.documents.get(monitor)?.connectionId).toBe(id(51))
   })

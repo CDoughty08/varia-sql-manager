@@ -1,7 +1,9 @@
 // A pane's own state around its grid (docs/activity-monitor.md, Panes): loading until its first sample, its probe's
-// failure (the last rows stay, dimmed, with the reason, as each probe fails alone), or its table refused or unavailable.
+// failure (the last rows stay where they are, dimmed, with the reason in the status line, as each probe fails alone), or
+// its table refused or unavailable.
 // The document-level banners (permission, backend lost, server not covered) stay ActivityMonitor's.
 import type { ReactNode } from 'react'
+import Icon from '../../Icon'
 import InlineError from '../../kit/InlineError'
 import Skeleton from '../../kit/Skeleton'
 import type { LiveProbeSnapshot, LiveSnapshot } from '../../live/LiveService'
@@ -42,7 +44,7 @@ export const paneWaitingText: Readonly<Record<PaneWaiting, string>> = {
 export default function PaneState({ problem, hasRows, waiting, empty, children }: { readonly problem: PaneProblem | undefined; readonly hasRows: boolean; readonly waiting: PaneWaiting; readonly empty?: string; readonly children: ReactNode }) {
   if (problem?.kind === 'refused' && !hasRows) return <div className="activity-pane-grid"><InlineError className="activity-pane-notice" role="status" code={problem.code} message={problem.message} copy={false} /></div>
   return <div className="activity-pane-grid" data-stale={problem && hasRows ? '' : undefined}>
-    {problem && <InlineError className="activity-pane-notice" role="status" code={problem.code} message={hasRows ? `${problem.message} The rows below are from the last sample that succeeded.` : problem.message} copy={false} />}
+    {problem && !hasRows && <InlineError className="activity-pane-notice" role="status" code={problem.code} message={problem.message} copy={false} />}
     {/* The grid is mounted and laid out from the start, so its first sample lands in a grid that is already sized; until
         then the placeholder rows cover it. */}
     <div className="activity-pane-rows">
@@ -53,4 +55,14 @@ export default function PaneState({ problem, hasRows, waiting, empty, children }
       {hasRows && !problem && empty && <p className="activity-pane-empty activity-note">{empty}</p>}
     </div>
   </div>
+}
+
+/** A pane's status line. With rows on screen, why they are old goes first here, so a failed sample moves no row. */
+export function PaneStatus({ problem, hasRows, labelledBy, children }: { readonly problem: PaneProblem | undefined; readonly hasRows: boolean; readonly labelledBy?: string; readonly children: string }) {
+  const why = problem && hasRows ? `Rows from the last good sample: ${problem.message}` : undefined
+  return <p className="activity-pane-status" aria-labelledby={labelledBy} title={why}>
+    {/* The live region is the reason alone: the counts change with every sample. */}
+    <span role="status">{why && <span className="activity-pane-problem"><Icon name="warning" />{why}</span>}</span>
+    {why ? ` · ${children}` : children}
+  </p>
 }

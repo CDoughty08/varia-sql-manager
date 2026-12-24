@@ -1,7 +1,7 @@
 // What the Activity Monitor's tiles and charts show, from the overview probe's ring (docs/activity-monitor.md, Tiles):
 // each tile's value in its own unit, its secondary figures, and the threshold it has crossed. Pure, so the words and
 // tones are tested once; the view only draws them.
-import { activityEditions, seriesSpecs, tileSpecs, unavailableMessage, type SeriesSpec, type ThresholdSpec, type TileSpec } from '../../../shared/activity/catalog'
+import { activityEditions, probeSpecs, seriesSpecs, tileSpecs, unavailableMessage, type SeriesSpec, type ThresholdSpec, type TileSpec } from '../../../shared/activity/catalog'
 import { liveProbes, type LiveUnit } from '../../../shared/live/catalog'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { TileTone } from '../../../shared/theme/tones'
@@ -105,21 +105,28 @@ export function chartScaleOf(id: string): { readonly scale: ChartScale; readonly
 
 /**
  * What the document says about the overview, above the tiles (never a modal): the login lacks the server-state permission
- * (the probe opened unavailable, or found out later and stopped for good), the server is of a kind the monitor does not
- * cover, or the last sample failed (the tiles keep the last good values, the probe retries by itself, and this says why).
+ * (the probe opened unavailable, or found out later and stopped for good), or the server is of a kind the monitor does not
+ * cover. A sample that failed is not one: the probe retries by itself, and the header's Stale chip says why (`lateProbes`).
  * Nothing while the view is not running: the pill and the lost or ended banner speak for it then.
  */
 export type OverviewNotice =
   | { readonly kind: 'permission' }
   | { readonly kind: 'unavailable'; readonly message: string }
-  | { readonly kind: 'failing'; readonly code: string; readonly message: string }
 export function overviewNotice(snapshot: LiveSnapshot): OverviewNotice | undefined {
   const probe = snapshot.probes[overviewProbe]
   if (!probe) return undefined
   if (probe.state === 'unavailable') return probe.reason === 'PERMISSION_DENIED' ? { kind: 'permission' } : { kind: 'unavailable', message: probe.reason === 'NOT_SUPPORTED' ? unavailableMessage : probe.note ?? unavailableMessage }
   if (probe.error?.code === 'PERMISSION_DENIED' && probe.error.terminal) return { kind: 'permission' }
-  if (probe.state === 'failing' && probe.error) return { kind: 'failing', code: probe.error.code, message: probe.error.message }
   return undefined
+}
+
+/** A running probe whose data is out of date, and why: its last sample failed, or it is only late (no reason yet). */
+export interface LateProbe { readonly title: string; readonly code?: string; readonly message: string }
+export function lateProbes(snapshot: LiveSnapshot): LateProbe[] {
+  return Object.entries(snapshot.probes).filter(([, probe]) => probe.state === 'failing' || probe.state === 'stale').map(([id, { error }]) => ({
+    title: probeSpecs[id as keyof typeof probeSpecs]?.title ?? id,
+    ...error ? { code: error.code, message: error.message } : { message: 'No new sample has arrived in time.' }
+  }))
 }
 
 /**

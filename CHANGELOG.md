@@ -194,7 +194,12 @@
 - **See the latest queries in Query Store:** The dashboard's time windows now follow the server's clock. Queries that had just run no longer go missing when the server's clock differs from your computer's.
 - **Session actions work while Activity Monitor refreshes:** **Details**, **Kill Process** and the plan commands no longer sometimes answer "Select a session first" when a new sample arrives just as you choose them.
 
-<!-- ui-fixes:monitor -->
+- **Activity Monitor stays still:** when a sample fails, the Stale chip in the header opens the reason, and a pane says it in its status line. The answers to Kill Process and Stop Job are notifications. The tiles, charts and grids no longer move for either.
+- **Session Details over the monitor:** the details panel lies over the right side, so the charts and panes keep their size. Closing it returns you to the session you opened it from.
+- **A splitter that moves:** Activity Monitor's two panes can be resized in ordinary window sizes, and the page no longer needs a scroll bar in a 1440 by 900 window.
+- **How old paused figures are:** a paused or stopped monitor says when it was last updated instead of "Waiting for data".
+- **Charts you can read under the pointer:** a chart's tooltip shows above or below the plot instead of covering its lines.
+- **Resizable Query Store page:** drag the dividers under the query list and the plan timeline. Opening Script takes room only from the plan.
 
 #### SQL Server Agent
 

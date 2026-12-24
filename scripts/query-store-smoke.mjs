@@ -88,7 +88,19 @@ try {
   await controls.getByLabel('Time window', { exact: true }).selectOption('24h')
   await expect.poll(async () => (await calls('queryStore.query')).slice(beforeCalls).map(c => c.params.operation)).toEqual(['ranked', 'detail'])
 
-  // 4. Script button previews the ActionService T-SQL in the docked Script drawer.
+  // 4. The list and the chart are as tall as their dividers say, from the keyboard too, and reset to the default.
+  const list = page.getByRole('region', { name: 'Ranked queries', exact: true }), chart = page.getByRole('region', { name: 'Plan timeline', exact: true })
+  const heights = async () => [list, chart].reduce(async (all, section) => [...await all, Math.round((await section.boundingBox()).height)], Promise.resolve([]))
+  const before = await heights()
+  for (const [name, at] of [['Resize Ranked queries', 0], ['Resize Plan timeline', 1]]) {
+    const divider = page.getByRole('separator', { name, exact: true })
+    await divider.focus()
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(async () => (await heights())[at], name).toBeGreaterThan(before[at])
+    await divider.dblclick()
+    await expect.poll(heights, name).toEqual(before)
+  }
+  // Script button previews the ActionService T-SQL in the docked Script drawer, which takes its room from the plan alone.
   await planActions.getByRole('button', { name: 'Script', exact: true }).click()
   const scriptText = page.getByLabel('Script text', { exact: true })
   const plans = page.getByRole('group', { name: 'Query Store plans', exact: true })
@@ -98,6 +110,7 @@ try {
   await plans.getByRole('button', { name: /Plan #107/ }).click()
   await expect(scriptText).toHaveValue(/sp_query_store_unforce_plan .*@plan_id = 107;/)
   expect(await calls('actions.execute')).toHaveLength(0)
+  expect(await heights()).toEqual(before)
 
   // 5. Compare Plans… opens native Pixi Plan Comparison tab, prepares both sides without "Input unavailable", and closes cleanly.
   await planActions.getByRole('button', { name: 'Compare Plans…', exact: true }).click()

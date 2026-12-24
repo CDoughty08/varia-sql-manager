@@ -24,6 +24,7 @@ import type { LiveProbeId } from '../../../shared/live/catalog'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { ActivityContextState } from '../core/contextkeys'
 import { onUnexpectedError } from '../core/errors'
+import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { AppliedTick, LiveHandle, LiveOwner, LiveSpec } from '../live/LiveService'
@@ -70,8 +71,6 @@ export interface MonitorState {
   readonly details?: DetailsPanel
   /** Kill Process's confirm, while it asks or runs. */
   readonly kill?: KillPanel
-  /** What the last Kill Process or Stop Job answered, until dismissed or the next one: the monitor's one report banner. */
-  readonly killReport?: KillReport & { readonly id: number }
   /** A Stop Job (AG-16) on its way, by job id: a second Stop of the same job waits for it. */
   readonly stopping?: readonly string[]
 }
@@ -169,6 +168,15 @@ export function mergeFacets(known: Readonly<Record<string, LiveFacet>> | undefin
 export interface ActivityMonitorSnapshot { readonly monitors: Readonly<Record<string, MonitorState>> }
 
 export const splitLimits = { minimum: 0.25, maximum: 0.75, default: 0.55, step: 0.05 } as const
+/** Stacked in split view: neither pane goes below `pane` px, both together keep `both`, and the charts give way until they have `comfortable`. */
+export const stackedPanes = { pane: 120, both: 366, comfortable: 406, splitter: 6 } as const
+/** The shares the splitter can reach: the limits above and, stacked in `height` px, what the pane floor leaves, so its value is always where it is drawn. */
+export function splitRange(height?: number): { readonly minimum: number; readonly maximum: number } {
+  const room = (height ?? 0) - stackedPanes.splitter
+  if (room <= 0) return splitLimits
+  const least = Math.min(0.5, Math.ceil(stackedPanes.pane / room * 100) / 100)
+  return { minimum: Math.max(splitLimits.minimum, least), maximum: Math.min(splitLimits.maximum, Math.round((1 - least) * 100) / 100) }
+}
 const clampRatio = (ratio: number) => Number.isFinite(ratio) ? Math.round(Math.min(splitLimits.maximum, Math.max(splitLimits.minimum, ratio)) * 100) / 100 : splitLimits.default
 export const monitorTitle = (server: string) => `${server} - Activity Monitor`
 
@@ -190,6 +198,8 @@ export interface ActivityMonitorServiceOptions extends CustomDocumentTargetOptio
   readonly openPlan?: (xml: string, title: string, connectionId: string, database?: string) => void
   /** Routes transient plan-peek outcomes (unavailable, SPID reused, tooLarge, error) to toasts with zero layout shift. */
   readonly notify?: (kind: 'info' | 'warning' | 'error', message: string) => void
+  /** Shows what Kill Process or Stop Job answered (`NotificationService.notify`). */
+  readonly toast?: (toast: ToastInput) => void
   readonly newId?: () => string
 }
 
@@ -247,7 +257,6 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   private readonly planRequests = new Map<string, string>()
   /** Each monitor's manual Buffer Pool Snapshot read in flight, cancelled on close or Cancel click. */
   private readonly bufferPoolRequests = new Map<string, string>()
-  private reports = 0
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
@@ -318,6 +327,8 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const state = this.get(id)
     if (state) this.setProcessesFilter(id, { view: 'all', text: '', columnFilters: [] })
   }
+  /** Puts the focus at the start of the monitor's view: for when what held it there went away. */
+  focusView(id: string): void { this.options.focus?.(id) }
   handle(id: string): LiveHandle | undefined { return this.handles.get(id) }
   /** The open monitor of a connection: its document follows the connection, so a reconnect keeps it. */
   monitorOf(connectionId: string): string | undefined {
@@ -484,11 +495,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     // The permission can go while the confirm is open (the next sample says so): say why, rather than doing nothing.
     const offer = this.killOffer(id, session)
     if (!offer.allowed) {
-      this.put({ ...state, kill: undefined, killReport: { ...killReport(session, undefined, offer.reason), id: ++this.reports } })
+      this.put({ ...state, kill: undefined })
+      this.report(state, `kill:${session.sessionId}`, killReport(session, undefined, offer.reason))
       return
     }
     const running = { session, phase: 'running' as const }
-    this.put({ ...state, kill: running, killReport: undefined })
+    this.put({ ...state, kill: running })
     let report: KillReport
     const api = this.options.api
     if (!api || !connectionId || !this.live(id)) report = killReport(session, undefined, 'Kill Process is not available: the monitor has no connection.')
@@ -507,7 +519,8 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
       this.put({ ...now, kill: undefined })
       return
     }
-    this.put({ ...now, kill: undefined, killReport: { ...report, id: ++this.reports } })
+    this.put({ ...now, kill: undefined })
+    this.report(now, `kill:${session.sessionId}`, report)
     // The next sample shows the session gone, or rolling back, without waiting for the interval.
     if (report.tone === 'success') this.refresh(id)
   }
@@ -531,12 +544,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     return undefined
   }
   /** Stop Job: AG-2's `stopJob` on the session's job, by the id its program name carries (the backend refuses a job since replaced
-   *  under the name), with the job's name for the words. Its answer is the monitor's report; the next sample shows the session gone. */
+   *  under the name), with the job's name for the words. Its answer is a toast; the next sample shows the session gone. */
   async stopJob(id: string, session: SessionRef): Promise<void> {
     const state = this.get(id), connectionId = this.options.documents.get(id)?.connectionId
     const why = this.jobUnavailable(id, session, 'stop')
     if (!state || !connectionId || why) {
-      if (state) this.put({ ...state, killReport: { tone: 'error', title: 'Stop Job did not run.', detail: why ?? 'Reconnect this Activity Monitor first.', id: ++this.reports } })
+      if (state) this.report(state, `stop:${session.job?.jobId ?? session.sessionId}`, { tone: 'error', title: 'Stop Job did not run.', detail: why ?? 'Reconnect this Activity Monitor first.' })
       return
     }
     const job = session.job!, name = job.name!
@@ -557,13 +570,15 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
       ? { tone: 'success', title: `Stop requested for job ${name}.`, detail: 'SQL Server Agent stops the job at its current step; the session ends when the step does, and the job\'s history records it as canceled.' }
       : unknown ? { tone: 'error', title: `Whether job ${name} stopped is unknown.`, detail: 'The connection or the SQL backend was lost while the stop ran. The job\'s History shows whether it stopped.' }
       : { tone: 'error', title: `Job ${name} was not stopped.`, detail: failure }
-    this.put({ ...now, ...stopping.length ? { stopping } : { stopping: undefined }, killReport: { ...report, id: ++this.reports } })
+    this.put({ ...now, ...stopping.length ? { stopping } : { stopping: undefined } })
+    this.report(now, `stop:${job.jobId}`, report)
     if (failure === undefined && this.live(id)) this.refresh(id)
   }
 
-  dismissKillReport(id: string): void {
-    const state = this.get(id)
-    if (state?.killReport) this.put({ ...state, killReport: undefined })
+  /** An answer as a toast, naming the server since another tab may show by then; a second one about the same session or job replaces the first. */
+  private report({ id, server }: MonitorState, about: string, { tone, title, detail }: KillReport): void {
+    const connectionId = this.options.documents.get(id)?.connectionId, connection = connectionId ? this.options.connections.get(connectionId) : undefined
+    this.options.toast?.({ key: `activity:${id}:${about}`, severity: tone, message: `${connection?.displayName || connection?.server || server} · ${title} ${detail}` })
   }
 
   // --- Direct Plan Peek (activity.sessionPlan) ------------------------------------------------------------------------

@@ -13,7 +13,7 @@ import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { FilesFilter, MonitorState, WaitsFilter } from '../ActivityMonitorService'
-import PaneState, { paneProblem, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
+import PaneState, { PaneStatus, paneProblem, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.resources'
@@ -157,7 +157,7 @@ export function WaitsPane({ state, handle, snapshot }: { readonly state: Monitor
       <LiveGridPane key={filter.table} live={handle} probe={probe} table={resourceTableIndex(filter.table)} label={filter.table === 'waitCategories' ? 'Wait categories' : 'Wait types'}
         state={activity.gridState(state.id, filter.table)} />
     </PaneState>
-    <p className="activity-pane-status">{waitsStatus(filter, facts)}</p>
+    <PaneStatus problem={problem} hasRows={hasRows}>{waitsStatus(filter, facts)}</PaneStatus>
   </div>
 }
 
@@ -174,6 +174,6 @@ export function FileIoPane({ state, handle, snapshot }: { readonly state: Monito
     <PaneState problem={problem} hasRows={hasRows} waiting={facts.waiting} empty={resourceEmptyNote('fileIo', facts, problem, filter.view)}>
       <LiveGridPane live={handle} probe={probe} table={resourceTableIndex('files')} label="Data File I/O" toneLabel={fileToneLabel} state={activity.gridState(state.id, 'fileIo')} />
     </PaneState>
-    <p className="activity-pane-status">{filesStatus(filter, facts)}</p>
+    <PaneStatus problem={problem} hasRows={hasRows}>{filesStatus(filter, facts)}</PaneStatus>
   </div>
 }

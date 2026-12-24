@@ -17,7 +17,7 @@ import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { BufferPoolPanel, MonitorState, TempDbMemoryView } from '../ActivityMonitorService'
 import { bufferPoolTable } from '../session-actions'
-import PaneState, { paneProblem, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
+import PaneState, { PaneStatus, paneProblem, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.memory'
@@ -171,7 +171,7 @@ function MemoryLiveView({ table, state, handle, snapshot }: {
     <PaneState problem={problem} hasRows={!!current} waiting={facts.waiting} empty={memoryEmptyNote(table, facts, problem)}>
       <LiveGridPane key={table} live={handle} probe={probe} table={index} label={spec.label} state={activity.gridState(state.id, table)} />
     </PaneState>
-    <p className="activity-pane-status">{spec.status(facts)}</p>
+    <PaneStatus problem={problem} hasRows={!!current}>{spec.status(facts)}</PaneStatus>
   </>
 }
 

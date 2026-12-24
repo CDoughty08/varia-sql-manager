@@ -11,7 +11,7 @@ import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { MonitorState } from '../ActivityMonitorService'
-import PaneState, { paneProblem, paneWaiting, paneWaitingText, type PaneProblem, type PaneWaiting } from './PaneState'
+import PaneState, { PaneStatus, paneProblem, paneWaiting, paneWaitingText, type PaneProblem, type PaneWaiting } from './PaneState'
 import { useSessionRows } from './useSessionRows'
 
 const probe = 'activity.sessions'
@@ -103,6 +103,6 @@ export default function SessionTablePane({ table, state, handle, snapshot }: {
       <LiveGridPane live={handle} probe={probe} table={index} label={pane.label} toneLabel={pane.toneLabel} state={activity.gridState(state.id, table)} sortable={table !== 'blocking'}
         onGrid={sessionRows.onGrid} rows={sessionRows.rows} onOpenLink={sessionRows.onOpenLink} />
     </PaneState>
-    <p className="activity-pane-status">{pane.status(facts)}</p>
+    <PaneStatus problem={problem} hasRows={!!current}>{pane.status(facts)}</PaneStatus>
   </div>
 }

@@ -673,6 +673,22 @@ describe('ChartView', () => {
     expect(Number.parseFloat(tip.style.left) + tip.offsetWidth).toBeLessThan(crosshairX())
     expect(Number.parseFloat(tip.style.left)).toBeGreaterThanOrEqual(1)
   })
+  it('puts the tooltip over the plot, or under it, where that shows, so it covers no point being read', () => {
+    const { canvas, env, root } = chart({ ringValue: ringOf(61, 1, index => index), width: 400 })
+    env.flush()
+    const tip = root.children[0] as FakeElement
+    const top = (around: { over: number; under: number }) => {
+      env.around = around
+      canvas.listeners.get('pointermove')!({ clientX: 100 + around.over + around.under })
+      env.flush()
+      return Number.parseFloat(tip.style.top)
+    }
+    // The plot starts at 15 px, and the tooltip is 18 px tall.
+    expect(top({ over: 40, under: 40 }) + tip.offsetHeight).toBeLessThanOrEqual(15)
+    expect(top({ over: 0, under: 40 })).toBeGreaterThan(canvas.clientHeight - 20)
+    // Cut off on both sides, it stays inside.
+    expect(top({ over: 0, under: 0 })).toBe(17)
+  })
   it('keeps a tooltip wider than a narrow plot inside the plot, on both sides', () => {
     // The fake tooltip is 80 px wide; this plot runs from 1 px to 55 px.
     const ring = ringOf(61, 1, index => index)

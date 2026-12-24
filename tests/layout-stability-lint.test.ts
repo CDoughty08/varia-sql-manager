@@ -317,4 +317,31 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(controls).not.toMatch(/compareSelection\.length\s*===\s*2\s*&&/)
     expect(controls).not.toMatch(/compareSelection\.length\s*>\s*0\s*&&/)
   })
+
+  it('mounts nothing above the Activity Monitor tiles or a pane\'s grid for a failed sample or an answer, and lays Details over the page', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+    const monitor = read('src', 'renderer', 'src', 'activity', 'ActivityMonitor.tsx')
+    const body = sliceBetween(monitor, 'className="activity-body"', '<Tiles', 'ActivityMonitor.tsx')
+    expect(body.match(/<[A-Z]\w*/g) ?? []).toEqual(['<Banner'])
+    expect(monitor).not.toMatch(/case 'failing'/)
+    const pane = read('src', 'renderer', 'src', 'activity', 'panes', 'PaneState.tsx')
+    expect(pane).toContain('{problem && !hasRows && <InlineError')
+    for (const name of ['ProcessesPane', 'RecentQueriesPane', 'ResourcePanes', 'SessionTablePanes', 'TempDbMemoryPane']) {
+      const source = read('src', 'renderer', 'src', 'activity', 'panes', `${name}.tsx`)
+      expect(source.match(/<PaneStatus /g)?.length, name).toBe(source.match(/<PaneState /g)?.length)
+    }
+    const details = css.match(/^\.activity-details \{([^}]*)\}/m)?.[1]
+    expect(details).toMatch(/\bposition: absolute;/)
+    expect(details).toMatch(/\bmax-width: 100%;/)
+    expect(css).toMatch(/^\.activity-layout \{ position: relative; \}/m)
+  })
+
+  it('keeps the Query Store list and chart as tall as their dividers say, so the Script drawer takes room only from the plan', () => {
+    const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = (selector: string) => css.match(new RegExp(`^\\${selector} \\{([^}]*)\\}`, 'm'))?.[1]
+    expect(rule('.qs-ranked-pane')).toMatch(/\bflex: none;/)
+    expect(rule('.qs-chart-section')).toMatch(/\bflex: none;/)
+    expect(rule('.qs-plan-viewer-wrap')).toMatch(/\bflex: 1 0 240px;/)
+    expect(rule('.qs-split')).toMatch(/\boverflow: hidden auto;/)
+  })
 })

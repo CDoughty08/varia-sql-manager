@@ -4764,7 +4764,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-tile-toggle[aria-pressed="true"], .activity-tile-toggle[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-panelTitle-activeBorder); transition: none; }
 .activity-sparkline { height: 28px; }
 /* Each row of charts keeps a chart's floor (150 px); ActivityMonitor's Charts counts the rows the auto-fit columns make. */
-.activity-charts { display: grid; flex: 0 1 auto; min-height: calc(var(--activity-chart-rows, 1) * 150px + (var(--activity-chart-rows, 1) - 1) * var(--varia-space-2)); grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); grid-auto-rows: minmax(0, 1fr); gap: var(--varia-space-2); }
+/* They give way to stacked panes first: down to that floor before the panes lose anything (stackedPanes). */
+.activity-charts { display: grid; flex: 0 1000 auto; min-height: calc(var(--activity-chart-rows, 1) * 150px + (var(--activity-chart-rows, 1) - 1) * var(--varia-space-2)); grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); grid-auto-rows: minmax(0, 1fr); gap: var(--varia-space-2); }
 .activity-chart { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-tile-border); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); }
 .activity-chart-head { display: flex; align-items: center; gap: var(--varia-space-2); }
 .activity-chart-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; }
@@ -4800,9 +4801,11 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-pane-grid[data-activity-buffer-pool] { overflow: auto; }
 .activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-2) var(--varia-space-4); }
 .activity-pane-notice { flex: none; margin: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
-/* Session actions: the Details flyout beside the monitor (nonmodal), Kill Process's confirm and its report. */
-.activity-layout > .document-content { flex: 1; }
-.activity-details { display: flex; flex: 0 0 clamp(300px, 32%, 480px); flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
+/* Session actions: the Details flyout over the monitor's right side (nonmodal), so the tiles, charts and panes keep their
+   size and place, and Kill Process's confirm. */
+.activity-layout { position: relative; }
+.activity-layout > .document-content { flex: 1; isolation: isolate; }
+.activity-details { position: absolute; inset: 0 0 0 auto; z-index: 1; display: flex; flex-direction: column; box-sizing: border-box; width: clamp(300px, 32%, 480px); max-width: 100%; box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); border-left: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
 .activity-details:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .activity-details-head { display: flex; flex: none; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 .activity-details-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: var(--varia-size-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -4827,12 +4830,11 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-kill-warning > .codicon { color: var(--varia-banner-warningForeground); }
 .activity-kill-refusal { color: var(--varia-errorForeground); }
 .sub-dialog button.danger, .sub-dialog button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
-.activity-report { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2) var(--varia-space-1) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); font-size: var(--varia-size-sm); }
-.activity-report > p { flex: 1; min-width: 0; margin: 0; }
-.activity-report[data-tone="success"] > .codicon { color: var(--varia-successForeground); }
-.activity-report[data-tone="info"] > .codicon { color: var(--varia-descriptionForeground); }
-.activity-report[data-tone="warning"] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
-.activity-report[data-tone="error"] { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
+.activity-pane-problem { color: var(--varia-foreground); }
+.activity-pane-problem > .codicon { margin-right: var(--varia-space-1); font-size: var(--varia-glyph-sm); vertical-align: middle; color: var(--varia-banner-warningForeground); }
+.activity-stale { display: inline-flex; flex: none; }
+.activity-stale-popover .inline-error { padding: 0; }
+.activity-stale-popover .activity-note { margin-top: var(--varia-space-2); }
 .activity-pane-rows { position: relative; display: flex; flex: 1; min-height: 0; }
 .activity-pane-grid[data-stale] .activity-pane-rows { opacity: 0.6; }
 .activity-pane-loading { position: absolute; inset: 0; z-index: 4; padding: var(--varia-space-2); background: var(--varia-resultsGrid-background); }
@@ -14766,14 +14768,16 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qs-kpi-sub { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-overview-jumps { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
 .qs-overview-grid { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 220px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); overflow: hidden; }
-.qs-split { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
-.qs-ranked-pane { display: flex; flex-direction: column; flex: 0 0 34%; min-height: 150px; border-bottom: 1px solid var(--varia-panel-border); overflow: hidden; }
+/* The list and the chart are as tall as section-sizes.ts says, and the plan has the rest but never less than is usable: the
+   page scrolls instead, over the Script drawer. */
+.qs-split { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden auto; scrollbar-gutter: stable; }
+.qs-ranked-pane { display: flex; flex-direction: column; flex: none; box-sizing: border-box; overflow: hidden; }
 .qs-pane-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); min-height: 26px; flex-shrink: 0; padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
 .qs-pane-title { font-weight: 600; color: var(--varia-foreground); }
 .qs-pane-meta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .qs-grid-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-.qs-detail-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
-.qs-chart-section { display: flex; flex-direction: column; flex: 0 0 175px; min-height: 140px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); overflow: hidden; }
+.qs-detail-pane { display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; }
+.qs-chart-section { display: flex; flex-direction: column; flex: none; box-sizing: border-box; background: var(--varia-panel-background); overflow: hidden; }
 .qs-chart-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); gap: var(--varia-space-1); }
 .qs-chart-header { background: transparent; height: auto; min-height: var(--varia-control); border: none; }
 .qs-chart-header .scroll-strip-content { padding: 0; }
@@ -14792,7 +14796,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .qs-plan-summary { font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .qs-muted { color: var(--varia-descriptionForeground); }
 .qs-compare-picker { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.qs-plan-viewer-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.qs-plan-viewer-wrap { display: flex; flex-direction: column; flex: 1 0 240px; height: 240px; min-width: 0; overflow: hidden; }
 .qs-status-popover, .qs-confirm-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 320px; font-size: var(--varia-size-xs); }
 .qs-status-popover p, .qs-confirm-popover p { margin: 0; color: var(--varia-descriptionForeground); line-height: var(--varia-line-sm); }
 .qs-confirm-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); justify-content: flex-end; }

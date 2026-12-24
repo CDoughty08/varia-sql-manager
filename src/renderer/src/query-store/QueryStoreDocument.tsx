@@ -22,6 +22,7 @@ import Icon from '../Icon'
 import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
+import { SplitSash } from '../kit/ResizableSplit'
 import ScriptDrawer from '../kit/ScriptDrawer'
 import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
@@ -30,6 +31,7 @@ import { chartLimits } from '../live/ChartView'
 import PlanViewer from '../plans/PlanViewer'
 import type { PlanSource } from '../plans/sources'
 import QueryStoreChart from './QueryStoreChart'
+import { useSectionSizes } from './section-sizes'
 import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreSource, type QueryStoreDocumentState } from './QueryStoreService'
 
 function stateTone(actualState: number | undefined): StateChipTone {
@@ -95,6 +97,7 @@ function buildOverviewOptionsTable(doc: QueryStoreDocumentState): LocalTableData
 export default function QueryStoreDocument({ documentId }: { readonly documentId: string }) {
   const { queryStore, documents } = useWorkbench()
   const doc = useServiceSelector(queryStore, s => s.documents[documentId])
+  const sections = useSectionSizes()
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
   const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
   const [truncationPopoverOpen, setTruncationPopoverOpen] = useState(false)
@@ -179,7 +182,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const qsOff = doc.options?.actualState === 0
 
   return (
-    <div className="qs-root document-frame" data-query-store={documentId}>
+    <div ref={sections.root} className="qs-root document-frame" data-query-store={documentId}>
       {/* Single-row zero-shift toolbar */}
       <ScrollStrip className="qs-toolbar" label="Query Store controls" end={<>
         <StateChipPopover
@@ -396,7 +399,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
         ) : (
           <div className="qs-split">
             {/* Ranked queries pane using virtual GridView (LocalGrid) */}
-            <section className="qs-ranked-pane" aria-label="Ranked queries">
+            <section className="qs-ranked-pane" aria-label="Ranked queries" style={{ height: sections.list.size }}>
               <div className="qs-pane-head">
                 <span className="qs-pane-title">{queryStoreViewSpecs[doc.view].label}</span>
                 <div className="qs-plan-bar-actions">
@@ -451,6 +454,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
               </div>
             </section>
 
+            <SplitSash side="top" label="Resize Ranked queries" {...sections.list.sash} />
+
             {/* Detail pane: Plan Timeline ChartView + Plan Actions + Embedded PlanViewer */}
             <section className="qs-detail-pane" aria-label="Selected query plans and execution plan">
               {doc.selectedQueryId === undefined ? (
@@ -463,7 +468,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                 </div>
               ) : (
                 <>
-                  <div className="qs-chart-section">
+                  <section className="qs-chart-section" aria-label="Plan timeline" style={{ height: sections.chart.size }}>
                     <QueryStoreChart
                       plans={doc.detail?.plans ?? []}
                       intervals={doc.detail?.intervals ?? []}
@@ -471,7 +476,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                       selectedPlanId={doc.selectedPlanId}
                       onSelectPlan={planId => queryStore.selectPlan(documentId, planId)}
                     />
-                  </div>
+                  </section>
+                  <SplitSash side="top" label="Resize Plan timeline" {...sections.chart.sash} />
 
                   {/* Plan action bar */}
                   <ScrollStrip className="qs-plan-bar" label="Plan actions">

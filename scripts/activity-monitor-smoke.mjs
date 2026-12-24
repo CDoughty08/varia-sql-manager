@@ -10,7 +10,7 @@
 // probe fills the tiles, and Pause stops it.
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import {
-  activityBanner, backendReady, bannerGlyph, bufferPoolGrid, bufferPoolSurface, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, toolbarButton
+  backendReady, bufferPoolGrid, bufferPoolSurface, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, toolbarButton, seeToast
 } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -128,12 +128,6 @@ const uiFont = family => page.evaluate(family => family ? document.documentEleme
 /** Linux draws the UI in DejaVu Sans when none of the theme's fonts is installed (CI's runner); Verdana, which Windows
  *  and macOS have, matches its widths within about 2 %, so this stack measures that wider face on every platform. */
 const wideFont = "Verdana, 'DejaVu Sans', sans-serif"
-/** How far a banner's glyph sits from its box's left and top edges. */
-async function glyphInset() {
-  const banner = activityBanner(monitor())
-  const [outer, glyph] = await Promise.all([box(banner), box(bannerGlyph(banner))])
-  return [Math.round(glyph.x - outer.x), Math.round(glyph.y - outer.y)]
-}
 
 try {
   await expect(backendReady(page, 'fake')).toBeVisible({ timeout: 30000 })
@@ -246,14 +240,17 @@ try {
   await expect(tile('Blocked Sessions')).toHaveAccessibleName(/^Blocked Sessions: 0/)
   // The fact line names what the connection reported.
   await expect(monitor().getByRole('definition').first()).toHaveText('activity-server')
-  // A failed sample: the tiles keep their last values, a note says why, and it goes once a sample succeeds.
-  const failed = monitor().getByText('The overview waited too long for a lock and will try again.', { exact: true })
+  // A failed sample: the tiles keep their last values and their place, the header's Stale chip opens why, and it goes once a
+  // sample succeeds.
+  const staleChip = monitor().getByRole('button', { name: /^Stale/ }), tileTop = (await box(tile('Active Requests'))).y
   await writeFile(join(control, 'activity-failing'), '')
-  await expect(failed).toBeVisible()
-  const failingInset = await glyphInset()
+  await expect(staleChip).toBeVisible()
+  await staleChip.click()
+  await expect(page.getByRole('dialog', { name: 'Why the data is out of date', exact: true }).getByText('Overview: The overview waited too long for a lock and will try again.', { exact: true })).toBeVisible()
   await expect(tile('Active Requests')).toHaveAccessibleName(/^Active Requests: 12/)
+  expect((await box(tile('Active Requests'))).y).toBe(tileTop)
   await rm(join(control, 'activity-failing'))
-  await expect(failed).toHaveCount(0)
+  await expect(staleChip).toHaveCount(0)
   await page.screenshot({ path: join('artifacts', 'activity-monitor-dark.png') })
   console.log('Tiles passed: values with units after two samples, two charts open, all eight open at once, and blocking tints its tile.')
 
@@ -262,6 +259,8 @@ try {
   await expect(monitor().getByRole('button', { name: 'Pause', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(livePill(monitor())).toHaveText('Paused')
   await expect.poll(async () => (await viewOf(id)).status).toBe('paused')
+  // How old the figures are stays, and counts on.
+  await expect(monitor().getByText(/^Updated \d+ s ago$/)).toBeVisible()
   await stays(id)
   // Refresh Now is not offered while paused.
   await expect(monitor().getByRole('button', { name: 'Refresh Now', exact: true })).toBeDisabled()
@@ -551,10 +550,13 @@ try {
     await expect(gridMenu).toBeVisible()
     return gridMenu
   }
+  const tileWidth = (await box(tile('Active Requests'))).width
   await (await sessionMenu(sessionsGrid, 'app_orders')).getByRole('menuitem', { name: /^Details…/ }).click()
   const details = monitor().getByRole('dialog', { name: /^Session 57/ })
   await expect(details).toBeVisible()
   await expect(details).toBeFocused()
+  // It lies over the monitor: the tiles, charts and panes stay as wide as they were.
+  expect((await box(tile('Active Requests'))).width).toBe(tileWidth)
   await expect(details.getByRole('heading', { name: 'Identity and Now', exact: true })).toBeVisible()
   await expect(details.getByText('BEGIN TRAN; UPDATE dbo.Orders SET Status = 2 WHERE OrderId = 1', { exact: true })).toBeVisible()
   // A section a permission kept out says why; the others show.
@@ -581,10 +583,11 @@ try {
   expect((await calls('activity.details')).at(-1).params.locks).toBe(true)
   // Focus goes back to the flyout, whose Escape closes it below.
   await details.focus()
-  // The monitor keeps sampling beside it (nonmodal), and Escape closes it.
+  // The monitor keeps sampling under it (nonmodal), and Escape closes it, back on the session's row.
   await expect(monitor().getByText(/^3 sessions/)).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(details).toHaveCount(0)
+  await expect(sessionsGrid.locator('css=:scope:focus, :scope :focus')).toHaveCount(1)
   // From Active Expensive Queries: the hidden identity columns name the session.
   await firstTabs.getByRole('tab', { name: 'Active Expensive Queries', exact: true }).click()
   await (await sessionMenu(active, 'BillingDb')).getByRole('menuitem', { name: /^Details…/ }).click()
@@ -642,10 +645,9 @@ try {
   await expect(kill.getByRole('button', { name: 'Kill Process', exact: true })).toBeEnabled({ timeout: 15_000 })
   await kill.getByRole('button', { name: 'Kill Process', exact: true }).click()
   await expect(kill).toHaveCount(0)
-  await expect(monitor().getByRole('status').filter({ hasText: 'Session 66 was killed.' })).toBeVisible()
+  await seeToast(page, 'Session 66 was killed.')
   expect((await calls('activity.kill')).map(call => call.params.sessions)).toEqual([[{ sessionId: 66, loginTime: '2026-11-09T08:02:00.000', hostProcessId: 6300 }]])
   await expect(monitor().getByText(/^2 sessions/)).toBeVisible()
-  await monitor().getByRole('button', { name: 'Dismiss', exact: true }).click()
   // Varia's own pool sessions are never offered to Kill.
   await showVaria.click()
   await expect(async () => {
@@ -665,10 +667,9 @@ try {
   const jobMenu = await sessionMenu(sessionsGrid, 'NT SERVICE\\SQLSERVERAGENT')
   await expect(jobMenu.getByRole('menuitem', { name: /^Open Job/ })).toBeEnabled()
   await jobMenu.getByRole('menuitem', { name: /^Stop Job/ }).click()
-  await expect(monitor().getByRole('status').filter({ hasText: 'Stop requested for job Nightly.' })).toBeVisible()
+  await seeToast(page, 'Stop requested for job Nightly.')
   expect((await calls('actions.execute')).filter(call => call.params.action === 'stopJob').at(-1)?.params)
     .toMatchObject({ target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: 'A1B2C3D4-0000-4000-8000-000000000001' } })
-  await monitor().getByRole('button', { name: 'Dismiss', exact: true }).click()
   // Another session's row offers neither.
   await sessionMenu(sessionsGrid, 'app_orders')
   await expect(gridMenu.getByRole('menuitem', { name: /^Open Job/ })).toBeDisabled()
@@ -841,8 +842,19 @@ try {
     const content = await box(documentContent(monitor()))
     const [firstBox, secondBox] = await Promise.all([box(monitor().getByRole('region', { name: 'First pane', exact: true })), box(monitor().getByRole('region', { name: 'Second pane', exact: true }))])
     expect(firstBox.y + 40, `first pane at ${width} x ${height}`).toBeLessThan(content.y + content.height)
-    expect(Math.min(firstBox.height, secondBox.height)).toBeGreaterThanOrEqual(199)
+    expect(Math.min(firstBox.height, secondBox.height)).toBeGreaterThanOrEqual(119)
     expect(secondBox.y).toBeGreaterThan(firstBox.y + firstBox.height)
+    // The splitter moves at every one of these sizes, and its value is the share it is drawn at.
+    const splitter = monitor().getByRole('separator', { name: 'Resize the panes', exact: true })
+    const share = async () => { const [a, b] = await Promise.all([box(monitor().getByRole('region', { name: 'First pane', exact: true })), box(monitor().getByRole('region', { name: 'Second pane', exact: true }))]); return a.height / (a.height + b.height) * 100 }
+    await splitter.focus()
+    const reached = []
+    for (const key of ['Home', 'End']) {
+      await page.keyboard.press(key)
+      await expect.poll(async () => Math.abs(await share() - Number(await splitter.getAttribute('aria-valuenow'))), `${key} at ${width} x ${height}`).toBeLessThanOrEqual(1)
+      reached.push(await share())
+    }
+    expect(reached[1] - reached[0], `splitter travel at ${width} x ${height}`).toBeGreaterThan(20)
   }
   // In the smallest window, fewer chart columns: all eight still get a row each with a usable plot.
   const chartCaptions = ['% Processor Time', 'Batch Requests/sec', 'Blocked Sessions', 'Active Requests', 'CPU Pressure', 'Memory Grants Pending']
@@ -864,8 +876,6 @@ try {
   await expect(monitor().getByText('Activity Monitor needs VIEW SERVER PERFORMANCE STATE to show server activity and other sessions.')).toBeVisible()
   await expect(tile('% Processor Time')).toHaveAccessibleName(/^% Processor Time: no data yet, No permission$/)
   await expect(monitor().getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
-  // Every banner has the same inset in the same box: the permission one and a failed sample's.
-  expect(await glyphInset()).toEqual(failingInset)
   await monitor().getByRole('button', { name: 'Copy GRANT statement', exact: true }).click()
   await expect(monitor().getByText('GRANT statement copied. Varia never runs it.', { exact: true })).toBeVisible()
   expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('GRANT VIEW SERVER PERFORMANCE STATE TO [odd]]reader];')

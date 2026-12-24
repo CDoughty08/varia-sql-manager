@@ -1,12 +1,15 @@
-// The Details flyout (docs/activity-monitor.md, Session actions): a nonmodal panel beside the monitor for one session,
+// The Details flyout (docs/activity-monitor.md, Session actions): a nonmodal panel over the monitor's right side for one session,
 // showing the catalogue's sections (Identity and Now, the three texts, waits, transactions, tempdb, and locks on request),
-// with Refresh, Copy and Close. The monitor goes on sampling beside it; Escape or Close cancels a read still running.
+// with Refresh, Copy and Close. The monitor goes on sampling under it; Escape or Close cancels a read still running and puts
+// the focus back where it was, on the session's row.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { DetailsSection } from '../../../shared/activity/catalog'
 import type { ActivityDetailsResult } from '../../../shared/activity/schema'
+import { isElement, returnFocusTo } from '../core/focus'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
+import { useFocusLost } from '../kit/focus-lost'
 import InlineError from '../kit/InlineError'
 import Skeleton from '../kit/Skeleton'
 import { formatCount } from '../results/status'
@@ -16,11 +19,20 @@ import { detailsJob, detailsState, detailsText, detailsTextOf, locksTable, secti
 export default function SessionDetails({ monitorId, details, planBusy = false }: { readonly monitorId: string; readonly details: DetailsPanel; readonly planBusy?: boolean }) {
   const { activity } = useWorkbench()
   const [copied, setCopied] = useState<boolean>()
-  const panel = useRef<HTMLElement>(null)
+  const from = useRef<HTMLElement | null>(null)
+  const panel = useFocusLost<HTMLElement>(() => {
+    // The pane it was opened from may show another table by now, with a grid of its own.
+    if (from.current?.isConnected) returnFocusTo(from.current, undefined, { raise: false })
+    else activity.focusView(monitorId)
+  })
   const { session, status, result, error } = details
   const titleId = `activity-${monitorId}-details-title`
   // Focus moves into the flyout when it opens on a session, so Escape and Tab work from there.
-  useEffect(() => { panel.current?.focus() }, [session.sessionId, session.loginTime])
+  useEffect(() => {
+    const node = panel.current, active = node?.ownerDocument.activeElement
+    if (isElement(active) && active !== node?.ownerDocument.body && !node?.contains(active)) from.current = active
+    node?.focus()
+  }, [session.sessionId, session.loginTime]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setCopied(undefined), [details.read])
   // A control that had focus may go as a read settles (Load locks becomes the locks table, Retry the sections): focus
   // stays in the flyout, so Escape and Tab still work from where the person was.

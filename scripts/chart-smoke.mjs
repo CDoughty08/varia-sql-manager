@@ -141,10 +141,11 @@ try {
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
   await expect(tip).toBeVisible()
   await expect(tip).toHaveText(/^0:0\d\sago · \d+(\.\d+)?\s%$/)
-  // The tooltip sits inside the plot, so it covers nothing outside the chart.
-  const tipBox = await tip.boundingBox()
-  expect(tipBox.y).toBeGreaterThanOrEqual(bounds.y)
-  expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(bounds.y + bounds.height)
+  // The tooltip sits over the plot or under it, clear of the points it reads, and inside the window.
+  const tipBox = await tip.boundingBox(), middle = bounds.y + bounds.height / 2
+  expect(tipBox.y).toBeGreaterThanOrEqual(0)
+  expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(await page.evaluate(() => innerHeight))
+  expect(tipBox.y + tipBox.height <= bounds.y + 14 || tipBox.y >= middle, JSON.stringify({ tipBox, bounds })).toBe(true)
   expect(tipBox.x).toBeGreaterThanOrEqual(bounds.x)
   expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1)
   // A pointer held still keeps the crosshair under it while ticks move the window: the tooltip names a sample as old as

@@ -14,7 +14,7 @@ import { LiveGridPane, type LiveFilters } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
 import type { MonitorFacts, MonitorState, ProcessesFilter } from '../ActivityMonitorService'
-import PaneState, { paneProblem, paneWaiting, paneWaitingText, type PaneWaiting } from './PaneState'
+import PaneState, { PaneStatus, paneProblem, paneWaiting, paneWaitingText, type PaneWaiting } from './PaneState'
 import { useSessionRows } from './useSessionRows'
 
 const probe = 'activity.sessions'
@@ -105,7 +105,7 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
         onGrid={sessionRows.onGrid} rows={sessionRows.rows} onOpenLink={sessionRows.onOpenLink} />
     </PaneState>
     {/* Not a live region: the count changes with every sample on a busy server, and re-announcing it would be noise. */}
-    <p className="activity-pane-status" aria-labelledby={labelledBy}>{processesStatus(table?.descriptor.rowsAvailable, !!table?.descriptor.truncated, filter, waiting)}</p>
+    <PaneStatus problem={problem} hasRows={!!table} labelledBy={labelledBy}>{processesStatus(table?.descriptor.rowsAvailable, !!table?.descriptor.truncated, filter, waiting)}</PaneStatus>
   </div>
 }
 

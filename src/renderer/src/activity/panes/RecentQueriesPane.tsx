@@ -11,7 +11,7 @@ import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount } from '../../results/status'
 import type { MonitorState } from '../ActivityMonitorService'
-import PaneState, { paneProblem, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
+import PaneState, { PaneStatus, paneProblem, paneWaiting, paneWaitingText, type PaneProblem } from './PaneState'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.queries'
@@ -96,6 +96,6 @@ export default function RecentQueriesPane({ state, handle, snapshot }: {
     <PaneState problem={problem} hasRows={!!current} waiting={facts.waiting} empty={recentQueriesEmpty(facts, problem)}>
       <LiveGridPane live={handle} probe={probe} table={table} label="Recent Expensive Queries" state={activity.gridState(state.id, 'recentQueries')} />
     </PaneState>
-    <p className="activity-pane-status">{recentQueriesStatus(facts, recentQueriesRanking(handle.probeOptions(probe)?.sort))}</p>
+    <PaneStatus problem={problem} hasRows={!!current}>{recentQueriesStatus(facts, recentQueriesRanking(handle.probeOptions(probe)?.sort))}</PaneStatus>
   </div>
 }

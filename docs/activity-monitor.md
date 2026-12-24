@@ -46,13 +46,13 @@ permission the document still opens: it says which permission it needs (VIEW SER
 2022, VIEW SERVER STATE before it and on Managed Instance), offers **Copy GRANT statement** when it knows the login
 (quoted as one name, never run by Varia) and **Retry**, and the tiles say "No permission"; the same holds when the
 permission goes while the monitor runs (the overview then stops for good). A sample that fails for another reason
-(blocked, timed out) keeps the tiles' last values, and a note above them gives the reason until a sample succeeds; the
+(blocked, timed out) keeps the tiles' last values, and the header's Stale chip opens the reason until a sample succeeds; the
 probe retries by itself. A monitor that stops because none of its probes can run on the server (NOT_SUPPORTED) says the
 server is not covered and offers no Retry; one that stops for the permission shows the permission message, whose Retry
 helps once the GRANT has run.
 
 The panes sit in one slot, or two with Split View: side by side when the document is at least 1,400 px wide, stacked
-below that, each then at least 200 px tall, with a splitter (arrow keys, Home and End). The tiles keep their height and
+below that, with a splitter (arrow keys, Home and End) that leaves each at least 120 px. The tiles keep their height and
 the expanded charts give way down to a floor, so the panes keep theirs; only a document too short for all of them
 scrolls. Each slot has a tab per pane; choosing in one slot the pane the
 other shows swaps them. The Blocking tab counts blocked sessions. A probe that only panes read runs only while one of
@@ -83,7 +83,7 @@ and (Blanks), with a search and the results grid action list (Tick all, Untick a
 the Show chips (System, Varia's own), the filter box (sent when typing pauses, on Enter or on leaving it; Escape clears
 it) and Clear filters, which keeps the Show chips. All of them travel as the source's args and the
 backend filters the sample, so the SQL never changes. A status line counts the sessions shown and says what is hidden or
-cut; the pane keeps its last rows, dimmed, with the reason when a sample fails.
+cut; when a sample fails the pane keeps its last rows, dimmed, and its status line says why.
 A chosen value the facets no longer list stays in its funnel, ticked, with a count of 0. A filter names at most 50 values: the ticked ones, or, when fewer are unticked, the unticked ones it leaves out (so values the funnel never listed still show). With no rows yet the pane says whether it waits for a sample, is paused or has stopped.
 
 | Command | Id | Windows and Linux | macOS |
@@ -742,18 +742,18 @@ the top 30 `sys.dm_os_memory_clerks` rows (counting distinct NUMA nodes, excludi
 within 60 s, returning up to 200 databases while computing pool-wide totals and shares across every cached database in the same scan.
 The confirmation step reads the live `MEMORYCLERK_SQLBUFFERPOOL` size when available to estimate scan duration (~700k descriptors/s or ~5.3 GiB/s on an idle box, covering roughly 320 GiB within 60 s on an idle server and less under load); very large buffer pools may still hit the budget, and the scan holds one of the two per-connection live gates while running (cancellable at any time).
 
-The Details flyout is a nonmodal panel beside the monitor, which keeps sampling: the session's identity and state, its
+The Details flyout is a nonmodal panel over the right side of the monitor, which keeps its size and keeps sampling: the session's identity and state, its
 current statement, batch and last batch, its waits, transactions and tempdb usage, and its locks on Load locks. Waits,
 Transactions and Locks are card grids: select cells or press Ctrl+A, then Ctrl+C or Ctrl+Shift+C to copy them with their
-headers, as from a results grid; counts sort by value. Refresh reads it again, Copy copies every section as text, and Close (or Escape) cancels a read still running. A section that
+headers, as from a results grid; counts sort by value. Refresh reads it again, Copy copies every section as text, and Close (or Escape) cancels a read still running and returns to the session's row. A section that
 could not be read says why while the others show; a session that ended, or whose id now belongs to another session,
 says so in place of its sections.
 
 Kill Process asks first. The confirm names the session, its login, host and open transactions, and warns that an open
 transaction rolls back, which can take as long as the work it undoes; Cancel has focus, so Enter never ends a session.
 Kill is disabled, with the reason, when the sessions probe says the login lacks ALTER ANY CONNECTION (`canKill` 0), and
-Kill Process is never offered for one of Varia's own pool sessions. What the backend answers shows above the tiles,
-one sentence per outcome (below), until dismissed; after a kill the monitor samples again at once.
+Kill Process is never offered for one of Varia's own pool sessions. What the backend answers is a notification,
+one sentence per outcome (below); after a kill the monitor samples again at once.
 
 **Details** (`activity.details`) reads the session on the monitor's pool (" - Activity Monitor", READ UNCOMMITTED,
 LOCK_TIMEOUT 1000) under the live gates, within 10 s in all: a lock wait answers BLOCKED and the budget TIMEOUT, as
@@ -820,7 +820,7 @@ The Agent Job cell is a link: a click, or Enter on it, opens the job's document 
 shows the run live. Query Output's menu in the three session panes adds **Open Job** (`activity.openJob`) and **Stop Job**
 (`activity.stopJob`), and the palette has both; they act on the row as Details does. Stop Job is the job menu's guarded
 Stop, run without a confirm as Object Explorer's is (the `stopJob` object action with the job id the program name carries, so a job since replaced under the name is
-refused); its answer shows above the tiles, as Kill's (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job's name, so a
+refused); its answer is a notification, as Kill's (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job's name, so a
 login msdb names no job to is told why instead. The Details flyout lists the job under Identity and Now, as a link, and Copy
 includes it.
 

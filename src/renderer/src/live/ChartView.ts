@@ -58,6 +58,8 @@ export interface ChartEnvironment {
   observeDevicePixelRatio(listener: () => void): () => void
   devicePixelRatio(): number
   now(): number
+  /** How far something over and under the element can be seen, in CSS px, before a box that clips it or the window's edge. */
+  room(element: Element): { readonly over: number; readonly under: number }
   setTimeout(callback: () => void, ms: number): unknown
   clearTimeout(handle: unknown): void
 }
@@ -177,6 +179,18 @@ export function browserChartEnvironment(): ChartEnvironment {
     },
     devicePixelRatio: () => (typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1),
     now: () => Date.now(),
+    room: element => {
+      const page = element.ownerDocument.defaultView, box = element.getBoundingClientRect()
+      if (!page) return { over: 0, under: 0 }
+      let top = 0, bottom = page.innerHeight
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const style = page.getComputedStyle(parent)
+        if (style.overflowY === 'visible' && !/paint|strict|content/.test(style.contain)) continue
+        const clip = parent.getBoundingClientRect()
+        top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom)
+      }
+      return { over: box.top - top, under: bottom - box.bottom }
+    },
     setTimeout: (callback, ms) => setTimeout(callback, ms),
     clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>)
   }
@@ -1136,15 +1150,22 @@ export class ChartView implements Disposable {
     // A tooltip wider than the plot wraps between its parts (each part's own spaces do not break), one series a line.
     this.tipText.nodeValue = this.describe(ring, layout, index).split(' · ').map(part => part.replaceAll(' ', '\u00a0')).join(' · ')
     this.tip.hidden = false
-    // Inside the plot, at its top, beside the crosshair on whichever side has room, else against the plot's right edge, so
-    // it never leaves the chart's box. It is measured at the plot's left, where the whole plot's width is open to it.
+    // Over the plot, or under it, so it covers no point being read; where something would cut it off on both sides, inside the
+    // plot at its top. Beside the crosshair on whichever side has room, else against the plot's right edge. It is measured
+    // at the plot's left, where the whole plot's width is open to it.
     const plot = layout.right - layout.left, gap = 8
     this.tip.style.maxWidth = `${plot}px`
     this.tip.style.left = `${this.canvas.offsetLeft + layout.left}px`
     const width = Math.min(this.tip.offsetWidth, plot)
     const beside = left + gap + width <= layout.right ? left + gap : left - gap - width >= layout.left ? left - gap - width : Math.max(layout.left, layout.right - width)
     this.tip.style.left = `${this.canvas.offsetLeft + beside}px`
-    this.tip.style.top = `${this.canvas.offsetTop + layout.top + 2}px`
+    this.tip.style.top = `${this.canvas.offsetTop + this.tipTop(layout, this.tip.offsetHeight)}px`
+  }
+  /** Where a tooltip this tall goes, from the canvas's top: clear of the plot by a dot's radius where it can be. */
+  private tipTop(layout: Layout, height: number): number {
+    const clear = 5, over = layout.top - clear - height, under = layout.bottom + clear
+    const room = this.env.room(this.canvas)
+    return over >= -room.over ? over : under + height <= this.canvas.clientHeight + room.under ? under : layout.top + 2
   }
 
   private hideTip(): void { if (!this.tip.hidden) this.tip.hidden = true }
