@@ -218,7 +218,7 @@ describe('Securables draft and request', () => {
     expect(newLoginStatements({ serverRoles: [], status: { connect: 'grant', enabled: true }, mappings: [], permissions: [1, 2, 3] })).toBe(4)
     const all = Array.from({ length: loginLimits.permissions + 1 }, (_, index) => ({ type: 'login' as const, name: `l${index}` }))
     const full = { ...newDraft(), securables: all, permissions: all.map(ref => ({ securable: ref, permission: 'ALTER', state: 'grant' as const })) }
-    expect(newLoginRequest(server, model, full, set)).toEqual({ problem: securablesMessages.permissionsLimit(loginLimits.permissions) })
+    expect(newLoginRequest(server, model, full, set)).toEqual({ problem: securablesMessages.permissionsLimit(loginLimits.permissions), page: 'securables' })
     const many = all.slice(0, loginLimits.permissions)
     expect(newLoginRequest(server, model, { ...full, securables: many, permissions: full.permissions.slice(0, loginLimits.permissions) }, set)).toEqual({ problem: tooManyStatementsMessage(actionLimits.statements) })
   })

@@ -45,7 +45,10 @@ button:where(.connect-swatch-btn, .tab-studio-swatch, .ssis-gantt-bar):focus-vis
 button:where(.primary, .qs-btn-primary, .bq-profile-run-btn, .intellisense-popover-primary, .live-grid-new-rows, .ssis-inline-pill.is-accent, .help-sample-controls > [aria-pressed="true"], .help-ssis-inline-toggle > [aria-pressed="true"]):focus-visible { outline-offset: 2px; }
 /* The text color shows on the button's fill, whether that is the canvas or the selection color. */
 @media (forced-colors: active) { button:focus-visible { outline-color: currentColor; } }
-button:disabled, .dialog-footer button[aria-disabled="true"] { opacity: .4; cursor: default; }
+button:disabled { opacity: .4; cursor: default; }
+/* A footer button that waits keeps its focus, so it is dimmed rather than disabled. */
+.dialog-footer button[aria-disabled="true"] { opacity: .4; cursor: default; }
+@media (forced-colors: active) { .dialog-footer button[aria-disabled="true"] { opacity: 1; color: GrayText; } }
 button.primary { color: var(--varia-button-foreground); background: var(--varia-button-background); font-weight: 600; }
 /* The plain hover rule would otherwise give a primary button the secondary hover text colour. */
 button.primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
