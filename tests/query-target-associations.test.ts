@@ -76,6 +76,16 @@ describe('exact query target associations', () => {
     await targets.changeConnection(server.id, undefined)
     expect(notice(server)).toBe('restarted')
   })
+  it('says the user disconnected a query that Disconnect All Queries detached, once it is back on its server', async () => {
+    const { documents, targets, handle } = fixture()
+    targets.rememberConnection(handle, id(1))
+    const query = documents.create('all.sql', '', 'Orders', handle)
+    expect(documents.get(query.id)?.targetId).toBe(id(1))
+    await targets.disconnectAll()
+    expect(documents.get(query.id)).toMatchObject({ connectionId: undefined, targetId: id(1), attachWanted: false })
+    await targets.changeConnection(query.id, handle)
+    expect(documents.get(query.id)).toMatchObject({ connectionId: handle, sessionNotice: 'disconnected' })
+  })
   it('still names it when the server comes back merged into an equal one, or on a replaced connection', () => {
     const { documents, targets, handle } = fixture()
     const notices = [['disconnected', 'disconnected'], ['lost', 'lost'], [undefined, 'restarted']] as const

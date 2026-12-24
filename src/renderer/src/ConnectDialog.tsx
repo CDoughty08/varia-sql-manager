@@ -1127,12 +1127,19 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     bigQuerySettled(); bigQueryOwn.current.clear(); bigQueryLabelsOf.begin(beginBigQuery(from, reconnect))
   }
   /** `from` for a saved entry its settings came to name: Location and Maximum bytes billed stay the entry's unless the user
-   *  set them here, since the form never showed the entry's. A chosen entry's are in the form already. */
+   *  set them here, since the form never showed the entry's. A chosen entry's are in the form already, and a connection the
+   *  form was opened for shows its own. */
   function bigQueryKept(from: BigQueryConnectionOptions, entry: BigQueryConnectionProfile | undefined): BigQueryConnectionOptions {
     if (!entry || entry.id === bigQuerySelected?.id) return from
-    const { location, maximumBytesBilled } = entry.options, own = bigQueryOwn.current
-    return { ...from, ...own.has('location') ? {} : { location }, ...own.has('maximumBytesBilled') ? {} : { maximumBytesBilled } }
+    const { location, maximumBytesBilled } = entry.options, began = bigQueryLabelsOf.beganAt(bigQueryKey(from))
+    const own = (field: 'location' | 'maximumBytesBilled') => bigQueryOwn.current.has(field) || began && !!from[field]
+    return { ...from, ...own('location') ? {} : { location }, ...own('maximumBytesBilled') ? {} : { maximumBytesBilled } }
   }
+  /** The entry the form is about: the chosen or typed one, else the first with its settings, as main would find it. */
+  const bigQueryNamed = () => bigQuerySelected ?? bigQueryEntry ?? bigQueryMatches[0]
+  /** What Connect and Test Connection use: a typed entry's own Location and cap, but exactly the form for the connection it
+   *  was opened for, whose target would otherwise not be the one it reconnects. */
+  const bigQueryToConnect = () => bigQueryLabelled(bigQueryLabelsOf.beganAt(bigQueryKey(bigQuery)) ? bigQuery : bigQueryKept(bigQuery, bigQueryNamed()))
   function chooseBigQuery(profile: BigQueryConnectionProfile) {
     closeChangePassword()
     setServerType({ type: 'bigquery' })
@@ -1179,8 +1186,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   /** Saves BigQuery's form (or a History row's star) to History; with `how`, it stays there though it never connected. */
   async function saveBigQuery(favorite?: boolean, profile?: BigQueryConnectionProfile, how?: 'save'): Promise<'saved' | false> {
-    // The entry Cancel asks about, else the first with these settings, as main would find it.
-    const previous = profile ?? bigQuerySelected ?? bigQueryEntry ?? bigQueryMatches[0]
+    const previous = profile ?? bigQueryNamed()
     const labelled = profile ? profile.options : bigQueryLabelled(bigQueryKept(bigQuery, previous))
     if (!labelled) return false
     setSaving(true); clearOutcome()
@@ -1227,7 +1233,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   /** Test Connection for BigQuery: signs in and lists the project's datasets, opening no session. */
   async function testBigQuery() {
     if (locked || !loaded || !bigQueryReady(bigQuery) || bigQueryAdvancedError) return
-    const labelled = bigQueryLabelled()
+    const labelled = bigQueryToConnect()
     if (!labelled) return
     const requestId = crypto.randomUUID()
     testRequest.current = requestId
@@ -1253,7 +1259,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   /** Connect for BigQuery: through main's connection owner as SQL Server's is, with no password to remember. */
   async function connectBigQuery() {
     if (connectRequest.current || saving || !loaded || !bigQueryReady(bigQuery) || bigQueryAdvancedError) return
-    const labelled = bigQueryLabelled()
+    const labelled = bigQueryToConnect()
     if (!labelled) return
     setPendingConnectLabel(connectLabel); setError(''); setTested(undefined); setBusyNotice(''); setLastRemoved(undefined); dropCancelledNotice(); dropServerTypeNote()
     const requestId = crypto.randomUUID()
@@ -1270,10 +1276,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       attempt = connections.beginConnect(labelled, liveGeneration(backend.getSnapshot().state), targetId, detailsOf(labelled, bigQueryReconnect))
       if (!attempt) { setError('This connection is already changing. Review its current state before connecting.'); return }
       targetAttempt.current = attempt
-      const named = bigQuerySelected && connectionKey(bigQuerySelected.options) === connectionKey(labelled) ? bigQuerySelected : undefined
+      // The entry whose Location and cap these are is the one to record them in.
+      const entry = bigQueryNamed(), named = entry && connectionKey(entry.options) === connectionKey(labelled) ? entry : undefined
       const result = await window.varia.connect(labelled, {
         targetId: attempt.operation.targetId, mode: 'interactive', credentialIntent: 'preserve', autoReconnect: bigQueryReconnect, requestId,
-        ...prior?.expectedPrincipal ? { expectedPrincipal: prior.expectedPrincipal } : {}, ...named ? { selectedProfileId: named.id } : {}
+        ...prior?.expectedPrincipal ? { expectedPrincipal: prior.expectedPrincipal } : {}, ...named ? { selectedProfileId: named.id } : {},
+        ...bigQueryLabelsOf.owns('environment', labelPlace(bigQuery.project)) ? { setsEnvironment: true } : {}
       })
       if (!alive.current) return
       if (result.ok) {

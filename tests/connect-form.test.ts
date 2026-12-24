@@ -70,9 +70,20 @@ describe('Connect dialog v2 form', () => {
     expect(valueOf('.connect-form-scroll', 'scrollbar-gutter')).toBe('stable')
     // The account line's icon stays beside its first line rather than taking one of its own.
     expect([valueOf('.bq-account .field-note', 'flex-wrap'), valueOf('.bq-account .field-note', 'align-items')]).toEqual([undefined, 'flex-start'])
+    expect([valueOf('.bq-account .field-note > [data-icon]', 'flex'), valueOf('.bq-account .field-note > [data-icon]', 'height')]).toEqual(['none', 'calc(var(--varia-size-xs) * 1.6)'])
+    // A folder's name keeps its line: why it was refused goes on the next one.
+    expect(['.connect-folder-form', '.connect-folder-rename'].map(form => valueOf(form, 'flex-wrap'))).toEqual(['wrap', 'wrap'])
     // Every note a line can show is stacked there unseen, so the line is as tall as the tallest in a narrow form too.
     expect([valueOf('.connect-note-space', 'display'), valueOf('.connect-note-space > *', 'grid-area')]).toEqual(['grid', '1 / 1'])
     expect([valueOf('.connect-note-space > [data-note]::before', 'content'), valueOf('.connect-note-space > [data-note]::before', 'visibility')]).toEqual(['attr(data-note)', 'hidden'])
+    // One drawn with an icon or as a pill takes as much more there as it does when shown.
+    expect(valueOf('.connect-note-space > [data-drawn="icon"]', 'padding-inline-start')).toBe('calc(16px + var(--varia-space-1))')
+    expect([valueOf('.connect-note-space > [data-drawn="pill"]', 'padding'), valueOf('.connect-note-space > [data-drawn="pill"]', 'font-weight')]).toEqual(['2px 8px 2px 29px', valueOf('.connect-pw-saved', 'font-weight')])
+    expect([valueOf('.connect-pw-saved', 'padding'), valueOf('.connect-pw-saved', 'gap')]).toEqual(['2px 8px', '5px'])
+    // Stacked, the form does not scroll itself: it has the whole side padding again.
+    const side = 'var(--varia-space-4)'
+    expect(valueOf('.connect-form-scroll', 'padding')).toBe(`var(--varia-space-3) calc(${side} - 8px) var(--varia-space-3) ${side}`)
+    expect([valueOf('.connection-modal.connect-dialog.is-stacked .connect-form-scroll', 'padding-inline-end'), valueOf('.connect-form-scroll', 'padding-inline-end', ['@media (max-width: 720px)'])]).toEqual([side, side])
   })
   it('gives the header actions a line of their own by the form\'s width, never by which buttons they are', () => {
     expect(valueOf('.connect-form-header', 'container')).toBe('connect-form-header / inline-size')
@@ -82,8 +93,11 @@ describe('Connect dialog v2 form', () => {
     expect(valueOf('.connect-change-password-actions', 'scroll-margin-bottom')).toBe('calc(var(--varia-space-3) + 1px)')
     expect(valueOf('.connect-change-password', 'padding')).toBe('var(--varia-space-3)')
   })
-  it('gives every warning note the warning color', () => {
+  it('gives every warning note the warning color, its icon on the first line', () => {
     expect(valueOf('.field-note[data-tone="warning"]', 'color')).toBe('var(--varia-warningForeground)')
+    const note = '.field-note[data-tone="warning"]:has(> [data-icon])', icon = '.field-note[data-tone="warning"] > [data-icon]'
+    expect([valueOf(note, 'display'), valueOf(note, 'align-items'), valueOf(note, 'gap')]).toEqual(['flex', 'flex-start', 'var(--varia-space-1)'])
+    expect([valueOf(icon, 'flex'), valueOf(icon, 'height')]).toEqual(['none', 'calc(var(--varia-size-xs) * 1.6)'])
   })
   it('keeps one bounded two-pane size, stacking the panes in a narrow window', () => {
     expect(valueOf('.connection-modal.connect-dialog', 'width')).toBe('min(900px, calc(100vw - 40px))')

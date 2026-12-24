@@ -68,6 +68,8 @@ export class ConnectLabels {
       this.edited.set(field, { place, from, key: unplaced || this.now?.recorded ? this.now?.key : undefined, unplaced })
     }
   }
+  /** The settings at `key` are the ones the form began with, not ones typed since. */
+  beganAt(key: string | undefined): boolean { return key !== undefined && this.beginning.key === key }
   forget(field: FormLabel): void { this.edited.delete(field) }
   /** The entry they were changed on was removed: the labels stay as they are, with nothing left to save. */
   settle(): void { for (const [field, edit] of this.edited) edit.from = edit.aside ? edit.aside.value : this.form[field] }

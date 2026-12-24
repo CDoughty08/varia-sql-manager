@@ -53,6 +53,8 @@ describe('connection details confirmation', () => {
     // On the baseline, an inline flex box leaves room under it: the row grows and its label sits lower than the color's name.
     const color = stylesheetRules().filter(rule => rule.selector === '.connection-details-color').flatMap(rule => rule.declarations)
     expect(color.filter(({ property }) => property === 'display' || property === 'vertical-align').map(({ property, value }) => [property, value])).toEqual([['display', 'inline-flex'], ['vertical-align', 'top']])
+    const swatch = stylesheetRules().find(rule => rule.selector === '.connection-details-color > .connection-swatch')?.declarations
+    expect(swatch?.map(({ property, value }) => [property, value])).toEqual([['width', '12px'], ['height', '12px'], ['border-radius', '50%']])
   })
   it.each([['Use Selected Details', 'selected'], ['Keep Current Details', 'current'], ['Cancel', 'cancel']] as const)('returns %s without submitting the connection picker', async (button, choice) => {
     const view = await mount(current, { ...current, environment: 'Staging' })

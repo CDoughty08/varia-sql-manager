@@ -152,7 +152,9 @@ describe('shared control styles', () => {
   it('leaves a gap between a note and the fields or the note after it, and lines the compared details up with the dialog\'s text', () => {
     expect(value('.environment-dialog .field-note + .property-grid', 'margin-top')).toBe('var(--varia-space-2)')
     expect(value('.connection-details-dialog table + .field-note', 'margin-top')).toBe('var(--varia-space-2)')
+    expect(value('.connection-details-dialog th, .connection-details-dialog td', 'padding')).toBe('var(--varia-space-2)')
     expect(value('.connection-details-dialog tr > :first-child', 'padding-inline-start')).toBe('0')
+    expect(value('.backend-banner-content', 'gap')).toBe('var(--varia-space-2)')
     expect(value('.connection-details-dialog tbody tr', 'border-top')).toBe('1px solid var(--varia-dialog-separatorBackground)')
   })
 

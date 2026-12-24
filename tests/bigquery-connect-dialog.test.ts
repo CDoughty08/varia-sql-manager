@@ -16,7 +16,9 @@ import { readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
-afterEach(() => { cleanups.splice(0).reverse().forEach(cleanup => cleanup()); vi.restoreAllMocks() })
+/** Unmounts the dialogs open so far: `click` finds a button in the whole page. */
+const closeAll = () => cleanups.splice(0).reverse().forEach(cleanup => cleanup())
+afterEach(() => { closeAll(); vi.restoreAllMocks() })
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
 const keyFile = '6f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f'
 
@@ -388,6 +390,62 @@ describe('Connect dialog: BigQuery', () => {
     await view.set('#connect-bq-location', '')
     await view.click('Save')
     expect(stored(2)).toEqual(['Beta', undefined, undefined])
+  })
+
+  it("connects with a typed connection's own Location and cost cap, and records them in the entry they came from", async () => {
+    const cap = 2 ** 30, plain: BigQueryConnectionOptions = { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }
+    const first: BigQueryConnectionProfile = { id: id(1), options: { ...plain, displayName: 'First' }, favorite: true }
+    const saved: BigQueryConnectionProfile = { id: id(2), options: { ...plain, displayName: 'Second', location: 'EU', maximumBytesBilled: cap }, favorite: true }
+    const typed = async (profiles: BigQueryConnectionProfile[]) => {
+      closeAll()
+      const view = await mount({ bigQuery: profiles, initial: { ...plain, project: '' } })
+      await view.set('#connect-bq-project', 'varia-alpha')
+      return view
+    }
+    const sent = (view: Awaited<ReturnType<typeof mount>>) => { const [options, context] = view.connect.mock.calls.at(-1)!, { location, maximumBytesBilled } = options as BigQueryConnectionOptions; return [location, maximumBytesBilled, context!.selectedProfileId] }
+    const alone = await typed([saved])
+    await alone.click('Test Connection')
+    expect(alone.api.discoverDatabases.mock.calls.at(-1)![0]).toMatchObject({ location: 'EU', maximumBytesBilled: cap })
+    await alone.click('Connect')
+    expect(sent(alone)).toEqual(['EU', cap, id(2)])
+    // Of several entries with these settings, the one the labels name.
+    const alias = await typed([first, saved])
+    await alias.set('#connect-name', 'Second')
+    await alias.click('Connect')
+    expect(sent(alias)).toEqual(['EU', cap, id(2)])
+    // Set or cleared here, they are the user's.
+    const own = await typed([saved])
+    await own.set('#connect-bq-location', 'US')
+    await own.click('Advanced')
+    await own.set('#bq-max-bytes', '2')
+    await own.set('#bq-max-bytes', '')
+    await own.click('Connect')
+    expect(sent(own)).toEqual(['US', undefined, id(2)])
+    // A connection the dialog was opened for connects with what it shows, so it comes back as itself.
+    closeAll()
+    const opened = await mount({ bigQuery: [saved], opened: { ...plain, location: 'US' } })
+    await opened.click('Connect')
+    expect(sent(opened)).toEqual(['US', undefined, id(2)])
+    expect(opened.connect.mock.calls[0]![1]!.targetId).toBe(id(50))
+    // Saving it writes the Location it shows, and leaves the cap it never had to the entry.
+    closeAll()
+    const kept = await mount({ bigQuery: [saved], opened: { ...plain, location: 'US' } })
+    await kept.click('Save')
+    expect(kept.library()[0]!.options).toMatchObject({ location: 'US', maximumBytesBilled: cap })
+  })
+
+  it('says that a filled-in Environment was cleared, so Connect does not put the saved one back', async () => {
+    const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', environment: 'Production' }, favorite: true }
+    for (const clear of [true, false]) {
+      closeAll()
+      const view = await mount({ bigQuery: [saved], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+      await view.set('#connect-bq-project', 'varia-alpha')
+      expect(view.$<HTMLSelectElement>('#connect-environment')!.value).toBe('Production')
+      if (clear) await view.set('#connect-environment', '')
+      await view.click('Connect')
+      const [options, context] = view.connect.mock.calls[0]!
+      expect([(options as BigQueryConnectionOptions).environment, context!.setsEnvironment]).toEqual(clear ? [undefined, true] : ['Production', undefined])
+    }
   })
 
   it("forgets a Location and cost cap set before another connection was chosen, so Save writes neither over a third's", async () => {

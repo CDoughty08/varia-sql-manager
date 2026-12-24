@@ -57,7 +57,8 @@ job); **Connect** opens the connection through main's connection owner like SQL 
 principal pin), with Labels & Custom Properties (name, colour, environment) and Auto reconnect as for SQL Server. Password fields
 and Remember password do not exist for BigQuery: Varia keeps no BigQuery secret. Typing a saved connection's project,
 dataset and sign-in does not fill in its Location or Maximum bytes billed. Unless you set them in the form, Cancel does not
-ask about them, and Save keeps the saved ones and then shows them.
+ask about them, Connect and Test Connection use the saved ones, and Save keeps them and then shows them. A dialog opened
+for an existing connection uses the values it shows.
 
 A federation configuration whose `credential_source` is a file: when it is picked, the dialog asks **Use
 this token file?**, naming the token file; a file source main cannot show as one full local path is refused. **Use It** records the confirmation (`connections-confirm-source`); main

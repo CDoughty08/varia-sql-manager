@@ -102,6 +102,13 @@ describe('UI alignment', () => {
     // The dialog's column would otherwise squeeze a long error to that height, with its button outside the box.
     expect(rule('.about-update')).toMatch(/flex: none;.*flex-direction: column; gap: var\(--varia-space-3\);/)
     expect(rule('.about-update-action')).toContain('margin-top: auto;')
+    expect(rule('.about-progress')).toContain('flex: none;')
+  })
+
+  it('colors the status bar and its dot by what the backend\'s notice says', () => {
+    expect(rule('.status-dot.warning')).toContain('background: var(--varia-warningForeground);')
+    expect(rule('.status-dot.error')).toContain('background: var(--varia-errorForeground);')
+    expect(rule('.status-bar[data-state="warning"]')).toContain('background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground);')
   })
 
   // A notice makes the backend's segment a button with an icon, both wider than the plain segment with its dot.
