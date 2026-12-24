@@ -8,7 +8,6 @@ import {
   activeGroupEditorText,
   aimGuide,
   backendReady,
-  clickDocumentTab,
   clickToClose,
   clickToolbarAction,
   dialogClosed,
@@ -599,6 +598,10 @@ try {
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
   const startPage = page.getByRole('main', { name: 'SSIS Studio Start Page' })
   await expect(startPage).toBeVisible()
+  // On a display smaller than the window's first size, resizing the window gave the added width to Properties, not the editor.
+  const nativeLayout = id => application.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id)
+  await nativeLayout('layout.reset')
+  await expect.poll(async () => (await ssisPane(page, 'editor').boundingBox()).width).toBeGreaterThan(800)
   await expect(startPage.getByRole('button', { name: /Open Solution \/ Project/ })).toBeVisible()
   await expect(startPage.getByRole('button', { name: /New SSIS Project/ })).toBeVisible()
   await expect(startPage.getByRole('button', { name: /Import from SSISDB/ })).toBeVisible()
@@ -859,7 +862,7 @@ try {
 
   // Return to the Solution Overview tab in shared WorkbenchEditorArea TabShelves and open Scoped Package Variables.
   const overviewTab = ssisDocumentTab(page, /Overview/).first()
-  await clickDocumentTab(overviewTab)
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await salesCard.getByRole('button', { name: 'Variables', exact: true }).click()
   const varsGrid = page.getByRole('table', { name: 'Scoped package variables grid' })
@@ -928,7 +931,7 @@ try {
   console.log('SSIS Studio smoke [4/12]: Connection Managers Studio, collapsible tray & OS DialogWindow verified.')
 
   // 5. PixiJS Control Flow Canvas, Data Flow Canvas, and Interactive Column Lineage Highlight.
-  await clickDocumentTab(overviewTab)
+  await overviewTab.click()
   await salesCard.getByRole('button', { name: 'Open LoadSales.dtsx', exact: true }).click()
   const cfCanvasHost = page.getByRole('application', { name: 'SSIS Control Flow Canvas' })
   await expect(cfCanvasHost).toBeVisible()
@@ -1406,7 +1409,6 @@ try {
     await searchMenu.getByRole('menuitem', { name: 'Close', exact: true }).click()
     await expect(ssisPane(page, 'search')).toBeHidden()
   }
-  const nativeLayout = id => application.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id)
   await nativeLayout('layout.load')
   const layouts = page.getByRole('dialog', { name: 'SSIS Studio layouts', exact: true })
   await layouts.getByLabel('Saved layouts', { exact: true }).selectOption({ label: 'Tools window' })
@@ -1454,7 +1456,7 @@ try {
   console.log('SSIS Studio smoke [9b/12]: pane menus, Window menu, tabbed auxiliary window, layout reset and docking beside every panel verified.')
 
   // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
-  await clickDocumentTab(overviewTab)
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await overview.getByRole('button', { name: /Git Diff/ }).click()
   const diffView = page.getByLabel('Semantic SSIS Git Diff')
@@ -1484,12 +1486,12 @@ try {
   expect(cutOff).toEqual({ width: 300, count: 7, cut: [] })
 
   // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through & durable diff restore.
-  await clickDocumentTab(overviewTab)
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0)
 
   const diffTab = ssisDocumentTab(page, /Semantic Git Diff/).first()
-  await clickDocumentTab(diffTab)
+  await diffTab.click()
   await expect(diffView).toBeVisible()
   // The embedded editor fills its field again after it was laid out hidden.
   await expect.poll(() => diffView.getByTestId('ssis-monaco-diff-field').evaluate(field => {
@@ -1510,9 +1512,9 @@ try {
   console.log('SSIS Studio smoke [10/12]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch & Close button (#13) verified.')
 
   // 10b. Unified WorkbenchEditorArea TabShelves: pin, split side-by-side, join, close all down to 0 tabs -> clean StartPage watermark (zero stuck last tab).
-  await clickDocumentTab(overviewTab)
+  await overviewTab.click()
   await expect(overview).toBeVisible()
-  await clickDocumentTab(overviewTab, { button: 'right' })
+  await overviewTab.click({ button: 'right' })
   const docTabMenu = page.getByRole('menu', { name: 'Document tab', exact: true })
   await expect(docTabMenu).toBeVisible()
   await expect(docTabMenu.getByRole('menuitem', { name: 'Pin Tab', exact: true })).toBeVisible()
@@ -1522,7 +1524,7 @@ try {
   await expect(ssisDocumentTab(page, /Overview/).first().getByRole('button', { name: /Unpin Overview/ })).toBeVisible()
 
   const loadSalesTab = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
-  await clickDocumentTab(loadSalesTab, { button: 'right' })
+  await loadSalesTab.click({ button: 'right' })
   const splitMenu = page.getByRole('menu', { name: 'Document tab', exact: true })
   await expect(splitMenu).toBeVisible()
   await splitMenu.getByRole('menuitem', { name: 'Split Right', exact: true }).click()
@@ -1564,7 +1566,7 @@ try {
   await expect(loadSalesTabForPopout).toBeVisible({ timeout: 15_000 })
   const dtsxPopoutPromise = application.waitForEvent('window', { timeout: 30_000 })
   dtsxPopoutPromise.catch(() => {})
-  await clickDocumentTab(loadSalesTabForPopout, { button: 'right' })
+  await loadSalesTabForPopout.click({ button: 'right' })
   const dtsxTabMenu = openMenus(page).first()
   await expect(dtsxTabMenu).toBeVisible()
   await dtsxTabMenu.getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()
@@ -1592,7 +1594,7 @@ try {
   await expect(scriptTabForPopout).toBeVisible({ timeout: 15_000 })
   const csPopoutPromise = application.waitForEvent('window', { timeout: 30_000 })
   csPopoutPromise.catch(() => {})
-  await clickDocumentTab(scriptTabForPopout, { button: 'right' })
+  await scriptTabForPopout.click({ button: 'right' })
   const csTabMenu = openMenus(page).first()
   await expect(csTabMenu).toBeVisible()
   await csTabMenu.getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()
@@ -1634,7 +1636,7 @@ try {
   console.log('SSIS Studio smoke [10c/12]: Solution Explorer chrome parity & live SSIS .dtsx/.cs OS popouts alongside SQL Workbench verified.')
 
   // 11. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
-  await clickDocumentTab(overviewTab)
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await salesCard.getByRole('button', { name: /Build & Deploy/ }).click()
   const deployWin = await dialogWindow(application, /Build & Deploy SalesEtl\.ispac/)
@@ -1733,7 +1735,7 @@ try {
   console.log('SSIS Studio smoke [11b/12]: Multi-solution add, root colors & aliases, Favorites band, tab accents, and scoped close verified.')
 
   // Also verify ImportSsisdbModal opens cleanly in its own maximizable OS DialogWindow.
-  await clickDocumentTab(overviewTab)
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await overview.getByRole('button', { name: 'Close Solution', exact: true }).click()
   await expect(startPage).toBeVisible()
@@ -1788,13 +1790,13 @@ try {
   await refreshOpsRow12.dblclick()
   const refreshOpsTab12 = ssisDocumentTab(page, /RefreshOps\.dtsx/).first()
   await expect(refreshOpsTab12).toBeVisible({ timeout: 15_000 })
-  await clickDocumentTab(refreshOpsTab12, { button: 'right' })
+  await refreshOpsTab12.click({ button: 'right' })
   const splitMenu12 = openMenus(page).first()
   await expect(splitMenu12).toBeVisible()
   await splitMenu12.getByRole('menuitem', { name: 'Split Right', exact: true }).click()
   await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
   // Switch back to Finance Prod's LoadSales.dtsx locally in the renderer so ssisActiveWorkspaceIndex saves as 0 (not Main's stale last-opened solution).
-  await clickDocumentTab(loadSalesTab12)
+  await loadSalesTab12.click()
   await expect(loadSalesTab12).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
 
   // Quit cleanly and verify on-disk WorkbenchSession/session.json is v5 with 2 solutions, split groups, and zero .dtsx XML blobs.

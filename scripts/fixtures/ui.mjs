@@ -912,8 +912,6 @@ export const ssisDockEmpty = page => page.locator(`${ssisScope} .dock-empty`)
 export const ssisDockingGuides = page => page.locator('.docking-guides[data-pane-workspace="ssis"]:not([hidden])')
 export const ssisDocumentTabs = page => page.locator(ssisScope).getByRole('tablist', { name: 'SSIS documents', exact: true })
 export const ssisDocumentTab = (page, name) => ssisDocumentTabs(page).getByRole('tab', { name })
-/** Clicks a tab of a strip that may have scrolled it out of view, as in a narrow window: the keyboard focus brings it in. */
-export const clickDocumentTab = async (tab, options) => { await tab.focus(); await tab.click(options) }
 export const ssisEditorGroups = page => page.locator(`${ssisScope} .editor-groups .dv-groupview`)
 export const ssisExplorerHeader = page => page.locator(part.ssisExplorerHeader)
 export const ssisExplorerFooter = page => page.locator(part.ssisExplorerFooter)
