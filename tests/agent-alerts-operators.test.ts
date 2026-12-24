@@ -304,6 +304,22 @@ describe('the alert and operator documents', () => {
     await settled()
     expect(alertDocuments.get(id)).toMatchObject({ phase: 'ready', unread: false })
   })
+  it('asks before Reload drops unsaved changes', async () => {
+    const { operatorDocuments, api } = opened()
+    const id = operatorDocuments.open('c1', { kind: 'agentOperator', name: 'DBA' })
+    await settled()
+    operatorDocuments.updateDraft(id, draft => ({ ...draft, pager: 'p@example.test' }))
+    const reads = api.describeObject.mock.calls.length
+    operatorDocuments.reload(id)
+    expect(operatorDocuments.get(id)).toMatchObject({ reloadAsked: true, draft: { pager: 'p@example.test' } })
+    operatorDocuments.cancelReload(id)
+    expect(api.describeObject.mock.calls.length).toBe(reads)
+    operatorDocuments.reload(id)
+    operatorDocuments.confirmReload(id)
+    await settled()
+    expect(operatorDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0 })
+    expect(operatorDocuments.get(id)?.reloadAsked).toBeUndefined()
+  })
   it('reads an operator named with spaces around it again by its verbatim name', async () => {
     const { operatorDocuments, api, setOperator } = opened()
     setOperator(operatorModel({ operator: { ...operatorModel().operator!, name: ' ops' } }))

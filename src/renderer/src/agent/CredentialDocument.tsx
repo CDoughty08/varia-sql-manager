@@ -15,6 +15,7 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
+import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { credentialSections, type CredentialDocumentService, type CredentialDocumentState } from './CredentialDocumentService'
 
@@ -149,5 +150,5 @@ export default function CredentialDocument({ documentId }: { documentId: string 
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
     onScriptToggle={() => credentialDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
     onScriptResize={size => credentialDocuments.setFrame(state.id, resizeScript(state.frame, size))}
-    hint={<FieldHintStrip />} /></FieldHints>
+    hint={<FieldHintStrip />} /><ReloadQuestion state={state} service={credentialDocuments} noun="credential" /></FieldHints>
 }

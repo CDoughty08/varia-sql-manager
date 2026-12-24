@@ -19,6 +19,7 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
+import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { proxySections, type ProxyDocumentService, type ProxyDocumentState } from './ProxyDocumentService'
 
@@ -247,5 +248,5 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
     onScriptToggle={() => proxyDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
     onScriptResize={size => proxyDocuments.setFrame(state.id, resizeScript(state.frame, size))}
-    hint={<FieldHintStrip />} /></FieldHints>
+    hint={<FieldHintStrip />} /><ReloadQuestion state={state} service={proxyDocuments} noun="proxy" /></FieldHints>
 }

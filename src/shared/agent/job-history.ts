@@ -86,10 +86,15 @@ export function lastStepOf(message: string): { readonly id: number; readonly nam
   const match = /last step to run was step (\d+) \((.*)\)\.?/i.exec(message)
   return match ? { id: Number(match[1]), name: match[2] } : undefined
 }
-/** The list's words for a run: "Failed at step 3", or the outcome as msdb names it. */
-export function runSummary(run: JobHistoryRun): string {
-  const last = run.tone === 'error' ? lastStepOf(run.message) : undefined
-  return last ? `${run.outcome} at step ${last.id}` : run.outcome
+/**
+ * The list's words for a run: "Failed at step 3" once its rows name the step that failed, or the outcome as msdb names it. Agent's own message
+ * only names the last step that ran, which after an "on failure go to step" is not the one that failed.
+ */
+export function runSummary(run: JobHistoryRun, failedAt?: number): string {
+  if (run.tone !== 'error') return run.outcome
+  if (failedAt !== undefined) return `${run.outcome} at step ${failedAt}`
+  const last = lastStepOf(run.message)
+  return last ? `${run.outcome}, last ran step ${last.id}` : run.outcome
 }
 
 /** The SSIS Catalog execution an SSIS step's message names ("Execution ID: 48213"); a failed catalog step names it, a successful one may not. */
@@ -279,7 +284,8 @@ function historyAxisText(stamp: string, sameDay: boolean): string {
  */
 export function computeJobHistoryAnalytics(
   runs: readonly JobHistoryRun[],
-  window: JobHistoryWindow = 50
+  window: JobHistoryWindow = 50,
+  failedSteps: Readonly<Record<string, number>> = {}
 ): JobHistoryAnalytics {
   const windowed = sliceHistoryWindow(runs, window)
   let finished = 0
@@ -358,8 +364,8 @@ export function computeJobHistoryAnalytics(
       : undefined
     const by = invokedBy(run.message)
     const last = lastStepOf(run.message)
-    const summary = runSummary(run)
     const keyText = historyRunKeyText(run.key)
+    const summary = runSummary(run, failedSteps[keyText])
     const label = `${run.started || 'Unknown time'}: ${summary}${seconds !== undefined ? `, ${durationText(seconds)}` : ''}${by ? `, ${by}` : ''}`
     return {
       key: run.key,
@@ -420,8 +426,13 @@ export interface JobStepBreakdownItem {
   readonly usualSeconds?: number
   /** Normalized position of the dashed usual marker on the track bar (0..1). */
   readonly usualAt?: number
+  /** The step's whole time in this run against its usual time; on its last pass only. */
   readonly deltaSeconds?: number
   readonly slower: boolean
+  /** How many times the step ran, on the last pass of one that ran more than once: `deltaSeconds` is of them all. */
+  readonly passes?: number
+  /** A pass before the step's last one. */
+  readonly earlier?: true
   readonly ssisExecutionId?: number
 }
 
@@ -440,17 +451,17 @@ export function computeStepBreakdown(steps: readonly JobHistoryStep[], usual?: J
 
   let totalSeconds = 0
   let maxDuration = 0
-  // Aggregate per-stepId duration across retries so vs-Usual matches AgentHistoryReader.UsualRows (sum per step per run).
+  // The usual time adds a step's passes up in each run (AgentHistoryReader.UsualRows), so only a step's total compares with it.
   const stepTotals = new Map<number, number>()
-  const stepHasDuration = new Set<number>()
+  const stepLast = new Map<number, JobHistoryStep>()
   const stepCounts = new Map<number, number>()
   for (const step of stepRows) {
     const secs = sanitized(step.seconds)
     stepCounts.set(step.stepId, (stepCounts.get(step.stepId) ?? 0) + 1)
+    stepLast.set(step.stepId, step)
     if (secs !== undefined) {
       totalSeconds += secs
       if (secs > maxDuration) maxDuration = secs
-      stepHasDuration.add(step.stepId)
       stepTotals.set(step.stepId, (stepTotals.get(step.stepId) ?? 0) + secs)
     }
     const u = sanitized(usual?.bySteps[step.stepId])
@@ -460,9 +471,8 @@ export function computeStepBreakdown(steps: readonly JobHistoryStep[], usual?: J
   const items: JobStepBreakdownItem[] = stepRows.map(step => {
     const secs = sanitized(step.seconds)
     const usualSeconds = sanitized(usual?.bySteps[step.stepId])
-    const compareSeconds = (stepCounts.get(step.stepId) ?? 0) > 1
-      ? (stepHasDuration.has(step.stepId) ? stepTotals.get(step.stepId) : undefined)
-      : secs
+    const last = stepLast.get(step.stepId) === step, passes = stepCounts.get(step.stepId)!
+    const compareSeconds = last ? stepTotals.get(step.stepId) : undefined
     const deltaSeconds = compareSeconds !== undefined && usualSeconds !== undefined ? compareSeconds - usualSeconds : undefined
     const slower = deltaSeconds !== undefined && usualSeconds !== undefined && usualSeconds > 0 && deltaSeconds / usualSeconds > jobHistoryTrendWarning
     const executionId = isHistoryMessageCut(step.message) ? undefined : ssisExecutionId(step.message)
@@ -474,6 +484,7 @@ export function computeStepBreakdown(steps: readonly JobHistoryStep[], usual?: J
       ...(usualSeconds !== undefined ? { usualSeconds, usualAt: Math.min(1, Math.max(0, usualSeconds / trackMaxSeconds)) } : {}),
       ...(deltaSeconds !== undefined ? { deltaSeconds } : {}),
       slower,
+      ...(!last ? { earlier: true as const } : passes > 1 ? { passes } : {}),
       ...(executionId !== undefined ? { ssisExecutionId: executionId } : {})
     }
   })

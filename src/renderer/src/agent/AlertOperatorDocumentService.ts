@@ -91,6 +91,8 @@ export interface AgentObjectState<M = unknown, D = unknown> {
   readonly scriptNotice?: string
   /** Reopened by hot exit or AutoRecover (AG-6g) and not read since: `model` and `base` are the read the draft began from. */
   readonly restored?: true
+  /** Reload was asked for while there are unsaved changes: the document asks before it drops them (ReloadQuestion). */
+  readonly reloadAsked?: true
 }
 export interface AgentObjectSnapshot<M, D> { readonly documents: Readonly<Record<string, AgentObjectState<M, D>>> }
 
@@ -284,10 +286,18 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const state = this.get(id)
     return !!state && this.live(id) && state.phase !== 'saving' && state.phase !== 'loading' && !state.busy
   }
+  /** Reload: the object read again. Unsaved changes would go with it, so then the document asks first. */
   reload(id: string): void {
     if (!this.canReload(id)) return
+    if (this.options.documents.get(id)?.dirty) { this.show(id); this.patch(id, { reloadAsked: true }); return }
+    this.confirmReload(id)
+  }
+  cancelReload(id: string): void { this.patch(id, { reloadAsked: undefined }) }
+  /** The question's Discard and Reload: the draft's changes go. */
+  confirmReload(id: string): void {
+    if (!this.canReload(id)) return
     this.feedback.clear(id)
-    this.patch(id, { phase: 'loading', error: undefined })
+    this.patch(id, { phase: 'loading', error: undefined, reloadAsked: undefined })
     void this.describe(id)
   }
   /** With `kept` (a reopened document's first read, AG-6g), the user's draft is put on the object as read now rather than replaced. */

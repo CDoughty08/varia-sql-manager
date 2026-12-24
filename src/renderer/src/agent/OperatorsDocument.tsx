@@ -17,6 +17,7 @@ import ResizableSplit from '../kit/ResizableSplit'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import { errorInDocument } from './document-feedback'
+import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { agentObjectText, type AgentObjectState, type OperatorsDocumentService } from './AlertOperatorDocumentService'
 import { methodChoices } from './AlertDocument'
@@ -261,6 +262,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
       scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
       onScriptToggle={() => operatorsDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
       onScriptResize={size => operatorsDocuments.setFrame(state.id, resizeScript(state.frame, size))} />
+    <ReloadQuestion state={state} service={operatorsDocuments} noun="notifications" />
     {dialog === 'delete' && operator && model && <DeleteOperator state={state} model={model} operator={operator} service={operatorsDocuments} onClose={() => setDialog(undefined)} />}
     {dialog === 'recommended' && model && <AddRecommended state={state} model={model} service={operatorsDocuments} onClose={() => { setDialog(undefined); operatorsDocuments.setAsk(state.id, undefined) }} />}
   </>

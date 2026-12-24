@@ -433,20 +433,22 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
   </div>
 })
 
-export const HistoryRunRow = memo(function HistoryRunRow({ run, selected, onSelect, onRender }: {
+export const HistoryRunRow = memo(function HistoryRunRow({ run, failedAt, selected, onSelect, onRender }: {
   readonly run: JobHistoryRun
+  /** The step that failed, once the run's rows were read. */
+  readonly failedAt?: number
   readonly selected: boolean
   readonly onSelect: (key: HistoryRunKey) => void
   readonly onRender?: () => void
 }) {
   onRender?.()
-  const by = invokedBy(run.message), last = lastStepOf(run.message)
+  const by = invokedBy(run.message), last = lastStepOf(run.message), summary = runSummary(run, failedAt)
   return <li>
     <button type="button" aria-pressed={selected} onClick={() => onSelect(run.key)}
-      aria-label={`${run.started}, ${runSummary(run)}${run.duration ? `, ${run.duration}` : ''}`}>
+      aria-label={`${run.started}, ${summary}${run.duration ? `, ${run.duration}` : ''}`}>
       <Icon name={runGlyph(run)} /><span className="agent-job-history-run-when">{runIsInProgress(run) ? `${run.started} · in progress` : run.started}</span>
       <span className="agent-job-history-run-tag mono">{run.duration}</span>
-      <span className="agent-job-history-run-note">{runSummary(run)}{by ? ` · ${by}` : last && run.tone !== 'error' ? ` · last step ${last.id}` : ''}</span>
+      <span className="agent-job-history-run-note">{summary}{by ? ` · ${by}` : last && run.tone !== 'error' ? ` · last step ${last.id}` : ''}</span>
     </button>
   </li>
 })
@@ -577,8 +579,9 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
                 </div>
               </td>
               <td className="mono num">{step.duration}</td>
-              <td className="mono num agent-step-delta" data-tone={item.slower ? 'warning' : undefined}>
-                {item.deltaSeconds !== undefined ? stepDeltaText(item.deltaSeconds) : '—'}
+              <td className="mono num agent-step-delta" data-tone={item.slower ? 'warning' : undefined}
+                title={item.passes && item.deltaSeconds !== undefined ? `All ${item.passes} passes of this step together against its usual ${durationText(item.usualSeconds!)}` : undefined}>
+                {item.earlier ? '' : item.deltaSeconds === undefined ? '—' : `${stepDeltaText(item.deltaSeconds)}${item.passes ? ' total' : ''}`}
               </td>
               <td className="mono num">{step.retries}</td>
               {hasSsisLink && <td>{item.ssisExecutionId !== undefined && <button type="button" className="link-button" disabled={!rowsAvailable}
@@ -636,7 +639,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
 
   const windowValue: JobHistoryWindow = view?.window ?? 50
   const analyticsSource = view?.spark.length ? view.spark : (view?.runs ?? [])
-  const analytics = useMemo(() => computeJobHistoryAnalytics(analyticsSource, windowValue), [analyticsSource, windowValue])
+  const analytics = useMemo(() => computeJobHistoryAnalytics(analyticsSource, windowValue, view?.failedSteps), [analyticsSource, windowValue, view?.failedSteps])
   const visibleRuns = useMemo(() => view ? sliceHistoryWindow(view.runs, windowValue) : [], [view, windowValue])
   const railKey = `${state.id}:${jobId ?? ''}:${windowValue}:${view?.failedOnly ? 1 : 0}`
   const [railState, setRailState] = useState<{ readonly key: string; readonly limit: number }>(() => ({ key: railKey, limit: railPageSize }))
@@ -734,6 +737,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
               <HistoryRunRow
                 key={historyRunKeyText(run.key)}
                 run={run}
+                failedAt={view.failedSteps?.[historyRunKeyText(run.key)]}
                 selected={sameRun(run.key, view.selected)}
                 onSelect={handleSelectRun}
                 onRender={onRowRender}

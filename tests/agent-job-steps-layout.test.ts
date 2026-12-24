@@ -13,6 +13,7 @@ import { flowCamera, setFlowCamera } from '../src/renderer/src/agent/step-models
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { compare, selectorAlternatives, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -186,6 +187,26 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
   })
 })
 
+/** The width styles.css gives an element outside any at-rule: the matching rule that outranks the others, the later of equals. */
+function widthOf(element: Element): string | undefined {
+  return stylesheetRules().filter(rule => !rule.at.length).flatMap(rule => {
+    const width = rule.declarations.find(declaration => declaration.property === 'width')?.value
+    return width ? selectorAlternatives(rule.selector).filter(selector => { try { return element.matches(selector) } catch { return false } }).map(selector => ({ width, rank: specificity(selector) })) : []
+  }).reduce<{ readonly width: string; readonly rank: readonly number[] } | undefined>((best, item) => !best || compare(item.rank, best.rank) >= 0 ? item : best, undefined)?.width
+}
+
+it('keeps the retry sentence on one line with short number boxes, and gives More options text boxes one width', () => {
+  const host = document.createElement('div')
+  host.innerHTML = `<div class="agent-job-steps-fill"><div class="varia-split-main"><div class="agent-step-edit"><div class="agent-step-grid">
+    <div class="agent-step-row"><label>Retry attempts</label><span class="agent-step-inline"><input type="number" class="property-input agent-step-short"><label>every</label><input type="number" class="property-input agent-step-short"><span>minutes</span></span></div>
+    <div class="agent-step-row"><label>Output file</label><div><span class="agent-step-inline"><input type="text" class="property-input agent-step-path"><label><input type="checkbox">Append</label></span></div></div>
+    <div class="agent-step-row"><label>Run as user</label><div><input type="text" class="property-input" id="user"></div></div>
+  </div></div></div></div>`
+  expect(Array.from(host.querySelectorAll('.agent-step-short'), widthOf)).toEqual(['10ch', '10ch'])
+  expect(widthOf(host.querySelector('.agent-step-path')!)).toBe('100%')
+  expect(widthOf(host.querySelector('#user')!)).toBe('100%')
+})
+
 describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => {
   it('keeps Duration KPI on the unfiltered latest run when Failed filter is active, renders Disabled as neutral, and jumps to tabs from Vitals Problems', async () => {
     const fixture = workbenchFixture()
@@ -198,7 +219,7 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
       job: {
         jobId, name: 'Nightly', enabled: false, description: '', category: '[Uncategorized (Local)]', owner: 'sa',
         emailLevel: 2, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0,
-        created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 1, startStepId: 1, lastOutcome: 0
+        created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 1, startStepId: 1, lastOutcome: 0, lastRun: '2026-11-22T02:00:00'
       },
       login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'],
       operators: [{ name: 'DBA', enabled: true, email: true, pager: false, netSend: false, pagerDays: 0, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }],

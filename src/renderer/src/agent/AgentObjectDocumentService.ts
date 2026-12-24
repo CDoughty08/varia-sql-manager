@@ -60,6 +60,8 @@ export interface AgentObjectDocumentState<Model, Draft> {
   readonly scriptNotice?: string
   /** Reopened by hot exit or AutoRecover (AG-6g) and not read since: the model is the one the draft began from (its secret was never kept). */
   readonly restored?: true
+  /** Reload was asked for while there are unsaved changes: the document asks before it drops them (ReloadQuestion). */
+  readonly reloadAsked?: true
 }
 export interface AgentObjectDocumentSnapshot<Model, Draft> { readonly documents: Readonly<Record<string, AgentObjectDocumentState<Model, Draft>>> }
 
@@ -226,13 +228,26 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const state = this.get(id)
     return !!state && this.live(id) && state.phase !== 'saving' && state.phase !== 'loading'
   }
-  /** Reload: the object read again; the draft's changes and typed secrets go (the tab's close prompt is the guard for unsaved work). */
+  /** Reload: the object read again. Unsaved changes and a typed secret would go with it, so then the document asks first. */
   reload(id: string): void {
+    if (!this.canReload(id)) return
+    if (this.unsaved(id)) { this.show(id); this.patch(id, { reloadAsked: true }); return }
+    this.confirmReload(id)
+  }
+  /** The question's Discard and Reload: the draft's changes and typed secrets go. */
+  confirmReload(id: string): void {
     if (!this.canReload(id)) return
     this.emptySlot(id)
     this.feedback.clear(id)
-    this.patch(id, { phase: 'loading', error: undefined })
+    this.patch(id, { phase: 'loading', error: undefined, reloadAsked: undefined })
     void this.describe(id)
+  }
+  cancelReload(id: string): void { this.patch(id, { reloadAsked: undefined }) }
+  /** What Reload would drop. A new object's tab is unsaved from the start, so there only what was typed counts. */
+  private unsaved(id: string): boolean {
+    const state = this.get(id)
+    if (!this.options.documents.get(id)?.dirty || !state?.model || !state.draft) return false
+    return this.hasObject(state.model) || state.secrets.secret === 'set' || JSON.stringify(state.draft) !== JSON.stringify(this.initialDraft(state.model, state))
   }
   /** With `kept` (a reopened document's first read, AG-6g), the user's draft is put on the object as read now rather than replaced. */
   private async describe(id: string, notice?: string, kept?: { readonly model: Model; readonly draft: Draft }): Promise<void> {

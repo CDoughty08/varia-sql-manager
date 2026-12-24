@@ -156,7 +156,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   (`FleetJobActivityService`'s `request`). Whatever chips show, the toolbar's end keeps to its own width: chips drop their words, then cut their text, before they reach the commands or the selection count. Change Owner…, Attach Schedule… and Change Category… open their form in the Job Activity Monitor of the jobs' server. A value a server has none of reads NULL.
 - **Messages from Agent documents** (`document-feedback.ts`, `DocumentState.tsx`). Jobs, schedules, alerts, operators, proxies, credentials,
   Agent Overview and the Log File Viewer say what a save, a switch, a send, a delete or a recycle did, and why one failed, in a notification named for the object (or, for a list or an object not created yet, for the document and its server), one per document
-  with the newest replacing the last; an error stays until the document no longer has it (for a link or a fix that failed, until one works), and Reload clears what it made out of date. Only the warning that kept schedule changes were dropped, because their schedule was deleted, stands beside it. A started job has the one notification every Start has
+  with the newest replacing the last; an error stays until the document no longer has it (for a link or a fix that failed, until one works), and Reload clears what it made out of date. In jobs, alerts, operators, proxies and credentials, Reload with unsaved changes asks first (`ReloadQuestion.tsx`), as closing the tab does. Only the warning that kept schedule changes were dropped, because their schedule was deleted, stands beside it. A started job has the one notification every Start has
   (**View activity**). Except in Agent Overview and the Log File Viewer, the header shows work in progress in the room it has left over, or as a spinner alone before the controls, so nothing in it moves. In a narrow header the path gives way first, a whole step at a time with the server's name last, then the words after the title and the state's words (down to its icon; a state without one stays whole), and the title last; a narrow job header draws **Compare…** and **Copy to Server…** as icons. It also shows
   **Reload to edit** after a save whose result could not be read back (in Schedules **Refresh to see changes**, as its other schedules can still be edited; both stay after the notification is dismissed, and its **Reload** or **Refresh** reads again), **Kept from last session** (its popover says what the document waits for) until the server connects and the document is read again, in Create several **Disconnected** while its server is gone, and in the
   Log File Viewer **Agent stopped** and **History not read** (with Retry, over the runs read before) while they last. None of these is added above the content, so grids and forms keep their place. Only an error with no content to show, the choice a save against
@@ -245,7 +245,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   server's jobs). The `ObjectInspectorFrame` header shows breadcrumbs, live status from `agent.jobs.watched` (running and
   its step, or idle with the last outcome), Start with a step menu (Start once at step, which leaves the job's start step
   alone), Stop while it runs, a toggleable Vitals right rail (`Live Status`, `Identity`, `Problems`), Reload and Save, above
-  a Hero KPI strip (`Last Run`, `Duration`, `Next Run`, `Owner`). Tabs (`Ctrl+1`..`5`, via `ObjectInspectorFrame`'s `Ctrl+1..9` / `⌘1..9`): **General** (name, owner, category,
+  a Hero KPI strip (`Last Run`, `Duration`, `Next Run`, `Owner`). `Last Run` and `Duration` are always of one run: the outcome and start come from the same live sample, and the
+  duration from that run's row in History, a dash until it is read. When a run ends after History was opened, History reads up to three more samples for it whichever tab shows. Tabs (`Ctrl+1`..`5`, via `ObjectInspectorFrame`'s `Ctrl+1..9` / `⌘1..9`): **General** (name, owner, category,
   description, enabled, and **Targets**—this server only; multi-server targets come later; only sysadmin changes the owner),
   **Steps**, **Schedules**, **Notifications & Alerts** (e-mail, page, net send, Windows event log and delete, each a level
   and an operator; whether Database Mail can send, read through `sysmail_help_profile_sp` where the login may, and an
@@ -317,7 +318,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   the menu of the step under the pointer; empty canvas, an edge or a pill has none. Fit goes below 25 % when a long job needs it, and takes in the chips beside the lanes. Scrolled out of view (to History, say), the
   graph releases its canvas and GPU context, and a new one opens where it was. The step menu's edits, Enter and the drop's list need no
   backend, so they stay with the draft when the backend is lost; Start job at this step does not. A pane too
-  narrow for the graph beside its panel (a split editor) puts the panel under the graph. History's and the copy review's Edit step links open
+  narrow for the graph beside its panel (a split editor) puts the panel under the graph and
+  scrolls: the docked editor comes into view when it opens, and the graph when it closes. History's and the copy review's Edit step links open
   Flow's docked editor when Flow shows. Forced colours, or a GPU that cannot draw, leave List (Flow says why).
   Flow's toolbar **Show** switch (Steps | Run | Live run; `FlowRunPanel.tsx`, the rules in `src/shared/agent/flow-run.ts`)
   draws a run over the graph from History's own `agent.history` view, which runs while an overlay shows even with History closed.
@@ -438,7 +440,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     and flags any newer failure in the list.
   - **Per-step duration breakdown** appears beside the runs list (**All** or **Failed**). Select a run to see its start in
     server time, duration against the usual time, invoker and outcome message. Each step has a bar colored by outcome,
-    a dashed marker for its usual duration, a difference from that duration and a retry count. The summary identifies the slowest step.
+    a dashed marker for its usual duration, a difference from that duration and a retry count. The usual duration is of a step's
+    passes together, so for a step that ran more than once the difference is on its last pass only, marked **total**. The summary
+    identifies the slowest step. A failed run in the list says the step that failed once its steps were read; until then it says
+    only the last step that ran, which is all Agent's outcome message names.
     The last failed step opens with its full message (`agent.historyMessage` retrieves text cut in the grid), **Copy**,
     **Edit step** (the step of that name as the job is now) and **Start at step**.
 

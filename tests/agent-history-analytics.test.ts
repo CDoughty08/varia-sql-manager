@@ -316,8 +316,12 @@ describe('QOL-20 Agent Run History analytics math & edge cases', () => {
     ]
     // Usual for step 1 is 5s; combined step 1 duration across retries is 4 + 6 = 10s (+5s, slower: true).
     const breakdown = computeStepBreakdown(steps, { bySteps: { 0: 15, 1: 5, 3: 10 }, job: 15, runs: 10 })
-    expect(breakdown.items[0]).toMatchObject({ deltaSeconds: 5, slower: true })
-    expect(breakdown.items[1]).toMatchObject({ deltaSeconds: 5, slower: true })
+    // The total is said once, on the step's last pass, not beside each pass's own duration.
+    expect(breakdown.items[0]).toMatchObject({ earlier: true, slower: false })
+    expect(breakdown.items[0]!.deltaSeconds).toBeUndefined()
+    expect(breakdown.items[1]).toMatchObject({ deltaSeconds: 5, slower: true, passes: 2 })
+    expect(breakdown.items[3]).toMatchObject({ deltaSeconds: -2, slower: false })
+    expect(breakdown.items[3]!.passes).toBeUndefined()
     expect(breakdown.slowest?.step.stepId).toBe(3)
   })
 })

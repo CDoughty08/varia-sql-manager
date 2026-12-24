@@ -31,7 +31,8 @@ import type { LiveHandle, LiveService } from '../live/LiveService'
 import { previewDelayMs } from '../properties/DatabasePropertiesService'
 import { deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
 import type { LiveConnection } from '../services/connections'
-import { JobHistoryService } from './JobHistoryService'
+import { JobHistoryService, type JobHistoryState } from './JobHistoryService'
+import { stampOf } from './AgentJobStatusService'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import { agentBinding, type AgentJobStarts, type SingleStart } from './AgentJobStarts'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
@@ -44,6 +45,7 @@ import {
 import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
 import type { FlowFix } from '../../../shared/agent/flow.ts'
 import type { HistoryRunKey } from '../../../shared/agent/history.ts'
+import { runIsInProgress, type JobHistoryRun } from '../../../shared/agent/job-history.ts'
 import { buildSsisCommand, parseSsisCommand, ssisParameterRows, ssisProblems } from '../../../shared/agent/ssis-step.ts'
 import type { LanguageParseError } from '../../../shared/agent/parse.ts'
 import type { SsisPackageModel, SsisProjectModel } from '../../../shared/ssis/schema.ts'
@@ -68,9 +70,13 @@ export type JobDocumentPhase = 'loading' | 'loadFailed' | 'choosing' | 'ready' |
 /** The header's live state from the watched probe: running (with its step), idle, or a job msdb no longer has. */
 /** While running, `started` and `now` are the run's start and the server's clock (yyyymmddhhmmss, server time), where readable: History's elapsed time (AG-6d). */
 export interface JobLive {
-  readonly running: boolean; readonly retrying?: boolean; readonly step?: number; readonly steps?: number; readonly lastOutcome?: number; readonly gone?: boolean
+  readonly running: boolean; readonly retrying?: boolean; readonly step?: number; readonly steps?: number; readonly gone?: boolean
+  /** The last finished run's outcome and start (yyyymmddhhmmss, server time), both of one read. */
+  readonly lastOutcome?: number; readonly lastRun?: number
   readonly started?: number; readonly now?: number
 }
+/** The job's last finished run: its outcome and start (yyyymmddhhmmss, server time). */
+export interface JobLastRun { readonly outcome?: number; readonly started?: number }
 /** A STALE refusal: the job as read now, the compare, and the conflicts the user chose the server's value for. */
 export interface JobStale { readonly current: AgentJobDocumentModel; readonly rows: readonly AgentJobCompareRow[]; readonly keepServer: readonly AgentJobField[] }
 
@@ -92,6 +98,10 @@ export interface JobDocumentState {
   readonly error?: ActionError
   readonly stale?: JobStale
   readonly live?: JobLive
+  /** The last finished run the live state named, kept while its connection is lost (the job as read may be older). */
+  readonly lastSeen?: JobLastRun
+  /** A run ended: how many more samples History may read, though it does not show, to find that run's duration. */
+  readonly lastRunReads?: number
   /** A Start or Stop on its way. */
   readonly verb?: 'starting' | 'stopping'
   /** Copy an existing job is reading the job it copies. */
@@ -162,6 +172,8 @@ export interface JobDocumentState {
   readonly promoteSsisConnectionId?: string
   /** Production confirmation dialog pending before creating or updating a promoted job on a Production server. */
   readonly pendingProdConfirm?: true
+  /** Reload was asked for while there are unsaved changes: the document asks before it drops them (ReloadQuestion). */
+  readonly reloadAsked?: true
 }
 /** Create several's state: the table, the selected row, the open fill panel, and where Review and create is. */
 export interface JobSeveral {
@@ -253,9 +265,24 @@ export function jobLive(sample: WatchedSample | undefined, now?: number): JobLiv
   const running = [1, 2, 3, 7].includes(sample.status)
   return {
     running, ...running ? { step: sample.step || undefined, steps: sample.steps || undefined, retrying: sample.status === 3 } : {},
-    ...running && sample.started && now ? { started: sample.started, now } : {}, ...sample.lastOutcome !== undefined ? { lastOutcome: sample.lastOutcome } : {}
+    ...running && sample.started && now ? { started: sample.started, now } : {}, ...sample.lastOutcome !== undefined ? { lastOutcome: sample.lastOutcome, ...sample.lastRun ? { lastRun: sample.lastRun } : {} } : {}
   }
 }
+/** The last finished run, its outcome and start from one source: the live state, the last one seen, or the job as read. */
+export function jobLastRun({ live, lastSeen, model }: Pick<JobDocumentState, 'live' | 'lastSeen' | 'model'>): JobLastRun {
+  if (live?.lastOutcome !== undefined) return { outcome: live.lastOutcome, ...live.lastRun ? { started: live.lastRun } : {} }
+  if (lastSeen) return lastSeen
+  const outcome = model?.job?.lastOutcome, started = stampOf(model?.job?.lastRun ?? '')
+  return { ...outcome !== undefined ? { outcome } : {}, ...started ? { started } : {} }
+}
+/** That same run's duration as History read it; undefined while History has not read that run. */
+export function jobLastRunDuration(last: JobLastRun, history: Pick<JobHistoryState, 'runs' | 'spark'> | undefined): string | undefined {
+  if (!last.started || !history) return undefined
+  const same = (run: JobHistoryRun) => stampOf(run.started) === last.started && !runIsInProgress(run)
+  return (history.runs.find(same) ?? history.spark.find(same))?.duration || undefined
+}
+/** A run's row can reach History a sample or two after the job reads as idle. */
+const lastRunSamples = 3
 
 export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> implements Disposable, CustomDocumentProvider {
   readonly kind = 'agentJob' as const
@@ -316,16 +343,18 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       generationOf: connectionId => options.connections.getSnapshot().find(item => item.id === connectionId)?.generation,
       visible: id => this.historyShows(id),
       completions: connectionId => options.starts.completions(connectionId),
+      sampled: id => this.lastRunSampled(id),
       subscribe: listener => { const a = options.connections.subscribe(listener), b = options.documents.subscribe(listener), c = this.subscribe(listener); return () => { a(); b(); c() } }
     })
   }
 
   get(id: string): JobDocumentState | undefined { return this.getSnapshot().documents[id] }
-  /** The document is the active one and History's read shows: its section is open, or Flow draws a run over the graph from it. */
+  /** The document is the active one and History's read shows: its section is open, Flow draws a run over the graph from it, or the header
+   *  waits for the duration of a run that just ended. */
   private historyShows(id: string): boolean {
     const state = this.get(id)
     if (this.options.documents.getSnapshot().activeId !== id || !state) return false
-    return (state.frame.section === 'history' && !state.frame.collapsed.includes('history'))
+    return !!state.lastRunReads || (state.frame.section === 'history' && !state.frame.collapsed.includes('history'))
       || (state.frame.section === 'steps' && state.stepsView === 'flow' && !state.frame.collapsed.includes('steps') && !!this.flowOverlayOf(id))
   }
   /** The overlay Flow draws now: Live run only while the job runs (else the one before it). */
@@ -1239,13 +1268,20 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     // Create several's table and its rows' editors are not a job msdb has: a read would start them over as a blank New Job.
     return !!state && this.live(id) && state.phase !== 'saving' && state.phase !== 'loading' && !state.copying && !state.several && !state.row
   }
-  /** Reload: the job read again; the draft's changes go (the tab's close prompt is the guard for unsaved work). */
+  /** Reload: the job read again. Unsaved changes would go with it, so then the document asks first. */
   reload(id: string): void {
     if (!this.canReload(id)) return
+    if (this.options.documents.get(id)?.dirty) { this.show(id); this.patch(id, { reloadAsked: true }); return }
+    this.confirmReload(id)
+  }
+  /** The question's Discard and Reload: the draft's changes go. */
+  confirmReload(id: string): void {
+    if (!this.canReload(id)) return
     this.feedback.clear(id)
-    this.patch(id, { phase: 'loading', error: undefined, stale: undefined })
+    this.patch(id, { phase: 'loading', error: undefined, stale: undefined, reloadAsked: undefined })
     void this.describe(id)
   }
+  cancelReload(id: string): void { this.patch(id, { reloadAsked: undefined }) }
   /** With `kept` (a reopened document's first read, AG-6g), the user's draft is put on the job as read now rather than replaced. */
   private async describe(id: string, notice?: string, followed = false, kept?: { readonly model: AgentJobDocumentModel; readonly draft: AgentJobDraft }): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
@@ -1278,7 +1314,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     // A read that replaces the draft (Reload, a save) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
     this.patch(id, {
-      phase: create ? 'choosing' : 'ready', restored: undefined, unread: undefined, model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
+      phase: create ? 'choosing' : 'ready', restored: undefined, unread: undefined, lastSeen: undefined, model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
       script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, parse: undefined, stepFile: undefined,
       step: matchedStep ? `s${matchedStep.id}` : this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
       // The shared schedules and their jobs are read again when the section next asks: a save may have changed them.
@@ -1539,8 +1575,11 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       if (!moved && !this.historyShows(id)) return
       // Live run turns on when the job starts (remembering the overlay before it) and goes back to that one when the run ends.
       const started = !!next?.running && !state.live?.running, stopped = !next?.running && !!state.live?.running
+      // The header names the run that ended (or ran whole between two samples) at once; History, once opened, reads its duration too.
+      const finished = !!state.live && !!next && !next.running && !next.gone && (stopped || next.lastRun !== state.live.lastRun) && !!this.history.get(id)?.loaded
       this.patch(id, {
         live: next,
+        ...finished ? { lastRunReads: lastRunSamples } : started ? { lastRunReads: undefined } : {},
         ...started && state.flowOverlay !== 'live' ? { flowOverlay: 'live' as const, flowBefore: state.flowOverlay === 'last' ? 'last' as const : undefined } : {},
         ...stopped && state.flowOverlay === 'live' ? { flowOverlay: state.flowBefore, flowBefore: undefined } : {}
       })
@@ -1549,6 +1588,14 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       if (moved && this.historyShows(id) && (next?.step !== state.live?.step || next?.running !== state.live?.running)) this.history.refresh(id)
     })
     this.views.set(id, { jobId: jobId.toLowerCase(), handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
+  }
+
+  /** History took a sample while the header waited for the last run's duration: the wait ends with that run, or after a few samples. */
+  private lastRunSampled(id: string): void {
+    const state = this.get(id)
+    if (!state?.lastRunReads) return
+    const found = jobLastRunDuration(jobLastRun(state), this.history.get(id)) !== undefined
+    this.patch(id, { lastRunReads: found || state.lastRunReads === 1 ? undefined : state.lastRunReads - 1 })
   }
 
   // --- Script ----------------------------------------------------------------------------------------------------------
@@ -2289,7 +2336,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       // The header's view stays open: its owner's connectionId() pauses it while the connection is lost and resumes it after a reconnect.
       const request = this.requests.get(state.id), preview = this.previews.get(state.id)
       if (preview) { this.previews.delete(state.id); this.cancel([preview]) }
-      if (state.live) this.patch(state.id, { live: undefined })
+      if (state.live) this.patch(state.id, { live: undefined, lastRunReads: undefined, ...state.live.lastOutcome !== undefined ? { lastSeen: jobLastRun(state) } : {} })
       if (state.promoteSsis && Object.values(state.promoteSsis).some(item => item.state === 'checking')) {
         const rest = Object.fromEntries(Object.entries(state.promoteSsis).filter(([, item]) => item.state !== 'checking'))
         this.patch(state.id, { promoteSsis: Object.keys(rest).length ? rest : undefined })

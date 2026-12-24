@@ -114,7 +114,11 @@
 - **A tidier Schedules list:** every row has the same height and lines up its text, so switching a schedule on or off moves nothing. The header counts schedules instead of calling them all shared, and the timeline hides its scroll slider when everything fits.
 - **Icons after a restart:** Varia no longer starts without icons when it reopens straight into a job or another tab without an editor.
 
-<!-- ui-fixes:agentjob -->
+- **The job header speaks of one run:** Last Run and Duration in Job Properties now always describe the same run. When a run ends, its outcome, start and duration appear without a Reload, and a duration not read yet is a dash instead of an earlier run's.
+- **Reload asks before it discards:** in jobs, alerts, operators, proxies and credentials, **Reload** with unsaved changes now asks first, with the focus on **Keep Editing**. Without changes it reloads at once, as before.
+- **Edit steps in Flow in a small window:** the step editor comes into view when it opens under the graph, and the page scrolls with the mouse wheel. Closing the editor brings the graph back.
+- **History names the step that failed:** a failed run no longer blames the last step that ran when an earlier one failed and the job went on. For a step that ran several times, the difference from its usual time shows once, marked as the total.
+- **Tidier step options and times:** the retry sentence in a step's **More options** fits on one line, its text boxes share one width, and AM is no longer cut off in time fields.
 
 #### SSIS Catalog
 

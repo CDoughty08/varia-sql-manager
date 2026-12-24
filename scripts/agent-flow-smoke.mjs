@@ -150,6 +150,16 @@ try {
   await job.getByRole('button', { name: 'Close editor' }).click()
   await expect(editor).toHaveCount(0)
   await expect(summarySash).toBeVisible()
+  // Stacked, the editor opens below what shows: it comes into view, the wheel goes back to the graph, and closing it does too.
+  await expect(flowToolbar).toBeInViewport({ ratio: 1 })
+  await tree.focus()
+  await page.keyboard.press('Enter')
+  await expect(editor.getByLabel('Step name', { exact: true })).toBeInViewport({ ratio: 1 })
+  await editor.getByLabel('Step name', { exact: true }).hover()
+  await page.mouse.wheel(0, -4000)
+  await expect(flowToolbar).toBeInViewport({ ratio: 1 })
+  await job.getByRole('button', { name: 'Close editor' }).click()
+  await expect(flowToolbar).toBeInViewport({ ratio: 1 })
 
   await resizeContent(app, page, Math.max(700, 680 + exactDelta), origH)
   await expect.poll(async () => (await flowToolbar.boundingBox())?.width ?? 9999).toBeLessThanOrEqual(760)

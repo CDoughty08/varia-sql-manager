@@ -8,7 +8,7 @@ import {
   type JobHistoryRun, type JobHistoryStep
 } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
-import { jobLive } from '../src/renderer/src/agent/JobDocumentService'
+import { jobLastRun, jobLastRunDuration, jobLive } from '../src/renderer/src/agent/JobDocumentService'
 import { JobHistoryService, jobHistoryText } from '../src/renderer/src/agent/JobHistoryService'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -49,7 +49,11 @@ describe("the job document's History rules", () => {
     expect(invokedBy('The job succeeded.  The Job was invoked by User CONTOSO\\dana.  The last step to run was step 1 (a.b).')).toBe('User CONTOSO\\dana')
     expect(invokedBy('ok')).toBeUndefined()
     expect(lastStepOf(message)).toEqual({ id: 3, name: 'Merge facts' })
-    expect(runSummary(run(1, { outcome: 'Failed', tone: 'error', message }))).toBe('Failed at step 3')
+    // Agent names the last step that ran, which a jump on failure makes another step than the one that failed.
+    const failed = run(1, { outcome: 'Failed', tone: 'error', message })
+    expect(runSummary(failed)).toBe('Failed, last ran step 3')
+    expect(runSummary(failed, 2)).toBe('Failed at step 2')
+    expect(computeJobHistoryAnalytics([failed], 20, { [`${job}:1`]: 2 }).bars[0]!.label).toContain('Failed at step 2')
     expect(runSummary(run(1))).toBe('Succeeded')
     const ssis = 'Executed as user: NT SERVICE\\SQLSERVERAGENT. Package execution on IS Server failed. Execution ID: 48213, Execution Status:4.  To view the details…'
     expect(ssisExecutionId(ssis)).toBe(48213)
@@ -100,6 +104,17 @@ describe("the job document's History rules", () => {
     expect(runProgress(1200, 960)).toMatchObject({ share: 1, text: expect.stringContaining('longer than usual') })
     expect(runProgress(undefined, 960).share).toBeUndefined()
     expect(runProgress(30, undefined).text).toContain('no usual time')
+  })
+  it("takes the last run's outcome, start and duration from one run, never another one's duration", () => {
+    const read = { model: { ...model, job: { ...model.job!, lastRun: '2026-11-20T02:30:00', lastOutcome: 0 } } }
+    const history = { runs: [run(20, { duration: '00:07:00' })], spark: [] }
+    expect(jobLastRun(read)).toEqual({ outcome: 0, started: 20261120023000 })
+    expect(jobLastRunDuration(jobLastRun(read), history)).toBe('00:07:00')
+    const live = { ...read, live: { running: false, lastOutcome: 1, lastRun: 20261121023000 } }
+    expect(jobLastRun(live)).toEqual({ outcome: 1, started: 20261121023000 })
+    expect(jobLastRunDuration(jobLastRun(live), history)).toBeUndefined()
+    // Disconnected, the run last seen stays rather than the older one the job was read with.
+    expect(jobLastRun({ ...read, lastSeen: { outcome: 1, started: 20261121023000 } })).toEqual({ outcome: 1, started: 20261121023000 })
   })
   it("keeps the run's start and the server's clock in the header's live state only while the job runs", () => {
     expect(jobLive({ status: 1, step: 2, steps: 4, started: 20261122140900 }, 20261122142104)).toEqual({ running: true, step: 2, steps: 4, retrying: false, started: 20261122140900, now: 20261122142104 })
@@ -214,6 +229,11 @@ describe("the job document's History section", () => {
     await settled()
     expect(api.agentHistoryMessage).not.toHaveBeenCalled()
     expect(jobDocuments.history.messageText(id)).toBe('ok')
+    // The step that failed is remembered for the runs list, which says it still once another run is chosen.
+    expect(state.failedSteps).toEqual({ [`${job}:20`]: 2 })
+    jobDocuments.history.selectRun(id, { job, instance: 19 })
+    await deliver({ 1: table(1, [stepRow(15, 1)]) })
+    expect(jobDocuments.history.get(id)?.failedSteps).toEqual({ [`${job}:20`]: 2 })
   })
   it('keeps a picked run and sends the Failed filter without opening Operations', async () => {
     const { jobDocuments, history, deliver, documents } = opened()
@@ -292,6 +312,45 @@ describe("the job document's watched state and History", () => {
     tick(4, 0, 20261122141008)
     expect(jobDocuments.get(id)?.live?.running).toBe(false)
     expect(history()!.refreshes).toBe(refreshes + 2)
+  })
+  it('reads the run that just ended for the header though History is closed, then rests', async () => {
+    const { jobDocuments, history, live, deliver, connections } = opened()
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    jobDocuments.openHistory(id)
+    jobDocuments.history.attach(id, job)
+    const lists = { 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) }
+    await deliver(lists)
+    jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, section: 'general' })
+    expect(history()!.owner.visible()).toBe(false)
+    const watched = (live.handles as FakeLiveHandle[]).find(handle => handle.spec.source === 'agent.jobs')!
+    let seq = 0
+    const tick = (sample: Partial<Record<'status' | 'step' | 'steps' | 'started' | 'lastOutcome' | 'lastRun', number>>) => {
+      const fields = ['status', 'step', 'steps', 'started', 'lastOutcome', 'lastRun'] as const, metrics: (number | null)[] = Array.from({ length: 19 }, () => null)
+      fields.forEach((field, index) => { metrics[index] = sample[field] ?? null })
+      metrics[18] = 20261121023000 + ++seq
+      watched.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: metrics as number[] }] })
+    }
+    tick({ status: 1, step: 1, steps: 2, started: 20261121023000, lastOutcome: 1, lastRun: 20261120023000 })
+    expect(history()!.owner.visible()).toBe(false)
+    const refreshes = history()!.refreshes
+    tick({ status: 4, lastOutcome: 0, lastRun: 20261121023000 })
+    // The outcome and the time are the new run's at once; its duration is not another run's meanwhile.
+    expect(jobLastRun(jobDocuments.get(id)!)).toEqual({ outcome: 0, started: 20261121023000 })
+    expect(jobLastRunDuration(jobLastRun(jobDocuments.get(id)!), jobDocuments.history.get(id))).toBeUndefined()
+    expect(history()!.owner.visible()).toBe(true)
+    expect(history()!.refreshes).toBe(refreshes + 1)
+    await deliver({ ...lists, 0: table(0, [runRow(21, { runDuration: '00:00:33' }), runRow(20)]) })
+    expect(jobLastRunDuration(jobLastRun(jobDocuments.get(id)!), jobDocuments.history.get(id))).toBe('00:00:33')
+    expect(history()!.owner.visible()).toBe(false)
+    // A run history never lists is not waited for forever.
+    tick({ status: 4, lastOutcome: 1, lastRun: 20261122023000 })
+    for (let sample = 0; sample < 3; sample++) { expect(history()!.owner.visible()).toBe(true); await deliver(lists) }
+    expect(history()!.owner.visible()).toBe(false)
+    connections.disconnected('c1')
+    await settled()
+    expect(jobDocuments.get(id)?.live).toBeUndefined()
+    expect(jobLastRun(jobDocuments.get(id)!)).toEqual({ outcome: 1, started: 20261122023000 })
   })
 })
 

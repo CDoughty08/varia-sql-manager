@@ -485,7 +485,15 @@ try {
   await expect(packageField).toHaveValue('\\SSISDB\\Fin\\ETL\\LoadStaging.dtsx')
   await expect(ssisStep.getByText('Not in SSISDB', { exact: true })).toBeVisible()
   console.log('SSIS package picker passed: one catalog read, word search, Enter and click write the field, the tree, Esc and Recent.')
+  // Reload with changes asks first: Keep Editing leaves them, Discard and Reload drops them.
   await verb('Nightly', 'Reload').click()
+  const reloadQuestion = page.getByRole('alertdialog', { name: 'Unsaved Changes', exact: true })
+  await expect(reloadQuestion.getByRole('button', { name: 'Keep Editing', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(reloadQuestion).toHaveCount(0)
+  await expect(packageField).toHaveValue('\\SSISDB\\Fin\\ETL\\LoadStaging.dtsx')
+  await verb('Nightly', 'Reload').click()
+  await reloadQuestion.getByRole('button', { name: 'Discard and Reload', exact: true }).click()
   await expect(verb('Nightly', 'Save')).toBeVisible()
 
   step = 'new job'
@@ -742,6 +750,7 @@ try {
   await expect(jobBanner).toHaveCount(0)
   await expect(jobSchedules.getByLabel('Name', { exact: true })).toHaveValue('Nightly 03:00')
   await verb('Nightly', 'Reload').click()
+  await reloadQuestion.getByRole('button', { name: 'Discard and Reload', exact: true }).click()
   await expect(verb('Nightly', 'Save')).toBeVisible()
   console.log('Shared schedule passed: the grid names its jobs, an edit warns and counts them, Save as new schedule keeps the shared one, and the job document offers its copy.')
 

@@ -283,6 +283,9 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const editing = !!state.stepEditor && !!selectedStep
   const firstPlace = useRef(true)
   useEffect(() => { if (firstPlace.current) { firstPlace.current = false; return } canvas.current?.recenter() }, [editing])
+  // Stacked, the editor opens under the graph, below what shows: it scrolls into view, and closing it brings the graph back.
+  const rootRef = useRef<HTMLDivElement>(null)
+  const openEditor = useRef(false)
 
   const [bodyMetrics, setBodyMetrics] = useState<{ readonly inlineWidth: number | undefined; readonly clientWidth: number | undefined }>({
     inlineWidth: undefined,
@@ -316,6 +319,14 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
 
   useEffect(() => {
     setDragWidth(undefined)
+  }, [editing, stacked])
+
+  useLayoutEffect(() => {
+    if (openEditor.current === editing) return
+    openEditor.current = editing
+    const root = rootRef.current, side = sideRef.current
+    if (!root || !side) return
+    root.scrollTop = stacked && editing ? root.scrollTop + side.getBoundingClientRect().top - root.getBoundingClientRect().top : 0
   }, [editing, stacked])
 
   const activeSideBounds = editing ? AGENT_FLOW_EDIT_SIDE_BOUNDS : AGENT_FLOW_SIDE_BOUNDS
@@ -400,7 +411,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
     </span>
     {!run && <p className="field-note">Double-click a step, or press Enter, to edit it here. Right-click it, or press Shift+F10, for its actions. Drag a step’s success or failure port onto a step to go to it.</p>}
   </section>
-  return <div className="agent-flow" data-agent-steps="">
+  return <div className="agent-flow" data-agent-steps="" ref={rootRef}>
     <div className="agent-flow-toolbar" role="toolbar" aria-label="Steps flow" ref={toolbarRef}>
       {switcher}
       <span className="agent-flow-sep" />

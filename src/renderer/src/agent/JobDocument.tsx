@@ -10,7 +10,8 @@ import {
 import { agentLimits, notifyLevels } from '../../../shared/agent/catalog.ts'
 import { createFromText } from '../../../shared/agent/create-from.ts'
 import { createSeveralText } from '../../../shared/agent/create-several.ts'
-import { durationWords, runIsInProgress } from '../../../shared/agent/job-history.ts'
+import { durationWords } from '../../../shared/agent/job-history.ts'
+import { stampText } from '../../../shared/agent/jobs.ts'
 import { removedDestinationSteps } from '../../../shared/agent/job-promote.ts'
 import { formatRun, freq, momentSeconds, nextRuns, type AgentMoment } from '../../../shared/agent/schedule.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -26,10 +27,11 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { errorInDocument } from './document-feedback'
+import ReloadQuestion from './ReloadQuestion'
 import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import CreateSeveral, { SeveralBanner, SeveralState } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
-import { jobCopySection, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
+import { jobCopySection, jobLastRun, jobLastRunDuration, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
 import JobHistory from './JobHistory'
 import JobSchedules from './JobSchedules'
 import JobSteps from './JobSteps'
@@ -307,7 +309,7 @@ function LiveState({ state }: { readonly state: JobDocumentState }) {
     const running = `${live.retrying ? 'Between retries' : 'Running'}${live.step ? ` · step ${live.step}${live.steps ? ` of ${live.steps}` : ''}` : ''}`
     return <StatusPill tone="running" label={running} />
   }
-  const outcome = live?.lastOutcome ?? job.lastOutcome, label = job.enabled ? `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` : 'Disabled'
+  const { outcome } = jobLastRun(state), label = job.enabled ? `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` : 'Disabled'
   return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={label} />
 }
 
@@ -565,26 +567,26 @@ export default function JobDocument({ documentId }: { documentId: string }) {
 
   const activeTab = model && draft ? jobInspectorTab(state.frame.section, !!state.source, !!model.job) : 'general'
   const nextRun = draft ? jobNextRunInfo(draft, jobDocuments.now(state.id)) : { value: '—' }
-  const latestRun = historyView?.loaded ? (historyView.failedOnly ? historyView.spark[0] : historyView.runs[0]) : undefined
   const usualSeconds = historyView?.usual?.job
-  const lastOutcome = state.live?.lastOutcome ?? model?.job?.lastOutcome
-  const lastRunStamp = model?.job?.lastRun ? model.job.lastRun.replace('T', ' ').slice(0, 16) : undefined
+  // One run behind all three: its outcome, start and duration. A duration History has not read yet is a dash, never another run's.
+  const lastRun = jobLastRun(state), lastRunDuration = state.live?.running ? 'In progress' : jobLastRunDuration(lastRun, historyView)
   const kpis: InspectorKpi[] = model && draft ? [
     {
       id: 'lastRun',
       label: 'Last Run',
       value: state.live?.gone ? 'Deleted'
         : state.live?.running ? (state.live.retrying ? 'Between retries' : 'Running')
-          : model.job ? (shortOutcomeWords[lastOutcome ?? 5] ?? 'Unknown') : createdUnread(state) ? '—' : 'Not saved yet',
+          : model.job ? (shortOutcomeWords[lastRun.outcome ?? 5] ?? 'Unknown') : createdUnread(state) ? '—' : 'Not saved yet',
       ...(state.live?.running && state.live.step ? { sub: `Step ${state.live.step}${state.live.steps ? ` of ${state.live.steps}` : ''}` }
-        : !state.live?.running && model.job && lastRunStamp ? { sub: lastRunStamp } : {})
+        : !state.live?.running && model.job && lastRun.started ? { sub: stampText(lastRun.started).slice(0, 16) } : {})
     },
     {
       id: 'duration',
       label: 'Duration',
-      value: historyView?.loaded ? (latestRun?.duration || (latestRun && runIsInProgress(latestRun) ? 'In progress' : '—')) : '—',
+      value: lastRunDuration ?? '—',
       ...(historyView?.loaded && usualSeconds !== undefined ? { sub: `usual ${durationWords(usualSeconds)}` } : {}),
-      ...(!historyView?.loaded ? { title: 'Open History to read recent run durations and usual time.' } : {})
+      ...(!historyView?.loaded ? { title: 'Open History to read recent run durations and usual time.' }
+        : !lastRunDuration && lastRun.started ? { title: 'History has not read this run yet.' } : {})
     },
     {
       id: 'nextRun',
@@ -626,5 +628,6 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       hint={<FieldHintStrip />}
     />
     <PromoteProductionModal state={state} service={jobDocuments} />
+    <ReloadQuestion state={state} service={jobDocuments} noun="job" />
   </FieldHints>
 }

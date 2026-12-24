@@ -7,6 +7,12 @@ const rules = stylesheetRules()
 const valueOf = (selector: string, property: string, at: readonly string[] = []) =>
   rules.filter(rule => rule.selector === selector && rule.at.join(' ') === at.join(' ')).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
 
+it('scrolls Flow in its tab at any width, since a container query never matches the container itself', () => {
+  expect(valueOf('.inspector-pane-fill .agent-flow', 'overflow-y')).toBe('auto')
+  const own = rules.filter(rule => rule.at.some(at => at.startsWith('@container agent-flow'))).flatMap(rule => rule.selector.split(',')).filter(selector => /\.agent-flow(?::has\(.*\))?$/.test(selector.trim()))
+  expect(own).toEqual([])
+})
+
 it('stacks the Flow side panel under the graph when the pane cannot fit both, on Flow\'s own width', () => {
   expect(valueOf('.agent-flow', 'container')).toBe('agent-flow / inline-size')
   expect(valueOf('.agent-flow-body', 'grid-template-columns')).toBe('minmax(0, 1fr) auto var(--agent-flow-side-width, 380px)')

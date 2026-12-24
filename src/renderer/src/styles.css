@@ -208,7 +208,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .time-field[data-disabled] > :is(input, button):disabled { opacity: 1; }
 /* Outranks the dialogs' and property rows' input padding and height (.connection-modal input…), which would hide the digits. */
 .time-field > input.time-field-part[type="text"][data-part] { width: 2.2ch; height: var(--varia-line-sm); min-width: 0; padding: 0; line-height: var(--varia-line-sm); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; text-align: center; caret-color: transparent; cursor: default; }
-.time-field > input.time-field-part[type="text"][data-part="meridiem"] { width: 2.8ch; margin-inline-start: var(--varia-space-1); }
+.time-field > input.time-field-part[type="text"][data-part="meridiem"] { width: 3.4ch; text-overflow: clip; margin-inline-start: var(--varia-space-1); }
 .time-field-part::selection { background: transparent; }
 /* The focus rules carry the part's own selector, which they must outrank. */
 .time-field > input.time-field-part[type="text"][data-part]:focus { outline: none; background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
@@ -3969,8 +3969,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-step-edit .agent-step-row .agent-step-type-pick > select.property-input { flex: none; width: auto; }
 .agent-step-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .agent-step-inline label, .agent-step-row > label:has(input) { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.agent-step-short { width: 8ch; }
-.agent-step-path { width: 420px; max-width: 100%; font-family: var(--varia-font-mono); }
+/* Both outrank .property-input's own width: a short number stays inside its sentence, and a path is as wide as the row's other text boxes. */
+.agent-step-inline > .property-input.agent-step-short { flex: none; width: 10ch; }
+.agent-step-inline:has(> .agent-step-path) { display: flex; }
+.agent-step-inline > .property-input.agent-step-path { flex: none; width: 100%; font-family: var(--varia-font-mono); }
 .agent-step-command { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .agent-step-command-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .agent-step-editor { position: relative; height: 220px; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); resize: vertical; overflow: hidden; min-height: 96px; }
@@ -6521,7 +6523,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-tools { flex: none; padding-bottom: var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 .agent-job-steps-fill .varia-split-main .agent-step-grid { flex: none; }
 .agent-job-steps-fill .varia-split-main .agent-step-row { grid-template-columns: 160px minmax(0, 1fr); gap: var(--varia-space-2); align-items: center; }
-.agent-job-steps-fill .varia-split-main .agent-step-row > label,
+.agent-job-steps-fill .varia-split-main .agent-step-row:has(.agent-step-path) { align-items: baseline; }
+.agent-job-steps-fill .varia-split-main .agent-step-row > label:first-child,
 .agent-job-steps-fill .varia-split-main .agent-step-row > span:first-child { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-job-steps-fill .varia-split-main .agent-step-inline,
 .agent-job-steps-fill .varia-split-main .segmented { flex-wrap: wrap; max-width: 100%; }
@@ -6549,14 +6552,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 
 /* Flow view scoped inside fill tab without disturbing styles.css:2966-2992 tests. */
-.inspector-pane-fill .agent-flow { flex: 1; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); }
+/* It scrolls at any width: a container query never matches its own container, so no width can be asked for here. Unstacked, all of it fits. */
+.inspector-pane-fill .agent-flow { flex: 1; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3); overflow-y: auto; }
 .inspector-pane-fill .agent-flow-body { flex: 1; min-height: 0; height: auto; }
 @container agent-flow (max-width: 760px) {
-  .inspector-pane-fill .agent-flow { overflow-y: auto; }
   .inspector-pane-fill .agent-flow-body, .inspector-pane-fill .agent-flow-body[data-wide] { flex: none; height: auto; }
 }
 @container agent-flow (min-width: 761px) and (max-width: 1040px) {
-  .inspector-pane-fill .agent-flow:has(.agent-flow-body[data-wide]) { overflow-y: auto; }
   .inspector-pane-fill .agent-flow-body[data-wide] { flex: none; height: auto; }
 }
 

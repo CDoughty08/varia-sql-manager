@@ -274,6 +274,13 @@ describe('The schedule editor\'s time field', () => {
     for (const rule of [focus, forced]) expect(compare(rule.specificity, base.specificity) > 0 || (compare(rule.specificity, base.specificity) === 0 && rule.index > base.index)).toBe(true)
   })
 
+  it('gives AM and PM room to be read whole, never an ellipsis', () => {
+    const rule = stylesheetRules().find(item => !item.at.length && item.selector.includes('[data-part="meridiem"]'))!
+    const value = (property: string) => rule.declarations.find(declaration => declaration.property === property)?.value
+    expect(parseFloat(value('width')!)).toBeGreaterThanOrEqual(3.4)
+    expect(value('text-overflow')).toBe('clip')
+  })
+
   it('fades a disabled field once: its parts and button keep full opacity inside it', () => {
     const rules = stylesheetRules()
     const winner = (element: 'input' | 'button') => rules.filter(rule => !rule.at.length && rule.declarations.some(declaration => declaration.property === 'opacity'))
