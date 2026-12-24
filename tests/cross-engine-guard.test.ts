@@ -557,8 +557,10 @@ describe('MultiTargetPopover', () => {
     for (const cb of openDialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
       expect(cb.disabled).toBe(true)
     }
-    // Nothing runs yet while a prompt waits for its answer: the notice says what unlocks the targets.
-    vi.spyOn(queries, 'isGated').mockReturnValue(true)
+    // Nothing runs yet while the query is checked or a prompt waits for its answer: the notice says what unlocks the targets.
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { queryId: 'r1', connectionId: 'sql-1', startedAt: 100, gated: true } } } as never)
+    await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
+    expect(openDialog.querySelector('.multi-target-notice')!.textContent).toBe('Targets are locked while this query is being checked.')
     const answer = new AbortController()
     void safetyPrompts.ask({ tabId: tab.id, groups: [{ label: 'sql-1', provider: 'sqlserver', statements: [] }] }, answer.signal)
     await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))

@@ -76,16 +76,16 @@
 - **Select All selects the query:** With the focus on a bar around the query, or on nothing, Ctrl+A (⌘A on macOS) and
   **Edit › Select All** now select the active query, not line numbers, placeholders and other labels across the window.
 - **A steady query bar that fits narrow windows:** Selecting text, starting a query, its growing time and, except in
-  narrow splits, an open transaction no longer push the other buttons sideways, and Execute and Cancel swap without fading through an unreadable color. As the window or a
-  split gets narrower, the least important labels go first, so server and database names stay in their box, buttons stay
-  easy to click and Execute keeps its word for longer.
+  narrow splits, an open transaction no longer push the other buttons sideways, and Execute and Cancel swap without
+  fading through an unreadable color. As the window or a split gets narrower, the least important labels go first, so
+  server and database names stay in their box, buttons stay easy to click and Execute keeps its word for longer.
 - **See what will run:** The execution scope is plain text for the whole query and a filled label when only a part of
   it, or both engines, will run. Where the bar has no room for it, an amber ring around Execute says that only the
   selection runs. With queries side by side, each bar shows its own query's selection, also the one you are not in.
-- **Prompts no longer look like running queries:** While a safety, Run Mode or cost question waits for your answer, the
-  query bar shows a neutral Cancel without a timer, the status bar keeps its usual color, and Query Targets says that
-  your answer unlocks the targets. The time starts when the query is sent. A typed confirmation starts with an empty
-  field that no longer shows the name to type in gray.
+- **Checks and prompts no longer look like running queries:** While Varia checks a query's safety or estimates its cost,
+  or a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a timer, the
+  status bar keeps its usual color, and Query Targets says why the targets are locked. The time starts when the query is
+  sent. A typed confirmation starts with an empty field that no longer shows the name to type in gray.
 - **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement,
   and **Next blocked statement** describes the one it moves to, with its line and its place among them, such as
   `Line 3, 2 of 2`. Queries for several servers do the same.

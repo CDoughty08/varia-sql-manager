@@ -4,7 +4,9 @@ import type { ProviderId } from '../../shared/providers'
 import Icon from './Icon'
 import StateChipPopover from './kit/StateChipPopover'
 import { useTicker } from './core/useTicker'
+import { windows } from './core/windows'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { promptHolds } from './editor/actions'
 import { liveQuerySession, liveQueryTransaction, type TransactionIndicatorState } from './services/queries'
 import { queryConnectionPresentation } from './query-connection'
 
@@ -22,6 +24,14 @@ function ActionButton({ label, primary, busy, disabled, onRun }: { readonly labe
 const focusLost = (button: HTMLButtonElement): boolean => {
   const doc = button.ownerDocument, active = doc.activeElement
   return !active || active === doc.body || !!button.closest('.query-txn-popover')?.contains(active)
+}
+
+/** Runs `give` if the focus is lost: now, or, when the user has gone to another window, as they come back to this one. */
+function returnFocus(button: HTMLButtonElement, give: () => void): void {
+  if (!focusLost(button)) return
+  const view = button.ownerDocument.defaultView
+  if (!view || windows.active() === view) give()
+  else view.addEventListener('focus', () => { if (focusLost(button)) give() }, { once: true })
 }
 
 export function formatElapsedMmSs(openedAt: number, now: number): string {
@@ -81,9 +91,8 @@ export function OpenTransactionChip({
     const button = retry.current
     if (!button || button.isConnected && (actionInFlight || button.disabled)) return
     retry.current = undefined
-    if (!focusLost(button)) return
-    if (button.isConnected) button.focus({ preventScroll: true })
-    else onReturnFocus?.()
+    if (!button.isConnected) returnFocus(button, () => onReturnFocus?.())
+    else if (focusLost(button)) button.focus({ preventScroll: true })
   })
 
   if (!active) return null
@@ -115,7 +124,7 @@ export function OpenTransactionChip({
     if (err) return
     retry.current = undefined
     setOpen(false)
-    if (focusLost(button)) onReturnFocus?.()
+    returnFocus(button, () => onReturnFocus?.())
   }
 
   const handleCopy = () => {
@@ -221,6 +230,10 @@ export default function ConnectedOpenTransactionChip({ tabId, placement, variant
     onInspect={() => queries.inspectTransaction(tabId)}
     onAction={action => queries.executeTransactionAction(tabId, action)}
     onCopyRollback={() => { void window.varia?.writeClipboardText('ROLLBACK TRANSACTION;') }}
-    onReturnFocus={() => documents.focusActive()}
+    onReturnFocus={() => {
+      // This chip's own query: by now the active one can be in another window, which must not come forward.
+      const editor = documents.editorOf(tabId)
+      if (editor && !promptHolds(editor)) editor.focus()
+    }}
   />
 }

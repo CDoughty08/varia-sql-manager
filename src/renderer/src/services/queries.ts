@@ -31,7 +31,7 @@ export interface RunningQuery {
   readonly connectionIds?: readonly string[]
   readonly multi?: true
   readonly mode?: MultiQueryMode
-  /** Pre-dispatch gate (multi-target dry-runs or prompts): nothing sent to the backend yet; Cancel stops locally. */
+  /** Before dispatch (safety check, dry run or a prompt): nothing of the run was sent yet; Cancel stops locally. */
   readonly gated?: true
   readonly startedAt: number
   readonly kind?: 'estimate' | 'parse' | 'attach' | 'preview'
@@ -1682,7 +1682,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       ...willGate ? estimateDuringGate(atGate) : {},
       // A CTE preview checks generated SQL. Leave source markers under the edit and unlock watchers.
       ...cte && atGate?.readOnlyBlocked && { readOnlyBlocked: atGate.readOnlyBlocked },
-      running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(),
+      running: { queryId, connectionId: connection.id, ...willGate ? { gated: true as const } : {}, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(),
         ...attach ? { kind: 'attach' as const, jobId: attach.jobId, jobProject: attach.project, ...attach.detached ? { detached: true as const } : {}, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} },
       session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {},
       ...atGate?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {}
@@ -1762,10 +1762,14 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     // Snapshot, result and query.started listeners may cancel before the first IPC send.
     if (reservation) this.dispatchingStatements.set(queryId, reservation)
-    // The time shown is the run's own: the checks above, and the user's answer to their prompts, are not part of it.
+    // The time shown is the run's own: the checks above, and the user's answer to their prompts, are not part of it. It shows
+    // from the update that ends the gate, so it never goes back.
     if (willGate) {
-      const current = this.getSnapshot()[tabId], startedAt = this.now()
-      if (current?.running?.queryId === queryId && current.running.startedAt !== startedAt) this.update(tabId, { ...current, running: { ...current.running, startedAt } })
+      const current = this.getSnapshot()[tabId]
+      if (current?.running?.queryId === queryId) {
+        const { gated: _gated, ...running } = current.running
+        this.update(tabId, { ...current, running: { ...running, startedAt: this.now() } })
+      }
     }
     // The estimate the job prompt names: the dry run of the text sent (the gate's), never the whole document's or an
     // earlier text's.

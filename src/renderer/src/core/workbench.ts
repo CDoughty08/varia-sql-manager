@@ -21,7 +21,7 @@ import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
-import { keepFocusOnChrome } from './keep-focus'
+import { focusDrawnIn, keepFocusOnChrome } from './keep-focus'
 import { documentProvider, isQueryDocument, queryDisplayName } from '../documents'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { bigQueryTabTempTables, QueryService } from '../services/queries'
@@ -827,12 +827,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const scriptingOptions = { getSnapshot: () => ({ options: scriptingOptionsFrom(settings.getSnapshot().values) }), subscribe: settings.subscribe }
   // A document focuses itself once drawn, unless a dialog, the palette or a menu has focus by then (focusWhenDrawn).
   const focusLater = (focus: () => void) => focusWhenDrawn(nextFrame, focus)
-  /** Focus for the active document after a press in `view` left it nowhere there, if that window draws it: never another window's, which would come forward. */
-  const focusDrawnIn = (view: Window) => {
-    const popout = view.document.querySelector<HTMLElement>('[data-query-popout-window]')?.dataset.queryPopoutWindow
-    const { activeId } = documents.getSnapshot()
-    if (activeId && windows.activeWorkspace() === 'sql' && editorGroups.windowOf(activeId) === popout) documents.focusActive()
-  }
   const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, focusEditor: () => focusLater(() => documents.focusActive()),
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal) })
   // The column profile's Ctrl+hover peek at the selected columns; the key dispatcher below feeds it held keys.
@@ -1601,7 +1595,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       void recovery.flush()
     },
     attachWindow: (target, scope = 'sql', popoutKind) => {
-      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), keepFocusOnChrome(target, () => focusDrawnIn(target)), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), watchExternalChanges(target, ssisDocuments, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), keepFocusOnChrome(target, () => focusDrawnIn(target, documents, editorGroups)), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), watchExternalChanges(target, ssisDocuments, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
@@ -1851,7 +1845,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     // On Linux a middle-click would paste the PRIMARY selection outside the gated Paste role.
     blockPrimaryPaste(window, platform),
     guardNumberWheel(window),
-    keepFocusOnChrome(window, () => focusDrawnIn(window)),
+    keepFocusOnChrome(window, () => focusDrawnIn(window, documents, editorGroups)),
     trackWindowFocus(window, document.documentElement),
     reducedMotion,
     watchExternalChanges(window, files, () => settings.getSnapshot().values['environment.documents.detectExternalChanges']),

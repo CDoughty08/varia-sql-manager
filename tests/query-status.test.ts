@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
-import { multiTargetSummaryText, queryStatusModel, serverText, versionLabel, type QueryStatusInput } from '../src/renderer/src/results/query-status'
+import { checkingRun, multiTargetSummaryText, queryStatusModel, serverText, versionLabel, type QueryStatusInput } from '../src/renderer/src/results/query-status'
 import { statusLeads } from '../src/renderer/src/results/status'
 import { iconSpec } from '../src/shared/icons'
 import QueryStatusBar, { deriveMultiStatus } from '../src/renderer/src/QueryStatusBar'
@@ -69,6 +69,8 @@ describe('the query status bar', () => {
     expect([bar.tone, bar.icon, bar.text]).toEqual(['ready', 'warning', 'Waiting for safety confirmation.'])
     const multi = queryStatusModel(input({ waiting, multiMode: 'same', multiTargets: [{ provider: 'sqlserver', connected: true, enabled: true }], multiStatus: 'completed' }))
     expect([multi.tone, multi.icon, multi.text]).toEqual(['ready', 'warning', 'Waiting for safety confirmation.'])
+    const checking = queryStatusModel(input({ waiting: checkingRun, run: run('completed') }))
+    expect([checking.tone, checking.icon, checking.text]).toEqual(['ready', 'loading', 'Checking the query…'])
     // The window's own status bar keeps to the connection's facts.
     expect(queryStatusModel(input({ waiting, variant: 'segment' })).text).toBe('Connected.')
   })
@@ -144,20 +146,26 @@ describe('the query status facts\' environment tag', () => {
     const theme = { subscribe: () => () => {}, getSnapshot: () => 0, accent: (color?: string) => color }
     const tab: QueryTab = fixture.documents.create('SQLQuery1.sql', 'DELETE dbo.Orders', 'master', 'c1')
     const connection: LiveConnection = { id: 'c1', server: 'sql01', database: 'master', serverVersion: '16.00.4135', generation: 1, options: { server: 'sql01', database: 'master', authentication: 'windows', trustServerCertificate: false } }
-    vi.spyOn(fixture.queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { queryId: 'run-1', connectionId: 'c1', startedAt: 1 } } } as never)
+    const running = (gated: boolean) => ({ [tab.id]: { running: { queryId: 'run-1', connectionId: 'c1', startedAt: 1, ...gated ? { gated } : {} } } }) as never
+    const snapshot = vi.spyOn(fixture.queries, 'getSnapshot').mockReturnValue(running(true))
     vi.spyOn(fixture.queries, 'isRunning').mockReturnValue(true)
-    const gated = vi.spyOn(fixture.queries, 'isGated').mockReturnValue(true), stop = new AbortController()
+    const stop = new AbortController()
     void fixture.safetyPrompts.ask({ tabId: tab.id, sql: 'DELETE dbo.Orders', serverName: 'sql01', environment: 'Production', statements: [] } as never, stop.signal)
     const show = () => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { ...fixture, theme } as unknown as Workbench, children: createElement(QueryStatusBar, { tab, connection, variant: 'bar' }) }))
     const waiting = show()
     expect(waiting).toContain('Waiting for safety confirmation.')
     expect(waiting).not.toContain('data-tone="executing"')
     // The same prompt beside a run that was sent leaves it executing.
-    gated.mockReturnValue(false)
-    const running = show()
-    expect(running).not.toContain('Waiting for')
-    expect(running).toContain('data-tone="executing"')
+    snapshot.mockReturnValue(running(false))
+    const sent = show()
+    expect(sent).not.toContain('Waiting for')
+    expect(sent).toContain('data-tone="executing"')
     stop.abort()
+    // The checks before a prompt, or with none to ask, are not the run either.
+    snapshot.mockReturnValue(running(true))
+    const checking = show()
+    expect(checking).toContain('Checking the query…')
+    expect(checking).not.toContain('data-tone="executing"')
   })
 
   it('puts the open transaction chip after the window status bar\'s facts and before the query window bar\'s, so neither moves', () => {

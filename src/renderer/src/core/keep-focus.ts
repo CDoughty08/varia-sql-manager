@@ -1,6 +1,9 @@
 import type { Disposable } from './types'
 import { isElement } from './focus'
 import { transientSurfaces } from './modal'
+import { windows } from './windows'
+import type { DocumentService } from '../services/documents'
+import type { EditorGroupService } from '../services/editor-groups'
 
 /** What takes a press for itself. A disabled control is as blank as the bar around it. */
 const controls = 'button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex], [contenteditable="true"], [draggable="true"]'
@@ -65,4 +68,11 @@ export function keepFocusOnChrome(target: Pick<Window, 'addEventListener' | 'rem
     target.removeEventListener('pointerdown', press, true)
     target.removeEventListener('pointerdown', pressed)
   } }
+}
+
+/** Focus for the active document after a press in `view` left it nowhere there, if that window draws it: never another window's, which would come forward. */
+export function focusDrawnIn(view: Pick<Window, 'document'>, documents: Pick<DocumentService, 'getSnapshot' | 'focusActive'>, editorGroups: Pick<EditorGroupService, 'windowOf'>): void {
+  const popout = view.document.querySelector<HTMLElement>('[data-query-popout-window]')?.dataset.queryPopoutWindow
+  const { activeId } = documents.getSnapshot()
+  if (activeId && windows.activeWorkspace() === 'sql' && editorGroups.windowOf(activeId) === popout) documents.focusActive()
 }

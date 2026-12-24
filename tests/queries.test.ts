@@ -705,12 +705,15 @@ describe('query orchestration', () => {
     queries.setSafetyGate(() => prompt.promise)
     f.queryApi.execute.mockReturnValueOnce(sent.promise)
     const execution = queries.execute(f.tab.id)
-    expect(queries.getSnapshot()[f.tab.id].running?.startedAt).toBe(1000)
+    expect(queries.getSnapshot()[f.tab.id].running).toMatchObject({ gated: true, startedAt: 1000 })
+    const seen: unknown[] = [], watch = queries.subscribe(() => { const running = queries.getSnapshot()[f.tab.id]?.running; if (running) seen.push([running.gated, running.startedAt]) })
     now = 61_000
     prompt.resolve({ allowed: true })
     await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledOnce())
+    watch()
     expect(queries.isGated(f.tab.id)).toBe(false)
-    expect(queries.getSnapshot()[f.tab.id].running?.startedAt).toBe(61_000)
+    // The gate ends in the update that sets the time: no bar can show the earlier one.
+    expect(new Set(seen.map(String))).toEqual(new Set([',61000']))
     sent.resolve({ ok: true, value: output() })
     await execution
     queries.dispose()

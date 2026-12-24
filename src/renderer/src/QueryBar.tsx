@@ -447,7 +447,7 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const isCross = tab?.multiMode === 'cross'
   const isBigQuery = !!tab && documentProvider(tab) === 'bigquery' && !isMulti
   const canCancel = useCommandEnabled('query.cancel', commandArgs)
-  // Reserved, but nothing is sent until its prompt is answered: Cancel stays, without the running color and time.
+  // Reserved, but nothing is sent until its checks pass and its prompt is answered: Cancel stays, without the running color and time.
   const waiting = useUnsentRunWaiting(queryKey)
   const timed = startedAt !== undefined && !waiting
   const keys = { execute: useKeybindingLabel('query.execute'), cancel: useKeybindingLabel('query.cancel') }

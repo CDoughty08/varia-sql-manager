@@ -1508,8 +1508,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     place while one runs and after it fails, and an action that ends with the session gone gives focus to the query.
     Select All never reaches Chromium's page-wide command, which highlights the window's labels: from a bar, or with
     nothing focused, it takes the active query (`focusOnChrome`), and from any other pane that has none of its own,
-    nothing. A run that waits at a question shows no running color or time (`useUnsentRunWaiting`), and its time counts
-    from its dispatch.
+    nothing. Until a run is sent, while it is checked or waits at a question, it shows no running color or time
+    (`useUnsentRunWaiting`, from `RunningQuery.gated`); one update ends the gate and starts its time. What gives focus back
+    after a wait (a commit) does so only in the window the user is in, or as they return to it, and raises none.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

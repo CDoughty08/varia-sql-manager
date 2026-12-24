@@ -542,10 +542,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-hover.workbench-hover.compact .hover-contents { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Monaco's ActionWidget (Quick Fix menu) measures item content width assuming content-box sizing. */
 .action-widget { box-sizing: content-box; }
+/* So do Monaco's icon buttons: 16 px and 3 px of padding around it, in the Find box and in a panel's title. */
+.monaco-editor .find-widget .button, .monaco-editor .monaco-action-bar .action-label { box-sizing: content-box; }
 /* Function help that opened below the line (function-help.ts) keeps its place, and a suggestion list on that side opens under it. */
 .editor-overflow-widgets .suggest-widget { margin-top: var(--function-help-room, 0); }
-/* So do its icon buttons: 16 px and 3 px of padding around it, in the Find box and in a panel's title. */
-.monaco-editor .find-widget .button, .monaco-editor .monaco-action-bar .action-label { box-sizing: content-box; }
 /* Next SQL Issue's panel: Monaco heads it with the model's address, an internal id. Its tab names the query. */
 .monaco-editor .peekview-widget:has(> .marker-widget) .peekview-title .filename { display: none; }
 .monaco-editor .peekview-widget:has(> .marker-widget) .peekview-title .dirname:not(:empty) { margin-left: 0; font-size: inherit; }
@@ -1347,18 +1347,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-run kbd { color: inherit; border-color: currentColor; }
 .query-bar-action.cancel { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-errorForeground); font-weight: 600; }
 .query-bar-action.cancel:hover:not(:disabled) { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-banner-errorForeground); }
-/* Waiting at its own prompt, the run has sent nothing: no running color. */
+/* Being checked or waiting at its own prompt, the run has sent nothing: no running color. */
 .query-bar-action.cancel[data-waiting], .query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: transparent; color: var(--varia-button-secondaryForeground); border-color: var(--varia-button-border); }
 .query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .query-elapsed { display: inline-flex; align-items: center; padding: 0 var(--varia-space-1); border: 1px solid currentColor; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; opacity: 0.9; }
 .query-scope { flex-shrink: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 /* One room whatever it holds: up to 18em, which a short bar takes back before anything else. An open transaction's chip
    appears at its end and the label keeps the rest, so the buttons after it never move. The whole query is the resting state,
-   so only a selection, a statement or both panes draw a box. */
+   so only a selection, a statement or both panes draw a box. The resting label has no border at all, only its room:
+   forced colors paint a transparent one. */
 .query-scope-room { display: inline-grid; grid-template-columns: minmax(0, 18em); flex: 0 1 auto; min-width: 7em; font-size: var(--varia-size-xs); }
 .query-scope-face { container-type: inline-size; container-name: query-scope; display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; }
-.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-grid; grid-template-columns: minmax(0, 1fr); align-items: center; flex: 1 1 0; min-width: 0; height: var(--ui-control-height); border-radius: var(--varia-radius-sm); border: 1px solid transparent; line-height: var(--varia-line-xs); }
-.query-bar .query-scope:is([data-selection], [data-statement-preview], [data-cross-scope]) { text-align: center; }
+.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-grid; grid-template-columns: minmax(0, 1fr); align-items: center; flex: 1 1 0; min-width: 0; height: var(--ui-control-height); padding: 1px; border-radius: var(--varia-radius-sm); line-height: var(--varia-line-xs); }
+.query-bar .query-scope:is([data-selection], [data-statement-preview], [data-cross-scope]) { padding: 0; border: 1px solid transparent; text-align: center; }
 .query-scope-text { min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .query-bar .query-scope[data-selection] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border-color: var(--varia-warningForeground); font-weight: 600; }
 .query-bar .query-scope[data-statement-preview] { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
@@ -1401,6 +1402,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    Execute's ring says that only the selection runs, whether the label still fits beside the chip or not. */
 .query-bar .query-scope:is([data-selection], [data-statement-preview]) + .query-txn-chip .query-txn-chip-elapsed { display: none; }
 @container query-scope (max-width: 15.5em) { .query-bar .query-txn-chip-elapsed { display: none; } }
+/* A short room spends its width on the range's last line, not on space around it. */
+@container query-scope (max-width: 10em) { .query-bar .query-scope-text { padding: 0 var(--varia-space-1); } }
 @container query-scope (max-width: 12.5em) {
   .query-bar .query-scope:has(+ .query-txn-chip) { display: none; }
   .query-bar .query-txn-chip { padding: 0 var(--varia-space-1); }
@@ -1542,6 +1545,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .state-chip-trigger.query-txn-chip[data-state="uncommittable"], .state-chip-trigger.query-txn-chip[data-state="uncommittable"][aria-expanded="true"] { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); border-color: var(--varia-notificationsError-border); }
 .state-chip-trigger.query-txn-chip.query-txn-status-chip { height: 18px; padding: 0 var(--varia-space-1); }
 .query-status-segments > .query-txn-status-chip { margin-right: var(--varia-space-2); }
+/* Wide enough for Commit, Commit All, Roll Back and Copy ROLLBACK on one row. */
 .state-chip-popover.query-txn-popover { min-width: 260px; max-width: min(400px, calc(100vw - 16px)); }
 .query-txn-header { display: flex; align-items: center; gap: var(--varia-space-2); font-weight: 600; }
 .query-txn-details { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; font-size: var(--varia-size-xs); }

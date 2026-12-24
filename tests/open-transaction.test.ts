@@ -5,6 +5,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { OpenTransactionChip, formatElapsedMmSs } from '../src/renderer/src/OpenTransactionPopover'
 import { CommandService } from '../src/renderer/src/core/commands'
+import { windows } from '../src/renderer/src/core/windows'
 import { EventBus } from '../src/renderer/src/core/events'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import { commandCatalog } from '../src/shared/commands/catalog'
@@ -417,7 +418,20 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     await act(async () => { settle(undefined) })
     expect(document.activeElement).toBe(elsewhere)
     expect(onReturnFocus).toHaveBeenCalledOnce()
+    // To another window: this one keeps no focus of its own, and the query has it only as they come back.
     elsewhere.remove()
+    await open()
+    await act(async () => { button('Roll Back').focus(); button('Roll Back').click() })
+    loseFocus()
+    const active = vi.spyOn(windows, 'active').mockReturnValue({} as Window)
+    await act(async () => { settle(undefined) })
+    expect(onReturnFocus).toHaveBeenCalledOnce()
+    active.mockRestore()
+    window.dispatchEvent(new Event('focus'))
+    expect(onReturnFocus).toHaveBeenCalledTimes(2)
+    // Once only.
+    window.dispatchEvent(new Event('focus'))
+    expect(onReturnFocus).toHaveBeenCalledTimes(2)
   })
 
   it.each(['below', 'above'] as const)('keeps its actions in place while one runs and after it fails, opening %s its chip', async placement => {
@@ -445,6 +459,8 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(css).toMatch(/^\.query-txn-copy::after \{ content: attr\(data-room\);/m)
     expect(css).toMatch(/^\.query-txn-error \{ width: 0; min-width: 100%;/m)
+    // At 360px Copy ROLLBACK goes to a second row beside Commit All.
+    expect(css).toMatch(/^\.state-chip-popover\.query-txn-popover \{ min-width: 260px; max-width: min\(400px, calc\(100vw - 16px\)\);/m)
   })
 
   it('hides Commit All on BigQuery and exposes CommandService enablement via activeTabHasOpenTransaction', async () => {

@@ -333,6 +333,23 @@ describe('Workspace-scoped ContextKeyService, CommandService, MenuService, and M
     for (const elsewhere of ['.explorer-tree', '[type="checkbox"]']) expect(await from(elsewhere), elsewhere).toEqual([[], 0])
     expect(await from('', 'edit.delete')).toEqual([[], 0])
     expect(await from('[type="text"]')).toEqual([[], 1])
+    // Behind its own unanswered prompt, which takes the focus instead, the query is left alone.
+    const split = document.createElement('div'), layer = document.createElement('div')
+    split.className = 'query-split'
+    split.inert = true
+    layer.className = 'document-prompt-layer'
+    host.replaceWith(split)
+    split.append(host)
+    const around = document.createElement('div')
+    around.className = 'query-split-host'
+    split.replaceWith(around)
+    around.append(split, layer)
+    focus.mockClear()
+    expect(await from('')).toEqual([[], 0])
+    expect(focus).not.toHaveBeenCalled()
+    layer.remove()
+    split.inert = false
+    expect(await from('')).toEqual([['editor.action.selectAll'], 0])
     // Hidden behind a full-height output, or behind a dialog, the query is not changed unseen.
     host.checkVisibility = () => false
     expect(await from('')).toEqual([[], 0])

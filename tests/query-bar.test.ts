@@ -425,6 +425,13 @@ describe('query bar', () => {
     expect([value('.query-bar[data-bigquery] .query-scope-room', 'flex-shrink'), value('.query-bar[data-bigquery] .query-scope-room', 'min-width'), value('.bigquery-cost-chip', 'flex')]).toEqual(['1000000', '5em', '0 1 auto'])
     // Only a narrower run draws a pill; at rest it is plain text, not a disabled button.
     expect(value('.query-bar .query-scope', 'background')).toBeUndefined()
+    // Not even a transparent border at rest: high contrast would paint it, and "All" would look like a text field.
+    const label = (forced: boolean, ...states: string[]) => computed(['.query-bar .query-scope', '.query-scope', ...states], forced)
+    for (const forced of [false, true]) expect([...label(forced).keys()].filter(name => name.startsWith('border') && name !== 'border-radius'), String(forced)).toEqual([])
+    const drawn = '.query-bar .query-scope:is([data-selection], [data-statement-preview], [data-cross-scope])'
+    expect([value('.query-bar .query-scope', 'border'), value('.query-bar .query-scope', 'padding'), value(drawn, 'border'), value(drawn, 'padding')]).toEqual([undefined, '1px', '1px solid transparent', '0'])
+    // In the room's least width "Lines 100–130" is whole: the space around it gives way first.
+    expect(value('.query-bar .query-scope-text', 'padding', ['@container query-scope (max-width: 10em)'])).toBe('0 var(--varia-space-1)')
     // Execute keeps a word down to a split's bar: its long ones go first, and not where a bar has fewer buttons beside it.
     const words = rules.filter(rule => rule.at.length && /\[data-long\]|\.query-bar-label$/.test(rule.selector) && !/toggle|has\(/.test(rule.selector) && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
     expect(words.map(rule => [rule.at.join(' '), rule.selector])).toEqual([

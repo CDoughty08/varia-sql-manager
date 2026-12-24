@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { focusOnChrome, keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
+import { focusDrawnIn, focusOnChrome, keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
+import { windows } from '../src/renderer/src/core/windows'
 import RunBar from '../src/renderer/src/ssis-studio/RunBar'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -105,9 +106,28 @@ describe('presses on a window\'s chrome', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('give the query the focus only in the window that draws it, so no other window comes forward', () => {
+    const popout = document.implementation.createHTMLDocument()
+    popout.body.innerHTML = '<div data-query-popout-window="p1"></div>'
+    const focusActive = vi.fn(), scope = vi.spyOn(windows, 'activeWorkspace').mockReturnValue('sql')
+    cleanups.push(() => scope.mockRestore())
+    /** The windows whose press gives focus to the active query, drawn in `drawnIn`. */
+    const given = (activeId: string, drawnIn: string | undefined) => [document, popout].map(page => {
+      focusActive.mockClear()
+      focusDrawnIn({ document: page }, { getSnapshot: () => ({ documents: [], activeId, busy: false }), focusActive }, { windowOf: () => drawnIn })
+      return focusActive.mock.calls.length
+    })
+    expect(given('q1', undefined)).toEqual([1, 0])
+    expect(given('q1', 'p1')).toEqual([0, 1])
+    expect(given('q1', 'p2')).toEqual([0, 0])
+    expect(given('', undefined)).toEqual([0, 0])
+    scope.mockReturnValue('ssis')
+    expect(given('q1', undefined)).toEqual([0, 0])
+  })
+
   it('are watched in the main window and in every window that attaches', () => {
     const workbench = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
-    expect(workbench).toContain('keepFocusOnChrome(window, () => focusDrawnIn(window))')
-    expect(workbench).toContain('keepFocusOnChrome(target, () => focusDrawnIn(target))')
+    expect(workbench).toContain('keepFocusOnChrome(window, () => focusDrawnIn(window, documents, editorGroups))')
+    expect(workbench).toContain('keepFocusOnChrome(target, () => focusDrawnIn(target, documents, editorGroups))')
   })
 })

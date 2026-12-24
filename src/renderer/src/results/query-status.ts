@@ -8,6 +8,11 @@ import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { RunStatus } from './ResultsService'
 import { endedStatus, formatCount, formatElapsed, parseStatusLeads, plural, statusLeads } from './status'
 
+/** What a run waits for while Varia checks its safety or estimates its cost, before anything is sent. */
+export const checkingRun = 'Checking the query'
+const waitingLine = (waiting: string): Pick<QueryStatusModel, 'tone' | 'icon' | 'text'> =>
+  waiting === checkingRun ? { tone: 'ready', icon: 'loading', text: `${waiting}…` } : { tone: 'ready', icon: 'warning', text: `${waiting}.` }
+
 /** `providerId` 'bigquery': the server is the project, the login the Google account the connection verified, and the
  *  database the default dataset. */
 export interface QueryStatusConnection { readonly server: string; readonly displayName?: string; readonly serverVersion?: string; readonly productVersion?: string; readonly lost?: true; readonly disconnected?: boolean; readonly providerId?: string; readonly login?: string }
@@ -164,9 +169,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
       const done = withPhases.filter(target => terminalMultiPhases.has(target.phase!)).length
       text = withPhases.length ? `Executing on ${withPhases.length} ${plural(withPhases.length, 'target')} (${done}/${withPhases.length} settled)…` : statusLeads.running
     } else if (bar && input.waiting) {
-      tone = 'ready'
-      icon = 'warning'
-      text = `${input.waiting}.`
+      ({ tone, icon, text } = waitingLine(input.waiting))
     } else if (bar && input.multiStatus && !input.running) {
       const outcome = multiOutcomeDisplay[input.multiStatus]
       tone = outcome.tone
@@ -206,7 +209,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   const leads = run?.parseOnly ? parseStatusLeads : statusLeads
   let tone: QueryStatusTone, icon: QueryStatusIcon, text: string, connectionSaid = false
   if (input.running && bar) { tone = 'executing'; icon = 'loading'; text = leads.running }
-  else if (bar && input.waiting) { tone = 'ready'; icon = 'warning'; text = `${input.waiting}.` }
+  else if (bar && input.waiting) ({ tone, icon, text } = waitingLine(input.waiting))
   else if (connection?.lost) { tone = 'error'; icon = 'debug-disconnect'; text = 'Connection lost.'; connectionSaid = true }
   else if (ended && ended !== 'running') { tone = failed.has(ended) ? 'error' : 'ready'; icon = ended === 'lost' ? 'error' : icons[ended]; text = ended === 'lost' ? leads.failed : leads[ended] }
   else if (live) { tone = 'ready'; icon = 'plug'; text = 'Connected.' }
