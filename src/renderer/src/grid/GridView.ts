@@ -219,7 +219,8 @@ export interface GridViewOptions {
   /**
    * The rows are what the owner's commands act on (a job monitor's Start, Disable): only a press or a key picks one. No
    * first cell becomes current on its own, and a swap keeps exactly the picked rows still there (swap.ts, pickedSelection)
-   * where another grid moves on to a neighbour of a row that left.
+   * where another grid moves on to a neighbour of a row that left. No column is selected whole, from its header or with
+   * Ctrl+Space: that would pick every row, which only Select All and the corner do.
    */
   readonly pickedRows?: boolean
   /** The rows change while the grid is open (a live table): a column the user has not sized grows when rows come with wider
@@ -588,6 +589,8 @@ export class GridView {
           return true
         }
         default: {
+          // As a press on a column's header: a whole column would be every row.
+          if (this.o.pickedRows && action.type === 'selectColumns') return true
           // The keys move over what is drawn: in a transposed grid Right is the result's next row, and Ctrl+End the last
           // column's value in the last row drawn.
           const rows = this.drawnRows(), columns = this.drawnColumns()

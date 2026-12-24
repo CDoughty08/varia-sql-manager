@@ -133,7 +133,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   carries the cluster fact too, stands in for one the tree has not sampled). Double-click, Enter or Open on the selected job
   opens its job document, and F5 in it refreshes the list (Refresh Jobs). View › Job Activity Monitor opens it too, on the active
   tab's server or Object Explorer's selected one, else asking which server when more than one is connected. The list's row menu (right-click, Shift+F10 or the context-menu
-  key; `agent.jobs.context` through MenuService; a column header keeps the grid's own menu, with Sort and Fit Column, and selects nothing) acts on the selected jobs: Open, Create Job Like This and Script Job as CREATE
+  key; `agent.jobs.context` through MenuService; a column header keeps the grid's own menu, with Sort and Fit Column, and selects nothing, as Ctrl+Space does here; Ctrl+A and the corner select every job) acts on the selected jobs: Open, Create Job Like This and Script Job as CREATE
   (a new query window, through Object Explorer's Script As) on one job, Start Job, Stop Job, Enable Job, Disable Job, and Suspend Jobs… as the
   bar runs them, View History, and Refresh. The row menu replaces Query Output's, but the grid keeps Query Output's keys
   (Ctrl+C, Ctrl+Shift+C, Ctrl+A, Ctrl+S, and Alt+Down for a column's filter).

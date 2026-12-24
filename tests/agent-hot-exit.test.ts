@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { initialAgentJobDraft, uncategorizedCategory, type AgentJobDocumentModel, type AgentJobRecord } from '../src/shared/actions/agent-job'
 import type { AgentProxyDocumentModel, CredentialDocumentModel } from '../src/shared/actions/agent-proxy'
 import { notifyEmail, type AgentAlertDocumentModel, type AgentAlertRecord } from '../src/shared/actions/agent-alert'
-import { withCell, type AgentOperatorsModel } from '../src/shared/actions/agent-operator'
+import { withCell, type AgentOperatorDocumentModel, type AgentOperatorsModel } from '../src/shared/actions/agent-operator'
 import { scheduleFieldsOf, type AgentScheduleRecord, type AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import { defaultSchedule } from '../src/shared/agent/schedule'
@@ -551,22 +551,23 @@ describe('AutoRecover for SQL Server Agent documents', () => {
   })
 })
 
+const mail = { checked: true, xps: true, profiles: 1, sysadmin: true, useDatabaseMail: true, agentProfile: 'Ops' }
+const always = { start: 0, end: 235959 }
+const alertRecord = (patch: Partial<AgentAlertRecord> = {}): AgentAlertRecord => ({
+  id: 7, name: 'Severity 017', enabled: true, kind: 'event', messageId: 0, severity: 17, database: '', keyword: '', condition: '', wmiNamespace: '', wmiQuery: '',
+  jobId: '', jobName: '', delay: 60, includeIn: notifyEmail, message: '', occurrences: 3, lastOccurred: '2026-11-20T02:00:00', ...patch
+})
+const alertModel = (patch: Partial<AgentAlertRecord> = {}): AgentAlertDocumentModel => ({
+  alert: alertRecord(patch), login: 'sa', sysadmin: true, platform: 'windows', operators: [{ name: 'DBA', enabled: true, email: true, pager: true, netSend: false, pagerDays: 127, weekday: always, saturday: always, sunday: always }],
+  notifications: [{ operator: 'DBA', methods: notifyEmail }], jobs: [], databases: ['master'], mail
+})
+const operator = (id: number, name: string) => ({ id, name, enabled: true, email: `${name.toLowerCase()}@example.test`, pager: '', netSend: '', pagerDays: 127, weekday: always, saturday: always, sunday: always })
+const gridModel = (): AgentOperatorsModel => ({
+  login: 'sa', sysadmin: true, platform: 'windows', operators: [operator(9, 'DBA'), operator(10, 'Backup')], alerts: [{ id: 7, name: 'Severity 017', enabled: true, kind: 'event', messageId: 0, severity: 17 }],
+  notifications: [{ alertId: 7, operatorId: 9, methods: notifyEmail }], jobs: [], mail
+})
+
 describe('hot exit for the alert, operator and notifications documents', () => {
-  const mail = { checked: true, xps: true, profiles: 1, sysadmin: true, useDatabaseMail: true, agentProfile: 'Ops' }
-  const always = { start: 0, end: 235959 }
-  const alertRecord = (patch: Partial<AgentAlertRecord> = {}): AgentAlertRecord => ({
-    id: 7, name: 'Severity 017', enabled: true, kind: 'event', messageId: 0, severity: 17, database: '', keyword: '', condition: '', wmiNamespace: '', wmiQuery: '',
-    jobId: '', jobName: '', delay: 60, includeIn: notifyEmail, message: '', occurrences: 3, lastOccurred: '2026-11-20T02:00:00', ...patch
-  })
-  const alertModel = (patch: Partial<AgentAlertRecord> = {}): AgentAlertDocumentModel => ({
-    alert: alertRecord(patch), login: 'sa', sysadmin: true, platform: 'windows', operators: [{ name: 'DBA', enabled: true, email: true, pager: true, netSend: false, pagerDays: 127, weekday: always, saturday: always, sunday: always }],
-    notifications: [{ operator: 'DBA', methods: notifyEmail }], jobs: [], databases: ['master'], mail
-  })
-  const operator = (id: number, name: string) => ({ id, name, enabled: true, email: `${name.toLowerCase()}@example.test`, pager: '', netSend: '', pagerDays: 127, weekday: always, saturday: always, sunday: always })
-  const gridModel = (): AgentOperatorsModel => ({
-    login: 'sa', sysadmin: true, platform: 'windows', operators: [operator(9, 'DBA'), operator(10, 'Backup')], alerts: [{ id: 7, name: 'Severity 017', enabled: true, kind: 'event', messageId: 0, severity: 17 }],
-    notifications: [{ alertId: 7, operatorId: 9, methods: notifyEmail }], jobs: [], mail
-  })
   it('puts a kept alert\'s changes on the alert as read now, saying when the server changed a field the user changed too', async () => {
     let current = alertModel()
     const describe = (f: ReturnType<typeof bench>) => f.api.describeObject.mockImplementation(async params => ({ ok: true, value: (params.dialog === 'agentAlert' ? { agentAlertDocument: current, elapsedMs: 1 } : { elapsedMs: 1 }) as ActionDescribeResult }))
@@ -618,5 +619,56 @@ describe('hot exit for the alert, operator and notifications documents', () => {
     expect(draft).toBeInstanceOf(Map)
     expect(draft.get('Severity 017')?.get('Backup')).toBe(notifyEmail)
     expect(f.operatorsDocuments.get(document.id)?.changes).toBe(1)
+  })
+})
+
+describe('closing a SQL Server Agent document', () => {
+  const operatorModel = (): AgentOperatorDocumentModel => ({ ...gridModel(), operator: operator(9, 'DBA') })
+  const kinds = ['job', 'schedules', 'alert', 'operator', 'operators', 'proxy', 'credential'] as const
+  it.each(kinds)('takes the waiting error of a refused save with it (%s)', async kind => {
+    const f = bench()
+    const schedule = keptSchedule(1, 'Nightly')
+    f.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    const read = f.api.describeObject.getMockImplementation()!
+    f.api.describeObject.mockImplementation(async params => {
+      const value = { agentAlert: { agentAlertDocument: alertModel() }, agentOperator: { agentOperatorDocument: operatorModel() }, agentOperators: { agentOperators: gridModel() } }[params.dialog as string]
+      return value ? { ok: true, value: { ...value, elapsedMs: 1 } as ActionDescribeResult } : read(params)
+    })
+    f.accept(uuid(50))
+    const on = uuid(50)
+    const { open, change, save } = {
+      job: { open: () => f.jobDocuments.openJob(on, 'Nightly load'), change: (id: string) => f.jobDocuments.updateDraft(id, { description: 'Mine' }), save: (id: string) => f.jobDocuments.save(id) },
+      schedules: { open: () => f.schedules.open(on), change: (id: string) => { f.schedules.select(id, '1'); f.schedules.update(id, { ...scheduleFieldsOf(schedule), name: 'Mine' }) }, save: (id: string) => f.schedules.save(id) },
+      alert: { open: () => f.alertDocuments.open(on, { kind: 'agentAlert', name: 'Severity 017' }), change: (id: string) => f.alertDocuments.updateDraft(id, draft => ({ ...draft, delay: 300 })), save: (id: string) => f.alertDocuments.save(id) },
+      operator: { open: () => f.operatorDocuments.open(on, { kind: 'agentOperator', name: 'DBA' }), change: (id: string) => f.operatorDocuments.updateDraft(id, draft => ({ ...draft, email: 'mine@example.test' })), save: (id: string) => f.operatorDocuments.save(id) },
+      operators: { open: () => f.operatorsDocuments.open(on, { kind: 'agent' }), change: (id: string) => f.operatorsDocuments.updateDraft(id, matrix => withCell(matrix, 'Severity 017', 'Backup', notifyEmail)), save: (id: string) => f.operatorsDocuments.save(id) },
+      proxy: { open: () => f.proxyDocuments.openProxy(on, 'FileShareWriter'), change: (id: string) => f.proxyDocuments.updateDraft(id, { description: 'Mine' }), save: (id: string) => f.proxyDocuments.save(id) },
+      credential: {
+        open: () => f.credentialDocuments.openCredential(on, 'FileShareWriterCred'), save: (id: string) => f.credentialDocuments.save(id),
+        change: (id: string) => { f.credentialDocuments.setChange(id, true); for (const field of ['secret', 'confirm'] as const) f.credentialDocuments.setSecret(id, field, secret) }
+      }
+    }[kind]
+    const id = open()
+    await settled()
+    change(id)
+    f.api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'SQL_ERROR', message: 'Refused by the server.', retryable: false } } })
+    expect(await save(id)).toBe(false)
+    expect(documentToast(f.notifications, id)).toContain('Refused by the server.')
+    await f.documents.close(id)
+    expect(f.documents.get(id)).toBeUndefined()
+    expect(documentToast(f.notifications, id)).toBeUndefined()
+  })
+  it('takes the warning about dropped schedule changes with it', async () => {
+    const gone = keptSchedule(9, 'Gone')
+    const state = encodeKeptState({ version: 1, kind: 'agentSchedules', target: { kind: 'agent' }, server: 'server-a', model: { ...schedulesModel(), schedules: [gone] } as unknown as Record<string, unknown>,
+      draft: { 9: { base: gone, fields: { ...scheduleFieldsOf(gone), name: 'Gone mine' }, jobs: [] } }, extra: { view: 'all', filter: '' } })!
+    const f = bench()
+    const { id } = f.documents.reopenKept('agentSchedules', { name: 'Schedules', state, targetId })
+    f.accept(uuid(60))
+    f.targets.attachTarget(targetId, uuid(60))
+    await settled()
+    expect(documentLoss(f.notifications, id)).toContain(keptAgentText.schedulesGone(1))
+    await f.documents.close(id)
+    expect(documentLoss(f.notifications, id)).toBeUndefined()
   })
 })

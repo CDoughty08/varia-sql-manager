@@ -95,7 +95,7 @@ describe('a grid whose rows are what commands act on', () => {
     grid.view.dispose(); plain.view.dispose()
   })
 
-  it("picks no row from a column's header or a menu on the corner, where another grid selects the column or everything", async () => {
+  it("picks no row from a column's header, Ctrl+Space or a menu on the corner, where another grid selects the column or everything", async () => {
     const grid = mount({ rows: 5, columns: 3, pickedRows: true }), plain = mount({ rows: 5, columns: 3 })
     await grid.frame(); await plain.frame()
     const press = (on: typeof grid, x: number, y: number, button = 0, shiftKey = false) => {
@@ -108,11 +108,16 @@ describe('a grid whose rows are what commands act on', () => {
     expect(press(grid, ...header, 2)).toBeUndefined()
     expect(press(grid, ...header)).toBeUndefined()
     expect(press(grid, ...corner, 2)).toBeUndefined()
+    // The key for a whole column is still the grid's, so nothing else acts on it.
+    const column = (on: typeof grid) => { expect(on.key(' ', { code: 'Space', ctrlKey: true })).toBe(true); return on.view.currentSelection() }
+    expect(column(plain)?.blocks).toMatchObject([{ kind: 'columns' }])
+    expect(column(grid)).toBeUndefined()
     // The rows picked before stay picked, with or without Shift.
     const picked = press(grid, ...cell)
     expect(picked?.active).toBeDefined()
     expect(press(grid, ...header, 2)).toEqual(picked)
     expect(press(grid, ...header, 0, true)).toEqual(picked)
+    expect(column(grid)).toEqual(picked)
     // The corner still picks every row on a press, as Select All does.
     expect(press(grid, ...corner)).not.toEqual(picked)
     grid.view.dispose(); plain.view.dispose()
