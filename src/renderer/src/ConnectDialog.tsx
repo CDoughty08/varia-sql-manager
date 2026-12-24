@@ -22,6 +22,7 @@ import Icon from './Icon'
 import DialogFooter from './kit/DialogFooter'
 import InlineError, { type ErrorAction } from './kit/InlineError'
 import { SplitSash } from './kit/ResizableSplit'
+import Summary from './kit/Summary'
 import { connectFix } from './connect-fix'
 import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, connectRailLimits, listStep, parseConnectionString, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from './connect-form'
 export type { ConnectIncomingRequest }
@@ -131,7 +132,7 @@ const sections: { title: string; fields: Field[] }[] = [
 export function FailureDetails({ details }: { details: ErrorDetails }) {
   const rows = ([['Error number', details.number], ['Severity', details.class], ['State', details.state], ['Server', details.server]] as const).filter(([, value]) => value !== undefined && value !== '')
   if (!rows.length) return null
-  return <details className="connect-error-details"><summary>Error details</summary><dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></details>
+  return <details className="connect-error-details"><Summary>Error details</Summary><dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></details>
 }
 const storageNotes: Record<NonNullable<SecretStorageState['reason']>, string> = {
   'no-keyring': 'Remember password needs a system keyring (GNOME Keyring or KWallet), and none was detected. On Linux window managers that Chromium does not auto-detect, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6. Passwords are used for this connection only.',
@@ -149,11 +150,11 @@ const userPlaceholders: Partial<Record<AuthenticationMode, string>> = {
   entraMfa: 'user@contoso.com (optional)', entraServicePrincipal: 'Application (client) ID', entraManagedIdentity: 'Client ID (blank: system-assigned)', entraDefault: 'Optional'
 }
 const mfaWaiting = 'Complete the sign-in in your web browser. Waiting up to 3 minutes…'
-const cancelledNotice = 'Connection cancelled.'
-const testCancelledNotice = 'Test cancelled.'
+const cancelledNotice = 'Connection canceled.'
+const testCancelledNotice = 'Test canceled.'
 const settingsDroppedPassword = 'Saved to History. The saved password was for the old settings, so it was forgotten; enter it with Remember password checked and save to keep it.'
 const settingsDroppedPasswordFor = 'Saved to History. The saved password was for the old login settings, so it was forgotten.'
-const saveCancelledNotice = 'Save cancelled. Nothing was saved.'
+const saveCancelledNotice = 'Save canceled. Nothing was saved.'
 const saveTitle = 'Save settings and labels to History. Opens no session.'
 /** What Save will do with a typed password: check it with the server and remember it, or keep only the settings. */
 const keepsPassword = 'Save checks this password with the server, then remembers it.'
@@ -1356,7 +1357,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!alive.current) return
       if (!result.ok) {
         if (result.code === 'CANCELLED') {
-          setChangePasswordError('Password change cancelled.')
+          setChangePasswordError('Password change canceled.')
           setTimeout(() => dialog.current?.querySelector<HTMLInputElement>(changeNeedsCurrent && !currentPasswordInput ? '#connect-current-password' : '#connect-new-password')?.focus(), 0)
         } else {
           setChangePasswordError(result.error)
@@ -1486,7 +1487,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         return true
       // Stop: the form is the user's again, with nothing to report.
       } else if (result.code === 'CANCELLED') {
-        setNotice(meta?.afterPasswordChange ? (meta.changeWarning ? `${meta.changeWarning} Connection cancelled.` : 'Your password was changed, and the connection attempt was cancelled.') : cancelledNotice)
+        setNotice(meta?.afterPasswordChange ? (meta.changeWarning ? `${meta.changeWarning} Connection canceled.` : 'Your password was changed, and the connection attempt was canceled.') : cancelledNotice)
         return false
       } else {
         connections.failAttempt(attempt, result.connectionFailure ?? 'unknown')
@@ -2043,7 +2044,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       clearFolderDrag()
                     }
                   }}>
-                  <summary className="connect-folder-summary" data-folder-summary={folder.id} draggable={!locked && groupedHistory.groups.length > 1}
+                  <Summary className="connect-folder-summary" data-folder-summary={folder.id} draggable={!locked && groupedHistory.groups.length > 1}
                     onDragStart={event => {
                       setDraggingFolderId(folder.id)
                       setDraggingMemberKey(undefined)
@@ -2056,15 +2057,15 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       <button type="button" className="ui-button icon-button" aria-label={`Rename folder ${folder.name}`} title="Rename folder" disabled={locked} onClick={() => { setRenamingFolderId(folder.id); setRenameFolderName(folder.name); setFolderError('') }}><Icon name="edit" /></button>
                       <button type="button" className="ui-button icon-button" aria-label={`Delete folder ${folder.name}`} title="Delete folder (connections move to ungrouped)" disabled={locked} onClick={() => deleteFolder(folder.id, folderIndex)}><Icon name="trash" /></button>
                     </span>
-                  </summary>
+                  </Summary>
                   {profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & Custom Properties.', { folderId: folder.id, keys: folderKeys })}
                 </details>
               })}
               <div className={'connect-ungrouped-drop' + (folderDropTarget === 'ungrouped' ? ' connect-folder-drop-active' : '')}
                 onDragOver={belowFoldersDragOver} onDrop={belowFoldersDrop}>
-                <details open><summary>Favorites ({favorite.length})</summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>
-                {savedOnly.length > 0 && <details open><summary>Saved ({savedOnly.length})</summary>{profileRows(savedOnly, '')}</details>}
-                <details open><summary>Recent Connections ({recent.length})</summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details>
+                <details open><Summary>Favorites ({favorite.length})</Summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>
+                {savedOnly.length > 0 && <details open><Summary>Saved ({savedOnly.length})</Summary>{profileRows(savedOnly, '')}</details>}
+                <details open><Summary>Recent Connections ({recent.length})</Summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details>
               </div>
             </> : <>
               <div className="browse-toolbar"><label htmlFor="browse-scope">Server source</label><select className="ui-field" id="browse-scope" value={scope} disabled={locked} onChange={event => { browseRequest.current++; setBrowseBusy(false); setBrowseNote(''); setScope(event.target.value as typeof scope) }}><option value="local">Local</option><option value="network">Network</option><option value="registered">Registered Servers</option></select>{scope !== 'registered' && <button className="ui-button" data-control-variant="secondary" type="button" disabled={browseBusy || locked} onClick={() => void browse(scope)}>Refresh</button>}</div>
@@ -2213,7 +2214,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       <div className="connect-swatches">
                         {palette.map(([name, color]) => {
                           const selectedSwatch = (labelled.color ?? '').toLowerCase() === color.toLowerCase()
-                          return <button key={name} type="button" className={'connect-swatch-btn' + (selectedSwatch ? ' is-selected' : '')} aria-label={`${name} connection color`} aria-pressed={selectedSwatch} title={name} disabled={locked} style={{ backgroundColor: color ? theme.accent(color) ?? 'var(--varia-connection-default)' : 'var(--varia-connection-default)' }} onClick={() => labelEdit({ color: color || undefined })} />
+                          return <button key={name} type="button" className="connect-swatch-btn" aria-label={`${name} connection color`} aria-pressed={selectedSwatch} title={name} disabled={locked} style={{ backgroundColor: color ? theme.accent(color) ?? 'var(--varia-connection-default)' : 'var(--varia-connection-default)' }} onClick={() => labelEdit({ color: color || undefined })}>{selectedSwatch && <Icon name="check" />}</button>
                         })}
                         <input id="connect-color-custom" className="ui-field connect-color-picker" type="color" aria-label="Custom connection color" title="Custom connection color" disabled={locked} value={connectionPickerColor(labelled.color, active)} onChange={event => labelEdit({ color: event.target.value })} />
                       </div>

@@ -106,7 +106,7 @@ try {
   })
   expect(aboutFooter.compatMode).toBe('CSS1Compat')
   expect(Math.abs(aboutFooter.dialogBottomGap)).toBeLessThan(1)
-  expect(Math.abs(aboutFooter.rightGap - 8)).toBeLessThan(1)
+  expect(Math.abs(aboutFooter.rightGap - 16)).toBeLessThan(1)
   expect(Math.abs(aboutFooter.bottomGap - 8)).toBeLessThan(1)
   // Tab wraps inside the dialog (to the title bar's close button; macOS has its traffic lights instead), and Shift+Tab comes back to Done.
   await aboutWindow.keyboard.press('Tab')

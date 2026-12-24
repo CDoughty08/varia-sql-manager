@@ -409,7 +409,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     The trend compares recent successful runs with a baseline of earlier successes and warns when the recent runs are more than 10% slower.
     Running and unknown outcomes, including when Agent XPs is off, do not count toward the finished rate or streak.
   - **Duration bar chart** uses `ChartView` (`variant: 'bars'`) with theme `charts.*` colors for Succeeded, Failed, Retry, Canceled,
-    Running and Unknown. The dashed line marks the median and the shaded band covers the middle 50% of durations (P25–P75).
+    Running and Unknown. Succeeded is `charts.succeeded`, the same color as in SSIS run history. Unknown is a gray outline, so it reads as no
+    outcome. In high contrast each outcome has its own pattern, in the chart, its key and the step bars. The dashed line marks the median and the shaded band covers the middle 50% of durations (P25–P75).
     Click a bar to select a run or use the arrow keys, Home, End, Enter and Escape. Hover or focus a bar to see details.
     The canvas groups dense bars by pixel column and uses one focus and tooltip element.
     Choose 20, 50, 100 or All (up to 1,000 runs). Each sample reads at most `max(window, 50)` rows and reuses unchanged runs,

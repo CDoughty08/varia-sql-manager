@@ -706,15 +706,15 @@ export default function ExpressionEditorModal({
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExpression('')}>
           Clear
         </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={requestCancel}>
-          Cancel
-        </button>
         <button
           type="button"
           className="ui-button primary"
           onClick={() => onApply(expression)}
         >
           Apply Expression
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={requestCancel}>
+          Cancel
         </button>
       </DialogFooter>
     </div>

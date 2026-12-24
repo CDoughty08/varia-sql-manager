@@ -143,7 +143,7 @@ function statusChipInfo(status: SsisExecutionStatus): { readonly label: string; 
     case 'running': return { label: 'Running', tone: 'accent', icon: 'loading', spin: true }
     case 'succeeded': return { label: 'Succeeded', tone: 'ok', icon: 'pass' }
     case 'failed': return { label: 'Failed', tone: 'err', icon: 'error' }
-    case 'cancelled': return { label: 'Cancelled', tone: 'neutral', icon: 'circle-slash' }
+    case 'cancelled': return { label: 'Canceled', tone: 'neutral', icon: 'circle-slash' }
     default: return { label: 'Idle', tone: 'neutral', icon: 'circle-outline' }
   }
 }
@@ -378,12 +378,12 @@ export default function RunBar({
       className="ui-button ssis-run-btn ssis-validate-btn ssis-run-compactable-md"
       data-control-variant="secondary"
       disabled={validateBlocked}
-      aria-label={validating ? 'Validating...' : 'Validate Package'}
+      aria-label={validating ? 'Validating…' : 'Validate Package'}
       title={effectiveValidateDisabledReason ?? 'Validate this package via Windows SSIS COM Executable.Validate(...) without executing tasks'}
       onClick={onValidatePackage}
     >
       <Icon name={validating ? 'loading' : 'verified'} spin={validating} />
-      <span className="ssis-run-compact-label-md">{validating ? 'Validating...' : 'Validate Package'}</span>
+      <span className="ssis-run-compact-label-md">{validating ? 'Validating…' : 'Validate Package'}</span>
     </button>}
 
     <button

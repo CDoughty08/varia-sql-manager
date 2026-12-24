@@ -56,12 +56,13 @@
 .ssis-props-sort-btn:hover {
   color: var(--varia-foreground);
   background: var(--varia-toolbar-hoverBackground);
-  transition: background var(--varia-motion-fast) var(--varia-motion-easing), color var(--varia-motion-fast) var(--varia-motion-easing);
+  transition: background var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease);
 }
 
 .ssis-props-sort-btn.is-active {
   background: var(--varia-list-activeSelectionBackground);
   color: var(--varia-list-activeSelectionForeground);
+  transition: none;
 }
 
 .ssis-props-search {
@@ -139,7 +140,7 @@
   color: var(--varia-button-secondaryHoverForeground);
   border-color: var(--varia-button-border);
   background: var(--varia-button-secondaryHoverBackground);
-  transition: background var(--varia-motion-fast) var(--varia-motion-easing), color var(--varia-motion-fast) var(--varia-motion-easing);
+  transition: background var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease);
 }
 
 .ssis-props-chip.is-active {
@@ -147,6 +148,7 @@
   color: var(--varia-list-activeSelectionForeground);
   border-color: var(--varia-focusBorder);
   font-weight: 600;
+  transition: none;
 }
 
 .ssis-props-chip-fx {
@@ -191,9 +193,7 @@
   font-family: var(--varia-font-ui);
   font-size: var(--varia-size-xs);
   line-height: var(--varia-line-xs);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-weight: 600;
   display: flex;
   align-items: center;
   gap: var(--varia-space-1);
@@ -204,7 +204,7 @@
 .ssis-props-cat-hdr:hover {
   color: var(--varia-settings-headerForeground);
   background: var(--varia-list-hoverBackground);
-  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+  transition: background var(--varia-motion-fast) var(--varia-motion-ease);
 }
 
 .ssis-props-cat-chevron {
@@ -245,11 +245,12 @@
 
 .ssis-props-row:hover {
   background: var(--varia-list-hoverBackground);
-  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+  transition: background var(--varia-motion-fast) var(--varia-motion-ease);
 }
 
 .ssis-props-row.is-focused {
   background: var(--varia-list-inactiveSelectionBackground);
+  transition: none;
 }
 
 .ssis-props-row-main {
@@ -352,7 +353,7 @@
   color: var(--varia-settings-headerForeground);
   background: var(--varia-toolbar-hoverBackground);
   border-color: var(--varia-button-border);
-  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+  transition: background var(--varia-motion-fast) var(--varia-motion-ease);
 }
 
 .ssis-props-fx-btn.has-expr {
@@ -494,7 +495,7 @@
 .ssis-props-action-btn:hover:not(:disabled) {
   background: var(--varia-toolbar-hoverBackground);
   color: var(--varia-foreground);
-  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+  transition: background var(--varia-motion-fast) var(--varia-motion-ease);
 }
 
 /* Bound expression monospace strip under row */
@@ -514,7 +515,7 @@
 
 .ssis-props-fx-strip:hover:not(:disabled) {
   background: var(--varia-list-activeSelectionBackground);
-  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+  transition: background var(--varia-motion-fast) var(--varia-motion-ease);
 }
 
 .ssis-props-fx-strip:disabled {
@@ -688,7 +689,7 @@
   min-width: 0;
   min-height: 0;
   background: var(--varia-sideBar-background);
-  color: var(--varia-sideBar-foreground);
+  color: var(--varia-foreground);
   outline: none;
 }
 
@@ -775,7 +776,6 @@
   gap: var(--varia-space-2);
   padding: 0 var(--varia-space-2);
   border-top: 1px solid var(--varia-panel-border);
-  background: var(--varia-sideBarSectionHeader-background);
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
 }
@@ -832,7 +832,18 @@
   filter: brightness(1.08);
 }
 
-.ssis-protection-pill-btn:focus-visible {
-  outline: 1px solid var(--varia-focusBorder);
-  outline-offset: 1px;
+@media (forced-colors: active) {
+  :is(.ssis-props-sort-btn.is-active, .ssis-props-chip.is-active, .ssis-props-fx-btn.has-expr):is(*, :hover:not(:disabled)) {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .ssis-props-chip.is-active .ssis-props-chip-count {
+    color: HighlightText;
+  }
+  .ssis-props-row.is-focused {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }

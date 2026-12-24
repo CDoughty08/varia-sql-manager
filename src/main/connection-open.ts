@@ -49,7 +49,7 @@ interface Owned {
 }
 interface Mutation { readonly id: string; readonly kind: 'password' | 'database'; readonly generation: number; readonly handles: readonly BackendConnectionHandle[]; readonly password?: string }
 const handleKey = (handle: BackendConnectionHandle) => `${handle.generation}:${handle.id}`
-const cancelled = () => new BackendError('CANCELLED', 'The connection request was cancelled.')
+const cancelled = () => new BackendError('CANCELLED', 'The connection request was canceled.')
 
 /** A failed native result check can still contain a newly registered handle. Clean up only a valid current handle. */
 export async function validateOpenedConnection(value: unknown, generation: number, close: (handle: BackendConnectionHandle) => Promise<unknown>): Promise<ConnectionInfo> {

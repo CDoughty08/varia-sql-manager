@@ -404,7 +404,7 @@ describe('SsisProjectVault', () => {
           }
           if (method === 'ssisStudio.loadProject') {
             await new Promise<void>(resolve => { releasePendingLoad = resolve })
-            throw new Error('Cancelled')
+            throw new Error('Canceled')
           }
           if (method === 'ssisStudio.closeSolution') return { closed: true } as never
           throw new Error(`Unexpected RPC: ${method}`)

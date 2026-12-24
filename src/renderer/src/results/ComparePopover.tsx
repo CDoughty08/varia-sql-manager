@@ -228,10 +228,10 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
       </div>
       <div className="compare-foot">
         <span className="compare-gap" />
-        <button type="button" onClick={dismiss}>Cancel</button>
         <button type="submit" className="primary" disabled={!label.trim()} aria-disabled={pinning || undefined}>
           {pinning ? <><Icon name="loading" spin /> Pinning…</> : <><Icon name="pin" /> Pin Baseline</>}
         </button>
+        <button type="button" onClick={dismiss}>Cancel</button>
       </div>
     </form>, host)}
   </>
@@ -653,21 +653,21 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
         </section>}
         {filtered.length > 0 && <p className="compare-note warning"><Icon name="filter" /><span>{filtered.map(item => item.kind === 'sameTab' ? distinctName(item.entry, tab.sets) : item.name).join(' and ')} {filtered.length > 1 ? 'are' : 'is'} sorted or filtered here. The comparison uses all the stored rows, in their own order.</span></p>}
         {/* Mounted, and in the accessibility tree, while the popover is, so a failure written into it is read out. */}
-        <p className={(statusError ?? picker.error) ? 'compare-note error' : picker.cancelled ? 'compare-note' : 'visually-hidden'} role="status">{statusError ?? picker.error ?? (picker.cancelled ? 'Comparison cancelled.' : '')}</p>
+        <p className={(statusError ?? picker.error) ? 'compare-note error' : picker.cancelled ? 'compare-note' : 'visually-hidden'} role="status">{statusError ?? picker.error ?? (picker.cancelled ? 'Comparison canceled.' : '')}</p>
         {/* All rows did not fit: the same comparison with Changes only, from here. */}
         {picker.refusedRows && sides && <button type="button" className="compare-refused-action" onClick={() => void start(0)}>Show changes only</button>}
       </div>
       <div className="compare-foot">
         <label className="compare-exact" title="Case and trailing spaces count"><input type="checkbox" checked={picker.exact} onChange={event => compare.setExact(tabId, event.target.checked)} /> Exact text</label>
         <span className="compare-gap" />
-        {running && sides
-          ? <button type="button" onClick={() => compare.cancel(tabId, sides.oldSide.id, sides.newSide.id)}>Cancel</button>
-          : <button type="button" onClick={dismiss}>Close</button>}
         {/* Only aria-disabled while its comparison runs, so the keyboard focus stays on it and a failure is met there. */}
         <button ref={button} type="submit" className="primary" disabled={!sides} aria-disabled={running || undefined}
           title={sides ? update ? `Updates “${shown ? entryName(shown) : title}” to compare text ${picker.exact ? 'exactly' : 'by collation'}` : `${shown ? 'Shows' : 'Opens'} “${title}”, a copy that stays when its inputs close` : undefined}>
           {running ? <><Icon name="loading" spin /> Comparing…</> : update ? 'Update' : shown ? 'Show It' : 'Compare'}
         </button>
+        {running && sides
+          ? <button type="button" onClick={() => compare.cancel(tabId, sides.oldSide.id, sides.newSide.id)}>Cancel</button>
+          : <button type="button" onClick={dismiss}>Close</button>}
       </div>
     </form>, host)}
   </>

@@ -2381,7 +2381,7 @@ export default function PackageDesignerTab({
     // P1-23: If user clicks Stop during launch before a new runId exists, abort the launch instead of stopping an old completed runId.
     if (startingExecutionRef.current && !runId) {
       launchAbortedRef.current = true
-      setExecNotice('Cancelling package launch…')
+      setExecNotice('Canceling package launch…')
       return
     }
     const id = runId ?? execState?.runId

@@ -13,10 +13,10 @@ export interface SsisFocusHost {
 }
 interface Documents { get(id: string): { readonly loading: boolean } | undefined; subscribe(listener: () => void): () => void }
 
-/** A catalog form's or question's first control: its first field (a radio group's chosen option, as Tab enters it), else its first button (Cancel). */
+/** A catalog form's or question's first control: its first field (a radio group's chosen option, as Tab enters it), else a question's safe answer, never the button that acts. */
 export function panelTarget(panel: HTMLElement): HTMLElement | null {
   const field = panel.querySelector<HTMLElement>(':is(input, select, textarea):not(:disabled)')
-  return (field?.matches('[type="radio"]') ? panel.querySelector<HTMLElement>('input[type="radio"]:checked') : null) ?? field ?? panel.querySelector<HTMLElement>('button:not(:disabled)')
+  return (field?.matches('[type="radio"]') ? panel.querySelector<HTMLElement>('input[type="radio"]:checked') : null) ?? field ?? panel.querySelector<HTMLElement>('button[data-safe-answer]') ?? panel.querySelector<HTMLElement>('button:not(:disabled)')
 }
 const panelUses = new WeakMap<Element, number>()
 let lastUse = 0

@@ -4464,11 +4464,11 @@ describe('SqlFormattingService notices', () => {
       noUi.formatSql.mockResolvedValueOnce(rewriting(spanResult('SELECT 1', 43, true)))
       expect((await noUi.svc.formatDocumentDetailed(nEd.editor, undefined)).status).toBe('cancelled')
       expect(n.model.getValue()).toBe('select 1')
-      expect(shown()).toEqual([expect.stringMatching(/lines 43–55.*source left unchanged\.$/), 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'])
+      expect(shown()).toEqual([expect.stringMatching(/lines 43–55.*source left unchanged\.$/), 'SQL formatting canceled: Rewrite confirmation UI is unavailable.'])
       // The statement fixed: the run found nothing to skip, so the warning goes.
       noUi.formatSql.mockResolvedValueOnce(rewriting(makeFormatResult('SELECT 1')))
       expect((await noUi.svc.formatDocumentDetailed(nEd.editor, undefined)).status).toBe('cancelled')
-      expect(shown()).toEqual(['SQL formatting cancelled: Rewrite confirmation UI is unavailable.'])
+      expect(shown()).toEqual(['SQL formatting canceled: Rewrite confirmation UI is unavailable.'])
     } finally {
       noUi.svc.dispose()
       noUi.notifications.dispose()

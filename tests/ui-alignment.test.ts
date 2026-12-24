@@ -103,7 +103,7 @@ describe('UI alignment', () => {
   })
 
   it('lays property-grid Options pages out like the form pages', () => {
-    expect(rule('.options-dialog .options-list')).toContain('padding: 0 20px 18px;')
+    expect(rule('.options-dialog .options-list')).toContain('padding: 0 var(--varia-space-4) 18px;')
     expect(rule('.options-dialog .options-list .options-category')).toContain('border-bottom: 1px solid var(--varia-dialog-separatorBackground);')
     expect(rule('.options-dialog .options-list .options-row')).toContain('min(268px, 44%)')
   })

@@ -683,12 +683,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       failed = response.ok ? [...response.value.uncancellable, ...response.value.jobs.filter(job => !job.cancelled).map(job => job.jobId)].filter(id => targets.includes(id)).concat(targets.filter(id => !known!.has(id))) : []
       // A commit before the cancel, an unknown outcome or a session not ended: never unseen.
       if (response.ok && !this.disposed) for (const text of cancelNotesText(name, response.value.jobs.filter(job => targets.includes(job.jobId)))) { this.notify?.(text); said = true }
-      if (!response.ok && !this.disposed) { this.notify?.(`${name}: its BigQuery jobs could not be cancelled. ${response.error}`); said = true }
+      if (!response.ok && !this.disposed) { this.notify?.(`${name}: its BigQuery jobs could not be canceled. ${response.error}`); said = true }
     } catch { failed = [] }
     // Main dropped the records it read for the cancel (what could not be cancelled stays in BigQuery's job history); a
     // job the tab started meanwhile keeps its record.
     if (failed.length) said = true
-    if (failed.length && !this.disposed) this.notifyJobs?.(`${name}: ${failed.length === 1 ? `BigQuery job ${failed[0]} could not be cancelled` : `BigQuery jobs ${failed.join(', ')} could not be cancelled`}. Cancel ${failed.length === 1 ? 'it' : 'them'} in BigQuery's job history.`, failed)
+    if (failed.length && !this.disposed) this.notifyJobs?.(`${name}: ${failed.length === 1 ? `BigQuery job ${failed[0]} could not be canceled` : `BigQuery jobs ${failed.join(', ')} could not be canceled`}. Cancel ${failed.length === 1 ? 'it' : 'them'} in BigQuery's job history.`, failed)
     return said
   }
   /**
@@ -704,7 +704,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (!review || review.answer !== 'cancel' || !review.cancel || this.disposed) return
     for (const text of cancelNotesText('BigQuery', review.cancel.jobs)) this.notify?.(text)
     const failed = [...review.cancel.uncancellable, ...review.cancel.jobs.filter(job => !job.cancelled).map(job => job.jobId)]
-    if (failed.length) this.notifyJobs?.(`${failed.length === 1 ? `BigQuery job ${failed[0]} could not be cancelled` : `BigQuery jobs ${failed.join(', ')} could not be cancelled`}. Cancel ${failed.length === 1 ? 'it' : 'them'} in BigQuery's job history.`, failed)
+    if (failed.length) this.notifyJobs?.(`${failed.length === 1 ? `BigQuery job ${failed[0]} could not be canceled` : `BigQuery jobs ${failed.join(', ')} could not be canceled`}. Cancel ${failed.length === 1 ? 'it' : 'them'} in BigQuery's job history.`, failed)
   }
   /**
    * Whether the tab holds a BigQuery job (docs/bigquery.md, The prompt): its query or re-attach runs, it holds job references
@@ -1807,7 +1807,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         this.dispatchingStatements.delete(queryId)
         if (reservation.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
           code = 'CANCELLED'
-          throw new Error('Statement cancelled before execution.')
+          throw new Error('Statement canceled before execution.')
         }
       }
       submitted = true
@@ -2089,7 +2089,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         const response = leave ? await this.api.cancel(running.queryId, { detach: true }) : await this.api.cancel(running.queryId)
         if (!response.ok) throw new Error(response.error)
         if (!response.value.cancelled) throw new Error('The backend no longer has this query running.')
-      } catch (error) { this.notify?.(`Close Results: the job could not be ${leave ? 'left running' : 'cancelled'}. ${errorText(error)}`); return false }
+      } catch (error) { this.notify?.(`Close Results: the job could not be ${leave ? 'left running' : 'canceled'}. ${errorText(error)}`); return false }
     }
     if (!current()) return false
     try { await run } catch (error) { this.notify?.(`Close Results: ${errorText(error)}`); return false }
@@ -2277,7 +2277,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const stopped = Promise.all(prepared.stopping.map(tab => this.runs.get(tab.id)?.catch(() => {})))
     await Promise.race([stopped, this.wait(cancelSettleMs)])
     if (strict && prepared.stopping.some(tab => this.getSnapshot()[tab.id]?.running?.queryId === tab.queryId))
-      throw new Error('A cancelled query has not reported completion. Its outcome may be unknown; no tabs were closed. Review its state before trying again.')
+      throw new Error('A canceled query has not reported completion. Its outcome may be unknown; no tabs were closed. Review its state before trying again.')
   }
   dispose(): void { this.disposed = true; this.requestedAttach.clear(); this.startedBigQueryJobs.clear(); for (const timer of this.txnWarningTimers.values()) clearTimeout(timer); this.txnWarningTimers.clear(); this.txnWarnedOpenedAt.clear(); for (const gated of this.gated.values()) gated.stop.abort(); this.gated.clear(); this.subscription.dispose(); this.statistics.dispose(); this.sources.clear(); this.executionVersions.clear(); this.clearListeners(); this.publish({}) }
 }

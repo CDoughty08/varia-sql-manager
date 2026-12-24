@@ -16,6 +16,7 @@ import {
   snapWorldPosition
 } from '../core/pixi-canvas'
 import { uiFontFamily } from '../fonts'
+import type { SystemColors } from '../live/ChartView'
 import { SpatialIndex, fit, intersects, resizeCamera, viewport, zoomAt, type Camera } from '../plans/geometry'
 import type { LabelPool } from '../plans/labels'
 import type { DeadlockLayout, DeadlockLayoutNode } from './layout'
@@ -104,6 +105,35 @@ export function deadlockCanvasColors(colors: Readonly<Record<string, string>>): 
     waiterBadgeBg,
     waiterBadgeFg,
     gridDot
+  }
+}
+
+/** The graph in the system colours: the victim's header is inverted and the selected card takes the selection colour;
+ *  Owner and Waiter edges differ by their dash. */
+export function deadlockSystemColors({ text, canvas, gray, highlight }: SystemColors & { readonly highlight: string }): DeadlockCanvasColors {
+  return {
+    background: canvas,
+    card: canvas,
+    resourceCard: canvas,
+    headerBg: canvas,
+    text,
+    muted: text,
+    border: text,
+    accent: highlight,
+    victimBg: text,
+    victimFg: canvas,
+    victimBorder: text,
+    victimPillBg: canvas,
+    victimPillFg: text,
+    survivorBg: canvas,
+    survivorFg: text,
+    ownerEdge: text,
+    ownerBadgeBg: canvas,
+    ownerBadgeFg: text,
+    waiterEdge: text,
+    waiterBadgeBg: canvas,
+    waiterBadgeFg: text,
+    gridDot: gray
   }
 }
 

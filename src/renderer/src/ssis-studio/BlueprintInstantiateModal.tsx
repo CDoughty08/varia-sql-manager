@@ -544,9 +544,6 @@ export default function BlueprintInstantiateModal({
       </div>
 
       <div className="ssis-bp-footer">
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
-          Cancel
-        </button>
         <button
           type="submit"
           className="ui-button primary"
@@ -554,6 +551,9 @@ export default function BlueprintInstantiateModal({
         >
           <Icon name={busy ? 'loading' : 'insert'} spin={busy} />
           <span>{busy ? 'Inserting…' : 'Insert Blueprint'}</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
+          Cancel
         </button>
       </div>
     </form>

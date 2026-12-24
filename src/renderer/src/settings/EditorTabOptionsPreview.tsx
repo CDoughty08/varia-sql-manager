@@ -494,6 +494,7 @@ export default function EditorTabOptionsPreview({
                     className={selected ? 'tab-studio-swatch is-active' : 'tab-studio-swatch'}
                     style={{ backgroundColor: sw.hex }}
                     aria-label={`${sw.name} (${sw.hex})`}
+                    aria-pressed={selected}
                     title={`${sw.name} (${sw.hex})`}
                     onClick={() => onChange('textEditor.editorTab.indicatorCustomColor', sw.hex)}
                   />

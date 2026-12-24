@@ -14,6 +14,7 @@ import {
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import QueryHistoryPanel from '../src/renderer/src/history/QueryHistoryPanel'
+import { QueryHistoryOptionsSection } from '../src/renderer/src/settings/QueryHistoryOptionsSection'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, connectionOptions, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -782,11 +783,12 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     const clearBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Clear History'))!
     expect(clearBtn.matches('.ui-button[data-control-variant="secondary"]:not(.state-chip-trigger)')).toBe(true)
     await act(async () => { clearBtn.click(); await Promise.resolve() })
-    // M1: Clear History popover portals via StateChipPopover into document.body with Cancel first and focused
+    // M1: Clear History popover portals via StateChipPopover into document.body with Cancel last and focused
     const popover = document.body.querySelector('.state-chip-popover')!
     expect(popover).not.toBeNull()
     const popoverButtons = [...popover.querySelectorAll('button')]
-    expect(popoverButtons[0]?.textContent?.trim()).toBe('Cancel')
+    expect(popoverButtons.at(-1)?.textContent?.trim()).toBe('Cancel')
+    expect(document.activeElement).toBe(popoverButtons.at(-1))
     expect(popoverButtons.find(btn => btn.textContent === 'Clear All')?.matches('.ui-button.danger')).toBe(true)
     const keepPinnedBtn = popoverButtons.find(btn => btn.textContent === 'Keep Pinned')!
     await act(async () => { keepPinnedBtn.click(); await Promise.resolve() })
@@ -1011,7 +1013,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(fake.entries[0]!.errorSummary).toContain('timed out')
 
     // 3. Same-engine cancel
-    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Cancelled by user' })
+    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Canceled by user' })
     await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
     await vi.waitFor(() => expect(fake.entries).toHaveLength(4))
     expect(fake.entries[0]!.status).toBe('cancelled')
@@ -1063,7 +1065,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(bqEntry.preview).toContain('analytics.users')
 
     // 5. Cross-engine cancel emits two cancelled entries
-    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Cancelled' })
+    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Canceled' })
     await fixture.queries.executeMulti(crossTab.id, {
       mode: 'crossEngineReadOnly',
       scripts: { sqlserver: 'SELECT 10;', bigquery: 'SELECT 20;' }
@@ -1225,5 +1227,61 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     fake.api.clear = vi.fn(async () => ({ ok: false as const, error: 'Storage temporarily locked.' }))
     const failedClear = await fixture.queryHistory.clearHistory(false)
     expect(failedClear).toEqual({ ok: false, deleted: 0, error: 'Storage temporarily locked.' })
+  })
+})
+
+describe('Clear History in Options', () => {
+  const open = async (pinned: boolean) => {
+    const fake = createFakeHistoryApi()
+    for (const sqlText of ['SELECT 1', 'SELECT 2']) await fake.api.record({ sqlText, dialect: 'sqlserver', server: 'server-a', status: 'succeeded', durationMs: 1 })
+    if (pinned) await fake.api.togglePin(fake.entries[0]!.id, true)
+    vi.stubGlobal('varia', { queryHistory: fake.api })
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => root.render(createElement(QueryHistoryOptionsSection)))
+    const button = (name: string) => [...container.querySelectorAll('button')].find(item => item.textContent?.trim() === name)
+    const click = (name: string) => act(async () => button(name)!.click())
+    return { ...fake, container, button, click, close: async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals() } }
+  }
+
+  it.each([false, true])('keeps the button in place while it asks, so a second click deletes nothing (pinned entries: %s)', async pinned => {
+    const view = await open(pinned)
+    try {
+      const ask = view.button('Clear History…')!
+      await view.click('Clear History…')
+      const question = view.container.querySelector('[role="group"][aria-label="Confirm Clear History"]')!
+      expect([...question.querySelectorAll('button')].map(item => item.textContent)).toEqual([...pinned ? ['Clear Unpinned Only'] : [], 'Confirm Clear All', 'Cancel'])
+      expect(view.button('Clear History…')).toBe(ask)
+      expect(ask.getAttribute('aria-disabled')).toBe('true')
+      expect(ask.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // The second click of a double-click: it leaves the focus on Cancel, too.
+      expect(ask.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))).toBe(false)
+      await view.click('Clear History…')
+      expect(view.api.clear).not.toHaveBeenCalled()
+      expect(document.activeElement?.textContent).toBe('Cancel')
+    } finally { await view.close() }
+  })
+
+  it('returns the focus to the button that asked, however the question is answered', async () => {
+    const view = await open(true)
+    try {
+      const ask = view.button('Clear History…')!
+      await view.click('Clear History…'); await view.click('Cancel')
+      expect(document.activeElement).toBe(ask)
+      await view.click('Clear History…')
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await act(async () => { document.activeElement!.dispatchEvent(escape) })
+      expect([escape.defaultPrevented, view.button('Cancel'), document.activeElement]).toEqual([true, undefined, ask])
+      expect(view.api.clear).not.toHaveBeenCalled()
+      await view.click('Clear History…'); await view.click('Clear Unpinned Only')
+      expect(view.api.clear).toHaveBeenLastCalledWith({ keepPinned: true })
+      expect(document.activeElement).toBe(ask)
+      await view.click('Clear History…'); await view.click('Confirm Clear All')
+      expect(view.api.clear).toHaveBeenLastCalledWith({ keepPinned: false })
+      expect(view.container.textContent).toContain('Cleared 1 history entry.')
+      // Nothing is left to clear, and the focus is still in the dialog.
+      expect([document.activeElement, ask.getAttribute('aria-disabled')]).toEqual([ask, 'true'])
+    } finally { await view.close() }
   })
 })

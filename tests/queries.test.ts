@@ -214,7 +214,7 @@ describe('query orchestration', () => {
     expect(f.queryApi.cancel).not.toHaveBeenCalled()
     f.queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'proceed' })
     f.queryApi.cancel.mockImplementationOnce(async () => {
-      pending.resolve({ ok: false, code: 'CANCELLED', error: 'Cancelled; capture cleanup completed.' })
+      pending.resolve({ ok: false, code: 'CANCELLED', error: 'Canceled; capture cleanup completed.' })
       return { ok: true, value: { cancelled: true } }
     })
     expect(await f.queries.confirmSessions('close', [f.tab.id])).toEqual(new Map([[f.tab.id, 'rollback']]))
@@ -270,7 +270,7 @@ describe('query orchestration', () => {
     const run = queries.estimate()
     queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'commit' })
     queryApi.cancel.mockImplementationOnce(async () => {
-      pending.resolve({ ok: false, error: 'Estimate cancelled.', code: 'CANCELLED' })
+      pending.resolve({ ok: false, error: 'Estimate canceled.', code: 'CANCELLED' })
       return { ok: true, value: { cancelled: true } }
     })
     expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map([[tab.id, 'commit']]))
@@ -291,7 +291,7 @@ describe('query orchestration', () => {
     expect(queries.isRunning(tab.id)).toBe(true)
     queryApi.querySessionState.mockResolvedValueOnce({ ok: true, value: { transactionCount: 0, checked: true } })
     queryApi.cancel.mockImplementationOnce(async () => {
-      pending.resolve({ ok: false, error: 'Estimate cancelled.', code: 'CANCELLED' })
+      pending.resolve({ ok: false, error: 'Estimate canceled.', code: 'CANCELLED' })
       return { ok: true, value: { cancelled: true } }
     })
     expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map())

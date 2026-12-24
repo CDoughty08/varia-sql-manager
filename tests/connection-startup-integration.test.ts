@@ -181,7 +181,7 @@ describe('workbench startup connection owner', () => {
       const paused = value.binding.scheduler.beginManual()
       let settled = false
       const active = value.binding.scheduler.whenActiveSettled().then(() => { settled = true })
-      reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })
+      reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
       await Promise.resolve()
       await Promise.resolve()
       expect(value.api.cancelConnectionRequests).toHaveBeenCalledTimes(1)
@@ -194,7 +194,7 @@ describe('workbench startup connection owner', () => {
       await value.binding.scheduler.whenIdle()
       expect(value.api.connect).toHaveBeenCalledTimes(2)
       expect(value.api.execute).not.toHaveBeenCalled()
-    } finally { reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' }); drained.resolve({ ok: true, value: { cancelled: 1 } }); value.dispose() }
+    } finally { reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }); drained.resolve({ ok: true, value: { cancelled: 1 } }); value.dispose() }
   })
 
   it('defers receipts and queued servers across a busy document task, then attaches every wanted query once', async () => {
@@ -290,7 +290,7 @@ describe('workbench startup connection owner', () => {
       await value.binding.scheduler.whenIdle()
       expect(value.api.connect).toHaveBeenCalledTimes(1)
       expect(value.api.acceptConnectionRequest).not.toHaveBeenCalled()
-    } finally { reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' }); value.dispose() }
+    } finally { reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }); value.dispose() }
   })
 
   it.each([false, true])('redirects accepted startup work to its canonical target while busy, respecting source removal=%s', async removeSource => {
@@ -397,6 +397,6 @@ describe('workbench startup connection owner', () => {
       expect(value.documents.get(wanted[1])?.connectionId).toBe(id(52))
       expect(value.documents.get(wanted[2])?.connectionId).toBe(id(53))
       expect(value.api.execute).not.toHaveBeenCalled()
-    } finally { first.resolve({ ok: false, error: 'Cancelled.' }); second.resolve({ ok: false, error: 'Cancelled.' }); value.dispose() }
+    } finally { first.resolve({ ok: false, error: 'Canceled.' }); second.resolve({ ok: false, error: 'Canceled.' }); value.dispose() }
   })
 })

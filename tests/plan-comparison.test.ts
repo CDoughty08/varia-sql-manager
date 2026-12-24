@@ -211,7 +211,7 @@ describe('immutable comparison inputs', () => {
     [{ key: 'source', label: 'Plan', captureType: 'estimated', batchNumber: 2, iteration: 3, incomplete: true, read: async () => ({ text: '<original/>', truncated: true }) }])
     const input = snapshotInput(history.getSnapshot().entries[0])
     history.clear(true); history.dispose()
-    expect(input.provenance).toContain('Estimated · Query session · cancelled · Partial execution · Incomplete document · Truncated XML · Batch 2, repetition 3')
+    expect(input.provenance).toContain('Estimated · Query session · canceled · Partial execution · Incomplete document · Truncated XML · Batch 2, repetition 3')
     expect(await input.source.read(new AbortController().signal)).toBe('<original/>')
     expect(input.source.key).toBe('source')
   })

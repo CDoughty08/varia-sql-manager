@@ -60,6 +60,9 @@ export interface ChartEnvironment {
   clearTimeout(handle: unknown): void
 }
 
+/** A bar's look under forced colors, all in one color: filled, diagonal lines, level lines, dots, an outline, or a dashed outline. */
+export type ChartBarPattern = 'solid' | 'hatched' | 'lined' | 'dotted' | 'hollow' | 'dashed'
+
 /** Configuration for `variant: 'bars'` (categorical/outcome-colored vertical duration bars with median & IQR overlays). */
 export interface ChartBarsConfig {
   readonly band?: readonly [number, number]
@@ -71,8 +74,10 @@ export interface ChartBarsConfig {
   readonly colorAt: (index: number) => ChartSeriesColor | ChartStatusColor
   readonly priorityAt?: (index: number) => number
   readonly stripedAt?: (index: number) => boolean
+  /** Bars drawn as an outline alone, or as a broken column where there is no room for one. */
+  readonly hollowAt?: (index: number) => boolean
   /** Visual pattern for high-contrast forced-colors mode so outcomes stay distinguishable without hue. */
-  readonly patternAt?: (index: number) => 'solid' | 'hatched' | 'hollow'
+  readonly patternAt?: (index: number) => ChartBarPattern
   readonly revision: string
 }
 
@@ -729,6 +734,23 @@ export class ChartView implements Disposable {
     context.fillText(layout.elapsed ? formatElapsed(layout.span) : layout.relative ? 'now' : formatClock(layout.start + layout.span), layout.right, below)
   }
 
+  /** A bar's outline, or a broken column where its two sides would touch and read as a filled bar. */
+  private drawHollow(context: CanvasRenderingContext2D, color: string, x: number, top: number, width: number, height: number): void {
+    context.strokeStyle = color
+    if (width >= 3) {
+      context.lineWidth = 1
+      context.strokeRect(x + 0.5, top + 0.5, width - 1, height - 1)
+      return
+    }
+    context.lineWidth = width
+    context.setLineDash([2, 2])
+    context.beginPath()
+    context.moveTo(x + width / 2, top + height)
+    context.lineTo(x + width / 2, top)
+    context.stroke()
+    context.setLineDash([])
+  }
+
   /** Outcome-colored duration bars with optional IQR band, dashed median reference line, and dense-column reduction. */
   private drawBars(context: CanvasRenderingContext2D, ring: RingReader, layout: Layout, y: (value: number) => number, snap: (value: number) => number, surface: string, forced: boolean): void {
     const cfg = this.bars!
@@ -743,7 +765,7 @@ export class ChartView implements Disposable {
       const bandH = Math.max(0, bottomY - topY)
       if (bandH > 0) {
         if (!forced) {
-          context.fillStyle = this.color('charts.blue', 'gray', forced)
+          context.fillStyle = this.color('charts.succeeded', 'gray', forced)
           context.globalAlpha = 0.16
           context.fillRect(layout.left, topY, plotW, bandH)
           context.globalAlpha = 1
@@ -771,34 +793,37 @@ export class ChartView implements Disposable {
         const fill = this.color(cfg.colorAt(i), 'text', forced)
         const striped = cfg.stripedAt?.(i) ?? false
         if (forced) {
-          const pattern = cfg.patternAt?.(i) ?? (striped ? 'hollow' : 'solid')
-          if (pattern === 'hollow') {
-            context.fillStyle = surface
-            context.fillRect(bx, barTop, barW, barH)
+          const pattern = cfg.patternAt?.(i) ?? (striped ? 'dashed' : 'solid')
+          context.fillStyle = pattern === 'solid' ? fill : surface
+          context.fillRect(bx, barTop, barW, barH)
+          if (pattern !== 'solid') {
             context.strokeStyle = fill
             context.lineWidth = 1
-            if (striped) context.setLineDash([2, 2])
+            if (pattern === 'dashed') context.setLineDash([2, 2])
             context.strokeRect(bx + 0.5, barTop + 0.5, Math.max(0.5, barW - 1), Math.max(0.5, barH - 1))
-            if (striped) context.setLineDash([])
-          } else if (pattern === 'hatched') {
-            context.fillStyle = surface
-            context.fillRect(bx, barTop, barW, barH)
-            context.strokeStyle = fill
-            context.lineWidth = 1
-            context.strokeRect(bx + 0.5, barTop + 0.5, Math.max(0.5, barW - 1), Math.max(0.5, barH - 1))
-            context.beginPath()
-            const step = 4
-            for (let d = step; d < barW + barH; d += step) {
-              const x0 = bx + Math.max(0, d - barH), y0 = barTop + Math.min(barH, d)
-              const x1 = bx + Math.min(barW, d), y1 = barTop + Math.max(0, d - barW)
-              context.moveTo(x0, y0)
-              context.lineTo(x1, y1)
+            if (pattern === 'dotted') context.setLineDash([1, 2])
+            if (pattern === 'hatched') {
+              context.beginPath()
+              const step = 4
+              for (let d = step; d < barW + barH; d += step) {
+                const x0 = bx + Math.max(0, d - barH), y0 = barTop + Math.min(barH, d)
+                const x1 = bx + Math.min(barW, d), y1 = barTop + Math.max(0, d - barW)
+                context.moveTo(x0, y0)
+                context.lineTo(x1, y1)
+              }
+              context.stroke()
+            } else if (pattern === 'lined' || pattern === 'dotted') {
+              context.beginPath()
+              for (let d = 3; d < barH; d += 3) {
+                context.moveTo(bx, layout.bottom - d + 0.5)
+                context.lineTo(bx + barW, layout.bottom - d + 0.5)
+              }
+              context.stroke()
             }
-            context.stroke()
-          } else {
-            context.fillStyle = fill
-            context.fillRect(bx, barTop, barW, barH)
+            context.setLineDash([])
           }
+        } else if (cfg.hollowAt?.(i)) {
+          this.drawHollow(context, fill, bx, barTop, barW, barH)
         } else if (striped) {
           context.fillStyle = fill
           context.globalAlpha = 0.32
@@ -845,8 +870,12 @@ export class ChartView implements Disposable {
         const barH = Math.max(3, layout.bottom - barTop)
         const bx = layout.left + col * (plotW / cols)
         const bw = Math.max(1, plotW / cols)
-        context.fillStyle = this.color(cfg.colorAt(bestIdx), 'text', forced)
-        context.fillRect(bx, barTop, bw, barH)
+        const fill = this.color(cfg.colorAt(bestIdx), 'text', forced)
+        if (cfg.hollowAt?.(bestIdx)) this.drawHollow(context, fill, bx, barTop, bw, barH)
+        else {
+          context.fillStyle = fill
+          context.fillRect(bx, barTop, bw, barH)
+        }
         if (hasSelected || hasActive) {
           const lineW = hasSelected ? 1.5 : 1
           if (forced) {

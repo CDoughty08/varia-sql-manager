@@ -98,13 +98,13 @@ try {
   await expect(gridCell(statistics, 4, 1)).toHaveText('1')
   await expect(page.getByLabel('Statistics execution').getByRole('option')).toContainText(['live plan'])
   // Cancel a later long statement: earlier completed plans and every GO repetition remain distinct.
-  step = 'cancelling repeated batches'
+  step = 'canceling repeated batches'
   await sql("SET STATISTICS XML OFF; SELECT TOP (1) name AS before_live FROM sys.all_objects ORDER BY object_id;\nGO 2\n" + aggregate.replace('CROSS JOIN source b', 'CROSS JOIN source b CROSS JOIN source c'))
   await outputView(page, /^Execution plan/).click()
   await expect(planViewer(page).getByRole('button', { name: 'Live', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   await queryBarButton(page, 'Cancel').click()
-  await expect(outputStatus(page)).toContainText(/^Cancelled/, { timeout: 30_000 })
+  await expect(outputStatus(page)).toContainText(/^Canceled/, { timeout: 30_000 })
   await expect(planViewer(page).getByRole('combobox', { name: 'Plan statement' }).getByRole('option')).toHaveCount(3)
   await page.screenshot({ path: resolve('artifacts/live-plan-partial.png') })
   console.log('Live Plan: cancellation preserved GO repetitions and partial data.')
@@ -129,7 +129,7 @@ try {
   step = 'large saved plan'
   await checkLargePlan({ application, page, profile, expect })
   expect(errors).toEqual([])
-  console.log('Live Plan: changing real operator rows; stable Pixi canvas, zoom and selection through actual capture; cancelled partial plan and GO repetitions.')
+  console.log('Live Plan: changing real operator rows; stable Pixi canvas, zoom and selection through actual capture; canceled partial plan and GO repetitions.')
 } catch (error) {
   console.error(`Live Plan failed during ${step}.`)
   console.error(error)
