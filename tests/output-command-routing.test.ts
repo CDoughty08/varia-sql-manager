@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { VariaApi } from '../src/shared/contracts'
 import { deferred } from './fixtures/documents'
@@ -87,6 +88,11 @@ describe('output commands addressed to another query', () => {
       expect(queryOwnsFocus(documents, a)).toBe(true)
     } finally { popout.closed = true }
     expect(queryOwnsFocus(documents, a)).toBe(false)
+  })
+
+  it('is what the workbench asks before a refused run takes the caret and the focus', () => {
+    // Without it QueryService asks only whether the query is the active one, and pulls the user out of a search box.
+    expect(readFileSync('src/renderer/src/core/workbench.ts', 'utf8')).toContain('queries.followUser = id => followUser(documents, id)')
   })
 
   it('stays with a user who ran the query from elsewhere in the window, until they go on to something else', async () => {

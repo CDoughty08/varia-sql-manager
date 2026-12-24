@@ -589,6 +589,29 @@ describe('refined 2-line DocumentTab', () => {
     }
   })
 
+  it('says a run that is not sent yet is checked or waits, never that it executes, in its mark, description, tooltip and Close', async () => {
+    const { connections, documents, queries, mount, costPrompts } = fixture()
+    connections.add(connectionInfo('prod'), connectionOptions)
+    const tab = documents.create('Daily.sql', 'SELECT 1', 'master', 'prod'), run = { queryId: 'run-1', connectionId: 'prod', startedAt: 1 }
+    const snapshot = vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { ...run, gated: true } } })
+    const view = await mount(createElement(DocumentTab, tabProps(tab.id)))
+    /** What the tab says of its run, whether its mark is the prompt's, and Close's tooltip. */
+    const said = () => {
+      const mark = view.host.querySelector('.tab-running')!, label = mark.getAttribute('aria-label')!
+      for (const text of [view.host.getAttribute('aria-description')!, view.host.title]) expect(text).toContain(label)
+      return [label, mark.classList.contains('tab-prompt-waiting'), view.host.querySelector<HTMLElement>('.tab-close')!.title]
+    }
+    expect(said()).toEqual(['Checking the query', false, 'Close Daily.sql'])
+    let answer!: Promise<unknown>
+    await act(async () => { answer = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'c', thresholdBytes: 2 ** 33, prices: true, tabId: tab.id }) })
+    expect(said()).toEqual(['Waiting for cost confirmation', true, 'Close Daily.sql'])
+    await act(async () => { costPrompts.answer(costPrompts.shownFor(tab.id)!.id, { run: true }); await answer })
+    expect(said()).toEqual(['Checking the query', false, 'Close Daily.sql'])
+    snapshot.mockReturnValue({ [tab.id]: { running: run } })
+    await view.rerender(createElement(DocumentTab, tabProps(tab.id)))
+    expect(said()).toEqual(['Executing', false, 'Close Daily.sql (its query is executing)'])
+  })
+
   it('hoists document tabs above per-query bars with no workspace-level QueryBar or spacer (non-query tab Y-stability)', () => {
     const appSource = readFileSync('src/renderer/src/App.tsx', 'utf8')
     const editorAreaSource = readFileSync('src/renderer/src/editor-groups/EditorArea.tsx', 'utf8')

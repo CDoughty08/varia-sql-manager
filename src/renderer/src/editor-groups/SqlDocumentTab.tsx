@@ -12,7 +12,8 @@ import { documentInfo, documentProvider, isQueryDocument, isTextDocument, type Q
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import { useMenuTarget } from '../menus/useMenuTarget'
-import { useQueryPromptWaiting } from '../query-prompts'
+import { useQueryPromptWaiting, useUnsentRunWaiting } from '../query-prompts'
+import { checkingRun } from '../results/query-status'
 import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPopover'
 import { queryConnectionPresentation } from '../query-connection'
 import type { LiveConnection } from '../services/connections'
@@ -40,7 +41,7 @@ export function tabTooltip(tab: QueryTab): string {
   return `${what}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
 }
 
-/** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running (or waiting at its own prompt) and unsaved marks, Pin, Close, and inline rename. */
+/** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running (or being checked, or waiting at its own prompt) and unsaved marks, Pin, Close, and inline rename. */
 export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const workbench = useWorkbench(), id = api.id
   const { windowId } = useContext(PaneWindowContext)
@@ -48,8 +49,8 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
   const query = useServiceSelector(workbench.queries, snapshot => snapshot[id]), running = !!query?.running
   // A run waiting at its own prompt (safety, Run Mode or cost), which shows over this query's editor: marked here too, for
-  // a tab not in view.
-  const waiting = useQueryPromptWaiting(id)
+  // a tab not in view. Until it is sent, the checks around the prompt are not execution either.
+  const prompt = useQueryPromptWaiting(id), unsent = useUnsentRunWaiting(id), waiting = prompt ?? unsent
   const runState = waiting ?? (running && 'Executing')
   const renaming = useServiceSelector(workbench.tabRename, snapshot => snapshot.id === id)
   const isMulti = !!tab?.multiMode
@@ -184,7 +185,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       <Icon name={tabIcon} className="tab-icon" label={tabIconLabel} />
       <div className="tab-content">
         <div className="tab-title">{renaming ? <TabRenameBox tabId={id} name={tab.name} service={workbench.tabRename} /> : <>
-          <span className="tab-name">{tab.name}</span>{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{waiting ? <Icon name="warning" className="tab-running tab-prompt-waiting" label={waiting} /> : running && <Icon name="loading" spin className="tab-running" label="Executing" />}
+          <span className="tab-name">{tab.name}</span>{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{waiting && waiting !== checkingRun ? <Icon name="warning" className="tab-running tab-prompt-waiting" label={waiting} /> : runState && <Icon name="loading" spin className="tab-running" label={runState} />}
         </>}</div>
         {metadata && <div className="tab-metadata">
           {isMulti && multiSummary ? <>
@@ -208,7 +209,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       }}>
       <Icon name={tab.pinned ? 'pinned' : 'pin'} />
     </button>}
-    <button type="button" className="tab-close" tabIndex={-1} aria-label={`Close ${tab.name}`} title={running ? `Close ${tab.name} (its query is executing)` : `Close ${tab.name}`} disabled={busy}
+    <button type="button" className="tab-close" tabIndex={-1} aria-label={`Close ${tab.name}`} title={running && !unsent ? `Close ${tab.name} (its query is executing)` : `Close ${tab.name}`} disabled={busy}
       onClick={() => void workbench.commands.execute('file.close', { tabId: id }, 'toolbar')}><Icon name="close" /></button>
   </div>
 }

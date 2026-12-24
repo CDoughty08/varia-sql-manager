@@ -665,8 +665,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const gridStats = api.testMode ? new GridStats() : undefined
   const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values, retainedPlans,
     (tabId, requestId) => panes.planOnScreen(tabId, 'estimate', requestId))
-  // A BigQuery close's note shows in the query's Messages while it stays, else as a notification (docs/bigquery.md, Sessions).
   queries.followUser = id => followUser(documents, id)
+  // A BigQuery close's note shows in the query's Messages while it stays, else as a notification (docs/bigquery.md, Sessions).
   queries.notify = text => { notifications.notify({ severity: 'warning', message: text }) }
   const txnWarningSettingsSub = settings.subscribe(() => { queries.reconcileTransactionWarnings() })
   // A BigQuery job left running is no tab's any more: its id can be copied to find it in BigQuery's job history.

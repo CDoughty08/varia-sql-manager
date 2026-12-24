@@ -1427,10 +1427,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Reserve the target before sizing the optional estimate and execution scope, including in split groups. */
 .query-bar[data-bigquery] .query-bar-actions { flex-shrink: 1; min-width: 0; }
 /* The estimate gives way to an open transaction's chip, never the chip to the estimate. */
-@container query-bar (width > 700px) {
-  .query-bar[data-bigquery] .query-scope-room { flex-shrink: 1000000; }
-  .query-bar[data-bigquery] .query-scope-room:not(:has(.query-txn-chip)) { min-width: 5em; }
-}
+@container query-bar (width > 700px) { .query-bar[data-bigquery] .query-scope-room { flex-shrink: 1000000; } }
 .query-bar[data-bigquery] .query-scope-text { padding: 0 var(--varia-space-1); }
 .query-bar[data-bigquery] .query-connection { flex-shrink: 0; max-width: 40%; }
 .bigquery-cost-chip { display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 18em; }

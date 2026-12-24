@@ -18,10 +18,10 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   the selection clears it and places the caret. The label is also filled for a previewed statement and for **Both dialects**.
   Once the query is sent, the button becomes a red **Cancel** with a live timer (`1.4s`), in the same place and with the
   keyboard focus it had. While Varia checks the query's safety or estimates its cost, and while a safety, Run Mode or cost
-  question waits, nothing runs yet: Cancel is neutral and shows no time. One unified **Plan ▾** menu holds **Include
-  Actual Plan**, **Include Live Plan** and **Display Estimated Plan**, with distinct icons and active trigger labels
-  (`Plan`, `Actual Plan`, `Live Plan`, or `Actual + Live`), and a choice from it returns focus to the query
-  (`QueryBar.tsx`).
+  question waits, nothing runs yet: Cancel is neutral and shows no time, and the query's tab says **Checking the query**
+  or what it waits for instead of **Executing**. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live
+  Plan** and **Display Estimated Plan**, with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live
+  Plan`, or `Actual + Live`), and a choice from it returns focus to the query (`QueryBar.tsx`).
 - **Side by side.** Each bar says what its own Execute runs: a query you left with text selected still shows
   **Run Selection** and its lines, and its Execute runs only those.
 - **Narrow query bars.** The bar keeps one row. The key hint on Execute and the words of **Parse**, **Client Statistics**

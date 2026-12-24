@@ -382,6 +382,16 @@ describe('pinned Monaco hint rendering', () => {
     expect(padded.map(d => d.range.startLineNumber)).toEqual([1, 2])
   })
 
+  it.each([['googlesql', 10], ['sql', 9]] as const)('draws a label where a # comment follows the comma as %s reads it', (language, column) => {
+    const { editor, model, input, owner } = fixture()
+    if (!monaco.languages.getLanguages().some(item => item.id === language)) monaco.languages.register({ id: language })
+    monaco.editor.setModelLanguage(model, language)
+    model.setValue('SELECT 1, # note')
+    renderQueryHints(monaco, editor, input, owner, [label(1, 9)], appearance)
+    const drawn = model.getAllDecorations().filter(d => d.options.after?.attachedData === queryHintTag)
+    expect(drawn.map(d => d.range.endColumn)).toEqual([column])
+  })
+
   it.each([false, true])('aligns short tab-indented outputs without changing line heights (wrap %s)', wrap => {
     const { editor, model, input, owner } = fixture()
     const text = 'SELECT\n\ta,\n    amount,\n\tb --' + 'x'.repeat(27) + '\nFROM t'

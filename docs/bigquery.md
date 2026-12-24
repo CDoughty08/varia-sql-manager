@@ -334,10 +334,10 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   `SET @@dataset_id = NULL` in the session and reads them back
   (`bigquery.resetSessionDefaults`; also BigQuery: Reset Session Default Project and Dataset in the palette); the status
   bar's Dataset segment follows. The **Session chip** beside the estimate counts, in place of its icon, what the session
-  holds that a fresh run would not (another project, a dataset, each temp table, an open or unknown transaction); its popover lists them, holds
-  the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped run can set the defaults
-  without Varia reading them. Reset after a stopped run first waits for the stopped job to finish, as the next Execute
-  would.
+  holds that a fresh run would not (another project, a dataset, each temp table, an open or unknown transaction); its
+  popover lists them, holds the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped
+  run can set the defaults without Varia reading them. Reset after a stopped run first waits for the stopped job to
+  finish, as the next Execute would.
 - **Fresh each run.** A tab in this mode sends `noSession` with each Execute and Preview Rows: the job runs with no session id and creates
   none, so its SET, temp tables, variables and transaction last for that run only, as in the BigQuery console; its dry
   runs go without the session too. Switching a tab to it (the Session chip, or BigQuery: Toggle Session Mode) ends the

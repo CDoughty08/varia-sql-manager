@@ -81,9 +81,10 @@ export const captureChordPrefix = (platform: Platform): string => platform === '
 /**
  * The workbench's only key dispatcher: capture listeners on window, so it runs before Monaco and React. Open menus see
  * keys first, then menu access keys; otherwise it consumes a key only when a rule's `when` matches, even if the command
- * is then unavailable, and leaves every other key alone. Native rules (Monaco's) are never dispatched; after a native
- * chord prefix in editor text (Ctrl/⌘+K), the next key goes to Monaco if it comes within Monaco's chord timeout. That
- * pass-through also delivers Varia's own two-part chords (bridge keybindings), which Monaco dispatches to the catalogue.
+ * is then unavailable, and leaves every other key alone. Native rules (Monaco's) are never dispatched, except Select All's
+ * where the browser would select the whole window (`claimSelectAll`); after a native chord prefix in editor text
+ * (Ctrl/⌘+K), the next key goes to Monaco if it comes within Monaco's chord timeout. That pass-through also delivers
+ * Varia's own two-part chords (bridge keybindings), which Monaco dispatches to the catalogue.
  */
 export class KeybindingService implements Disposable {
   private rules: readonly ResolvedRule[] = []

@@ -430,10 +430,12 @@ describe('query bar', () => {
     expect([value('.query-scope-room', 'grid-template-columns'), value('.query-scope-room', 'min-width'), value('.query-scope-face', 'container-type'), value('.query-bar-actions', 'flex')]).toEqual(['minmax(0, 18em)', '7em', 'inline-size', '0 1000000 auto'])
     const wide = ['@container query-bar (width > 700px)'], shared = ['@container query-scope (max-width: 15.5em)']
     expect([value('.query-bar[data-bigquery] .query-scope-room', 'flex-shrink', wide), value('.bigquery-cost-chip', 'flex')]).toEqual(['1000000', '0 1 auto'])
-    // Never over an open transaction's chip, which keeps 7em, or its own width where the bar has no room: no BigQuery rule reaches there.
+    // Never over an open transaction's chip, nor by whether it is there: the room keeps its 7em either way, or a start would
+    // move the buttons between it and the estimate. Where the bar has no room for it, no BigQuery rule reaches.
     expect(rules.filter(rule => rule.selector.startsWith('.query-bar[data-bigquery] .query-scope-room')).map(rule => [rule.at.join(' '), rule.selector.slice('.query-bar[data-bigquery] '.length)]))
-      .toEqual([[wide[0], '.query-scope-room'], [wide[0], '.query-scope-room:not(:has(.query-txn-chip))']])
-    expect(value('.query-bar[data-bigquery] .query-scope-room:not(:has(.query-txn-chip))', 'min-width', wide)).toBe('5em')
+      .toEqual([[wide[0], '.query-scope-room']])
+    expect(rules.filter(rule => /\.query-scope-room\S*:has\(/.test(rule.selector)).flatMap(rule => rule.declarations.map(item => [rule.at.join(' '), item.property, item.value])))
+      .toEqual([['@container query-bar (max-width: 700px)', 'display', 'none']])
     expect([value('.query-scope-room', 'flex', ['@container query-bar (max-width: 700px)']), value('.query-scope-room', 'min-width', ['@container query-bar (max-width: 700px)'])]).toEqual(['none', '0'])
     // The slimmer chip of a short room wins over the chip's own padding.
     const slim = '.query-bar .state-chip-trigger.query-txn-chip'

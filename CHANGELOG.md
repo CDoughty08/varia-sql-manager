@@ -83,10 +83,11 @@
 - **See what will run:** The execution scope is plain text for the whole query and a filled label when only a part of
   it, or both engines, will run. Where the bar has no room for it, an amber ring around Execute says that only the
   selection runs. With queries side by side, each bar shows its own query's selection, also the one you are not in.
-- **Checks and prompts no longer look like running queries:** While Varia checks a query's safety or estimates its cost,
-  or a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a timer, the
-  status bar keeps its usual color, and Query Targets says why the targets are locked. The time starts when the query is
-  sent. A typed confirmation starts with an empty field that no longer shows the name to type in gray.
+- **Checks and prompts no longer look like running queries:** While Varia checks a query's safety or estimates its
+  cost, or a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a
+  timer, the status bar keeps its usual color, the tab says what the query waits for, and Query Targets says why the
+  targets are locked. The time starts when the query is sent. A typed confirmation starts with an empty field that no
+  longer shows the name to type in gray.
 - **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement
   unless you have moved on to something else, and **Next blocked statement** describes the one it moves to, with its line
   and its place among them, such as `Line 3, 2 of 2`. Queries for several servers do the same.
@@ -98,7 +99,7 @@
   the label for `1` now comes before the comma, beside its own value.
 - **A clearer status bar:** It says **Disconnected** once, and its dot is no longer green while the active query has no
   connection. The open transaction indicator follows the server and database instead of pushing them aside. An error in
-  your query no longer turns the whole IntelliSense panel red; only the error count has the color.
+  your query no longer turns the status in the IntelliSense panel's title red; only the error count has the color.
 - **Tidier popups in the editor:** **Format With Profile** wraps its descriptions, shows a profile's base by name and
   has one outline. The panel of **Next SQL Issue** (Alt+F8) shows no internal ID, error tooltips have an even footer
   with links in Varia's accent color, and the buttons in the Find box and the problem panel are full size and in line.

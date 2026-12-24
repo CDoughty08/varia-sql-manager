@@ -515,6 +515,27 @@ try {
     await expect.poll(async () => (await explorerSash(page).boundingBox()).x).toBeGreaterThan(divider.x + wider / 2)
     await expect.poll(() => queryTransactionChipGap(page), { message: `chip beside the estimate, Object Explorer ${wider}px wider` }).toBeGreaterThan(0)
   }
+  // A wider bar has the label's room between Execute and the Parameters button, as wide with the chip as without it.
+  const parameterQuery = 'SELECT order_id, region FROM sales.orders WHERE region = @region'
+  const estimated = () => expect(queryBar(page).getByRole('status', { name: /^Estimate: \d/ })).toBeVisible({ timeout: 20000 })
+  const wideStarts = async () => {
+    await setQuery(parameterQuery)
+    await expect(queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ })).toBeVisible({ timeout: 20000 })
+    await expect(queryBar(page).getByRole('status', { name: /^Estimate: Set parameters/ })).toBeVisible({ timeout: 20000 })
+    const starts = []
+    for (const width of [1120, 1200]) {
+      await resizeContent(app, page, width, 700)
+      const bar = (await queryBar(page).boundingBox()).width
+      expect(bar).toBeGreaterThan(700)
+      expect(bar).toBeLessThan(900)
+      starts.push(await queryBarButtonStarts(page))
+    }
+    await resizeContent(app, page, 1024, 700)
+    return starts
+  }
+  const roomyStarts = await wideStarts()
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
   // This bar is too narrow for the scope label, so the chip and the estimate come after the buttons: none moves as the transaction ends.
   expect((await queryBar(page).boundingBox()).width).toBeLessThanOrEqual(700)
   const buttonStarts = await queryBarButtonStarts(page)
@@ -524,6 +545,9 @@ try {
   await setQuery('SELECT order_id, region FROM sales.orders')
   await expect(queryBar(page).getByRole('status', { name: /^Estimate: \d/ })).toBeVisible({ timeout: 20000 })
   await expect.poll(() => queryBarButtonStarts(page)).toEqual(buttonStarts)
+  expect(await wideStarts()).toEqual(roomyStarts)
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
   await resizeContent(app, page, ...initialSize)
   await editorTextbox(page).focus()
   await page.keyboard.press('F5')
