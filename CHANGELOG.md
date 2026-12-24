@@ -9,6 +9,8 @@
 
 ### Fixes
 
+- **See the latest queries in Query Store:** The dashboard's time windows now follow the server's clock\. Queries that had just run no longer go missing when the server's clock differs from your computer's\.
+- **Session actions work while Activity Monitor refreshes:** Details, Kill Process and the plan commands no longer sometimes answer "Select a session first" when a new sample arrives just as you choose them\.
 - **Smoother work with large values:** Cell Preview fills a value of many thousands of lines without a pause each time its line numbers gain a digit. So does a value opened in its own tab with Word Wrap on. Closing or switching to a tab with results takes less time before the editor responds.
 - **Create SQL Server Agent alerts and operators from the Agent node:** Right\-click SQL Server Agent in Object Explorer and choose New › Alert… or New › Operator…\. The Alerts folder now offers Add Recommended Alerts…\. These items never appeared before\. Logins below sysadmin see the same items, and what they open is read\-only with the reason\.
 
