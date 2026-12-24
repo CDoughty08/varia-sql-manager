@@ -2,18 +2,14 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { documentEncodingLabel, lineEndingLabel } from '../../shared/files/encoding'
 import type { IconId } from '../../shared/icons'
 import { modalOpen } from './core/modal'
-import { useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import Icon from './Icon'
 import { isQueryDocument, isTextDocument, type QueryTab } from './documents'
-import { groupOf, type EditorGroupSnapshot } from './services/editor-groups'
 import type { EditorStatusService } from './services/editor-status'
 import { useCommandEnabled, useKeybindingLabel } from './core/useCommand'
 import IntelliSensePopover from './languages/IntelliSensePopover'
 import { withKey } from './query-context'
 import QuerySizeWarning from './QuerySizeWarning'
-
-const emptyGroupsSnapshot: EditorGroupSnapshot = { groups: [], activeGroup: '' }
-const emptyGroupsStore = { getSnapshot: () => emptyGroupsSnapshot, subscribe: () => () => {} }
 
 export interface SqlStatusItem { readonly label: string; readonly detail: string }
 export interface SqlStatusChip {
@@ -62,10 +58,11 @@ export function sqlStatusChip(language: SqlStatusItem | undefined, issues: SqlSt
 /**
  * The IDE status bar's editor segments, as Visual Studio shows them: Ln, Col and Ch of the caret, INS or OVR, the line
  * ending, the file's encoding (what a new query will be saved in), the condensed SQL language/analysis status chip
- * (which opens the unified IntelliSense status popover), and Read-only. Shown while a document is open.
+ * (which opens the unified IntelliSense status popover), and Read-only. Shown while a document is open. `tab` is the
+ * window's own document, where that need not be the active one.
  */
 export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab; readonly status?: EditorStatusService } = {}) {
-  const { editorStatus, inputMode, documents, settings, commands, sqlLanguage, sqlDiagnostics, bigQueryCost, indexCompletion, menus, editorGroups } = useWorkbench()
+  const { editorStatus, inputMode, documents, settings, commands, sqlLanguage, sqlDiagnostics, bigQueryCost, indexCompletion, menus } = useWorkbench()
   useServiceSnapshot(sqlLanguage)
   useServiceSnapshot(sqlDiagnostics)
   useServiceSnapshot(bigQueryCost)
@@ -82,7 +79,6 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const popoverId = useId()
   const active = tab ?? list.find(document => document.id === activeId)
   const canGoToLine = tab ? isTextDocument(tab) : canGoToLineGlobal
-  const poppedOut = useServiceSelector(editorGroups ?? emptyGroupsStore, snapshot => !!active && !tab && !!groupOf(snapshot, active.id)?.windowId)
 
   const closePopover = useCallback((restoreFocus = false) => {
     setPopoverOpen(false)
@@ -97,7 +93,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   if (!active) return <span className="editor-status" />
   if (!caret) {
     return <span className="editor-status">
-      {isQueryDocument(active) && <QuerySizeWarning tabId={active.id} status={status} suppressAutoOpen={poppedOut} suppressAnnouncement={poppedOut} />}
+      {isQueryDocument(active) && <QuerySizeWarning tabId={active.id} status={status} />}
     </span>
   }
   const file = active.file
@@ -124,7 +120,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
       <span className="editor-status-encoding" title="Encoding">{encoding}</span>
       {file?.readOnly && <span className="editor-status-readonly" title="The file is read-only: Save asks before overwriting it."><Icon name="lock" />Read-only</span>}
     </span>
-    {isQueryDocument(active) && <QuerySizeWarning tabId={active.id} status={status} suppressAutoOpen={poppedOut} suppressAnnouncement={poppedOut} />}
+    {isQueryDocument(active) && <QuerySizeWarning tabId={active.id} status={status} />}
     {sqlChip && isQueryDocument(active) && <span className="editor-status-group editor-status-sql-group">
       <button ref={sqlTriggerRef} type="button" className="editor-status-sql editor-status-action" data-tone={sqlChip.tone}
         aria-label={sqlChip.ariaLabel} aria-expanded={popoverOpen} aria-haspopup="dialog" aria-controls={popoverId} title={sqlChip.detail}

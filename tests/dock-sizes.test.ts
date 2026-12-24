@@ -2,7 +2,7 @@
 import { createDockview, type DockviewApi, type SerializedDockview } from 'dockview-react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { computeReturnLocation } from '../src/renderer/src/dock/dock-chrome'
-import { arrangeDock, dockAxis, dockLanding, holdDockSizes, keepDockSizes, sizeNow, type DockPane } from '../src/renderer/src/dock/dock-sizes'
+import { arrangeDock, dockAxis, dockLanding, fitDock, holdDockSizes, keepDockSizes, sizeNow, type DockPane } from '../src/renderer/src/dock/dock-sizes'
 import type { Rect } from '../src/renderer/src/docking-guides'
 
 type Side = 'left' | 'right' | 'top' | 'bottom'
@@ -104,6 +104,22 @@ describe('dock pane sizes', () => {
       panel.group.api.moveTo({ position: 'left' })
     }, axis => axis === 'width' ? 278 : undefined)
     expect(Object.entries(boxes(api)).map(([id, box]) => [id, box.width]).sort()).toEqual([['editor', 414], ['explorer', 278], ['properties', 332], ['search', 414]])
+  })
+
+  it('fits every pane into a dock narrower than their least widths, and gives each its own back with the room', () => {
+    for (const layout of [beside, under]) {
+      const api = dock(layout)
+      const resize = (width: number) => { api.layout(width, 636); fitDock(api) }
+      for (const width of [711, 494, 711]) {
+        resize(width)
+        // `boxes` checks that they fill the dock.
+        const { explorer, editor, properties } = boxes(api)
+        for (const [box, own] of [[explorer!, 200], [editor!, 320], [properties!, 260]] as const) expect(Math.abs(box.width - own * width / 780)).toBeLessThan(3)
+      }
+      resize(1440)
+      expect(['explorer', 'editor', 'properties'].map(id => api.getPanel(id)!.group.minimumWidth)).toEqual([200, 320, 260])
+      expect(['explorer', 'editor', 'properties'].map(id => boxes(api)[id]!.width)).toEqual([200, 980, 260])
+    }
   })
 
   it('keeps every size when a drop or a refused move leaves the panes where they are', () => {

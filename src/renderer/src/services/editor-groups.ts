@@ -78,6 +78,13 @@ export interface EditorGroupHost {
 }
 
 /** The group holding document `id`. */
+/** The document the main window shows: the active one, or while that is in a query window the one its own active group shows ('' when it has none). */
+export function mainWindowDocument(snapshot: EditorGroupSnapshot, activeId: string): string {
+  if (!snapshot.groups.some(group => !!group.windowId)) return activeId
+  const own = snapshot.groups.filter(group => !group.windowId)
+  const current = own.find(group => group.id === snapshot.activeGroup) ?? own.find(group => group.activeInWindow) ?? own[0]
+  return current?.active ?? current?.documents[0] ?? ''
+}
 export const groupOf = (snapshot: EditorGroupSnapshot, id: string): EditorGroupInfo | undefined => snapshot.groups.find(group => group.documents.includes(id))
 /** The group `delta` places from `group` in group order, or undefined past either end. */
 export function neighbour(snapshot: EditorGroupSnapshot, group: string, delta: 1 | -1): EditorGroupInfo | undefined {

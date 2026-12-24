@@ -521,6 +521,27 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     workspace.dispose()
   })
 
+  it('keeps the menus, the switcher and the live connection count in their places in both workspaces', () => {
+    const fixture = workbenchFixture(), workbench = fixture as unknown as Workbench
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const menus = () => [...host.querySelectorAll<HTMLButtonElement>('.title-bar-menus button')].map(button => [button.textContent, button.disabled])
+    try {
+      act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(TitleBar, { title: 'Varia', switcher: createElement(WorkspaceSwitcher) }) })) })
+      const names = menus().map(([name]) => name)
+      expect(menus().some(([, disabled]) => disabled)).toBe(false)
+      act(() => { fixture.workspace.switchTo('ssis') })
+      expect(menus()).toEqual(names.map(name => [name, name === 'Query']))
+      const count = host.querySelector('.workspace-switch-count')
+      expect([count?.textContent, count?.hasAttribute('data-empty'), count?.hasAttribute('aria-label')]).toEqual(['', true, false])
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+      fixture.dispose()
+    }
+  })
+
   it('renders WorkspaceSwitcher inside macOS TitleBar with caption truncation hook and supports keyboard tab switching', () => {
     const fixture = workbenchFixture({ platform: 'darwin' })
     const workbench = { ...fixture, platform: 'darwin' as const } as unknown as Workbench
@@ -559,6 +580,10 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
       })
       expect(fixture.workspace.active).toBe('ssis')
       expect(ssisTab?.getAttribute('aria-selected')).toBe('true')
+      // What App asks where the focus goes after a switch: the tab keeps it.
+      ssisTab!.blur()
+      expect(fixture.workspace.takeReturnFocus()?.()).toBe(true)
+      expect(document.activeElement).toBe(ssisTab)
 
       // Home returns to SQL Workbench.
       act(() => {

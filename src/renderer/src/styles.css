@@ -67,7 +67,9 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
    one, so the stroke follows the system colour of the text around it. :root outranks every rule that colours an icon. */
 @media (forced-colors: active) { :root svg.icon { color: inherit; } }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 4px; }
-.app { display: flex; flex-direction: column; height: 100vh; min-width: 900px; }
+/* The workbench fits its window at every zoom level: its bars fold and shrink, and the page itself never scrolls. */
+html, body { overflow: clip; }
+.app { display: flex; flex-direction: column; height: 100vh; }
 /* The header: one row of menus, the search box and the Standard toolbar, beside the native window controls. */
 .title-bar { height: var(--varia-header); flex-shrink: 0; background: var(--varia-titleBar-activeBackground); border-bottom: 1px solid var(--varia-titleBar-border); user-select: none; }
 .title-bar-content { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding: 0 8px 0 6px; -webkit-app-region: drag; }
@@ -79,7 +81,7 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 .title-bar-brand { display: grid; place-items: center; width: 26px; color: var(--varia-titleBar-iconForeground); }
 .title-bar-menus { display: flex; align-items: center; height: 100%; -webkit-app-region: no-drag; }
 .title-bar-menus button { height: 28px; padding: 0 9px; border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); outline: 1px solid transparent; outline-offset: -1px; }
-.title-bar-menus button:hover, .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { background: var(--varia-menubar-selectionBackground); color: var(--varia-menubar-selectionForeground); outline: 1px solid var(--varia-menubar-selectionBorder); outline-offset: -1px; }
+.title-bar-menus button:hover:not(:disabled), .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { background: var(--varia-menubar-selectionBackground); color: var(--varia-menubar-selectionForeground); outline: 1px solid var(--varia-menubar-selectionBorder); outline-offset: -1px; }
 .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { transition: none; }
 /* A resting pointer highlights its button only while no other one is open or keyboard-focused. */
 .title-bar-menus:has(button[aria-expanded="true"], button:focus-visible) button:hover:not(.active, [aria-expanded="true"], :focus-visible) { background: transparent; color: var(--varia-button-secondaryForeground); outline: none; }
@@ -88,7 +90,10 @@ details[open] > .ui-summary > .ui-summary-twisty { transform: rotate(90deg); }
 .title-bar-left { min-width: 0; }
 /* A size container, so the search box shows as much of its label as fits in the room the toolbar leaves it. */
 .title-bar-center { flex: 1 1 0; min-width: var(--varia-control); display: flex; justify-content: center; container-type: inline-size; }
-.title-bar-actions { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; }
+/* The toolbars of the two workspaces share one place, as wide as the longer one. */
+.title-bar-actions { flex: 0 1 auto; min-width: 0; display: grid; align-items: center; justify-items: start; }
+.title-bar-actions > * { grid-area: 1 / 1; }
+.header-toolbar[inert] { visibility: hidden; }
 .command-centre { width: 100%; max-width: 440px; min-width: var(--varia-control); overflow: hidden; background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); border-color: var(--varia-commandCenter-border); -webkit-app-region: no-drag; }
 .command-centre:hover:not(:disabled) { background: var(--varia-commandCenter-activeBackground); color: var(--varia-commandCenter-foreground); border-color: var(--varia-descriptionForeground); }
 .command-centre-text, .command-centre-short { flex: 1; min-width: 0; overflow: hidden; text-align: start; }
@@ -2994,14 +2999,16 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .theme-notice-chip { margin-left: var(--varia-space-2); }
 .ssis-restricted-chip { color: var(--varia-warningForeground); font-weight: 600; }
 .notification-bell { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-1); margin-left: var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
-.notification-bell:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
+.notification-bell:hover:not([aria-disabled="true"]) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
 .notification-bell[aria-pressed="true"] { transition: none; }
 .notification-bell:focus-visible { outline-offset: -2px; }
 .notification-bell .codicon { font-size: var(--varia-glyph-sm); }
 .notification-bell[data-tone="error"] .codicon { color: var(--varia-errorForeground); }
 .notification-bell[data-tone="warning"] .codicon { color: var(--varia-warningForeground); }
 .notification-bell[data-tone="success"] .codicon { color: var(--varia-successForeground); }
-.notification-bell-count { font-variant-numeric: tabular-nums; font-weight: 600; }
+.notification-bell[aria-disabled="true"] { cursor: default; }
+.notification-bell[aria-disabled="true"] .codicon { opacity: 0.55; }
+.notification-bell-count { min-width: 2ch; font-variant-numeric: tabular-nums; font-weight: 600; text-align: start; }
 .state-chip-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - var(--varia-status) - 24px); overflow: auto; padding: var(--varia-space-2) var(--varia-space-3); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .state-chip-popover[data-tone="info"] { border-color: var(--varia-notificationsInfo-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsInfo-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
 .state-chip-popover[data-tone="success"] { border-color: var(--varia-notificationsSuccess-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsSuccess-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
@@ -7264,13 +7271,14 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
    ============================================================================ */
 .title-bar-switcher-sep { width: 1px; height: 16px; background: var(--varia-toolbar-separatorBackground); margin: 0 var(--varia-space-1); flex: none; }
 .title-bar[data-platform="darwin"] .title-bar-left { flex: 0 1 auto; min-width: 0; }
-.title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher="true"] .title-bar-caption { flex: 0 1 auto; max-width: 180px; }
+.title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher="true"] .title-bar-caption { flex: 0 1 180px; }
 .workspace-switcher { display: inline-flex; align-items: center; gap: var(--varia-space-0); padding: var(--varia-space-0); background: var(--varia-input-background); border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-sm); flex-shrink: 0; -webkit-app-region: no-drag; }
 .workspace-switch-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-descriptionForeground); background: transparent; }
 .workspace-switch-btn > .icon { font-size: var(--varia-glyph-sm); }
 .workspace-switch-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .workspace-switch-btn.active, .workspace-switch-btn[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
-.workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.workspace-switch-count[data-empty] { visibility: hidden; }
 .workspace-switch-btn.active .workspace-switch-count { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
 @media (max-width: 1120px) {
   .title-bar-menus button { padding: 0 6px; }
@@ -7390,6 +7398,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-empty-card-desc { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .ssis-empty-card-desc code, .ssis-start-card-desc code, .ssis-recent-empty-copy code { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-foreground); }
 .ssis-empty-action { width: 100%; justify-content: center; }
+.ssis-empty-action > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ssis-explorer-section { padding-top: var(--varia-space-1); }
 .ssis-explorer-recent-empty { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-disabledForeground); padding: var(--varia-space-1) 0; }
 .ssis-explorer-recent-list { display: flex; flex-direction: column; gap: var(--varia-space-0); }

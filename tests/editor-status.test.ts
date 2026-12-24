@@ -12,7 +12,6 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import EditorStatus from '../src/renderer/src/EditorStatus'
 import { displayColumn, EditorStatusService } from '../src/renderer/src/services/editor-status'
-import type { EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
 import { querySizeWarning, saveLimitWarningRatio } from '../src/renderer/src/editor/size-warning'
 import { documentMaxChars, maxScriptCharacters } from '../src/shared/files/session'
 import { fakeInputMode } from './fixtures/workbench'
@@ -251,21 +250,15 @@ describe('query editor size warnings', () => {
     service.dispose()
   })
 
-  it('mounts QuerySizeWarning inside its own editor-status-group, handles !caret queries, and deduplicates popped-out tabs reactively', async () => {
+  it('mounts QuerySizeWarning inside its own editor-status-group, and handles !caret queries', async () => {
     const host = document.createElement('div')
     document.body.append(host)
     const docLen = 1_250_000
     const editorStatus = new EditorStatusService(cb => cb())
-    class MutableStore<T> extends SnapshotStore<T> { set(next: T) { this.publish(next) } }
-    const editorGroups = new MutableStore<EditorGroupSnapshot>({
-      groups: [{ id: 'main:1', documents: ['tab-1'], active: 'tab-1', activeInWindow: true }],
-      activeGroup: 'main:1'
-    })
     const noopStore = <T,>(value: T) => new SnapshotStore(value)
     const docSnapshot = { documents: [{ id: 'tab-1', name: 'SQLQuery1.sql', dirty: true, savedVersionId: 1, database: 'master' }], activeId: 'tab-1', busy: false }
     const workbench = {
       editorStatus,
-      editorGroups,
       inputMode: noopStore({ mode: 'insert' as const, available: true }),
       documents: {
         getSnapshot: () => docSnapshot,
@@ -297,15 +290,5 @@ describe('query editor size warnings', () => {
     expect(host.querySelector('.editor-status-file .editor-status-size-warning')).toBeNull()
     expect(document.body.querySelector('.query-size-warning')).not.toBeNull()
     expect(host.querySelector('[role="status"][aria-live="polite"]')?.textContent).toContain('execute limit')
-
-    // Moving tab-1 into a popout window reactively suppresses auto-open and duplicate announcement in Main EditorStatus.
-    await act(async () => {
-      editorGroups.set({
-        groups: [{ id: 'pop-1:1', documents: ['tab-1'], active: 'tab-1', windowId: 'pop-1', activeInWindow: true }],
-        activeGroup: 'pop-1:1'
-      })
-    })
-    expect(document.body.querySelector('.query-size-warning')).toBeNull()
-    expect(host.querySelector('[role="status"][aria-live="polite"]')).toBeNull()
   })
 })

@@ -121,6 +121,16 @@ export function focusInPlace(element: HTMLElement, { raise = true }: { readonly 
   if (!focusQueryPrompt(waitingQueryOf(element), { raise })) element.focus()
 }
 
+/** Focuses the first element in `root` that can take focus, trying the selectors in their order: a query for all of them at once
+ *  would answer in the page's order, and one of a closed pane or a hidden part takes no focus. */
+export function focusFirst(root: Element, selectors: readonly string[]): boolean {
+  for (const selector of selectors) for (const element of root.querySelectorAll<HTMLElement>(selector)) {
+    element.focus()
+    if (element.ownerDocument.activeElement === element) return true
+  }
+  return false
+}
+
 /** Whether a prompt drawn in `host` is seen now: the query is in view (not in a hidden tab, workspace or minimized window),
  *  in the window the user is in. */
 export function promptOnScreen(host: Element | null | undefined): boolean {

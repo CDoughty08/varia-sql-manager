@@ -12,6 +12,8 @@ Enable or hide the workspace switcher in **Tools › Options › SQL Server Inte
 ## Lossless Workspace Switcher
 
 The title bar hosts a segmented switcher between **SQL Workbench** and **SSIS Studio** (shortcut **Ctrl+Shift+W**, **⌘⇧W** on macOS; command **Switch Workspace**).
+The left and right arrow keys move between its two tabs and stay on them. The title bar keeps its layout in both workspaces:
+in SSIS Studio the **Query** menu, which has nothing to act on, is dimmed.
 
 Switching workspaces never destroys your work in either view:
 

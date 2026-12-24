@@ -6,7 +6,8 @@ import type { ObjectSearchHit } from '../../../shared/explorer/search.ts'
 import { scriptCommandId } from '../../../shared/scripting/catalog.ts'
 import { isSqlScope } from '../../../shared/theme/registry'
 import type { SyntaxStyle } from '../../../shared/theme/types'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { scoped } from '../core/useCommand'
+import { useServiceSnapshot, useWorkbench, useWorkspaceScope } from '../core/WorkbenchContext'
 import { onUnexpectedError } from '../core/errors'
 import ExplorerIcon from '../explorer/ExplorerIcon'
 import { formatPeekValue } from '../explorer/peek-format'
@@ -469,7 +470,7 @@ function openActionLabel(kind: string): string | undefined {
  * procedures and functions, or Agent/SSIS details), and its definition with the matched line marked and in view, or structured lists.
  */
 export default function SearchDetails({ searchId }: { readonly searchId: string }) {
-  const workbench = useWorkbench()
+  const workbench = useWorkbench(), workspace = useWorkspaceScope()
   const { searchDetails, explorer, commands, operations } = workbench
   const snapshot = useServiceSnapshot(searchDetails)
   const details = snapshot.documents[searchId]
@@ -498,7 +499,7 @@ export default function SearchDetails({ searchId }: { readonly searchId: string 
           try { operations.openPackage(details.connectionId, hit.object.ssisFolder!, hit.object.ssisProject!, hit.object.name!) }
           catch (error) { commands.reportError(error instanceof Error ? error.message : 'Executions could not be opened.') }
         }}>Executions</button>}
-        {showScript && <button type="button" className="peek-action" disabled={!commands.isEnabled(script, args)} onClick={() => { void commands.execute(script, args, 'toolbar') }}>Script to New Query</button>}
+        {showScript && <button type="button" className="peek-action" disabled={!commands.isEnabled(script, scoped(args, workspace))} onClick={() => { void commands.execute(script, args, 'toolbar') }}>Script to New Query</button>}
         <button type="button" className="icon-button" aria-label="Refresh details" title="Refresh" onClick={() => searchDetails.refresh(searchId)}><Icon name="refresh" /></button>
         <button type="button" className="icon-button" aria-label="Hide details" title="Hide details" onClick={() => searchDetails.setHidden(true)}><Icon name="close" /></button>
       </div>

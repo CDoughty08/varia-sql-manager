@@ -30,13 +30,13 @@ function ToolButton({ id, icon, name, title, className, args, dirty }: { id: Com
 /**
  * The Standard toolbar in the header: Connect, New query, the file commands and Activity Monitor as icon buttons. Each
  * query tab mounts its own QueryBar with Execute, Cancel, Plan and its server and database lists. Every button runs a
- * catalogue command.
+ * catalogue command. `covered`, it only holds its place, for the toolbar of SSIS Studio over it.
  */
-export default function StandardToolbar() {
+export default function StandardToolbar({ covered = false }: { readonly covered?: boolean }) {
   const { documents } = useWorkbench()
   const dirty = useServiceSelector(documents, snapshot => !!snapshot.documents.find(doc => doc.id === snapshot.activeId)?.dirty)
 
-  return <div className="header-toolbar" role="toolbar" aria-label="Standard">
+  return <div className="header-toolbar" role="toolbar" aria-label="Standard" inert={covered}>
     <ToolButton id="connection.connect" icon="plug" name="Connect" title="Connect to Server…" />
     <span className="toolbar-divider" aria-hidden="true" />
     <ToolButton id="file.new" icon="new-file" name="New query" title="New Query" />

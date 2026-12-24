@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { focusInPlace } from './core/focus'
+import { focusFirst, focusInPlace } from './core/focus'
 import { createPortal } from 'react-dom'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
@@ -7,9 +7,10 @@ import type { ConnectionDetailField, ConnectionDetails } from '../../shared/conn
 import { shellContribution, type ShellHost, type SsisShellHost } from './contributions/shell'
 import { isLiveConnection } from './services/connection-availability'
 import { documentKind, documentProvider, isCustomKind, isQueryDocument, type QueryTab } from './documents'
-import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench, WorkspaceScope } from './core/WorkbenchContext'
 import QueryStatusBar from './QueryStatusBar'
 import EditorStatus from './EditorStatus'
+import { mainWindowDocument } from './services/editor-groups'
 import Icon from './Icon'
 import ExplorerPane from './explorer/ExplorerPane'
 import FilterDialog from './explorer/FilterDialog'
@@ -169,16 +170,17 @@ function AppServiceDialogs() {
   </>
 }
 
+/** The document the main window's own bars describe, whichever window is active. */
+function useMainWindowDocument(): string {
+  const { documents, editorGroups } = useWorkbench()
+  const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
+  return useServiceSelector(editorGroups, snapshot => mainWindowDocument(snapshot, activeId))
+}
+
 function AppTitleBar({ activeWorkspace, ssisEnabled }: { readonly activeWorkspace: string; readonly ssisEnabled: boolean }) {
   const workbench = useWorkbench()
   const { documents, commands } = workbench
-  const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
-  const mainTitleTabId = useServiceSelector(workbench.editorGroups, snapshot => {
-    if (!snapshot.groups.some(group => !!group.windowId)) return activeId
-    const mainGroups = snapshot.groups.filter(group => !group.windowId)
-    const current = mainGroups.find(group => group.id === snapshot.activeGroup) ?? mainGroups.find(group => group.activeInWindow) ?? mainGroups[0]
-    return current?.active ?? current?.documents[0] ?? ''
-  })
+  const mainTitleTabId = useMainWindowDocument()
   const mainTabTitle = useServiceSelector(documents, snapshot => {
     const tab = mainTitleTabId ? snapshot.documents.find(item => item.id === mainTitleTabId) : undefined
     return tab?.id ? `${tab.dirty ? '* ' : ''}${tab.name}` : ''
@@ -200,13 +202,15 @@ function AppTitleBar({ activeWorkspace, ssisEnabled }: { readonly activeWorkspac
     title={windowTitle}
     switcher={ssisEnabled ? <WorkspaceSwitcher /> : undefined}
     center={<CommandCentre />}
-    actions={activeWorkspace === 'ssis' ? ssisHeaderActions : <StandardToolbar />}
+    // SSIS Studio's shorter toolbar lies over the Standard one, which keeps its room: the search box and Connect stay put.
+    actions={<><StandardToolbar covered={activeWorkspace === 'ssis'} />{ssisHeaderActions}</>}
   />
 }
 
 function EditorQueryStatusBar({ versions }: { readonly versions?: string }) {
   const workbench = useWorkbench()
-  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab)
+  const shownId = useMainWindowDocument()
+  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connection = useServiceSelector(workbench.connections, list => active.connectionId ? list.find(value => value.id === active.connectionId) : undefined)
   if (!active.id || isCustomKind(documentKind(active))) return null
   return <QueryStatusBar tab={active} connection={connection} versions={versions} variant="bar" compact={false} />
@@ -286,16 +290,17 @@ function SsisFooterSegments() {
   </>
 }
 
-function SqlFooterSegments({ queryStatusBar, queryStatus }: { readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
+function SqlFooterSegments({ active, queryStatusBar, queryStatus }: { readonly active: QueryTab; readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
   return <>
-    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentStartReviews /><AgentJobStatus />
+    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus />{active.id ? <EditorStatus tab={active} /> : <span className="editor-status" />}<DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentStartReviews /><AgentJobStatus />
   </>
 }
 
 function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace: string; readonly versions?: string }) {
   const workbench = useWorkbench()
   const { state: backendState, notice: backendNotice } = useServiceSnapshot(workbench.backend)
-  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab)
+  const shownId = useMainWindowDocument()
+  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
   const activeRunning = useServiceSelector(workbench.queries, snapshot => !!snapshot[active.id]?.running)
@@ -342,7 +347,7 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
     {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
     <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} tooltip={backendTooltip} />
     {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
-    {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
+    {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments active={active} queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
     <ThemeNotice />
     <NotificationBell />
   </footer>
@@ -456,8 +461,7 @@ export default function App() {
     if (activeWorkspace === 'sql') {
       documents.focusActive()
     } else {
-      const fallback = activeLayer.querySelector<HTMLElement>('[data-ssis-solution-explorer] [tabindex="0"], [data-ssis-solution-explorer], button:not(:disabled), [tabindex="0"]')
-      fallback?.focus()
+      focusFirst(activeLayer, ['[data-ssis-solution-explorer] [tabindex="0"]', '[data-ssis-solution-explorer] button:not(:disabled)', 'button:not(:disabled), [tabindex="0"]'])
     }
   }, [activeWorkspace, documents, workbench.workspace])
   const liveConnectionId = useServiceSelector(workbench.connections, list => {
@@ -768,7 +772,7 @@ export default function App() {
     [queryStatusBar, statusTop, versions]
   )
   return <div className="app" ref={appRef}>
-    <AppTitleBar activeWorkspace={activeWorkspace} ssisEnabled={ssisEnabled} />
+    <WorkspaceScope workspace={activeWorkspace}><AppTitleBar activeWorkspace={activeWorkspace} ssisEnabled={ssisEnabled} /></WorkspaceScope>
     <div className="workspace-stack">
       <div
         ref={sqlLayerRef}
@@ -779,7 +783,7 @@ export default function App() {
         aria-hidden={activeWorkspace !== 'sql' || undefined}
         inert={activeWorkspace !== 'sql'}
       >
-        <DockWorkspace ref={workspaceRef} hidden={activeWorkspace !== 'sql'} explorer={explorerSlot} editor={editorSlot} />
+        <WorkspaceScope workspace="sql"><DockWorkspace ref={workspaceRef} hidden={activeWorkspace !== 'sql'} explorer={explorerSlot} editor={editorSlot} /></WorkspaceScope>
       </div>
       {ssisEnabled && <div
         ref={ssisLayerRef}
@@ -790,11 +794,11 @@ export default function App() {
         aria-hidden={activeWorkspace !== 'ssis' || undefined}
         inert={activeWorkspace !== 'ssis'}
       >
-        <SsisStudioShell active={activeWorkspace === 'ssis'} onShellHost={registerSsisShellHost} />
+        <WorkspaceScope workspace="ssis"><SsisStudioShell active={activeWorkspace === 'ssis'} onShellHost={registerSsisShellHost} /></WorkspaceScope>
       </div>}
     </div>
     {/* Neutral until work runs: tinted while the active query executes, or while the backend is down. */}
-    <AppStatusBar activeWorkspace={activeWorkspace} versions={versions} />
+    <WorkspaceScope workspace={activeWorkspace}><AppStatusBar activeWorkspace={activeWorkspace} versions={versions} /></WorkspaceScope>
     {environmentFor && <EnvironmentDialog key={environmentFor} connectionId={environmentFor} onClose={() => setEnvironmentFor(undefined)} />}
     {showConnect > 0 && <ConnectDialog initial={options} initialFailure={initialConnectFailure} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnecting && workbench.connectionTargets.get(workbench.connections.get(reconnecting)?.targetId ?? '') ? workbench.connections.get(reconnecting)?.targetId : undefined} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect : undefined} initialEngine={connectEngine} onConnected={connected} onClose={() => { pendingBridgeSqlRef.current = undefined; detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setConnectEngine(undefined); setPendingExecute(undefined); setPendingExecuteKind(undefined); setPendingMonitor(false) }} />}
     {showConnect === 0 && detailsReview && <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} />}

@@ -9,8 +9,8 @@ import { displayText, insertTextFor, type ObjectRef } from '../../../shared/expl
 import { scriptCommandId } from '../../../shared/scripting/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
 import type { CommandArgs } from '../core/types'
-import { useKeybindingsRevision } from '../core/useCommand'
-import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { scoped, useKeybindingsRevision } from '../core/useCommand'
+import { useServiceSelector, useServiceSnapshot, useWorkbench, useWorkspaceScope } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
 import { createQueryEditor } from '../editor/create-editor'
 import type { LocalGridPreset } from '../grid/LocalGrid'
@@ -484,7 +484,7 @@ export function PeekBody({
   view, open, idPrefix, surface, crumbs, tools, verbs, extraVerbs, beforeScript, inEditorPane = false,
   attributes, className, style, role, ariaLabel, ariaModal, tabIndex, onKeyDown, rootRef
 }: PeekInspectorProps) {
-  const workbench = useWorkbench(), { commands } = workbench
+  const workbench = useWorkbench(), { commands } = workbench, workspace = useWorkspaceScope()
   const resolvedSurface: InspectorSurface = surface ?? (inEditorPane ? 'full' : 'peek')
   const node = open.node
   const name = peekName(open)
@@ -568,9 +568,9 @@ export function PeekBody({
         <div className="peek-actions">
           <button type="button" className="peek-action" disabled={!copyable} title={effectiveDefinitionText !== undefined && !copyable ? tooLongToCopy : undefined}
             onClick={() => { view.copyDefinition().catch(onUnexpectedError) }}>Copy</button>
-          <button type="button" className="peek-action" disabled={!commands.isEnabled(script, target)}
+          <button type="button" className="peek-action" disabled={!commands.isEnabled(script, scoped(target, workspace))}
             onClick={() => { beforeScript?.(); void commands.execute(script, target, 'toolbar') }}>Script to New Query</button>
-          {modifiable && <button type="button" className="peek-action" disabled={!commands.isEnabled('explorer.modify', target)}
+          {modifiable && <button type="button" className="peek-action" disabled={!commands.isEnabled('explorer.modify', scoped(target, workspace))}
             onClick={() => { beforeScript?.(); void commands.execute('explorer.modify', target, 'toolbar') }}>Modify</button>}
         </div>
       </div>

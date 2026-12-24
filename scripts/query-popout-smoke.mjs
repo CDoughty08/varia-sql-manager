@@ -584,6 +584,8 @@ try {
   const switcher = page.getByRole('tablist', { name: 'Workspace Switcher' })
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
   await visible(aResult)
+  // Its own bar still acts on its query, though Execute belongs to the other workspace.
+  await expect(queryBarButton(child, 'Execute')).toBeEnabled()
   await editorTextbox(child).focus()
   // A popout stays independently active when the main SQL workspace is hidden.
   const localHint = queryHintLabels(child).filter({ hasText: /^\s*int\s*$/i })
@@ -608,7 +610,14 @@ try {
   await expect(switcher.getByRole('tab', { name: 'SSIS Studio' })).toHaveAttribute('aria-selected', 'true')
   await switcher.getByRole('tab', { name: /SQL Workbench/ }).click()
   await visible(aResult, bResult)
+  await editorTextbox(b).focus()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowRight')
   await editorTextbox(child).focus()
+  await queryPop.keyboard.press(`${mod}+Home`)
+  // Each status bar gives its own window's query and caret.
+  await expect(caretStatus(queryPop)).toHaveText('Ln 1Col 1Ch 1')
+  await expect(caretStatus(page)).toHaveText('Ln 1Col 2Ch 2')
   await queryPop.keyboard.press('F5')
   await expect.poll(() => application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(4)
   await expect(outputStatus(detached)).toContainText(/^Completed/)

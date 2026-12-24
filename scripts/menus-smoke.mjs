@@ -7,6 +7,7 @@ import { dialogLifecycle, longRunRefusals, rendererWatchdog } from './fixtures/d
 import { sessionPrompts } from './fixtures/session-prompts.mjs'
 import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
+import { resizeContent } from './fixtures/window-resize.mjs'
 
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
 if (process.env.VARIA_TEST_SQL_SERVER && liveUser && process.env.VARIA_TEST_SQL_PASSWORD === undefined) throw new Error('VARIA_TEST_SQL_PASSWORD is required when VARIA_TEST_SQL_USER is set.')
@@ -410,8 +411,20 @@ try {
   await expect.poll(editorText).toBe('abc')
   await rezoom('View', 'Zoom In')
   await expect.poll(zoomLevel).toBe(0.5)
+  // At the least window size, zoomed in, the bars fold to fit instead of widening the page.
+  const [wide, high] = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
+  await resizeContent(application, page, 1024, 700)
+  for (const level of [1, 1.5, 2]) {
+    await rezoom('View', 'Zoom In')
+    await expect.poll(zoomLevel).toBe(level)
+  }
+  const fit = () => page.evaluate(() => { const { scrollWidth, scrollHeight } = document.documentElement; return [innerWidth, innerWidth - scrollWidth, innerHeight - scrollHeight] })
+  await expect.poll(async () => (await fit())[0]).toBeLessThan(720)
+  await expect.poll(async () => (await fit()).slice(1)).toEqual([0, 0])
+  await expect.poll(async () => Math.round((await statusBar(page).boundingBox()).width) - (await fit())[0]).toBe(0)
   await rezoom('View', 'Reset Zoom')
   await expect.poll(zoomLevel).toBe(0)
+  await resizeContent(application, page, wide, high)
   // Paste reads the system clipboard, so main runs it only just after a click or key press: the page cannot run it alone.
   await application.evaluate(({ clipboard }) => clipboard.writeText('from another app'))
   await page.waitForTimeout(1500)

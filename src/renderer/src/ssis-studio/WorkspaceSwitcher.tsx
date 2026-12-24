@@ -5,6 +5,7 @@ import { useKeybindingLabel } from '../core/useCommand'
 import { isLiveConnection } from '../services/connection-availability'
 import { withKey } from '../query-context'
 import Icon from '../Icon'
+import TabLabel from '../kit/TabLabel'
 
 /**
  * Title-bar segmented switcher between SQL Workbench and SSIS Studio. Switching keeps both Dockview roots mounted
@@ -26,8 +27,10 @@ export default function WorkspaceSwitcher() {
     const next: WorkspaceId = event.key === 'Home' ? 'sql'
       : event.key === 'End' ? 'ssis'
         : workspaceIds[(index + (event.key === 'ArrowRight' ? 1 : -1) + workspaceIds.length) % workspaceIds.length]
-    workspace.switchTo(next)
-    tabRefs.current[next]?.focus()
+    const focusTab = () => { tabRefs.current[next]?.focus(); return true }
+    // The arrow keys stay on the tabs, as in any tab list; a click goes on into the workspace.
+    workspace.switchTo(next, { focus: focusTab })
+    focusTab()
   }
 
   return <div className="workspace-switcher" role="tablist" aria-label="Workspace Switcher" onKeyDown={onKeyDown}>
@@ -43,8 +46,9 @@ export default function WorkspaceSwitcher() {
       onClick={() => workspace.switchTo('sql')}
     >
       <span className={liveConnections > 0 ? 'status-dot online' : 'status-dot'} aria-hidden="true" />
-      <span className="workspace-switch-label">SQL Workbench</span>
-      {liveConnections > 0 && <span className="workspace-switch-count" aria-label={`${liveConnections} live connections`}>{liveConnections}</span>}
+      <TabLabel text="SQL Workbench" />
+      {/* Its room is kept while nothing is connected, so the first connection moves nothing. */}
+      <span className="workspace-switch-count" data-empty={liveConnections ? undefined : ''} aria-label={liveConnections ? `${liveConnections} live connections` : undefined}>{liveConnections || ''}</span>
     </button>
     <button
       ref={node => { tabRefs.current.ssis = node }}
@@ -58,7 +62,7 @@ export default function WorkspaceSwitcher() {
       onClick={() => workspace.switchTo('ssis')}
     >
       <Icon name="ssis-package" />
-      <span className="workspace-switch-label">SSIS Studio</span>
+      <TabLabel text="SSIS Studio" />
     </button>
   </div>
 }

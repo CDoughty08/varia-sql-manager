@@ -110,6 +110,33 @@ function nestingOf(api: DockviewApi, groups: ReadonlyMap<string, unknown>): Dock
   return walk(root, orientation === 'HORIZONTAL' ? 'width' : 'height')[0]!
 }
 
+/**
+ * Fits the panes into a dock narrower than their least widths together, as in a small window zoomed in: each then gives way
+ * in proportion. Once there is room each has its own least width back, and the editor the rest.
+ */
+export function fitDock(api: DockviewApi, width = api.width): void {
+  if (width <= 0 || api.hasMaximizedGroup()) return
+  const groups = new Map(docked(api).map(group => [group.id, group]))
+  if (!groups.size) return
+  const nesting = nestingOf(api, groups), own = (id: string) => groups.get(id)!.activePanel?.minimumWidth ?? 100
+  const least = (node: DockTree): number => typeof node === 'string' ? own(node) : node.children.map(least).reduce((sum, value) => node.axis === 'width' ? sum + value : Math.max(sum, value), 0)
+  const share = Math.min(1, width / least(nesting)), squeezed = [...groups].some(([id, group]) => group.minimumWidth < own(id))
+  let changed = false
+  for (const [id, group] of groups) {
+    const minimumWidth = Math.floor(own(id) * share)
+    if (group.minimumWidth === minimumWidth) continue
+    group.api.setConstraints({ minimumWidth })
+    changed = true
+  }
+  if (!changed || share === 1 && !squeezed) return
+  // Dockview may have laid this width out with the least widths of before.
+  api.layout(width, api.height, true)
+  const tree = tidy(nesting)
+  if (share < 1 || tree === undefined) return
+  const panes = new Map([...groups].map(([id, group]) => [id, { minimum: { width: own(id), height: group.minimumHeight }, size: { width: own(id), height: group.api.height } }]))
+  applySizes(nesting, groups, arrangeDock(tree, panes, { width, height: api.height }, api.getPanel(roomPane)?.group.id))
+}
+
 const tidy = (node: DockTree): DockTree | undefined => typeof node === 'string' ? node : branch(node.axis, node.children.map(tidy))
 
 /**

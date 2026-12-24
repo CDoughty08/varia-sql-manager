@@ -366,18 +366,25 @@ describe('StateChipPopover', () => {
 })
 
 describe('NotificationBell, Toasts unmount hold, notifications.focus, and minimapVisibilityStore', () => {
-  it('renders null when empty, shows count and highest tone, and toggles tucked state', () => {
+  it('keeps its place and the focus when empty, shows count and highest tone, and toggles tucked state', () => {
     const { notifications } = { notifications: new NotificationService({ timers: manualTimers().timers }) }
     const workbench = { notifications } as unknown as Workbench
     const { host } = mountIn(document, createElement(WorkbenchProvider, { workbench, children: createElement(NotificationBell) }))
-    expect(host.childElementCount).toBe(0)
+    const bell = host.querySelector<HTMLButtonElement>('.notification-bell')!
+    const quiet = () => {
+      expect([bell.getAttribute('aria-label'), bell.getAttribute('aria-disabled'), bell.getAttribute('aria-pressed'), bell.getAttribute('data-tone'), bell.textContent]).toEqual(['No notifications', 'true', null, null, ''])
+      act(() => { bell.click() })
+      expect(notifications.getSnapshot().tucked).toBe(false)
+    }
+    quiet()
+    bell.focus()
 
     act(() => {
       notifications.notify({ severity: 'info', message: 'Info.' })
       notifications.notify({ severity: 'warning', message: 'Warn.' })
     })
-    const bell = host.querySelector<HTMLButtonElement>('.notification-bell')!
-    expect(bell).not.toBeNull()
+    expect(host.querySelector('.notification-bell')).toBe(bell)
+    expect(bell.getAttribute('aria-disabled')).toBeNull()
     expect(bell.getAttribute('data-tone')).toBe('warning')
     expect(bell.getAttribute('aria-pressed')).toBe('true')
     expect(bell.textContent).toBe('2')
@@ -390,6 +397,10 @@ describe('NotificationBell, Toasts unmount hold, notifications.focus, and minima
     expect(notifications.getSnapshot().tucked).toBe(false)
     expect(bell.getAttribute('data-tone')).toBe('error')
     expect(bell.textContent).toBe('3')
+
+    act(() => { notifications.clear() })
+    quiet()
+    expect(document.activeElement).toBe(bell)
     notifications.dispose()
   })
 

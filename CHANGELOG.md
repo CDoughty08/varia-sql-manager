@@ -74,7 +74,12 @@
 - **Quicker layout dialog:** Save Window Layout starts in the name and Load Window Layout in the list of saved layouts, and Enter saves or loads. The dialog no longer changes size, the button you pressed keeps the keyboard, and it says how to move panels. The command palette now finds every menu bar command by the name its menu shows, such as these two, Reset Window Layout, Close All Documents, Quick Find and Quick Replace, and Split Editor Down has an icon as Split Editor Right does. The View menu uses the same names as the Window menu: Save, Load and Reset Window Layout, and they no longer share Toggle Output Position's icon.
 - **Tidier edges around tabs and panels:** Renaming a tab shows one complete frame, the message in an empty editor sits in the middle, and the foot of a narrow Object Explorer shortens to whole words such as **1 connected**, and in the narrowest pane to a green dot and the number of connected servers. The query editor panel's menu says **Close Query Editor Panel**, so it is not mistaken for closing one query.
 
-<!-- ui-fixes:shell -->
+- **A title bar that stays put:** Switching between SQL Workbench and SSIS Studio, or opening your first connection, no longer moves the workspace switcher, the search box or the Connect button. In SSIS Studio the Query menu is dimmed instead of removed.
+- **Zoom in at any window size:** The workbench always fits its window. Before, zooming in with a small window made the whole page scroll, with half the status bar covered and buttons past the right edge. SSIS Studio's panels share the room of a narrow window too.
+- **Query windows keep working beside SSIS Studio:** A query in its own window keeps Execute and its other buttons while the main window shows SSIS Studio. Before, they went gray until you used that window.
+- **Each status bar describes its own window:** While you work in a query's own window, the main window's status bar keeps showing the connection, line and column of the query you see there.
+- **A steady notification bell:** The bell in the status bar is always there, dimmed when there is nothing to show, so a notification that comes or goes no longer moves the line, column and memory beside it.
+- **Switch workspaces by keyboard:** The first switch to SSIS Studio with its shortcut puts the keyboard in Solution Explorer, and the arrow keys on the workspace switcher stay on its tabs, so you can go back and forth.
 
 #### Connections
 

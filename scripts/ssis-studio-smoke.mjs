@@ -25,6 +25,7 @@ import {
   paneGroup,
   popoutTab,
   popoutTabs,
+  searchBox,
   ssisDocumentTab,
   ssisDocumentTabs,
   ssisEditorGroups,
@@ -595,7 +596,25 @@ try {
   await expect.poll(() => editorText(page)).toContain('SsisSwitchCheck')
 
   const switcher = page.getByRole('tablist', { name: 'Workspace Switcher' })
-  await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
+  const ssisTab = switcher.getByRole('tab', { name: 'SSIS Studio' }), sqlTab = switcher.getByRole('tab', { name: /SQL Workbench/ })
+  const places = async () => {
+    const connect = page.getByRole('button', { name: 'Connect', exact: true }).first()
+    return Promise.all([sqlTab, ssisTab, searchBox(page), connect].map(async item => { const { x, width } = await item.boundingBox(); return [Math.round(x), Math.round(width)] }))
+  }
+  // The first switch by keyboard puts the focus in SSIS Studio, and what the title bar holds stays where it was.
+  const sqlPlaces = await places()
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('New SSIS Project')
+  expect(await places()).toEqual(sqlPlaces)
+  // The arrow keys stay on the switcher, whichever workspace they show.
+  await ssisTab.focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(sqlTab).toHaveAttribute('aria-selected', 'true')
+  await expect(sqlTab).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
+  await expect(ssisTab).toBeFocused()
   const startPage = page.getByRole('main', { name: 'SSIS Studio Start Page' })
   await expect(startPage).toBeVisible()
   // On a display smaller than the window's first size, resizing the window gave the added width to Properties, not the editor.

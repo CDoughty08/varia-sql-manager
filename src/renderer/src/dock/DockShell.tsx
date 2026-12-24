@@ -5,14 +5,14 @@ import type { ApiResult } from '../../../shared/contracts'
 import type { GenericLayoutLoad, GenericLayoutState, GenericWorkspaceLayout } from '../../../shared/dock-layout-schema'
 import type { DockSide } from '../contributions/shell'
 import { focusToReturn, focusWindowOf, returnFocusTo } from '../core/focus'
-import { requestFrame } from '../core/windows'
+import { observeResize, requestFrame } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { DockingGuides } from '../docking-guides'
 import { paneDrag } from '../popouts/drag'
 import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
 import type { PaneLocation } from '../services/panes'
 import { computeReturnLocation, dockComponents, dockThemes, EmptyWorkspace, PaneContext, paneHost, PaneShellContext, PaneTab, RestoredContext, type DockShellProps, type PanelPlacementDefaults, type PaneHosts, type PaneShellContextValue, type ReturnLocation, type WorkspaceShellHandle } from './dock-chrome'
-import { dockAxis, dockLanding, holdDockSizes, keepDockSizes, sizeNow, type DockSizes, type WantedSize } from './dock-sizes'
+import { dockAxis, dockLanding, fitDock, holdDockSizes, keepDockSizes, sizeNow, type DockSizes, type WantedSize } from './dock-sizes'
 import { DockPopoutManager, type DockPopoutRecord } from './DockPopoutManager'
 import LayoutManagerDialog from './LayoutManagerDialog'
 
@@ -335,6 +335,7 @@ function DockShellInner<
       api.fromJSON(validated, { reuseExistingPanels: true })
       syncHeaders(api)
       if (width > 0 && height > 0) api.layout(width, height)
+      fitDock(api)
     } catch (err) {
       api.fromJSON(previous, { reuseExistingPanels: true })
       throw err
@@ -490,12 +491,14 @@ function DockShellInner<
           return
         }
         propsRef.current.onLayoutChange?.(api)
+        fitDock(api)
         syncHeaders(api); changed(); publishVisibility(api)
       })
       const maximized = api.onDidMaximizedGroupChange(() => publishVisibility(api))
       const syncPanel = () => { syncHeaders(api); if (!restoring.current) publishVisibility(api) }
       const panelEvents = [api.onDidAddPanel(syncPanel), api.onDidRemovePanel(syncPanel), api.onDidAddGroup(() => syncHeaders(api))]
       const shellRoot = root.current!
+      const narrowed = observeResize(shellRoot, () => fitDock(api, shellRoot.clientWidth))
       guides.current = new DockingGuides(
         api,
         shellRoot,
@@ -547,7 +550,7 @@ function DockShellInner<
       shellRoot.addEventListener('drop', drop, true)
       subscription.current = {
         dispose: () => {
-          layout.dispose(); maximized.dispose()
+          layout.dispose(); maximized.dispose(); narrowed.dispose()
           panelEvents.forEach(item => item.dispose())
           passThrough.forEach(item => item.dispose())
           shellRoot.removeEventListener('dragover', over, true)
