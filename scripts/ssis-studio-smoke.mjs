@@ -893,15 +893,22 @@ try {
     await expect(varsBar.getByRole('button', { name: 'Add Variable', exact: true })).toBeInViewport({ ratio: 1 })
   }
   await resizeContent(application, page, 1600, 1000)
-  // The pane says what it is for as long as that leaves Save in view.
+  // With Overview in front the pane names its package; with the package in front it says what it is, for as long as that
+  // leaves Save in view. The rest of the bar stays where it is.
   const varsPane = page.getByRole('region', { name: /^Package Variables — / })
-  for (const [width, titled] of [[830, true], [660, true], [640, true], [500, false]]) {
+  const varsBarAt = async (width, { title, name }) => {
     await varsPane.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
-    await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: titled })
-    // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
-    if (width === 830) await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
-    if (titled) await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
+    await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: title })
+    await expect(varsBar.getByText('LoadSales.dtsx', { exact: true }), `package name at ${width} px`).toBeVisible({ visible: name })
+    await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
+    return toolbarEdges(varsBar)
   }
+  const overviewVarsBar = []
+  for (const width of [830, 660, 640]) overviewVarsBar.push(await varsBarAt(width, { title: false, name: true }))
+  await varsBarAt(540, { title: false, name: true })
+  await varsPane.evaluate(node => { node.style.width = '830px' })
+  // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
+  await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
   // Open Expression Editor OS DialogWindow and verify live SSIS expression evaluation.
@@ -950,6 +957,10 @@ try {
     const box = await cfCanvasHost.locator('canvas').first().boundingBox()
     return !!box && box.width > 100 && box.height > 100
   }, { timeout: 20_000 }).toBe(true)
+
+  for (const [index, width] of [830, 660, 640].entries()) expect(await varsBarAt(width, { title: true, name: false }), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
+  await varsBarAt(540, { title: false, name: false })
+  await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
   // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas + interactive Column Lineage trace.
   const designTabs = page.getByRole('tablist', { name: 'Package design surfaces' })
@@ -1042,6 +1053,10 @@ try {
   await expect(propsPane).toBeVisible()
   // The Event Handlers bar keeps its lists and its main action in view, before and after there is a handler.
   const handlerBar = page.getByRole('toolbar', { name: 'Event handler scope' }), handlerPane = handlerBar.locator('..')
+  // Without the Toolbox the window has room for the widest of them.
+  const toggleToolbox = designerBar.getByRole('button', { name: 'Toggle SSIS Toolbox', exact: true })
+  await toggleToolbox.click()
+  await expect(toggleToolbox).toHaveAttribute('aria-pressed', 'false')
   const handlerWidths = [600, 599, 415, 400, 399, 243, 208]
   await handlerBar.getByRole('combobox', { name: 'Event handler type', exact: true }).selectOption('OnVariableValueChanged')
   for (const width of handlerWidths) {
@@ -1054,6 +1069,8 @@ try {
   await clickToolbarAction(handlerBar, 'Delete Handler')
   await expect(handlerBar.getByRole('button', { name: 'Create Handler', exact: true })).toBeVisible()
   await freePane(handlerPane)
+  await toggleToolbox.click()
+  await expect(toggleToolbox).toHaveAttribute('aria-pressed', 'true')
   await handlerBar.getByRole('combobox', { name: 'Event handler type', exact: true }).selectOption('OnError')
   for (let undo = 0; undo < 2; undo++) await clickToolbarAction(designerBar, 'Undo')
   await expect(designerBar.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
