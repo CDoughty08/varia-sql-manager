@@ -1347,9 +1347,9 @@ try {
   const cutOff = await diffView.getByTestId('ssis-diff-canvas').evaluate(pane => {
     pane.style.maxWidth = '300px'
     const { left, right } = pane.getBoundingClientRect(), legend = pane.querySelector('[aria-label="Diff overlay legend"]')
-    const parts = [...legend.children, ...pane.querySelectorAll('[role="group"][aria-label="Zoom"] > button')].map(part => ({ name: part.title, box: part.getBoundingClientRect() }))
+    const items = [...legend.children, ...pane.querySelectorAll('[role="group"][aria-label="Zoom"] > button')].map(item => ({ name: item.title, box: item.getBoundingClientRect() }))
     pane.style.maxWidth = ''
-    return { width: right - left, count: parts.length, cut: parts.filter(({ box }) => box.left < left || box.right > right).map(({ name }) => name) }
+    return { width: right - left, count: items.length, cut: items.filter(({ box }) => box.left < left || box.right > right).map(({ name }) => name) }
   })
   expect(cutOff).toEqual({ width: 300, count: 7, cut: [] })
 
