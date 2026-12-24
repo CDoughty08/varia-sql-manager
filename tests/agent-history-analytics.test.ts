@@ -6,10 +6,11 @@ import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared
 import { agentLimits } from '../src/shared/agent/catalog'
 import {
   computeJobHistoryAnalytics, computeStepBreakdown, durationText, formatHistoryDelta, formatHistoryPercent,
-  jobHistoryDurationCeiling, jobHistoryPercentile, jobRunOutcomeKind, sliceHistoryWindow,
+  jobHistoryDurationCeiling, jobHistoryPercentile, jobRunOutcomeKind, sliceHistoryWindow, usualTimeHint,
   type JobHistoryRun, type JobHistoryStep
 } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
+import JobDocument from '../src/renderer/src/agent/JobDocument'
 import JobHistory, { AgentHistoryChart, AgentHistoryLegend, AgentHistoryTiles, outcomeChartColor, outcomePattern } from '../src/renderer/src/agent/JobHistory'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -444,6 +445,14 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     expect(chartGroup.querySelectorAll('canvas')).toHaveLength(1)
     expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(0)
 
+    // The tile is of the runs shown; elsewhere the usual time is of the last 10 successes, in one format.
+    expect(host.querySelector('[role="group"][aria-label="Run history metrics"]')!.textContent).not.toMatch(/usual/i)
+    expect(host.querySelector(`[title="${usualTimeHint}"]`)?.textContent).toBe(' · usual 00:01:30')
+    const jobHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: docId }))
+    expect([...jobHost.querySelectorAll('.inspector-kpi-sub')].map(sub => sub.textContent)).toContain('usual 00:01:30')
+    const historyCount = () => jobHost.querySelector('[data-inspector-tab="history"] .inspector-tab-count')!.textContent
+    expect(historyCount()).toBe('25')
+
     // Verify step breakdown rendered
     expect(host.textContent).toContain('Per-step duration breakdown')
     expect(host.querySelectorAll('.agent-step-track')).toHaveLength(3)
@@ -455,6 +464,15 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     })
     expect(fixture.jobDocuments.history.get(docId)?.step).toBe(103)
     expect(host.querySelector('.agent-ssis-link')?.textContent).toContain('SSIS execution 42001')
+
+    // Failed lists fewer runs; the tab still counts what was read, and the sample's time comes after the key, which stays where it was.
+    const list = (label: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === label)!.click(); await settled() })
+    await list('Failed')
+    expect(fixture.jobDocuments.history.get(docId)?.runs).toHaveLength(1)
+    expect(historyCount()).toBe('25')
+    expect(host.querySelector('.agent-job-history-legend')!.nextElementSibling?.textContent).toMatch(/^from All at/)
+    expect(host.querySelector('.agent-job-history-legend')!.previousElementSibling?.textContent).toBe('Last 25 runs')
+    await list('All')
 
     // Switch window to 20 -> analytics subtitle and chart label slice down to 20 runs
     const btn20 = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === '20')!

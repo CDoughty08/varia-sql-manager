@@ -1,7 +1,7 @@
 import SsisExecutionLink from './SsisExecutionLink'
 import { useMemo } from 'react'
 import { isHistoryMessageCut } from '../../../shared/agent/history'
-import { durationText, failedStep, invokedBy } from '../../../shared/agent/job-history'
+import { usualTimeHint, durationText, failedStep, invokedBy } from '../../../shared/agent/job-history'
 import { displayText } from '../../../shared/explorer/refs'
 import type { LocalTableData } from '../../../shared/results/local-table'
 import type { StatusTone } from '../../../shared/theme/tones'
@@ -91,7 +91,7 @@ export default function AgentRun({ documentId: id }: { readonly documentId: stri
   const facts = detail ? [
     { label: 'Started (server)', value: detail.run.started || '—' },
     { label: 'Duration', value: detail.run.duration || '—' },
-    { label: 'Usual', value: detail.usual?.job === undefined ? '—' : durationText(detail.usual.job), title: 'Median duration of the last 10 successful runs' },
+    { label: 'Usual', value: detail.usual?.job === undefined ? '—' : durationText(detail.usual.job), title: usualTimeHint },
     ...(who ? [{ label: 'Invoked by', value: displayText(who) }] : [])
   ] : []
   const disabled = phase === 'disconnected' || phase === 'duplicate'

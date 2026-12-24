@@ -100,7 +100,7 @@ describe("the job document's History rules", () => {
     expect(elapsedSeconds(20261122235959, 20261123000001)).toBe(2)
     expect(elapsedSeconds(undefined, 20261122142104)).toBeUndefined()
     expect(elapsedSeconds(20261122142104, 20261122140900)).toBeUndefined()
-    expect(runProgress(724, 960)).toEqual({ share: 724 / 960, text: '00:12:04 elapsed · usual 16 min' })
+    expect(runProgress(724, 960)).toEqual({ share: 724 / 960, text: '00:12:04 elapsed · usual 00:16:00' })
     expect(runProgress(1200, 960)).toMatchObject({ share: 1, text: expect.stringContaining('longer than usual') })
     expect(runProgress(undefined, 960).share).toBeUndefined()
     expect(runProgress(30, undefined).text).toContain('no usual time')

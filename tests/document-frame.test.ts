@@ -151,6 +151,9 @@ describe('document frame markup', () => {
       // Only the first primary verb is filled.
       + '<button type="button" class="document-verb primary" title="Save (Ctrl+S)">Save</button>'
       + '<button type="button" class="document-verb" title="Apply" disabled="">Apply</button></div></header>')
+    // A subtitle that only repeats the title or a step of the path is left out.
+    for (const [title, subtitle] of [['New Alert', 'New Alert'], ['Job Activity Monitor', 'SQL Server Agent']])
+      expect(html(createElement(DocumentHeader, { id: 'd', title: title!, subtitle, crumbs: [{ label: 'server-a' }, { label: 'SQL Server Agent' }] }))).not.toContain('document-subtitle')
     // No crumbs, no controls: the title alone.
     expect(html(createElement(DocumentHeader, { id: 'd', title: 'Activity Monitor' }))).toBe('<header class="document-header"><div class="document-heading"><h1 class="document-title" id="d-title" title="Activity Monitor">Activity Monitor</h1></div></header>')
   })

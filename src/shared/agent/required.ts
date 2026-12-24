@@ -1,0 +1,23 @@
+// When a new object says that a required field is still empty: once the field was left empty or Save was tried, not as the document opens.
+// Save stays unavailable meanwhile, and says why (stillMissing). An object on the server shows every problem at once.
+
+/** What the user has done in a new object's document: the required fields left empty, and whether Save was tried. */
+export interface RequiredSeen { readonly left?: readonly string[]; readonly saveTried?: true }
+/** A problem as the documents list them; `required` names the empty field of a new object that it is about. */
+interface Problem { readonly severity: 'error' | 'warning'; readonly message: string; readonly required?: string }
+
+/** The problems to show: all but those of required fields the user has not come to yet. */
+export function shownProblems<P extends Problem>(problems: readonly P[], seen?: RequiredSeen): readonly P[] {
+  if (seen?.saveTried || problems.every(problem => problem.required === undefined)) return problems
+  return problems.filter(problem => problem.required === undefined || !!seen?.left?.includes(problem.required))
+}
+/** The focus left these fields: the ones still empty are said from now on. The same object when nothing changes. */
+export function leaveFields(seen: RequiredSeen | undefined, problems: readonly Problem[], fields: readonly string[]): RequiredSeen | undefined {
+  const left = fields.filter(field => !seen?.left?.includes(field) && problems.some(problem => problem.required === field))
+  return left.length ? { ...seen, left: [...seen?.left ?? [], ...left] } : seen
+}
+/** What stops Save, in the problems' own words, for its tooltip. */
+export function stillMissing(problems: readonly Problem[]): string | undefined {
+  const errors = [...new Set(problems.filter(problem => problem.severity === 'error').map(problem => problem.message))]
+  return errors.length ? errors.slice(0, 3).join('\n') : undefined
+}

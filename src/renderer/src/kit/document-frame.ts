@@ -204,5 +204,5 @@ export function saveVerbLabel(existing: boolean, changes: number): { readonly la
 /** A section's name in the list: its title, and that it needs attention when it does (the glyph alone is decoration). */
 export function sectionLabel(section: SectionInfo): string { return section.problem ? `${section.title} (needs attention)` : section.title }
 
-/** A header verb's tooltip: its words, and its key on this platform when it has one ("Save (Ctrl+S)"). */
-export function verbTooltip(label: string, key: { readonly text: string } | undefined): string { return key ? `${label} (${key.text})` : label }
+/** A header verb's tooltip: its words, its key on this platform when it has one ("Save (Ctrl+S)"), and why it cannot run now, where it says. */
+export function verbTooltip(label: string, key: { readonly text: string } | undefined, reason?: string): string { return `${key ? `${label} (${key.text})` : label}${reason ? `\n${reason}` : ''}` }

@@ -74,7 +74,7 @@ export class ProxyDocumentService extends AgentObjectDocumentService<AgentProxyD
     const state = this.get(id)
     const sections = new Map<ProxySection, ProblemSeverity>()
     const add = (field: AgentProxyField, severity: ProblemSeverity) => { const section = proxyFieldSection[field]; sections.set(section, worstProblem(sections.get(section), severity)!) }
-    for (const problem of this.problems(id)) add(problem.field, problem.severity)
+    for (const problem of this.shownProblems(id)) add(problem.field, problem.severity)
     if (state?.error?.field && state.error.field in proxyFieldSection) add(state.error.field as AgentProxyField, 'error')
     return sections
   }

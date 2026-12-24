@@ -12,7 +12,7 @@ import {
 } from '../../../shared/actions/agent-job.ts'
 import { jobErrorField, type ActionError, type ActionExecuteResult, type ActionRequest } from '../../../shared/actions/schema.ts'
 import {
-  jobScheduleText, momentOfText, ownsSchedule, refreshPickedSchedules, scheduleFieldsOf, scheduleKey, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry
+  jobScheduleText, momentOfText, ownsSchedule, refreshPickedSchedules, scheduleFieldsOf, scheduleKey, scheduleNameField, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry
 } from '../../../shared/actions/agent-schedule.ts'
 import { defaultSchedule, msdbTrim, type AgentMoment, type AgentScheduleFields } from '../../../shared/agent/schedule.ts'
 import { agentJobsSource, agentWatchedProbe, watchedGoneStatus, watchedServerNow, watchedSlot, type WatchedSample } from '../../../shared/agent/jobs.ts'
@@ -54,6 +54,7 @@ import { withRecentSsisPackage, type SsisPackageEntry } from '../../../shared/ag
 import { decodeKeptState, encodeKeptState, keptAgentText, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
+import { leaveFields, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 import { disposeStepModels } from './step-models'
@@ -95,6 +96,8 @@ export interface JobDocumentState {
   readonly edits: number
   /** "Save · n changes". */
   readonly changes: number
+  /** Which required fields a new object's user has come to, and whether Save was tried: what is still missing is said from then on. */
+  readonly seen?: RequiredSeen
   readonly error?: ActionError
   readonly stale?: JobStale
   readonly live?: JobLive
@@ -949,6 +952,18 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       .map(finding => ({ field: finding.field, severity: finding.severity === 'error' ? 'error' : 'warning', message: finding.message }))
     return [...base, ...promoteProblems]
   }
+  /** The problems to show: a new job's required fields, and a new schedule's name, are said to be empty once they were left or Save was tried.
+   *  A Create several row was checked in its table, so its editor says all at once. */
+  shownProblems(id: string): readonly AgentJobProblem[] { return this.get(id)?.row ? this.problems(id) : shownProblems(this.problems(id), this.get(id)?.seen) }
+  /** The focus left these required fields. */
+  leaveField(id: string, ...fields: readonly string[]): void {
+    const state = this.get(id), seen = state && leaveFields(state.seen, this.problems(id), fields)
+    if (state && seen !== state.seen) this.patch(id, { seen })
+  }
+  /** Why Save cannot run while a field is missing or wrong, for its tooltip. */
+  saveBlocked(id: string): string | undefined { return this.canEdit(id) ? stillMissing(this.problems(id)) : undefined }
+  /** Whether a new schedule's Name is said to be empty yet. */
+  nameSeen(id: string, key: string): boolean { const state = this.get(id); return !!state && (!!state.row || !!state.seen?.saveTried || !!state.seen?.left?.includes(scheduleNameField(key))) }
   /** The steps' problems by step and field, as the Steps section shows them (the header counts them through problems()). */
   stepProblems(id: string): AgentStepProblem[] {
     const state = this.get(id)
@@ -975,7 +990,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   problemSections(id: string): Map<AgentJobSection, ProblemSeverity> {
     const sections = new Map<AgentJobSection, ProblemSeverity>()
     const add = (field: AgentJobField, severity: ProblemSeverity) => { const section = agentJobFieldSection[field]; sections.set(section, worstProblem(sections.get(section), severity)!) }
-    for (const problem of this.problems(id)) add(problem.field, problem.severity)
+    for (const problem of this.shownProblems(id)) add(problem.field, problem.severity)
     const errorField = jobErrorField(this.get(id)?.error)
     if (errorField) add(errorField, 'error')
     return sections
@@ -994,7 +1009,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (state.row && this.syncRow(id)) { this.patch(id, { changes: 0 }); this.options.documents.setDirty(id, false); this.schedulePreview(id); return }
     const changes = state.model.job ? agentJobChangeCount(initialAgentJobDraft(state.model), state.draft) : state.draft.name.trim() ? 1 : 0
     this.patch(id, { changes })
-    this.options.documents.setDirty(id, state.model.job ? changes > 0 : state.phase === 'ready')
+    // A new job nobody typed into has nothing unsaved; a copy differs from the blank one from the start.
+    this.options.documents.setDirty(id, state.model.job ? changes > 0 : state.phase === 'ready' && JSON.stringify(state.draft) !== JSON.stringify(initialAgentJobDraft(state.model)))
     this.schedulePreview(id)
   }
 
@@ -1338,7 +1354,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     // A read that replaces the draft (Reload, a save) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
     this.patch(id, {
-      phase: create ? 'choosing' : 'ready', restored: undefined, unread: undefined, lastSeen: undefined, model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
+      phase: create ? 'choosing' : 'ready', restored: undefined, unread: undefined, lastSeen: undefined, model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, seen: undefined, error: undefined, stale: undefined,
       script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, parse: undefined, stepFile: undefined,
       step: matchedStep ? `s${matchedStep.id}` : this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
       // The shared schedules and their jobs are read again when the section next asks: a save may have changed them.
@@ -1409,7 +1425,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.model || !state.draft) return false
     if ((state.model.job || state.unread) && state.changes === 0) return true
     if (!this.live(id)) { this.patch(id, { error: fallback('CONNECTION_LOST', jobDocumentText.disconnected) }); return false }
-    if (!this.canSave(id)) return false
+    if (!this.canSave(id)) { this.patch(id, { seen: { ...state.seen, saveTried: true } }); return false }
     const built = this.request(state)
     if (!built) return true
     const connectionId = this.connectionOf(id)!

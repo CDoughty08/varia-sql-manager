@@ -233,6 +233,9 @@ describe('hot exit for SQL Server Agent documents', () => {
     first.accept(uuid(50))
     const id = first.schedules.open(uuid(50), true)
     await settled()
+    // Untouched, a new schedule is nothing to keep.
+    expect(first.documents.keepCustom(id)).toBeUndefined()
+    first.schedules.update(id, { ...first.schedules.draft(id)!.fields, name: 'Weekend' })
     const draft = first.schedules.get(id)!.drafts
     const state = first.documents.keepCustom(id)!
     const f = bench()

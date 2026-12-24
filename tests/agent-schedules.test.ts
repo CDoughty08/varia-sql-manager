@@ -125,7 +125,7 @@ describe('schedule encoding, sentences and runs', () => {
     expect(scheduleSavable(scheduleProblems(idle, now, { platform: 'managedInstance' }))).toBe(false)
     expect(scheduleProblems(idle, now, { platform: 'managedInstance' })).toContainEqual(expect.objectContaining({ field: 'frequency', message: scheduleText.idleUnavailable }))
     expect(scheduleProblems(idle, now, { platform: 'windows', idleDefined: false })).toEqual([expect.objectContaining({ severity: 'warning', message: scheduleText.idleWarning })])
-    expect(scheduleText.idleWarning).not.toContain('in SSMS')
+    expect(scheduleText.idleWarning).not.toMatch(/in SSMS|yet/)
     expect(scheduleText.idleWarning).toContain('msdb.dbo.sp_set_sqlagent_properties')
     expect(scheduleText.idleNotDefined('srv')).not.toContain('in SSMS')
     expect(scheduleText.idleNotDefined('srv')).toContain('msdb.dbo.sp_set_sqlagent_properties')

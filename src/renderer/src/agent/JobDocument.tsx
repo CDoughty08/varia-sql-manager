@@ -10,7 +10,7 @@ import {
 import { agentLimits, notifyLevels } from '../../../shared/agent/catalog.ts'
 import { createFromText } from '../../../shared/agent/create-from.ts'
 import { createSeveralText } from '../../../shared/agent/create-several.ts'
-import { durationWords } from '../../../shared/agent/job-history.ts'
+import { durationText, usualTimeHint } from '../../../shared/agent/job-history.ts'
 import { stampText } from '../../../shared/agent/jobs.ts'
 import { removedDestinationSteps } from '../../../shared/agent/job-promote.ts'
 import { formatRun, freq, momentSeconds, nextRuns, type AgentMoment } from '../../../shared/agent/schedule.ts'
@@ -108,11 +108,11 @@ function GeneralSection(props: SectionProps) {
   return <div className="agent-job-pane-section">
     <div className="agent-eyebrow">Identity &amp; Configuration</div>
     <div className="properties-fields agent-job-general">
-      <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name}>
+      <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...job ? {} : { reserve: agentJobText.nameRequired }}>
         <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-job-focus={!job || undefined}
           data-changed={changed('name') || undefined} {...fieldAria(ids.name, { ...name, changed: changed('name') })} onChange={event => service.updateDraft(state.id, { name: event.target.value })} />
       </PropertyField>
-      <PropertyField id={ids.owner} label="Owner" changed={changed('owner')} {...owner}>
+      <PropertyField id={ids.owner} label="Owner" changed={changed('owner')} {...owner} onLeave={() => service.leaveField(state.id, 'owner')} {...job || draft.owner.trim() ? {} : { reserve: agentJobText.ownerRequired }}>
         <input id={ids.owner} className="property-input" type="text" list={`${ids.owner}-logins`} maxLength={agentLimits.nameChars} spellCheck={false} value={draft.owner} disabled={!editable || !model.sysadmin}
           data-changed={changed('owner') || undefined} {...fieldAria(ids.owner, { ...owner, changed: changed('owner') })} onChange={event => service.updateDraft(state.id, { owner: event.target.value })} />
         {model.owners && <datalist id={`${ids.owner}-logins`}>{model.owners.map(login => <option key={login} value={login} />)}</datalist>}
@@ -149,7 +149,7 @@ function NotificationRow(props: SectionProps & { readonly field: 'email' | 'page
   const text = { description, ...fieldText(field, props), ...!open ? { note: gateClosedText(title) } : {} }
   const operators = model.operators ?? []
   const names = operator && !operators.some(item => item.name === operator) ? [operator, ...operators.map(item => item.name)] : operators.map(item => item.name)
-  return <PropertyField id={id} label={title} changed={changed} {...text}>
+  return <PropertyField id={id} label={title} changed={changed} {...text} onLeave={() => service.leaveField(state.id, field)} {...job || level === 0 ? {} : { reserve: agentJobText.operatorRequired }}>
     <span className="agent-job-notify">
       <select id={id} className="property-input" value={level} disabled={!editable || (!open && level === 0)} data-changed={changed || undefined} {...fieldAria(id, { ...text, changed })}
         onChange={event => { const next = Number(event.target.value) as AgentNotifyLevel; service.updateDraft(state.id, { [levelKey]: next, ...next === 0 ? { [operatorKey]: '' } : {} } as Partial<AgentJobDraft>) }}>
@@ -213,8 +213,7 @@ function TargetsSection({ state }: Pick<SectionProps, 'state'>) {
       label: 'Target',
       content: <span className="agent-job-target-val"><span className="mono">{state.server}</span><StatusPill tone="neutral" size="small" variant="tag" label="Local server" /></span>,
       copyValue: state.server
-    },
-    { id: 'multi', label: 'Multi-server', value: agentJobText.targetLater, copyable: false }
+    }
   ]} />
 }
 
@@ -367,11 +366,13 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
 }
 
 /** Vitals right rail: Live Status, Identity (Job ID, Start step, Created, Modified), and active Problems. */
-function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSelectTab }: {
+function JobVitals({ state, model, draft, problems, missing, nextRun, usualSeconds, onSelectTab }: {
   readonly state: JobDocumentState
   readonly model: AgentJobDocumentModel
   readonly draft: AgentJobDraft
   readonly problems: readonly AgentJobProblem[]
+  /** What a new job still needs, before its fields say it. */
+  readonly missing?: string
   readonly nextRun: { readonly value: string; readonly title?: string }
   readonly usualSeconds?: number
   readonly onSelectTab: (tabId: JobInspectorTabId) => void
@@ -402,7 +403,7 @@ function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSel
       ...nextRun.title ? { title: nextRun.title } : {}
     },
     // Always listed: a row that came with History's read would move everything under it.
-    { id: 'usual', label: 'Usual time', value: usualSeconds !== undefined ? durationWords(usualSeconds) : '—', mono: usualSeconds !== undefined, copyable: usualSeconds !== undefined, ...usualSeconds !== undefined ? {} : { title: 'Known once the job has succeeded in the runs msdb keeps.' } }
+    { id: 'usual', label: 'Usual time', value: usualSeconds !== undefined ? durationText(usualSeconds) : '—', mono: usualSeconds !== undefined, copyable: usualSeconds !== undefined, title: usualSeconds !== undefined ? usualTimeHint : 'Known once the job has succeeded in the runs msdb keeps.' }
   ]
   const identityFacts: FactItem[] = [
     { id: 'jobId', label: 'Job ID', value: job?.jobId ?? (createdUnread(state) ? '—' : 'Not saved yet'), mono: !!job, copyable: !!job },
@@ -422,7 +423,7 @@ function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSel
     <div className="vitals-block">
       <h4 className="vitals-block-title">{problems.length ? `Problems (${problems.length})` : 'Problems'}</h4>
       {problems.length === 0
-        ? <p className="field-note agent-job-vitals-ok"><Icon name="pass" />No problems found.</p>
+        ? missing ? <p className="field-note">{missing}</p> : <p className="field-note agent-job-vitals-ok"><Icon name="pass" />No problems found.</p>
         : <ul className="agent-job-vitals-problems" aria-label="Problems">
           {problems.map((problem, index) => {
             const targetTab = jobInspectorTab(agentJobFieldSection[problem.field], !!state.source, !!model.job)
@@ -451,9 +452,9 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   const state = documents[documentId]
   if (!state) return <div className="agent-job-document" />
   const { model, draft } = state
-  const editable = jobDocuments.canEdit(state.id), problems = jobDocuments.problems(state.id), problemSections = jobDocuments.problemSections(state.id)
+  const editable = jobDocuments.canEdit(state.id), problems = jobDocuments.shownProblems(state.id), blocked = jobDocuments.saveBlocked(state.id), problemSections = jobDocuments.problemSections(state.id)
   const args = { tabId: state.id }
-  const verbs: Verb[] = state.phase === 'choosing' ? [] : [{ command: 'agentJob.reload', args, label: 'Reload' }, { command: 'agentJob.save', args, ...saveVerbLabel(!!model?.job || createdUnread(state), state.changes), emphasis: 'primary' }]
+  const verbs: Verb[] = state.phase === 'choosing' ? [] : [{ command: 'agentJob.reload', args, label: 'Reload' }, { command: 'agentJob.save', args, ...saveVerbLabel(!!model?.job || createdUnread(state), state.changes), reason: blocked, emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the job…' : state.phase === 'saving' ? 'Saving the job…' : state.verb === 'starting' ? 'Starting the job…' : state.verb === 'stopping' ? 'Stopping the job…' : undefined
   const frameId = `agent-job-${state.id}`
   const name = jobDocuments.jobName(state.id) ?? 'New Job'
@@ -482,7 +483,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       <CopyCompare state={state} service={jobDocuments} /></div>}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.job ? agentJobText.readOnly(model.job.owner) : model.readOnly}</p>}
   </>
-  const header = { title: name, subtitle: createdUnread(state) ? 'Job Properties' : state.promote ? (state.promote.mode === 'update' ? `Update from ${state.promote.sourceServer}` : `Copy from ${state.promote.sourceServer}`) : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.phase !== 'choosing' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
+  const header = { title: name, subtitle: createdUnread(state) ? 'Job Properties' : state.promote ? (state.promote.mode === 'update' ? `Update from ${state.promote.sourceServer}` : `Copy from ${state.promote.sourceServer}`) : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.target.kind === 'agentJob' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
   if (state.phase === 'choosing') return <DocumentFrame id={frameId} {...header} state={<DocumentState progress={phaseLabel} />} banner={banner} attributes={{ 'data-agent-job': state.id }}>
     <StartPanel state={state} service={jobDocuments} />
   </DocumentFrame>
@@ -559,7 +560,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id: 'history',
       title: 'History',
       layout: 'fill' as const,
-      ...(historyView?.loaded ? { count: historyView.runs.length } : {}),
+      ...(historyView?.loaded ? { count: Math.max(historyView.spark.length, historyView.runs.length) } : {}),
       content: <JobHistory state={state} model={model} service={jobDocuments} />
     }] : [])
   ] : [{ id: 'general', title: 'General', layout: 'flow', content: placeholder }]
@@ -585,9 +586,9 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id: 'duration',
       label: 'Duration',
       value: lastRunDuration ?? '—',
-      ...(historyView?.loaded && usualSeconds !== undefined ? { sub: `usual ${durationWords(usualSeconds)}` } : {}),
-      reserve: '00:00:00 usual 59 min',
-      ...(lastRunDuration ? {} : { title: !lastRun.started ? 'The job has not run yet.' : historyEnded ? `The run history could not be read. ${historyEnded.message}` : historyView?.loaded ? 'History does not list this run.' : 'Reading the run history…' })
+      ...(historyView?.loaded && usualSeconds !== undefined ? { sub: `usual ${durationText(usualSeconds)}` } : {}),
+      reserve: '00:00:00 usual 00:00:00',
+      ...(lastRunDuration ? usualSeconds !== undefined ? { title: `Usual: ${usualTimeHint.toLowerCase()}` } : {} : { title: !lastRun.started ? 'The job has not run yet.' : historyEnded ? `The run history could not be read. ${historyEnded.message}` : historyView?.loaded ? 'History does not list this run.' : 'Reading the run history…' })
     },
     {
       id: 'nextRun',
@@ -619,7 +620,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       tabs={tabs}
       activeTab={activeTab}
       onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))}
-      vitals={model && draft ? <JobVitals state={state} model={model} draft={draft} problems={problems} nextRun={nextRun} usualSeconds={usualSeconds} onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))} /> : undefined}
+      vitals={model && draft ? <JobVitals state={state} model={model} draft={draft} problems={problems} {...problems.length || !blocked ? {} : { missing: blocked }} nextRun={nextRun} usualSeconds={usualSeconds} onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))} /> : undefined}
       vitalsTitle="Vitals"
       attributes={{ 'data-agent-job': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void jobDocuments.deliver(state.id, destination) }}

@@ -4,7 +4,7 @@
 import { useState } from 'react'
 import {
   agentProxyText, changedAgentProxyFields, credentialText, initialAgentProxyDraft, proxyPrincipalKindLabel, subsystemLabel,
-  type AgentProxyDocumentModel, type AgentProxyDraft, type AgentProxyField, type AgentProxyProblem, type ProxyPrincipal
+  type AgentProxyDocumentModel, type AgentProxyDraft, type AgentProxyField, type AgentProxyProblem, type NewCredentialPart, type ProxyPrincipal
 } from '../../../shared/actions/agent-proxy.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -35,33 +35,43 @@ interface SectionProps {
 }
 /** A field's text: its first error (the save's own refusal first), else its warnings. */
 function fieldText(field: AgentProxyField, { state, problems }: Pick<SectionProps, 'state' | 'problems'>): { error?: string; note?: string } {
-  const own = problems.filter(problem => problem.field === field)
+  const own = problems.filter(problem => problem.field === field && !problem.part)
   const error = (state.error?.field === field ? state.error.message : undefined) ?? own.find(problem => problem.severity === 'error')?.message
   const warnings = own.filter(problem => problem.severity === 'warning').map(problem => problem.message)
   return { ...error ? { error } : {}, ...warnings.length ? { note: warnings.join(' ') } : {} }
 }
 
+/** A field of the credential created with the proxy: its own error. */
+function partText(part: NewCredentialPart, problems: readonly AgentProxyProblem[]): { error?: string } {
+  const error = problems.find(problem => problem.part === part)?.message
+  return error ? { error } : {}
+}
+
 /** The new credential's fields: name, identity, password and its confirmation (the secret slot's, never React's). */
-function NewCredential({ state, model, draft, editable, service }: SectionProps) {
+function NewCredential({ state, model, draft, editable, problems, service }: SectionProps) {
   const ids = { name: fieldId(state.id, 'new-credential-name'), identity: fieldId(state.id, 'new-credential-identity'), secret: fieldId(state.id, 'new-credential-secret'), confirm: fieldId(state.id, 'new-credential-confirm') }
-  const mismatch = state.secrets.secret === 'set' && !state.secrets.matches
+  const name = { description: 'The credential\'s name, unique on this server.', ...partText('newName', problems) }
+  const identity = { description: agentProxyText.windowsOnlyIdentity, ...partText('newIdentity', problems) }
+  const secret = { description: 'The account\'s password; sent once when you save, never read back.', ...partText('newSecret', problems) }
+  const confirm = { description: 'The password again.', ...partText('newConfirm', problems) }
+  const leave = (field: string) => () => service.leaveField(state.id, field)
   return <div className="agent-proxy-new-credential" role="group" aria-label="New credential">
     <p className="agent-proxy-sub-head"><strong>New credential</strong> · {agentProxyText.newCredentialHint}
       {model.credentials.length > 0 && <button type="button" className="link-button" disabled={!editable} onClick={() => service.setCredentialMode(state.id, 'existing')}>Use an existing one</button>}</p>
     <div className="properties-fields">
-      <PropertyField id={ids.name} label="Name" description="The credential's name, unique on this server.">
-        <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.newCredentialName} disabled={!editable}
+      <PropertyField id={ids.name} label="Name" {...name} onLeave={leave('newName')} reserve={agentProxyText.newCredentialName}>
+        <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.newCredentialName} disabled={!editable} {...fieldAria(ids.name, name)}
           onChange={event => service.updateDraft(state.id, { newCredentialName: event.target.value })} />
       </PropertyField>
-      <PropertyField id={ids.identity} label="Identity" description={agentProxyText.windowsOnlyIdentity}>
-        <input id={ids.identity} className="property-input" type="text" maxLength={agentLimits.credentialIdentityChars + 1} spellCheck={false} value={draft.newCredentialIdentity} disabled={!editable}
+      <PropertyField id={ids.identity} label="Identity" {...identity} onLeave={leave('newIdentity')} reserve={agentProxyText.newCredentialIdentity}>
+        <input id={ids.identity} className="property-input" type="text" maxLength={agentLimits.credentialIdentityChars + 1} spellCheck={false} value={draft.newCredentialIdentity} disabled={!editable} {...fieldAria(ids.identity, identity)}
           onChange={event => service.updateDraft(state.id, { newCredentialIdentity: event.target.value })} />
       </PropertyField>
-      <PropertyField id={ids.secret} label="Password" description="The account's password; sent once when you save, never read back.">
-        <PasswordField key={`secret-${state.secretEpoch}`} id={ids.secret} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} onValue={value => service.setSecret(state.id, 'secret', value)} />
+      <PropertyField id={ids.secret} label="Password" {...secret} onLeave={leave('secret')} reserve={credentialText.secretRequired}>
+        <PasswordField key={`secret-${state.secretEpoch}`} id={ids.secret} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} {...fieldAria(ids.secret, secret)} onValue={value => service.setSecret(state.id, 'secret', value)} />
       </PropertyField>
-      <PropertyField id={ids.confirm} label="Confirm password" description="The password again.">
-        <PasswordField key={`confirm-${state.secretEpoch}`} id={ids.confirm} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} aria-invalid={mismatch || undefined}
+      <PropertyField id={ids.confirm} label="Confirm password" {...confirm} onLeave={leave('confirm')} reserve={credentialText.secretMismatch}>
+        <PasswordField key={`confirm-${state.secretEpoch}`} id={ids.confirm} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} {...fieldAria(ids.confirm, confirm)}
           onValue={value => service.setSecret(state.id, 'confirm', value)} />
       </PropertyField>
     </div>
@@ -82,11 +92,11 @@ function ProxySection(props: SectionProps) {
   const choices = draft.credential && !model.credentials.some(item => item.name === draft.credential) ? [{ name: draft.credential, identity: '' }, ...model.credentials] : model.credentials
   const picked = model.credentials.find(item => item.name === draft.credential)
   return <div className="properties-fields agent-proxy-general">
-    <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name}>
+    <PropertyField id={ids.name} label="Name" changed={changed('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...proxy ? {} : { reserve: agentProxyText.nameRequired }}>
       <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-proxy-focus={!proxy || undefined}
         data-changed={changed('name') || undefined} {...fieldAria(ids.name, { ...name, changed: changed('name') })} onChange={event => service.updateDraft(state.id, { name: event.target.value })} />
     </PropertyField>
-    <PropertyField id={ids.credential} label="Credential" changed={credentialChanged} {...credential}>
+    <PropertyField id={ids.credential} label="Credential" changed={credentialChanged} {...credential} onLeave={() => service.leaveField(state.id, 'credential')} {...proxy || draft.credentialMode === 'new' ? {} : { reserve: agentProxyText.credentialRequired }}>
       {draft.credentialMode === 'existing'
         ? <span className="agent-proxy-credential">
           <select id={ids.credential} className="property-input" value={draft.credential} disabled={!editable} data-changed={credentialChanged || undefined} {...fieldAria(ids.credential, { ...credential, changed: credentialChanged })}
@@ -184,10 +194,10 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
   const state = documents[documentId]
   if (!state) return <div className="agent-proxy-document" />
   const { model, draft } = state
-  const editable = proxyDocuments.canEdit(state.id), problems = proxyDocuments.problems(state.id), problemSections = proxyDocuments.problemSections(state.id)
+  const editable = proxyDocuments.canEdit(state.id), problems = proxyDocuments.shownProblems(state.id), problemSections = proxyDocuments.problemSections(state.id)
   const changed = new Set<AgentProxyField>(model?.proxy && draft ? changedAgentProxyFields(initialAgentProxyDraft(model), draft) : [])
   const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'agentProxy.reload', args, label: 'Reload' }, { command: 'agentProxy.save', args, ...saveVerbLabel(!!model?.proxy, state.changes), emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentProxy.reload', args, label: 'Reload' }, { command: 'agentProxy.save', args, ...saveVerbLabel(!!model?.proxy, state.changes), reason: proxyDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the proxy…' : state.phase === 'saving' ? 'Saving the proxy…' : undefined
   const activeTab = state.frame.section === 'subsystems' ? 'proxy' : state.frame.section
   const loadingOrError = state.phase === 'loading'
@@ -232,14 +242,14 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
       </div>
     }
   ]
-  const name = model?.proxy?.name ?? (draft?.name || 'New Proxy')
+  const saved = state.target.kind === 'agentProxy', name = model?.proxy?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Proxy')
   const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => proxyDocuments.reload(state.id) }] : []
   const failure = errorInDocument(state)
   const banner = <>
     {failure && <InlineError message={failure.message} code={failure.code} context={`Proxy ${name} on ${state.server}`} actions={recovery} />}
   </>
   const pill = model ? model.proxy ? <StatusPill tone={model.proxy.enabled ? 'success' : 'neutral'} label={model.proxy.enabled ? 'Enabled' : 'Disabled'} /> : <StatusPill tone="neutral" label="Not saved yet" /> : null
-  const header = { title: name, subtitle: model?.proxy ? 'Proxy Account Properties' : 'New Proxy', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Proxies' }] }
+  const header = { title: name, subtitle: model?.proxy || saved ? 'Proxy Account Properties' : 'New Proxy', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Proxies' }] }
   return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`agent-proxy-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'proxy', proxyDocuments.live(state.id))}>{pill}</DocumentState>} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => proxyDocuments.setFrame(state.id, selectSection(state.frame, proxySections, id))}
     attributes={{ 'data-agent-proxy': state.id }}

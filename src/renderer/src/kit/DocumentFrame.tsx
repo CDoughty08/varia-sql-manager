@@ -32,6 +32,8 @@ export interface Verb {
   readonly emphasis?: 'primary' | 'outline' | 'danger'
   /** The longest words the button may show: it keeps room for them, so a label that changes (Save's count) moves nothing beside it. */
   readonly reserve?: string
+  /** Why the verb cannot run now (what a Create still needs): added to its tooltip while it is unavailable. */
+  readonly reason?: string
 }
 /**
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
@@ -55,7 +57,7 @@ interface HeaderProps {
   readonly id: string
   readonly title: string
   readonly crumbs?: readonly Crumb[]
-  /** Muted words after the title ("Execution 48213"). */
+  /** Muted words after the title ("Execution 48213"); left out where they only repeat it (an unnamed New Alert) or a step of the path. */
   readonly subtitle?: string
   /** A StatusPill or LivePill: what the document is doing. */
   readonly state?: ReactNode
@@ -97,7 +99,7 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
       </nav>}
       {/* The title is cut on one line where the header is narrow, so its tooltip is the whole of it. */}
       <h1 className="document-title" id={`${id}-title`} title={title}>{title}</h1>
-      {subtitle && <span className="document-subtitle">{subtitle}</span>}
+      {subtitle && subtitle !== title && !crumbs.some(crumb => crumb.label === subtitle) && <span className="document-subtitle">{subtitle}</span>}
       {state && <PillTooltips.Provider value={true}>{state}</PillTooltips.Provider>}
     </div>
     {(tools || verbs.length > 0) && <div className="document-actions" role="group" aria-label={`${title} actions`}>
@@ -368,7 +370,7 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
   return verbs.map((verb, index) => {
     const descriptor = commandDescriptor(verb.command), label = verb.label ?? commandTitle(verb.command, settings, menuTitle(verb.command, platform))
     return {
-      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command)), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
+      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), enabled[index] ? undefined : verb.reason), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
       disabled: !enabled[index], ...(descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: () => execute(verb.command, verb.args)
     }
   })

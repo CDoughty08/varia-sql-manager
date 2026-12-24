@@ -57,7 +57,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
   const counters = (model.counters ?? []).filter(counter => counter.object === draft.object).map(counter => counter.counter)
   const reading = state.counters?.key === `${draft.object}|${draft.counter}` ? state.counters : undefined
   return <div className="properties-fields agent-alert-when">
-    <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name}>
+    <PropertyField id={ids.name} label="Name" changed={isChanged('name')} {...name} onLeave={() => service.leaveField(state.id, 'name')} {...model.alert ? {} : { reserve: agentAlertText.nameRequired }}>
       <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} data-agent-object-focus={!model.alert || undefined}
         data-changed={isChanged('name') || undefined} {...fieldAria(ids.name, { ...name, changed: isChanged('name') })} onChange={event => update({ name: event.target.value })} />
     </PropertyField>
@@ -70,7 +70,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
       </select>
     </PropertyField>
     {draft.kind === 'event' && <>
-      <PropertyField id={ids.when} label="Raise on" labelFor={false} changed={isChanged('when')} {...when}>
+      <PropertyField id={ids.when} label="Raise on" labelFor={false} changed={isChanged('when')} {...when} onLeave={() => service.leaveField(state.id, 'errorNumber')} {...!model.alert && draft.raiseOn === 'message' ? { reserve: agentAlertText.messageRequired } : {}}>
         <div className="agent-field-stack">
           <span className="agent-alert-raise">
             <Segmented id={ids.when} labelledBy={`${ids.when}-label`} segments={[{ value: 'severity', label: 'Severity' }, { value: 'message', label: 'Error number' }]} value={draft.raiseOn} disabled={!editable}
@@ -94,7 +94,8 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
         <input id={ids.keyword} className="property-input" type="text" maxLength={agentLimits.alertKeywordChars + 1} value={draft.keyword} disabled={!editable} data-changed={isChanged('keyword') || undefined} {...fieldAria(ids.keyword, { ...keyword, changed: isChanged('keyword') })} onChange={event => update({ keyword: event.target.value })} />
       </PropertyField>
     </>}
-    {draft.kind === 'performance' && <PropertyField id={ids.when} label="Condition" changed={isChanged('when')} {...when} {...!model.counters ? { note: agentAlertText.countersTyped } : {}}>
+    {draft.kind === 'performance' && <PropertyField id={ids.when} label="Condition" changed={isChanged('when')} {...when} {...!model.counters ? { note: agentAlertText.countersTyped } : {}}
+      onLeave={() => service.leaveField(state.id, 'condition')} {...model.alert ? {} : { reserve: agentAlertText.objectRequired }}>
       <div className="agent-field-stack">
         <span className="agent-alert-condition">
           <input id={ids.when} className="property-input" type="text" list={`${ids.when}-objects`} data-changed={isChanged('when') || undefined} {...fieldAria(ids.when, { ...when, changed: isChanged('when') })} aria-label="Object" placeholder="Object" maxLength={128} value={draft.object} disabled={!editable} onChange={event => update({ object: event.target.value, counter: '' })} />
@@ -237,10 +238,10 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   const state = documents[documentId]
   if (!state) return <div className="agent-alert-document" />
   const { model, draft } = state
-  const editable = alertDocuments.canEdit(state.id), problems = alertDocuments.problems(state.id) as readonly AgentAlertProblem[]
+  const editable = alertDocuments.canEdit(state.id), problems = alertDocuments.shownProblems(state.id) as readonly AgentAlertProblem[]
   const changed = model?.alert && state.base && draft ? new Set<AgentAlertField>(changedAgentAlertFields(state.base, draft)) : new Set<AgentAlertField>()
   const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, ...saveVerbLabel(!!model?.alert, state.changes), emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, ...saveVerbLabel(!!model?.alert, state.changes), reason: alertDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const flowContent = !model || !draft
     ? state.phase === 'loading' ? <Skeleton rows={4} label="Reading the alert" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the alert could not be read.' : ''}</p>
     : (() => {
@@ -267,7 +268,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
     problem: worstProblem(...problems.map(problem => problem.severity)),
     content: flowContent
   }]
-  const name = model?.alert?.name ?? (draft?.name || 'New Alert')
+  const saved = state.target.kind === 'agentAlert', name = model?.alert?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Alert')
   const phaseLabel = state.phase === 'loading' ? 'Reading the alert…' : state.phase === 'saving' ? 'Saving the alert…' : undefined
   const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => alertDocuments.reload(state.id) }] : []
   const failure = errorInDocument(state)
@@ -275,7 +276,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
     {failure && <InlineError message={failure.message} code={failure.code} context={`Alert ${name} on ${state.server}`} actions={recovery} />}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
-  return <FieldHints resetKey="alert"><ObjectInspectorFrame id={`agent-alert-${state.id}`} surface="full" title={name} subtitle={model?.alert ? 'Alert Properties' : 'New Alert'}
+  return <FieldHints resetKey="alert"><ObjectInspectorFrame id={`agent-alert-${state.id}`} surface="full" title={name} subtitle={model?.alert || saved ? 'Alert Properties' : 'New Alert'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Alerts' }]}
     state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'alert', alertDocuments.live(state.id))}><History {...model ? { model } : {}} /></DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
     attributes={{ 'data-agent-alert': state.id }}

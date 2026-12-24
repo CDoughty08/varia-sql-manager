@@ -129,6 +129,12 @@
 - **A calmer schedule editor:** choosing a preset or a day no longer moves the fields or resizes the buttons, and phrases such as "every 1 week(s) on" stay on one line.
 - **Create several is easier to read:** **Paste rows**, **Fill names** and **Columns** open over the table instead of pushing it down, and the paste box shows several lines. The **Check** column stays in view however many columns you add, and the row lines are unbroken.
 - **Flow's step list lines up:** the outcome of each step in **Steps of the run** sits in its own column again.
+- **New jobs, alerts, operators, proxies, credentials and schedules open clean:** a required field asks for its value once you leave it empty or try to save, not as the tab opens. **Create** says in its tooltip what is still missing, and a tab you have not touched has no unsaved dot and closes without a question.
+- **One usual time for a job:** the header, **Vitals** and the run's details all show the median of the last 10 successful runs, in the same format. The **Median** tile says that it is of the runs shown.
+- **A clearer run history chart:** the median's label no longer covers the last bar, a few runs no longer fill the whole width, and choosing **Failed** leaves the chart's key and the **History** tab's count as they were.
+- **Agent forms line up:** labels in **Add Recommended Alerts** and in an operator's **Delete** no longer touch their fields, and fields and facts share one column in operator, alert, proxy, credential and Agent properties. An existing credential's name reads as text, since it cannot be changed.
+- **A job's Schedules page is easier to follow:** the search for shared schedules is under **Add shared schedule**, and a job without a schedule says so once.
+- **Tidier headers in SQL Server Agent:** labels and values share a baseline, section tabs are centered, titles no longer repeat the path, and a job comparison has the same header as the other Agent tabs.
 
 #### SSIS Catalog
 

@@ -117,6 +117,8 @@ function makeDestinationShell(platform: 'windows' | 'linux' | 'managedInstance',
   }
 }
 
+const headerVerb = (host: HTMLElement, label: string) => [...host.querySelectorAll<HTMLButtonElement>('.document-header button')].find(button => button.textContent === label)!
+
 describe('QOL-20 Cross-server Job Diff normalization & summary', () => {
   it('reports identical when two described jobs match across line endings and proxy IDs', () => {
     const left = makeJobModel()
@@ -358,10 +360,13 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(diffHost.textContent).toContain('DEV-SQL')
     expect(diffHost.textContent).toContain('PROD-SQL')
     expect(diffHost.textContent).toContain('2 differences')
+    // The header of every Agent document: where the job is, its name once, and one row of verbs.
+    expect([...diffHost.querySelectorAll('.document-crumb')].map(crumb => crumb.textContent)).toEqual(['DEV-SQL and PROD-SQL', 'SQL Server Agent', 'Jobs'])
+    expect([diffHost.querySelector('.document-title')?.textContent, diffHost.querySelector('.document-subtitle')?.textContent]).toEqual(['Nightly ETL', 'Job Comparison'])
 
     // Copy Diff Summary writes structured diff text to clipboard
     await act(async () => {
-      diffHost.querySelector<HTMLButtonElement>('button[aria-label="Copy Diff Summary"]')!.click()
+      headerVerb(diffHost, 'Copy Diff Summary').click()
       await settled()
     })
     expect(fixture.api.writeClipboardText).toHaveBeenCalledWith(expect.stringContaining('# SQL Server Agent Job Diff'))
@@ -377,18 +382,18 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
 
     // Swap sides flips Left and Right
     await act(async () => {
-      diffHost.querySelector<HTMLButtonElement>('button[aria-label="Swap Sides"]')!.click()
+      headerVerb(diffHost, 'Swap Sides').click()
       await settled()
     })
     expect(fixture.jobDiff.view(diffId)?.left.target.serverLabel).toBe('PROD-SQL')
     // Swap back so DEV is Left and PROD is Right
     await act(async () => {
-      diffHost.querySelector<HTMLButtonElement>('button[aria-label="Swap Sides"]')!.click()
+      headerVerb(diffHost, 'Swap Sides').click()
       await settled()
     })
 
-    // Same-name job exists on PROD -> action offers "Update Job on Right Server" (not a colliding New Job!)
-    const updateBtn = diffHost.querySelector<HTMLButtonElement>('button[aria-label="Update Job on Right Server"]')!
+    // Same-name job exists on PROD -> action offers "Update Right Job…" (not a colliding New Job!)
+    const updateBtn = headerVerb(diffHost, 'Update Right Job…')
     expect(updateBtn).not.toBeNull()
     expect(updateBtn.disabled).toBe(false)
     await act(async () => {
@@ -505,7 +510,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(fixture.jobDiff.view(diffId)?.right.status).toBe('notFound')
 
     const diffHost = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: diffId }))
-    const copyBtn = diffHost.querySelector<HTMLButtonElement>('button[aria-label="Copy Job to Right Server"]')!
+    const copyBtn = headerVerb(diffHost, 'Copy Job to Right Server…')
     expect(copyBtn).not.toBeNull()
     expect(copyBtn.disabled).toBe(false)
 
@@ -1663,7 +1668,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(fixture.api.scriptObjectAction).toHaveBeenCalledTimes(1)
     expect(fixture.jobDocuments.get(updId)?.script.state).toBe('ready')
 
-    // 4. JobDiffDocument toolbar status pill tooltip mentions BOTH stepsTruncated and stepCommandsTruncated when both are set
+    // 4. JobDiffDocument's header status pill tooltip mentions BOTH stepsTruncated and stepCommandsTruncated when both are set
     const bothCutLeft = makeJobModel({
       stepsTruncated: true,
       steps: [{ id: 1, name: 'Huge SQL', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', commandTruncated: true, onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
@@ -1679,7 +1684,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     const bothDiffId = fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-prod', jobName: 'Nightly ETL' })
     await settled()
     const bothHost = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: bothDiffId }))
-    const pill = bothHost.querySelector<HTMLElement>('.object-diff-toolbar-status [title]')!
+    const pill = bothHost.querySelector<HTMLElement>('.document-heading > .status-pill')!
     expect(pill).not.toBeNull()
     expect(pill.textContent).toContain('Truncated (steps & commands cut)')
     expect(pill.getAttribute('title')).toContain('50 steps')

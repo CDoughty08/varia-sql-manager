@@ -12,7 +12,7 @@ import { agentHistoryProbe, historyRunKeyText, type HistoryRunKey } from '../../
 import {
   computeJobHistoryAnalytics, computeStepBreakdown, durationText, durationWords, elapsedSeconds, formatHistoryDelta, formatHistoryPercent, invokedBy,
   jobHistoryLimits, jobHistoryTrendMinimum, jobHistoryTrendRuns, jobHistoryTrendWarning, jobHistoryWindows, lastStepOf, runIsInProgress, runningSteps, runProgress,
-  runSummary, sameRun, sliceHistoryWindow,
+  runSummary, sameRun, sliceHistoryWindow, usualTimeHint,
   type JobHistoryAnalytics, type JobHistoryBar, type JobHistoryOutcomeKind, type JobHistoryRun, type JobHistoryStep, type JobHistoryWindow, type JobUsual
 } from '../../../shared/agent/job-history.ts'
 import { stampText } from '../../../shared/agent/jobs.ts'
@@ -193,7 +193,7 @@ export function AgentHistoryTiles({ analytics }: { readonly analytics: JobHistor
     <Tile
       caption="Median"
       value={median === undefined ? undefined : durationText(median)}
-      context="usual duration of succeeded runs"
+      context="of the succeeded runs shown"
     />
     <Tile
       caption="P90"
@@ -532,7 +532,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
         <div className="agent-job-history-detail-meta">
           <StatusPill tone={runTone(run.tone)} label={run.outcome} size="small" />
           <span className="agent-mono">{run.started || '—'}</span>
-          <span className="agent-mono field-note">{run.duration || (runIsInProgress(run) ? 'In progress' : '—')}{usual !== undefined ? ` · usual ${durationText(usual)}` : ''}</span>
+          <span className="agent-mono field-note">{run.duration || (runIsInProgress(run) ? 'In progress' : '—')}{usual !== undefined && <span title={usualTimeHint}>{` · usual ${durationText(usual)}`}</span>}</span>
           {by && <span className="field-note">· {by}</span>}
         </div>
         <div className="agent-job-history-actions">
@@ -674,7 +674,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
       ? `${analyticsCapped ? 'Newest' : 'All'} ${analytics.totalRuns.toLocaleString('en-US')} ${analytics.totalRuns === 1 ? 'run' : 'runs'}`
       : `Last ${analytics.totalRuns.toLocaleString('en-US')} ${analytics.totalRuns === 1 ? 'run' : 'runs'}`
   const failedSampleNote = view?.failedOnly && view.sparkSampledAt !== undefined
-    ? ` · from All at ${formatClock(view.sparkSampledAt)}${view.sparkHasNewerFailure ? ' (newer failure in list)' : ''}`
+    ? `from All at ${formatClock(view.sparkSampledAt)}${view.sparkHasNewerFailure ? ' (newer failure in list)' : ''}`
     : ''
 
   return <div className="agent-job-history agent-job-history-fill" data-agent-job-history={state.id}>
@@ -685,8 +685,10 @@ export default function JobHistory({ state, model, service, onRowRender }: {
         <div className="agent-job-history-head">
           <div className="agent-job-history-title-group">
             <h3 className="agent-job-history-title">Run history</h3>
-            <span className="agent-job-history-sub">{runCountLabel}{failedSampleNote}</span>
+            <span className="agent-job-history-sub">{runCountLabel}</span>
             <AgentHistoryLegend analytics={analytics} />
+            {/* After the key, which it would otherwise push aside when Failed is chosen. */}
+            {failedSampleNote && <span className="agent-job-history-sub">{failedSampleNote}</span>}
           </div>
           <div className="agent-job-history-controls">
             <span id={windowLabelId} className="visually-hidden">Run history window</span>

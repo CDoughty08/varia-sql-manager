@@ -36,6 +36,8 @@ export function durationText(seconds: number): string {
   const pad = (value: number) => String(value).padStart(2, '0')
   return `${pad(Math.floor(whole / 3600))}:${pad(Math.floor(whole / 60) % 60)}:${pad(whole % 60)}`
 }
+/** What "usual" means wherever a job's usual time is said; the run history's Median tile is of the runs shown instead. */
+export const usualTimeHint = 'Median duration of the last 10 successful runs'
 /** A duration in words for "usual 18 min": seconds under a minute, minutes under an hour, else hours and minutes. */
 export function durationWords(seconds: number): string {
   const whole = Math.max(0, Math.round(seconds))
@@ -152,10 +154,10 @@ export function elapsedSeconds(started: number | undefined, now: number | undefi
 }
 /** This run against the usual time: the progress bar's share (capped at 1) and the words beside it. */
 export function runProgress(elapsed: number | undefined, usual: number | undefined): { readonly share?: number; readonly text: string } {
-  if (elapsed === undefined) return { text: usual !== undefined ? `usual ${durationWords(usual)}` : 'No elapsed time: the start is not readable.' }
+  if (elapsed === undefined) return { text: usual !== undefined ? `usual ${durationText(usual)}` : 'No elapsed time: the start is not readable.' }
   const head = `${durationText(elapsed)} elapsed`
   if (usual === undefined || usual <= 0) return { text: `${head} · no usual time yet` }
-  return { share: Math.min(1, elapsed / usual), text: `${head} · usual ${durationWords(usual)}${elapsed > usual ? ' · longer than usual' : ''}` }
+  return { share: Math.min(1, elapsed / usual), text: `${head} · usual ${durationText(usual)}${elapsed > usual ? ' · longer than usual' : ''}` }
 }
 
 // --- Run history analytics (QOL-20, parity with SSISDB RunHistory) ---------------------------------------------------------

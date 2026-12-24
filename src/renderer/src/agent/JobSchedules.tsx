@@ -3,7 +3,7 @@
 // schedule edited in place, a shared schedule's preview with Attach, or a removed one's detach or delete choice with Undo. Nothing reaches
 // the server until the job is saved. JobDocumentService keeps every state; this only draws it.
 import { useEffect } from 'react'
-import { jobScheduleProblems, jobScheduleText, momentOfText, ownsSchedule, scheduleEdited, scheduleFieldsOf, scheduleRunsEdited, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry } from '../../../shared/actions/agent-schedule.ts'
+import { jobScheduleProblems, jobScheduleText, momentOfText, ownsSchedule, scheduleEdited, scheduleFieldsOf, scheduleNameField, scheduleRunsEdited, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry } from '../../../shared/actions/agent-schedule.ts'
 import type { AgentJobDocumentModel, AgentJobDraft } from '../../../shared/actions/agent-job.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import {
@@ -156,7 +156,8 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
   const changeable = service.canChangeSchedule(state.id, record)
   const detachable = service.canDetachSchedule(state.id, entry)
   const others = record ? otherJobs(state, model, record.id) : undefined
-  const problems = scheduleProblems(entry.fields, now, { platform: model.platform, idleDefined: state.shared?.model?.idleDefined })
+  const fresh = entry.id === undefined
+  const problems = scheduleProblems(entry.fields, now, { platform: model.platform, idleDefined: state.shared?.model?.idleDefined }).filter(problem => !fresh || !problem.required || service.nameSeen(state.id, entry.key))
   // Without a version even its owner or sysadmin cannot save it (the guard needs it): say that, not who owns it.
   const readOnly = !changeable ? record && (record.version === undefined || !record.modified) && model.sysadmin ? jobScheduleText.unread
     : record?.owner ? jobScheduleText.readOnly(record.owner) : jobScheduleText.unknownOwner : undefined
@@ -192,7 +193,7 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
     {banner}
     <ScheduleEditor idPrefix={`agent-schedule-${state.id}-${entry.key.replace(/[^\w-]/g, '_')}`} fields={entry.fields} base={record ? scheduleFieldsOf(record) : undefined}
       disabled={!editable || !changeable} problems={problems} now={now} freeSlot={freeSlot(state, model, entry, now)} aside={aside} platform={model.platform} anchor={savedAnchor(state, model, entry)}
-      onChange={fields => service.updateSchedule(state.id, entry.key, fields)} />
+      {...fresh ? { onLeaveName: () => service.leaveField(state.id, scheduleNameField(entry.key)) } : {}} onChange={fields => service.updateSchedule(state.id, entry.key, fields)} />
     <p><button type="button" disabled={!editable || !detachable} onClick={() => service.removeSchedule(state.id, entry.key)}><Icon name="trash" />Remove from this job</button></p>
     {!detachable && <p className="field-note"><Icon name="lock" />{jobScheduleText.unseen}</p>}
   </div>
@@ -216,6 +217,7 @@ export default function JobSchedules(props: Props) {
   const matches = search.trim() ? usable.filter(item => scheduleMatches(item, search)) : []
   const picked = selected?.startsWith('pick:') ? usable.find(item => item.id === Number(selected.slice(5))) ?? sharedState?.model?.schedules.find(item => item.id === Number(selected.slice(5))) : undefined
   const allProblems = jobScheduleProblems(draft.schedules, undefined, model.schedules, { platform: model.platform })
+    .filter(({ key, problem }) => !problem.required || !key || draft.schedules.find(item => item.key === key)?.id !== undefined || service.nameSeen(state.id, key))
   const listProblems = allProblems.filter(item => !item.key)
   // Each entry's first error, which blocks the job's Save: marked on its row and named under the list, selected or not.
   const entryErrors = new Map<string, string>()
@@ -238,18 +240,16 @@ export default function JobSchedules(props: Props) {
         <span id={`${searchId}-on`} className="agent-eyebrow">On this job</span>
         <button type="button" className="agent-schedule-add" disabled={!editable} onClick={() => service.newSchedule(state.id, search)}><Icon name="add" />{search.trim() ? `New schedule “${search.trim()}”` : 'New schedule'}</button>
       </div>
-      <div className="agent-job-schedules-search">
-        <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
-          disabled={!editable} onChange={text => service.setScheduleSearch(state.id, text)} />
-      </div>
       <div className="agent-job-schedules-scroll">
         {draft.schedules.length ? <ul aria-labelledby={`${searchId}-on`}>
           {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} shared={otherCountOf(state, model, item, service.scheduleRecord(state.id, item))} invalid={entryErrors.has(item.key)} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
-        </ul> : <p className="field-note">{jobScheduleText.noneYet}</p>}
+        </ul> : <p className="field-note">{jobScheduleText.listNone}</p>}
         {state.error?.field === 'schedules' && <p className="property-field-error" role="alert"><Icon name="error" />{state.error.message}</p>}
         {listProblems.map(item => <p key={item.problem.message} className="property-field-error" role="alert"><Icon name="error" />{item.problem.message}</p>)}
         {draft.schedules.filter(item => entryErrors.has(item.key)).map(item => <p key={item.key} className="property-field-error"><Icon name="error" />{item.fields.name || '(no name)'}: {entryErrors.get(item.key)}</p>)}
         <div className="agent-eyebrow agent-job-schedules-add-head">Add shared schedule</div>
+        <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
+          disabled={!editable} onChange={text => service.setScheduleSearch(state.id, text)} />
         <p className="field-note">{sharedState?.state === 'failed' ? jobScheduleText.listFailed : sharedState?.state === 'loading' && search ? 'Reading the shared schedules…' : search ? jobScheduleText.pickHint : jobScheduleText.searchHint}</p>
         {search.trim() && sharedState?.state === 'ready' && (matches.length ? <ul aria-label="Shared schedules">
           {matches.slice(0, pickRows).map(item => <li key={item.id}>

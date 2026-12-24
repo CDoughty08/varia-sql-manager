@@ -370,7 +370,7 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(menuItems[1].textContent).toContain('(needs attention)')
   })
 
-  it('marks an error and a warning apart, in a place beside the title that is kept whether or not there is one', () => {
+  it('marks an error and a warning apart, in the tab\'s own padding, so no tab moves and its words stay in its middle', () => {
     const tab = (id: string, extra: Partial<InspectorTab> = {}): InspectorTab => ({ id, title: id, layout: 'flow', content: null, ...extra })
     const el = mount(createElement(ObjectInspectorFrameView, {
       id: 'insp', title: 'Orders', tabs: [tab('General'), tab('Steps', { problem: 'warning' }), tab('Schedules', { problem: 'error' })], activeTab: 'General', onSelectTab: () => {}
@@ -386,7 +386,10 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
       rules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
     // Nothing that comes and goes on a tab takes part in the strip's layout.
     expect(value('.inspector-tab > .inspector-tab-dot', 'position')).toBe('absolute')
-    expect(value('.inspector-tab-lead', 'min-width')).toBe('16px')
+    expect(value('.inspector-tab-lead', 'position')).toBe('absolute')
+    // The room on both sides of the words is the same, and as wide as the mark needs.
+    expect(value('.inspector-tab', 'padding')).toBe('0 var(--varia-space-4)')
+    expect(value('.inspector-tab-lead', 'width')).toBe('calc(var(--varia-space-4) - var(--varia-space-0))')
   })
 
   it('gives a field that a save turned off the focus back once it can be typed in again', () => {

@@ -33,6 +33,8 @@ export interface ChartScale { readonly unit: LiveUnit; readonly min?: number; re
 export interface ChartWindow { readonly spanMs: number; readonly end: 'live' | number }
 /** No text (sparklines), the scale's top value (cards), or value and time labels (expanded charts). */
 export type ChartLabels = 'none' | 'max' | 'axes'
+/** A bar of the 'bars' variant is never wider, so two runs do not read as two blocks; each stays in the middle of its slot. */
+const maxBarWidth = 40
 export type ChartColors = Readonly<Record<ColorKey, string>>
 /** The forced palette's CanvasText, Canvas and GrayText as the DOM resolves them now. */
 export interface SystemColors { readonly text: string; readonly canvas: string; readonly gray: string }
@@ -603,13 +605,16 @@ export class ChartView implements Disposable {
     const window = this.spanOf(ring), { first, count } = window
     const { min, max } = this.valueRange(ring, first, count)
     const labels = this.labels, sparkline = this.variant === 'sparkline'
-    let left = 1, top = sparkline ? 3 : 4, bottom = height - 2
-    const right = width - (sparkline ? 3 : 5)
+    let left = 1, top = sparkline ? 3 : 4, bottom = height - 2, right = width - (sparkline ? 3 : 5)
     if (labels === 'max') top = typeScale.xs.size + 4
     if (labels === 'axes') {
       top = typeScale.xs.size / 2 + 2
       bottom = height - typeScale.xs.line - 2
       left = Math.ceil(Math.max(...[min, (min + max) / 2, max].map(value => context.measureText(formatChartValue(value, this.scale.unit)).width))) + 6
+      // The median's label has a margin of its own at its line's end, so it covers no bar; a chart too narrow for one leaves it out.
+      const label = this.bars?.medianLabel
+      const labelRight = label ? right - Math.ceil(context.measureText(label).width) - 6 : right
+      if (labelRight - left >= (right - left) / 2) right = labelRight
     }
     return { ...window, left, top, right: Math.max(left + 1, right), bottom: Math.max(top + 1, bottom), min, max }
   }
@@ -783,13 +788,13 @@ export class ChartView implements Disposable {
     if (count <= cols) {
       const slotW = plotW / count
       const gap = count > 120 ? 0 : Math.min(2, slotW * 0.22)
-      const barW = Math.max(1, slotW - gap)
+      const barW = Math.min(maxBarWidth, Math.max(1, slotW - gap))
       for (let i = 0; i < count; i++) {
         const val = this.read(ring, layout.first + i, series)
         const safe = Number.isFinite(val) ? val : 0
         const barTop = Math.min(layout.bottom - 3, y(safe))
         const barH = Math.max(3, layout.bottom - barTop)
-        const bx = layout.left + i * slotW + gap * 0.5
+        const bx = layout.left + (i + 0.5) * slotW - barW * 0.5
         const fill = this.color(cfg.colorAt(i), 'text', forced)
         const striped = cfg.stripedAt?.(i) ?? false
         if (forced) {
@@ -918,15 +923,13 @@ export class ChartView implements Disposable {
       context.setLineDash([])
       if (cfg.medianLabel) {
         context.font = `${typeScale.xs.size}px ${uiFontFamily}`
-        const textW = context.measureText(cfg.medianLabel).width
-        const tx = Math.max(layout.left + 4, layout.right - textW - 4)
-        const ty = Math.max(layout.top + typeScale.xs.size, my - 3)
-        context.fillStyle = surface
-        context.fillRect(tx - 2, ty - typeScale.xs.size, textW + 4, typeScale.xs.size + 2)
-        context.fillStyle = this.color('charts.foreground', 'text', forced)
-        context.textAlign = 'left'
-        context.textBaseline = 'alphabetic'
-        context.fillText(cfg.medianLabel, tx, ty)
+        const tx = layout.right + 6
+        if (tx + Math.floor(context.measureText(cfg.medianLabel).width) <= this.canvas.clientWidth) {
+          context.fillStyle = this.color('charts.foreground', 'text', forced)
+          context.textAlign = 'left'
+          context.textBaseline = 'middle'
+          context.fillText(cfg.medianLabel, tx, my)
+        }
       }
     }
   }
@@ -944,10 +947,10 @@ export class ChartView implements Disposable {
     context.textBaseline = 'top'
     const below = layout.bottom + 3
     for (const item of xLabels) {
-      const cx = layout.left + (item.index + 0.5) * slotW
-      context.textAlign = item.index === 0 ? 'left' : item.index === layout.count - 1 ? 'right' : 'center'
-      const drawX = item.index === 0 ? Math.max(layout.left, cx - slotW * 0.5) : item.index === layout.count - 1 ? Math.min(layout.right, cx + slotW * 0.5) : cx
-      context.fillText(item.text, drawX, below)
+      // Under its bar's middle, and inside the plot: the first and last bars' labels are wider than a narrow bar.
+      const half = context.measureText(item.text).width / 2
+      context.textAlign = 'center'
+      context.fillText(item.text, Math.max(layout.left + half, Math.min(layout.right - half, layout.left + (item.index + 0.5) * slotW)), below)
     }
   }
 

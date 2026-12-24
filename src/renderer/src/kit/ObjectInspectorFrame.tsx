@@ -426,7 +426,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
               aria-selected={selected} aria-controls={`${id}-panel`}
               tabIndex={tab.id === rovingId ? 0 : -1} disabled={tab.disabled} title={tooltip}
               onClick={() => { if (!tab.disabled && tab.id !== currentId) onSelectTab(tab.id) }}>
-              {/* The key's digit and the problem mark share one place that is always kept, so neither moves the tabs as it comes and goes. */}
+              {/* The key's digit and the problem mark share the tab's leading padding, so neither moves the tabs as it comes and goes. */}
               <span className="inspector-tab-lead" data-problem={tab.problem} aria-hidden="true">
                 {digit !== undefined && <span className="inspector-tab-idx">{digit}</span>}
                 {tab.problem && <Icon name={tab.problem} />}

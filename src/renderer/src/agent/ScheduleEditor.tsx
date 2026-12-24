@@ -4,7 +4,7 @@
 // fields, and problems come from scheduleProblems.
 import { agentLimits, frequencyTypes, relativeDays, relativeIntervals, weekDays, type AgentPlatform } from '../../../shared/agent/catalog.ts'
 import {
-  endOfDay, formatDate, formatRun, freq, idleOffered, matchingPreset, nextRuns, noEndDate, noRunsReason, parseDate, sameTiming, secondsOf, schedulePresets, scheduleSentence, subday, timeOf, withFrequency,
+  endOfDay, formatDate, formatRun, freq, idleOffered, matchingPreset, nextRuns, noEndDate, noRunsReason, parseDate, sameTiming, secondsOf, schedulePresets, scheduleSentence, scheduleText, subday, timeOf, withFrequency,
   type AgentMoment, type AgentScheduleFields, type ScheduleField, type ScheduleProblem
 } from '../../../shared/agent/schedule.ts'
 import Icon from '../Icon'
@@ -34,6 +34,8 @@ export interface ScheduleEditorProps {
   readonly platform?: AgentPlatform
   /** Agent's own next run for the schedule as read, where known: its every-n cycle counts from it while the timing is unchanged. */
   readonly anchor?: AgentMoment
+  /** The focus left the Name of a new schedule, which then says when it is empty. */
+  readonly onLeaveName?: () => void
 }
 
 const recurringTypes: readonly number[] = [freq.daily, freq.weekly, freq.monthly, freq.relative]
@@ -51,7 +53,7 @@ function textOf(problems: readonly ScheduleProblem[], ...fields: ScheduleField[]
   return { ...error ? { error } : {}, ...warnings.length ? { note: warnings.join(' ') } : {} }
 }
 
-export default function ScheduleEditor({ idPrefix, fields, base, onChange, disabled, problems, now, freeSlot, aside, platform, anchor }: ScheduleEditorProps) {
+export default function ScheduleEditor({ idPrefix, fields, base, onChange, disabled, problems, now, freeSlot, aside, platform, anchor, onLeaveName }: ScheduleEditorProps) {
   const idle = idleOffered(platform) || fields.freqType === freq.idle
   const presets = schedulePresets.filter(preset => idleOffered(platform) || preset.id !== 'idle')
   const id = (key: string) => `${idPrefix}-${key}`
@@ -73,7 +75,7 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
     {/* As tall as the longest preset's sentence at this width, so choosing one moves none of the fields under it. */}
     <p className="agent-schedule-sentence" aria-live="polite" data-reserve={longest}><strong>{scheduleSentence(fields)}</strong></p>
     <div className="properties-fields">
-      <PropertyField id={id('name')} label="Name" changed={changed('name')} {...name}>
+      <PropertyField id={id('name')} label="Name" changed={changed('name')} {...name} {...onLeaveName ? { onLeave: onLeaveName, reserve: scheduleText.nameRequired } : {}}>
         <input id={id('name')} data-schedule-name className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={fields.name} disabled={disabled}
           data-changed={changed('name') || undefined} {...fieldAria(id('name'), { ...name, changed: changed('name') })} onChange={event => set({ name: event.target.value })} />
       </PropertyField>

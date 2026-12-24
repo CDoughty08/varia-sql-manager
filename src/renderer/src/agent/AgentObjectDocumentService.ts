@@ -5,7 +5,7 @@
 // values in the snapshot. Built on the job document's model (JobDocumentService), without its live header or compare.
 import { actionLimits } from '../../../shared/actions/catalog.ts'
 import { noScriptNotice } from '../../../shared/actions/database.ts'
-import { emptySecretFacts, savable, type SecretFacts } from '../../../shared/actions/agent-proxy.ts'
+import { emptySecretFacts, savable, type NewCredentialPart, type SecretFacts } from '../../../shared/actions/agent-proxy.ts'
 import type { ActionDescribeResult, ActionError, ActionExecuteResult, ActionRequest, ActionScriptRequest } from '../../../shared/actions/schema.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ObjectRef } from '../../../shared/explorer/refs.ts'
@@ -25,6 +25,7 @@ import { SecretSlot, type SecretSlotField } from './SecretSlot'
 import { decodeKeptState, encodeKeptState, keptAgentText, rebaseKeptDraft, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
+import { leaveFields, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
@@ -47,6 +48,8 @@ export interface AgentObjectDocumentState<Model, Draft> {
   /** Moves only with the person's edits: what the close prompt compares. */
   readonly edits: number
   readonly changes: number
+  /** Which required fields a new object's user has come to, and whether Save was tried: what is still missing is said from then on. */
+  readonly seen?: RequiredSeen
   readonly error?: ActionError
   /** A save went through but the object has not been read since (the re-read failed or was dropped): the model is older than the server,
    *  so nothing can change until a read succeeds (a New document would otherwise create the object again). */
@@ -129,7 +132,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   protected abstract hasObject(model: Model): boolean
   protected abstract initialDraft(model: Model, state: AgentObjectDocumentState<Model, Draft>): Draft
   protected abstract changedFields(base: Draft, draft: Draft): readonly Field[]
-  protected abstract draftProblems(model: Model, draft: Draft, secrets: SecretFacts): readonly { readonly field: Field; readonly severity: 'error' | 'warning'; readonly message: string }[]
+  protected abstract draftProblems(model: Model, draft: Draft, secrets: SecretFacts): readonly { readonly field: Field; readonly severity: 'error' | 'warning'; readonly message: string; readonly required?: string; readonly part?: NewCredentialPart }[]
   protected abstract changeCount(model: Model, draft: Draft): number
   protected abstract buildSave(model: Model, draft: Draft): AgentObjectSave | undefined
   /** The object's target once saved (its name as the server keeps it). */
@@ -206,6 +209,15 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const state = this.get(id)
     return state?.model && state.draft ? this.draftProblems(state.model, state.draft, state.secrets) : []
   }
+  /** The problems to show: a new object's required fields are said to be empty once they were left or Save was tried. */
+  shownProblems(id: string) { return shownProblems(this.problems(id), this.get(id)?.seen) }
+  /** The focus left these required fields. */
+  leaveField(id: string, ...fields: readonly string[]): void {
+    const state = this.get(id), seen = state && leaveFields(state.seen, this.problems(id), fields)
+    if (state && seen !== state.seen) this.patch(id, { seen })
+  }
+  /** Why Save cannot run while a field is missing or wrong, for its tooltip. */
+  saveBlocked(id: string): string | undefined { return this.canEdit(id) ? stillMissing(this.problems(id)) : undefined }
   setFrame(id: string, frame: FrameState): void {
     const state = this.get(id)
     if (!state || state.frame === frame) return
@@ -218,7 +230,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     if (!state?.model || !state.draft) return
     const changes = this.changeCount(state.model, state.draft)
     this.patch(id, { changes })
-    this.options.documents.setDirty(id, this.hasObject(state.model) ? changes > 0 || state.secrets.secret === 'set' : true)
+    this.options.documents.setDirty(id, this.edited(id))
     this.schedulePreview(id)
   }
 
@@ -231,7 +243,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   /** Reload: the object read again. Unsaved changes and a typed secret would go with it, so then the document asks first. */
   reload(id: string): void {
     if (!this.canReload(id)) return
-    if (this.unsaved(id)) { this.show(id); this.patch(id, { reloadAsked: true }); return }
+    if (this.options.documents.get(id)?.dirty) { this.show(id); this.patch(id, { reloadAsked: true }); return }
     this.confirmReload(id)
   }
   /** The question's Discard and Reload: the draft's changes and typed secrets go. */
@@ -243,11 +255,11 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     void this.describe(id)
   }
   cancelReload(id: string): void { this.patch(id, { reloadAsked: undefined }) }
-  /** What Reload would drop. A new object's tab is unsaved from the start, so there only what was typed counts. */
-  private unsaved(id: string): boolean {
+  /** Whether the document holds anything of the user's: a new object nobody typed into has nothing unsaved. */
+  private edited(id: string): boolean {
     const state = this.get(id)
-    if (!this.options.documents.get(id)?.dirty || !state?.model || !state.draft) return false
-    return this.hasObject(state.model) || state.secrets.secret === 'set' || JSON.stringify(state.draft) !== JSON.stringify(this.initialDraft(state.model, state))
+    if (!state?.model || !state.draft) return false
+    return state.secrets.secret === 'set' || (this.hasObject(state.model) ? state.changes > 0 : JSON.stringify(state.draft) !== JSON.stringify(this.initialDraft(state.model, state)))
   }
   /** With `kept` (a reopened document's first read, AG-6g), the user's draft is put on the object as read now rather than replaced. */
   private async describe(id: string, notice?: string, kept?: { readonly model: Model; readonly draft: Draft }): Promise<void> {
@@ -274,9 +286,9 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     }
     // A read that replaces the draft (Reload) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
-    this.patch(id, { phase: 'ready', model, draft: this.initialDraft(model, current), revision: current.revision + 1, changes: 0, error: undefined, unread: undefined, restored: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
+    this.patch(id, { phase: 'ready', model, draft: this.initialDraft(model, current), revision: current.revision + 1, changes: 0, seen: undefined, error: undefined, unread: undefined, restored: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
     if (notice) this.feedback.say(id, namedNotice(this.noticeName(state), notice))
-    this.options.documents.setDirty(id, !this.hasObject(model))
+    this.options.documents.setDirty(id, false)
     this.schedulePreview(id, 0)
   }
 
@@ -300,7 +312,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     if (!state?.model || !state.draft) return false
     if (!this.live(id)) { this.patch(id, { error: fallback('CONNECTION_LOST', this.text.disconnected) }); return false }
     if (state.restored) { this.patch(id, { error: fallback('SQL_ERROR', keptAgentText.notReread(this.noun)) }); return false }
-    if (!this.canSave(id)) return false
+    if (!this.canSave(id)) { this.patch(id, { seen: { ...state.seen, saveTried: true } }); return false }
     const built = this.buildSave(state.model, state.draft)
     if (!built) return true
     const connectionId = this.connectionOf(id)!

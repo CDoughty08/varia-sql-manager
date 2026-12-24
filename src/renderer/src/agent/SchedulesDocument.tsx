@@ -6,7 +6,7 @@
 import { memo, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { scheduleFieldsOf, type AgentScheduleRecord, type AgentSchedulesModel } from '../../../shared/actions/agent-schedule.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
-import { agentNextRun, formatRun, freq, nextRuns, scheduleProblems, scheduleWhen, type AgentMoment } from '../../../shared/agent/schedule.ts'
+import { agentNextRun, formatRun, freq, nextRuns, scheduleWhen, type AgentMoment } from '../../../shared/agent/schedule.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
@@ -51,7 +51,7 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
   const jobsRead = record ? service.jobsRead(state.id, record.id) : 'ready'
   const listed = jobsRead === 'ready'
   const attachable = jobsRead === 'ready' || jobsRead === 'failed' ? (state.model?.jobs ?? []).filter(job => !using.has(job.id.toLowerCase()) && service.canChangeJob(state.id, job)) : []
-  const changes = service.changes(state.id)
+  const changes = service.changes(state.id), saveable = service.canSave(state.id), blocked = saveable ? undefined : service.saveBlocked(state.id)
   const busy = !!state.busy
   const idPrefix = `agent-schedules-${state.id}-${key}`
   // A change to a schedule other jobs use moves them too: say so once it is edited, naming them (the owner's copied job changed its source's).
@@ -73,7 +73,7 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
         <VerbButton className="document-verb primary" verb={{
           ...saveVerbLabel(key !== newScheduleKey, changes), ...state.busy === 'saving' ? { label: 'Saving…' } : sharedCount ? { label: schedulesText.saveShared(sharedCount) } : {},
           ...key === newScheduleKey ? {} : { reserve: schedulesText.saveShared(10) },
-          title: 'Save this schedule', icon: 'save', disabled: !service.canSave(state.id), run: () => { void service.saveSelected(state.id) }
+          title: `${key === newScheduleKey ? 'Create this schedule' : 'Save this schedule'}${blocked ? `\n${blocked}` : ''}`, icon: 'save', disabled: !saveable, run: () => { void service.saveSelected(state.id) }
         }} />
       </div>
     </div>
@@ -89,7 +89,7 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
         </div>
       </div>}
       <ScheduleEditor idPrefix={idPrefix} fields={draft.fields} {...record ? { base: scheduleFieldsOf(record) } : {}} disabled={!!readOnly || busy}
-        problems={scheduleProblems(draft.fields, now, service.server(state.id))} now={now} platform={state.model?.platform} {...record ? { anchor: agentNextRun(state.model?.links, record.id, record, now) } : {}} onChange={fields => service.update(state.id, fields)}
+        problems={service.shownProblems(state.id)} {...key === newScheduleKey ? { onLeaveName: () => service.leaveName(state.id) } : {}} now={now} platform={state.model?.platform} {...record ? { anchor: agentNextRun(state.model?.links, record.id, record, now) } : {}} onChange={fields => service.update(state.id, fields)}
         aside={<section aria-label="Jobs using it">
           <h4>Jobs using it <span className="agent-mono">{jobs.length}</span></h4>
           {jobs.length ? <ul className="agent-schedule-jobs">{jobs.map(job => {
@@ -222,7 +222,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   const progress = state.busy ? schedulesText.busy[state.busy] : state.phase === 'loading' ? schedulesText.reading : undefined
   const body = <div className="document-body agent-schedules-doc">
     <div className="activity-pane-tools one-row agent-schedules-tools" role="toolbar" aria-label="Schedules">
-      <SearchField id={filterId} inputRef={filterBox} className="activity-filter-box" label="Filter schedules or jobs" placeholder="Filter schedules or jobs…" maxLength={agentLimits.nameChars} value={state.filter}
+      <SearchField id={filterId} inputRef={filterBox} className="activity-filter-box" label="Filter schedules or jobs" placeholder="Filter schedules or jobs" maxLength={agentLimits.nameChars} value={state.filter}
         data-agent-schedules-focus onChange={text => service.setFilter(documentId, text)} />
       {!timeline && <>
         <span id={viewId} className="visually-hidden">Show</span>
