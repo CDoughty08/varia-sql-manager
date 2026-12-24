@@ -296,7 +296,7 @@ export default function SsisPropertyGrid({
           className="ssis-props-search-input"
           aria-label="Search properties"
           data-ssis-non-dirty="true"
-          placeholder="Search properties..."
+          placeholder="Search properties…"
           value={query}
           onChange={event => setQuery(event.target.value)}
         />

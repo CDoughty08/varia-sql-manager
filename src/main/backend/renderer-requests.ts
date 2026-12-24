@@ -39,7 +39,7 @@ export class RendererRequests {
   /** Registers a request before it is sent. Throws CANCELLED for a tombstoned id and DUPLICATE_REQUEST for one already running. */
   begin(requestId: string): { sent: (id: number, generation: number) => void; end: () => void } {
     this.prune()
-    if (this.tombstones.delete(requestId)) throw new BackendError('CANCELLED', 'The operation was cancelled.')
+    if (this.tombstones.delete(requestId)) throw new BackendError('CANCELLED', 'The operation was canceled.')
     if (this.requests.has(requestId)) throw new BackendError('DUPLICATE_REQUEST', `This ${this.noun} request is already running.`)
     if (this.requests.size >= this.limits.running) throw new BackendError('TOO_MANY_REQUESTS', 'Too many pending backend requests.')
     const request: Request = { cancelled: false }

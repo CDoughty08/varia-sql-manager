@@ -385,6 +385,16 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
         ;(swatches[0] as HTMLButtonElement).click()
       })
       expect(onChange).toHaveBeenCalledWith('textEditor.editorTab.indicatorCustomColor', calmTabAccentSwatches[0].hex)
+      act(() => {
+        root.render(createElement(EditorTabOptionsPreview, {
+          draft: { ...customDraft, 'textEditor.editorTab.indicatorCustomColor': calmTabAccentSwatches[1].hex },
+          onChange,
+          onReset,
+          onFocusKey,
+          onHoverKey
+        }))
+      })
+      expect([...host.querySelectorAll('.tab-studio-swatch')].map(swatch => swatch.getAttribute('aria-pressed'))).toEqual(calmTabAccentSwatches.map((_, index) => String(index === 1)))
 
       const invalidHexDraft = {
         ...customDraft,

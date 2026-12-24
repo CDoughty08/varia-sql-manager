@@ -126,7 +126,7 @@ internal sealed class ScriptingService : IDisposable
             try { return (await job.WaitAsync(source.Token)) with { ElapsedMs = watch.ElapsedMilliseconds }; }
             catch (OperationCanceledException) when (source.IsCancellationRequested && !token.IsCancellationRequested)
             {
-                if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+                if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
                 var subject = ScriptPreflight.Subject(catalog, target, verb, database);
                 return new(null, database, [], tracked.Commands, watch.ElapsedMilliseconds, ScriptingErrors.Create(catalog, "TIMEOUT", subject));
             }

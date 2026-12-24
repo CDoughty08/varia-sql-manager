@@ -139,11 +139,11 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
       <button type="button" className="ui-button primary" onClick={() => onApply(applyFlatFileSourceConfig(component, config))}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
     </div>
   </div>
 }
@@ -331,11 +331,11 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
       <button type="button" className="ui-button primary" onClick={() => onApply(applyFlatFileDestinationConfig(component, config))}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
     </div>
   </div>
 }

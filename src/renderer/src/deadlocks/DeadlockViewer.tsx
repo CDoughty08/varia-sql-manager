@@ -9,7 +9,8 @@ import EmptyState from '../kit/EmptyState'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import { ZoomButton, ZoomStore } from '../kit/GraphZoom'
-import { DeadlockCanvas, deadlockCanvasColors, type DeadlockCanvasColors } from './DeadlockCanvas'
+import { browserChartEnvironment } from '../live/ChartView'
+import { DeadlockCanvas, deadlockCanvasColors, deadlockSystemColors, type DeadlockCanvasColors } from './DeadlockCanvas'
 import { layoutDeadlockGraph } from './layout'
 
 export interface DeadlockViewerProps {
@@ -34,12 +35,20 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     themeState ? deadlockCanvasColors(themeState.active.colors) : fallbackColors
   )
 
+  const isEmpty = graph.processes.length === 0 && graph.resources.length === 0
+  const systemRef = useRef<HTMLSpanElement>(null)
   useEffect(() => {
-    if (!themeService?.getSnapshot || !themeService?.subscribe) return
-    const sync = () => setThemeColors(deadlockCanvasColors(themeService.getSnapshot().active.colors))
+    const environment = browserChartEnvironment()
+    const sync = () => {
+      const system = systemRef.current
+      if (system && environment.forcedColors()) setThemeColors(deadlockSystemColors({ ...environment.systemColors(system), highlight: getComputedStyle(system).outlineColor }))
+      else setThemeColors(themeService?.getSnapshot ? deadlockCanvasColors(themeService.getSnapshot().active.colors) : fallbackColors)
+    }
     sync()
-    return themeService.subscribe(sync)
-  }, [themeService])
+    const stopForced = environment.observeForcedColors(sync), stopTheme = themeService?.subscribe?.(sync)
+    return () => { stopForced(); stopTheme?.() }
+    // An empty graph draws no element to read the system colors from.
+  }, [themeService, isEmpty])
 
   const layout = useMemo(() => layoutDeadlockGraph(graph), [graph])
   const defaultSelected = useMemo(() => {
@@ -51,7 +60,6 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   const [inspectorTab, setInspectorTab] = useState<'details' | 'matrix'>('details')
   const [webglFailed, setWebglFailed] = useState(false)
   const [noticesOpen, setNoticesOpen] = useState(false)
-  const isEmpty = graph.processes.length === 0 && graph.resources.length === 0
 
   useEffect(() => {
     setSelectedId(current => {
@@ -262,6 +270,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
           <div className="deadlock-canvas-host" ref={canvasHostRef} data-deadlock-canvas="" aria-label="Deadlock graph canvas" />
         )}
 
+        <span ref={systemRef} className="live-chart-system" aria-hidden="true" hidden />
         <div className="deadlock-legend" aria-hidden="true">
           <span className="deadlock-legend-item"><span className="deadlock-legend-line" data-kind="owner" />Owner (Resource <Icon name="arrow-right" /> Process)</span>
           <span className="deadlock-legend-item"><span className="deadlock-legend-line" data-kind="waiter" />Waiter (Process <Icon name="arrow-right" /> Resource)</span>

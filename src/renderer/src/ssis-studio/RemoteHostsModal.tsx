@@ -344,7 +344,7 @@ export default function RemoteHostsModal({
 
                 <div className="ssis-rhosts-fp-strip">
                   <span>Pinned SHA-256:</span>
-                  <code>{formatSha256Fingerprint(item.serverFingerprintSha256).slice(0, 39)}...</code>
+                  <code>{formatSha256Fingerprint(item.serverFingerprintSha256).slice(0, 39)}…</code>
                   {item.capabilities && item.capabilities.installedOleDbProviders.length > 0 && <span className="ssis-rhosts-cap-pill">
                     {item.capabilities.installedOleDbProviders.length} OLE DB drivers
                   </span>}
@@ -503,7 +503,7 @@ export default function RemoteHostsModal({
                 className="ui-field"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="varia-pair://10.0.1.25:47921?fp=...&token=..."
+                placeholder="varia-pair://10.0.1.25:47921?fp=…&token=…"
                 value={pairingUri}
                 disabled={isBusy}
                 onChange={e => setPairingUri(e.target.value)}
@@ -523,7 +523,7 @@ export default function RemoteHostsModal({
             </div>
             {pairingUri.trim() && (parsedUriPreview.ok ? <div className="ssis-rhosts-uri-preview is-ok">
               <Icon name="verified" />
-              <span>Host <code>{parsedUriPreview.parsed.host}:{parsedUriPreview.parsed.port}</code> · Pin <code>{parsedUriPreview.parsed.serverFingerprintSha256.slice(0, 16).toUpperCase()}...</code></span>
+              <span>Host <code>{parsedUriPreview.parsed.host}:{parsedUriPreview.parsed.port}</code> · Pin <code>{parsedUriPreview.parsed.serverFingerprintSha256.slice(0, 16).toUpperCase()}…</code></span>
             </div> : <div className="ssis-rhosts-uri-preview is-err">
               <Icon name="warning" />
               <span>{parsedUriPreview.error}</span>
@@ -591,7 +591,7 @@ export default function RemoteHostsModal({
             onClick={() => void handlePairSubmit()}
           >
             <Icon name={pairing ? 'loading' : 'key'} spin={pairing} />
-            <span>{pairing ? 'Pairing...' : 'Pair & Verify Host'}</span>
+            <span>{pairing ? 'Pairing…' : 'Pair & Verify Host'}</span>
           </button>}
           <button ref={setCloseBtnEl} className="ui-button" data-control-variant="secondary" type="button" disabled={isBusy} onClick={close}>Close</button>
         </>}

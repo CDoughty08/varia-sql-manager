@@ -143,7 +143,7 @@ function handle(frame) {
     cancels.push({ id: frame.id, reason: frame.arg })
     cancelled.add(frame.id)
     if (lives.has(frame.id)) { endLive(lives.get(frame.id), frame.arg === 4 ? 'shutdown' : 'cancelled'); return }
-    if ((mode === 'echo' || mode === 'workbench') && streams.has(frame.id)) { streams.delete(frame.id); fail(frame.id, 'CANCELLED', 'The operation was cancelled.') }
+    if ((mode === 'echo' || mode === 'workbench') && streams.has(frame.id)) { streams.delete(frame.id); fail(frame.id, 'CANCELLED', 'The operation was canceled.') }
     return
   }
   if (frame.kind === FrameKind.CREDIT) { (lives.get(frame.id) ?? streams.get(frame.id))?.grant(frame.arg); return }
@@ -1383,7 +1383,7 @@ async function exportResults(id, { resultId, path, format, headers, nullText, te
     await rename(temporary, path)
     respond(id, { rows: writer.rows, bytes: writer.bytes, truncatedCells: writer.truncatedCells, partial: false, capped: writer.capped })
   } catch {
-    fail(id, cancelled.has(id) ? 'CANCELLED' : 'EXPORT_FAILED', cancelled.has(id) ? 'The operation was cancelled.' : 'IO')
+    fail(id, cancelled.has(id) ? 'CANCELLED' : 'EXPORT_FAILED', cancelled.has(id) ? 'The operation was canceled.' : 'IO')
   } finally {
     await file.close().catch(() => {})
     await rm(temporary, { force: true }).catch(() => {})
@@ -1433,7 +1433,7 @@ async function runDirective(id, params, directive) {
       const rows = discarded.reduce((sum, set) => sum + set.rows, 0)
       messages.push(info(`Discard results after execution is on: ${discarded.length} result ${discarded.length === 1 ? 'set' : 'sets'} (${rows} ${rows === 1 ? 'row' : 'rows'}) ${discarded.length === 1 ? 'was' : 'were'} read and not kept.`))
     }
-    if (status === 'cancelled') messages.push({ text: 'The script was cancelled. Remaining batches were not executed.', kind: 'error' })
+    if (status === 'cancelled') messages.push({ text: 'The script was canceled. Remaining batches were not executed.', kind: 'error' })
     for (let at = 0; at < messages.length; at += limits.messages.eventCount) {
       write(FrameKind.EVENT, id, 0, { type: 'messages', messages: messages.slice(at, at + limits.messages.eventCount) })
     }
@@ -1444,7 +1444,7 @@ async function runDirective(id, params, directive) {
     respond(id, {
       resultSets: results.map(describe), discardedResultSets: discarded.length, messages, recordsAffected: -1, elapsedMs: 1, status: failed ? 'completedWithErrors' : status,
       ...failed ? { error: { code: 'SQL_ERROR', message: messages.find(message => message.kind === 'error').text, batchNumber: 1, iteration: 1 } } : {},
-      ...status === 'cancelled' ? { error: { code: 'CANCELLED', message: 'The script was cancelled. Remaining batches were not executed.', batchNumber: 1, iteration: 1 } } : {},
+      ...status === 'cancelled' ? { error: { code: 'CANCELLED', message: 'The script was canceled. Remaining batches were not executed.', batchNumber: 1, iteration: 1 } } : {},
       completedBatches: status === 'completed' ? 1 : 0, totalBatches: 1, database: params.database, messagesTruncated: false,
       budget: summaryBudget(), completedAt: new Date().toISOString().replace('Z', '0000+00:00'), ...probe(params.sessionId)
     })
@@ -2913,7 +2913,7 @@ async function ssisDescribe(id, { view, target }) {
   while (await controlled(join('hold', 'ssis.describe'))) {
     if (cancelled.delete(id)) {
       if (controlDirectory) appendFileSync(join(controlDirectory, 'cancels.jsonl'), JSON.stringify({ method: 'ssis.describe' }) + '\n')
-      return fail(id, 'CANCELLED', 'The operation was cancelled.')
+      return fail(id, 'CANCELLED', 'The operation was canceled.')
     }
     await sleep(25)
   }
@@ -2985,7 +2985,7 @@ async function entraWait(id, method) {
   while (!cancelled.has(id)) await sleep(25)
   cancelled.delete(id)
   if (controlDirectory) appendFileSync(join(controlDirectory, 'cancels.jsonl'), JSON.stringify({ method }) + '\n')
-  fail(id, 'CANCELLED', 'The operation was cancelled.')
+  fail(id, 'CANCELLED', 'The operation was canceled.')
 }
 
 async function workbench(id, method, params, credit) {
@@ -3007,7 +3007,7 @@ async function workbench(id, method, params, credit) {
   // A directive's `hold` and an export's hold apply later, after their first output.
   const directive = method === 'query.execute' ? parseDirective(params.sql) : undefined
   if (!directive?.hold && method !== 'results.export' && method !== 'ssis.describe' && method !== 'results.view') while (await controlled(join('hold', method))) {
-    if (method === 'connections.connect' && cancelled.delete(id)) return fail(id, 'CANCELLED', 'The operation was cancelled.')
+    if (method === 'connections.connect' && cancelled.delete(id)) return fail(id, 'CANCELLED', 'The operation was canceled.')
     await sleep(25)
   }
   switch (method) {
@@ -3582,7 +3582,7 @@ async function workbench(id, method, params, credit) {
       if (!result) return missing(id, params.resultId)
       // hold/results.view: the sort waits, reporting its phase and a rising figure below 100, until the file goes or a CANCEL stops it.
       for (let percent = 5; await controlled(join('hold', 'results.view')); percent = Math.min(95, percent + 5)) {
-        if (cancelled.delete(id)) return fail(id, 'CANCELLED', 'The operation was cancelled.')
+        if (cancelled.delete(id)) return fail(id, 'CANCELLED', 'The operation was canceled.')
         write(FrameKind.EVENT, id, 0, { type: 'op.progress', phase: percent < 40 ? 'keys' : 'sort', percent })
         await sleep(100)
       }

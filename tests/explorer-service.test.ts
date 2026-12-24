@@ -128,7 +128,7 @@ function fakeBackend() {
       if (!holds.some(hold => hold(params))) entry.resolve(respond(params))
     })),
     explorerCancel: vi.fn<VariaApi['explorerCancel']>(async ids => {
-      for (const entry of sent) if (!entry.settled && ids.includes(entry.params.requestId)) entry.resolve({ ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' })
+      for (const entry of sent) if (!entry.settled && ids.includes(entry.params.requestId)) entry.resolve({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
       return { ok: true, value: { cancelled: ids.length } }
     })
   }

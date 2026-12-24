@@ -118,7 +118,7 @@ try {
     return { samples, early, end: await stream.done }
   })
   if (liveTick.early) throw new Error(`The live stream ended early: ${JSON.stringify(liveTick.early)}`)
-  if (!liveTick.end.ok || liveTick.end.value.ended !== 'cancelled') throw new Error(`The live stream did not end cancelled: ${JSON.stringify(liveTick.end)}`)
+  if (!liveTick.end.ok || liveTick.end.value.ended !== 'cancelled') throw new Error(`The live stream did not end canceled: ${JSON.stringify(liveTick.end)}`)
   record('e2e.liveData.tickP50Ms', percentile(liveTick.samples, 50), 'ms', `${liveTick.samples.length} ticks of debug.synthetic`)
   record('e2e.liveData.tickP99Ms', percentile(liveTick.samples, 99), 'ms', `${liveTick.samples.length} ticks of debug.synthetic`)
 

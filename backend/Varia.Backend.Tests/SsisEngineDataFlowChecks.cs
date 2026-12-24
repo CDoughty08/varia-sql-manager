@@ -1108,7 +1108,7 @@ internal static class SsisEngineDataFlowChecks
                 },
             }, deadline.Token);
             check(!deadline.IsCancellationRequested && full.Task.IsCompletedSuccessfully && stopped.Status == SsisExecutionStatus.Failed
-                && stopped.Events.Any(e => e.Message.Contains("LeftSource", StringComparison.Ordinal) && e.Message.Contains("cancelled", StringComparison.Ordinal)),
+                && stopped.Events.Any(e => e.Message.Contains("LeftSource", StringComparison.Ordinal) && e.Message.Contains("canceled", StringComparison.Ordinal)),
                 "A self-cancelling Merge source fails the task and releases a sibling waiting on a full channel");
         }
         finally

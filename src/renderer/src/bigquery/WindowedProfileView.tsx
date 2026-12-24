@@ -326,7 +326,7 @@ export default function WindowedProfileView({
           workbench?.notifications?.notify({
             severity: isCancelled ? 'warning' : 'error',
             message: isCancelled
-              ? `Push-down column profile cancelled: ${failureMessage}`
+              ? `Push-down column profile canceled: ${failureMessage}`
               : `Push-down column profile failed: ${failureMessage}`
           })
         }

@@ -572,7 +572,7 @@ function handleRequest(id, envelope) {
         warningCount: 0,
         droppedEvents: 0,
         skippedExecutableIds: [],
-        message: 'Local SSIS execution was cancelled.'
+        message: 'Local SSIS execution was canceled.'
       })
       return
     }
@@ -922,7 +922,7 @@ process.stdin.on('data', chunk => {
           break
         }
       }
-      respondErr(frame.id, 'CANCELLED', 'Cancelled by main.')
+      respondErr(frame.id, 'CANCELLED', 'Canceled by main.')
       continue
     }
     if (frame.kind === FrameKind.REQUEST) {

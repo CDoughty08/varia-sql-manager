@@ -188,8 +188,8 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
         {choice && model.truncated && <div className="ssis-properties-note">{referencesText.partial}</div>}</div>
     </div>
     <div className="ssis-references-actions">
-      <button type="button" onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
       <button type="button" className="primary" disabled={!choice || taken || !service.canEditReferences(documentId)} onClick={() => void service.confirmAddReference(documentId)}>Add reference</button>
+      <button type="button" onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
     </div>
   </div>
 }

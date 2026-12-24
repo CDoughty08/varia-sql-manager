@@ -505,7 +505,7 @@ export default function RemoteExtensionEditorModal({
             ref={setFilterInputEl}
             type="search"
             className="ui-field"
-            placeholder="Filter properties..."
+            placeholder="Filter properties…"
             aria-label="Filter extension properties"
             value={filterText}
             onChange={e => setFilterText(e.target.value)}
@@ -707,7 +707,7 @@ export default function RemoteExtensionEditorModal({
             onClick={() => void handleSave()}
           >
             <Icon name={saving ? 'loading' : 'save'} spin={saving} />
-            <span>{saving ? 'Validating...' : 'Save & Validate'}</span>
+            <span>{saving ? 'Validating…' : 'Save & Validate'}</span>
           </button>
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={requestClose}>Close</button>
         </>}

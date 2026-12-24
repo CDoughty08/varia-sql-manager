@@ -839,14 +839,18 @@ export async function clickToolbarAction(toolbar, name) {
   await toolbar.page().getByRole('menu', { name: 'More actions', exact: true }).locator('[role="menuitem"], [role="menuitemcheckbox"]').filter({ hasText: label }).first().click()
 }
 export const ssisPane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="ssis"]`)
-/** How a Solution Explorer tree fits its pane, or one `width` pixels wide: the pixels it scrolls sideways, the rows wider than it, and the row names cut short. */
+/** How a Solution Explorer tree fits its pane, or one `width` pixels wide: the pixels it scrolls sideways, the rows wider than it, the row names cut short, and the buttons that stick out of their row. */
 export const ssisTreeFit = (tree, width) => tree.evaluate((el, limit) => {
   const pane = el.parentElement
   if (limit) Object.assign(pane.style, { flex: 'none', height: pane.clientHeight + 'px', width: limit + 'px' })
   const fit = {
     overflow: el.scrollWidth - el.clientWidth,
     wide: [...el.querySelectorAll('[role="treeitem"]')].filter(row => row.scrollWidth > row.clientWidth).map(row => row.textContent),
-    cut: [...el.querySelectorAll('.ssis-tree-lbl')].filter(label => label.scrollWidth > label.clientWidth).map(label => label.textContent)
+    cut: [...el.querySelectorAll('.ssis-tree-lbl')].filter(label => label.scrollWidth > label.clientWidth).map(label => label.textContent),
+    out: [...el.querySelectorAll('[role="treeitem"] button')].filter(button => {
+      const box = button.getBoundingClientRect(), row = button.closest('[role="treeitem"]').getBoundingClientRect()
+      return box.top < row.top || box.bottom > row.bottom
+    }).map(button => button.getAttribute('aria-label') ?? button.textContent)
   }
   if (limit) for (const property of ['flex', 'height', 'width']) pane.style.removeProperty(property)
   return fit
@@ -1684,7 +1688,7 @@ export async function expectDialogSpacing(dialog) {
     return {
       heading: heading.offsetHeight === pixels('--varia-header'),
       close: close.offsetWidth === pixels('--varia-control') && close.offsetHeight === close.offsetWidth,
-      inset: parseFloat(getComputedStyle(footer).paddingRight) === pixels('--varia-space-2'),
+      inset: parseFloat(getComputedStyle(footer).paddingRight) === pixels('--varia-space-4'),
       actions: [...footer.querySelectorAll('button')].map(button => button.offsetHeight === pixels('--varia-control'))
     }
   })

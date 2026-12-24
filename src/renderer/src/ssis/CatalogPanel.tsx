@@ -104,8 +104,8 @@ export function CatalogPanel({ documentId, label, title, opened, onClose, onSubm
     <h3>{title}</h3>
     {children}
     <div className="ssis-references-actions">
-      <button type="button" disabled={cancelDisabled} onClick={onClose}>Cancel</button>
       <button type="submit" className="primary" disabled={submitDisabled}>{submitLabel}</button>
+      <button type="button" disabled={cancelDisabled} onClick={onClose}>Cancel</button>
     </div>
   </form>
 }
@@ -117,7 +117,7 @@ export function CatalogQuestion({ documentId, label, opened, onClose, onSubmit, 
   return <div ref={element => { panelRef.current = element }} className="ssis-confirm ssis-references-remove" data-catalog-panel role="alertdialog" aria-label={label} aria-describedby={textId}
     onKeyDown={closeOnEscape(onClose)} {...freshEnterOnly}>
     <div id={textId}>{children}</div>
-    <button type="button" ref={cancelRef} onClick={onClose}>Cancel</button>
     <button type="button" className="danger" disabled={submitDisabled} onClick={() => { cancelRef.current?.focus({ preventScroll: true }); onSubmit() }}>{submitLabel}</button>
+    <button type="button" ref={cancelRef} data-safe-answer onClick={onClose}>Cancel</button>
   </div>
 }

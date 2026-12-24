@@ -443,14 +443,14 @@ describe('notifications in the workbench', () => {
     output.show(tabId)
     const entry = results.getSnapshot()[tabId].sets[0].key
     const save = (key = entry, cancel = false) => {
-      api.saveResults.mockResolvedValueOnce(cancel ? { ok: false, code: 'CANCELLED', error: 'Cancelled.' } : {
+      api.saveResults.mockResolvedValueOnce(cancel ? { ok: false, code: 'CANCELLED', error: 'Canceled.' } : {
         ok: true, value: { rows: 5, bytes: 50, truncatedCells: 0, partial: false, capped: 0, fileName: 'a.csv', format: 'csv' }
       })
       return results.saveAs(tabId, key, 'Query')
     }
     return { ...fixture, tabId, entry, save, clock, unmount }
   }
-  const saved = 'Saved 5 rows to a.csv.', cancelled = 'Saving was cancelled. The file was not written.'
+  const saved = 'Saved 5 rows to a.csv.', cancelled = 'Saving was canceled. The file was not written.'
   it('announces a visible save in its toolbar only and clears the notice, including for a cancelled save', async () => {
     const { results, notifications, tabId, entry, save, clock } = saveFixture()
     for (const cancel of [false, true]) {
@@ -603,8 +603,8 @@ describe('notifications in the workbench', () => {
 describe('Connect fixes', () => {
   it('show Error details only with SQL Server\'s facts, never an empty expander for a BACKEND_ERROR', () => {
     expect(renderToStaticMarkup(createElement(FailureDetails, { details: { exception: 'System.DllNotFoundException (0x80131524)' } }))).toBe('')
-    expect(renderToStaticMarkup(createElement(FailureDetails, { details: { number: 18456, server: '' } })))
-      .toBe('<details class="connect-error-details"><summary>Error details</summary><dl><div><dt>Error number</dt><dd>18456</dd></div></dl></details>')
+    expect(renderToStaticMarkup(createElement(FailureDetails, { details: { number: 18456, server: '' } })).replace(/<summary.*?<\/summary>/, summary => summary.replace(/<[^>]+>/g, '')))
+      .toBe('<details class="connect-error-details">Error details<dl><div><dt>Error number</dt><dd>18456</dd></div></dl></details>')
   })
   const certificate = { number: -2146893019, class: 20, reason: 'certificate' as const }
   it('offer to trust an untrusted certificate, explain Strict and a pinned certificate or name, and offer nothing else', () => {

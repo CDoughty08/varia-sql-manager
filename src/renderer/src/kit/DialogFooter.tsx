@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { focusToReturn } from '../core/focus'
+import { focusToReturn, isElement } from '../core/focus'
 
 export interface DialogFooterConfirm {
   readonly message: string
@@ -22,15 +22,19 @@ export interface DialogFooterProps {
   /** Wrap buttons onto additional lines cleanly inside narrow dialogs. */
   readonly wrap?: boolean
   /**
-   * In-place confirmation state that temporarily replaces the footer actions without changing dialog height. Keep is the
-   * filled, focused choice and Discard the danger one; focus goes back to where it was when the question is dismissed.
+   * In-place confirmation state that temporarily replaces the footer actions without changing dialog height. Discard comes
+   * first, as a danger button, and Keep last, filled and focused; focus goes back to where it was when the question is dismissed.
    */
   readonly confirm?: DialogFooterConfirm
   readonly className?: string
 }
 
+/** Whether the user put the focus on `active`: not the page or the dialog, which take what a removed button leaves, nor a footer button with autofocus. */
+const isChosen = (active: Element | null | undefined, footer: HTMLElement): active is HTMLElement =>
+  isElement(active) && active !== footer.ownerDocument.body && !active.contains(footer) && !footer.contains(active)
+
 /**
- * Shared dialog action bar with uniform 8 px edge spacing and optional in-place confirmation swap.
+ * Shared dialog action bar with the dialog's own side inset and optional in-place confirmation swap.
  * Direct actions follow the workbench control height. SSIS editors keep their taller form controls.
  * Retains `.connection-footer` alongside `.dialog-footer` so smoke probes and layout styles apply uniformly.
  */
@@ -48,6 +52,12 @@ export default function DialogFooter({ leading, status, trailing, children, wrap
       height: footer?.offsetHeight ?? 0
     }
   }
+  // Read in the render that dismisses the question, before a returning button's autofocus takes the focus: a control the
+  // user went to meanwhile (a check box that made the question moot) keeps it.
+  if (!confirming && beforeRef.current) {
+    const footer = footerRef.current, active = footer?.ownerDocument.activeElement
+    if (footer && isChosen(active, footer)) beforeRef.current = { ...beforeRef.current, focused: active }
+  }
   useEffect(() => {
     if (!confirming) return
     const footer = footerRef.current
@@ -56,8 +66,7 @@ export default function DialogFooter({ leading, status, trailing, children, wrap
       const before = beforeRef.current
       beforeRef.current = null
       if (!before || !footer) return
-      const active = footer.ownerDocument.activeElement
-      if (active?.isConnected && active !== footer.ownerDocument.body) return
+      if (isChosen(footer.ownerDocument.activeElement, footer)) return
       const target = before.focused?.isConnected ? before.focused : footer.isConnected ? footer.querySelectorAll<HTMLElement>('button')[before.button] : undefined
       target?.focus()
     }
@@ -75,11 +84,11 @@ export default function DialogFooter({ leading, status, trailing, children, wrap
     // Keyed, so React never turns Keep Editing into one of the footer's own buttons and leaves the focus on it.
     return <div ref={footerRef} className={classes} role="alert" style={beforeRef.current?.height ? { minHeight: beforeRef.current.height } : undefined}>
       <span key="message" className="dialog-footer-message">{confirm.message}</span>
-      <button key="keep" ref={keepRef} type="button" className="ui-button primary" disabled={confirm.disabled} onClick={confirm.onKeep}>
-        {confirm.keepLabel ?? 'Keep Editing'}
-      </button>
       <button key="discard" type="button" className="ui-button danger" data-control-variant="secondary" disabled={confirm.disabled} onClick={confirm.onDiscard}>
         {confirm.discardLabel ?? 'Discard Changes'}
+      </button>
+      <button key="keep" ref={keepRef} type="button" className="ui-button primary" disabled={confirm.disabled} onClick={confirm.onKeep}>
+        {confirm.keepLabel ?? 'Keep Editing'}
       </button>
     </div>
   }

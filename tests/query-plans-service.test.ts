@@ -146,7 +146,7 @@ describe('query plan lifecycle', () => {
     f.hosts.set({})
     expect(handle.owner.visible()).toBe(false)
     expect(f.service.getSnapshot()[f.tab.id].model.statements).toHaveLength(1)
-    f.queries.set({ [f.tab.id]: { livePlan: { queryId: 'run', connectionId: 'connection' }, error: 'Cancelled' } })
+    f.queries.set({ [f.tab.id]: { livePlan: { queryId: 'run', connectionId: 'connection' }, error: 'Canceled' } })
     expect(handle.dispose).toHaveBeenCalledOnce()
     const ended = f.service.getSnapshot()[f.tab.id]
     expect(ended.running).toBe(false)

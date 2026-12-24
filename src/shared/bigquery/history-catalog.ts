@@ -48,7 +48,7 @@ export const jobHistoryDefaultHours = 24
  *  error (reason `stopped` for cancelled), which the backend tells apart. */
 export const jobHistoryStates = ['running', 'pending', 'done', 'failed', 'cancelled'] as const
 export type JobHistoryState = typeof jobHistoryStates[number]
-export const jobHistoryStateLabels: { readonly [S in JobHistoryState]: string } = { running: 'Running', pending: 'Pending', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' }
+export const jobHistoryStateLabels: { readonly [S in JobHistoryState]: string } = { running: 'Running', pending: 'Pending', done: 'Done', failed: 'Failed', cancelled: 'Canceled' }
 
 export const jobHistoryTypes = ['query', 'load', 'extract', 'copy'] as const
 export type JobHistoryType = typeof jobHistoryTypes[number]

@@ -351,7 +351,7 @@ describe('document frame styles and colors', () => {
     expect(valueOf('.document-script-splitter', 'background', forced)).toBe('CanvasText')
     expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'outline', forced)).toBe('2px solid Highlight')
     // The read-only script box and the splitter show keyboard focus.
-    expect(valueOf('.document-script-text:focus-visible', 'outline')).toBe('1px solid var(--varia-focusBorder)')
+    expect(valueOf('.document-script-text:focus-visible', 'outline')).toBe('2px solid var(--varia-focusBorder)')
     expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'background')).toBe('var(--varia-sash-hoverBorder)')
   })
   it('draws secondary verbs borderless, as Calm Pro does, with the neutral border for outline and danger verbs', () => {
@@ -366,7 +366,7 @@ describe('document frame styles and colors', () => {
   it('lets the splitter take a touch drag, and shows focus on the section column', () => {
     // Without it a touch or pen drag starts a pan, which cancels the pointer after its first move.
     expect(valueOf('.document-script-splitter', 'touch-action')).toBe('none')
-    expect(valueOf('.document-sections:focus-visible', 'outline')).toBe('1px solid var(--varia-focusBorder)')
+    expect(valueOf('.document-sections:focus-visible', 'outline')).toBe('2px solid var(--varia-focusBorder)')
     // The column is each section's offsetParent, so scrolling it to a section's offsetTop brings that heading to its top.
     expect(valueOf('.document-sections', 'position')).toBe('relative')
   })

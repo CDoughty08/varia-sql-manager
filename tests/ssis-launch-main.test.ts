@@ -19,13 +19,13 @@ describe('Execute Package before dispatch', () => {
     expect(refusal).toMatchObject({ startDisposition: 'notStarted', error: { code: 'INVALID_PARAMS' }, steps: [] })
     expect(JSON.stringify(refusal)).not.toContain('do-not-echo')
     expect(launch.refusal(new BackendError('DUPLICATE_REQUEST', 'Already running'))).toBeUndefined()
-    expect(launch.refusal(new BackendError('CANCELLED', 'Cancelled'))).toMatchObject({ startDisposition: 'notStarted' })
+    expect(launch.refusal(new BackendError('CANCELLED', 'Canceled'))).toMatchObject({ startDisposition: 'notStarted' })
     expect(ssisLaunch('ssis.execute', { action: { verb: 'createCatalog' } })).toBeUndefined()
     expect(ssisLaunch('ssis.execution', request)).toBeUndefined()
   })
 
   it('keeps an untracked frame, transport exceptions and failures forwarding cancellation unconfirmed', () => {
-    const failed = new BackendError('CANCELLED', 'Cancelled')
+    const failed = new BackendError('CANCELLED', 'Canceled')
     const untracked = ssisLaunch('ssis.execute', request)!
     untracked.track(undefined)
     expect(untracked.refusal(failed)).toBeUndefined()

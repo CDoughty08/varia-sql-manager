@@ -311,7 +311,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
         <div className="bq-jobs-body">
           <div className="agent-jobs-grid" ref={menuTarget}>
             <LiveGridPane live={handle} probe={jobHistoryProbe} label="Jobs" contextMenu={false} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)}
-              toneLabel={tone => tone === 'running' ? 'running' : tone === 'error' ? 'failed' : tone === 'muted' ? 'cancelled' : undefined} />
+              toneLabel={tone => tone === 'running' ? 'running' : tone === 'error' ? 'failed' : tone === 'muted' ? 'canceled' : undefined} />
             {rows === 0 && <EmptyState className="agent-jobs-empty" icon="history"
               title={filtered ? 'No jobs match the filters' : state.filters.scope === 'all' ? 'No jobs in this range' : 'You ran no jobs in this range'}
               detail="Job History lists the billing project's jobs from BigQuery's own job history, which keeps 180 days."

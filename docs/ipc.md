@@ -1106,7 +1106,7 @@ server changes, or it is lost.
 | `completed` | Every batch ran without an error | "Query executed successfully." |
 | `completedWithErrors` | Every batch ran, at least one raised an error; `error` (`SQL_ERROR`) holds the first 20 errors and the first batch and repetition that raised one | "Query completed with errors." |
 | `failed` | An error stopped the script: opening the session or changing its database, a batch with `stopOnError`, an error that closed the session, or an unexpected failure (`BACKEND_ERROR`) | "Query failed." |
-| `cancelled` | `query.cancel`, a closed tab, a disconnect, or a CANCEL frame other than main's backstop | "Query was cancelled." |
+| `cancelled` | `query.cancel`, a closed tab, a disconnect, or a CANCEL frame other than main's backstop | "Query was canceled." |
 | `timedOut` | `timeoutSeconds` passed, or main's backstop cancelled the request | "Query timed out." |
 
 `completedBatches` counts finished batch executions, erroring ones included (also a batch whose output a severity 17–19
@@ -1153,7 +1153,7 @@ With `'commit'`:
 | Deadline or cancel interrupts the commit | `TIMEOUT` / `CANCELLED`; stays open, outcome remembered as unknown |
 | Lost before the commit was sent | `SESSION_LOST` "The SQL session was lost, so SQL Server rolled back its transaction. Nothing was committed." |
 | Lost while committing | `SESSION_LOST` "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again." |
-| Found lost after an unfinished commit | `SESSION_LOST` "The SQL session was lost after a commit that did not finish (it was cancelled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
+| Found lost after an unfinished commit | `SESSION_LOST` "The SQL session was lost after a commit that did not finish (it was canceled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
 
 A severity 20 error counts the session lost even while its connection still reads open.
 
@@ -1609,7 +1609,7 @@ entry gets one added by the renderer.
 - **Error:** every severity 11+ error in SSMS's form, `Msg {n}, Level {l}, State {s}, Line {k}` (line within the whole
   script or selection) or `Msg …, Procedure {p}, Line {k}` (the procedure's line), a line feed, then the message. Errors
   arriving with an exception are added unless InfoMessage already delivered them (matched by number, state, line and
-  text over the last 20). A cancel adds "The script was cancelled. Remaining batches were not executed.", a timeout "The
+  text over the last 20). A cancel adds "The script was canceled. Remaining batches were not executed.", a timeout "The
   script exceeded its execution timeout. Remaining batches were not executed.", an unexpected stop "Execution stopped
   unexpectedly: …". The summary's `error` keeps the first 20 errors (16,384 characters).
 - **`completedAt`** is the backend's local time, `yyyy-MM-ddTHH:mm:ss.fffffffzzz`, for SSMS's "Completion time:" line.
@@ -2972,7 +2972,7 @@ terminal for live probes. Display login text is never identity proof.
 | `BACKEND_LOST` | "The SQL backend stopped before answering. The request was not retried." |
 | `BACKEND_LOST` (`results.remoteQuery`) | "The SQL backend stopped during a query over a BigQuery result (Load into memory, a sort, a filter, a value list, a sample or a re-run). It was not re-run, and the result is gone with the backend." |
 | `BACKEND_LOST` (BigQuery `query.execute`, `query.attach`) | "The SQL backend stopped while this BigQuery query was running. A job still running carries on in BigQuery and is re-attached once the tab reconnects; a transaction open in its session stays open until the session ends." |
-| `BACKEND_LOST` (BigQuery `query.executeMulti`) | "The SQL backend stopped while this multi-server BigQuery query was running. It was not re-run; running BigQuery jobs carry on in BigQuery until cancelled, and any open transaction stays open until its session ends." |
+| `BACKEND_LOST` (BigQuery `query.executeMulti`) | "The SQL backend stopped while this multi-server BigQuery query was running. It was not re-run; running BigQuery jobs carry on in BigQuery until canceled, and any open transaction stays open until its session ends." |
 | `BACKEND_LOST` (Cross-engine `query.executeMulti`) | "The SQL backend stopped while this cross-engine query was running. It was not re-run; SQL Server rolls back any open transaction when it detects the closed connection, while running BigQuery jobs carry on in BigQuery." |
 | `BACKEND_LOST` (`query.execute`) | "The SQL backend stopped while this script was running. It was not re-run. Statements that finished before the failure may have taken effect; SQL Server rolls back the session's open transaction when it detects the closed connection." |
 | `BACKEND_LOST` (reload) | "The workbench was reloaded." |
@@ -2980,14 +2980,14 @@ terminal for live probes. Display login text is never identity proof.
 | `BACKEND_UNAVAILABLE` | "The SQL backend is not running. Use Restart SQL Backend from the command palette."; while closing, "The application is closing."; for a failed start, the spawn or incompatible sentence below |
 | `RESULT_UNAVAILABLE` | "These results are no longer available because the SQL backend restarted." |
 | `SESSION_LOST` (main, `query.session.state` of an ended generation or with no backend) | "The SQL session ended with the SQL backend, so SQL Server rolled back its transaction." |
-| `TIMEOUT` (main) | "The SQL backend did not answer within {n} seconds. The request was cancelled." |
+| `TIMEOUT` (main) | "The SQL backend did not answer within {n} seconds. The request was canceled." |
 | `TIMEOUT` (backend) | "The operation exceeded its time limit of {n} seconds." ("…its time limit." for the backend's own limits) |
 | `TOO_LARGE` (main) | "The request is too large to send to the backend. Execute a smaller script or selection." |
 | `TOO_MANY_REQUESTS` | "Too many pending backend requests."; for a 17th live stream on the results port, "Too many live views are open in this window. Close one and retry." |
 | `DUPLICATE_REQUEST` (results port, live) | "This live view is already open." |
 | `UNSUPPORTED_PROVIDER` (main) | "This command is not available for this kind of connection." |
 | `NOT_FOUND` (results port, live update) | "This live view has ended." |
-| `STREAM_PROTOCOL` | "The SQL backend sent an invalid response. The request was cancelled." |
+| `STREAM_PROTOCOL` | "The SQL backend sent an invalid response. The request was canceled." |
 | `RESPONSE_TOO_LARGE` | "The backend result is too large to return (limit 16 MB)." |
 | `TOO_LARGE` (copy, main's cap) | "The selection is too large to copy (more than 64 MB). Use Save Results As instead." |
 | `JOB_BUSY` | "Another Save Results As is in progress. Wait for it to finish or cancel it." |
@@ -3008,7 +3008,7 @@ terminal for live probes. Display login text is never identity proof.
 | Banner: different build | "The SQL backend is from a different build (protocol {x}, expected 2{; missing: method}). Run npm run backend:build, then restart." (packaged: "Reinstall Varia SQL Manager.") |
 | `NOT_READY` | `explorer.indexStore.clear` before main has configured the store: "The saved search indexes cannot be cleared yet: Varia is still waiting for the system key store or its settings. Nothing was deleted." While another process holds the store's lock (Varia waiting for it or running without saving): "The saved search indexes cannot be cleared now: another process is using them (another Varia, or a tool opened on their folder). Nothing was deleted." |
 | `SESSION_LIMIT` | "This query was not executed: 1,000 query tabs already hold SQL sessions, the most Varia SQL Manager keeps open. Close query tabs you no longer need, or disconnect idle ones (Query > Connection > Disconnect), then execute again." |
-| `SESSION_LOST` (commit) | "The SQL session was lost, so SQL Server rolled back its transaction. Nothing was committed." While the commit ran: "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again." After a commit that never answered (state read too): "The SQL session was lost after a commit that did not finish (it was cancelled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
+| `SESSION_LOST` (commit) | "The SQL session was lost, so SQL Server rolled back its transaction. Nothing was committed." While the commit ran: "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again." After a commit that never answered (state read too): "The SQL session was lost after a commit that did not finish (it was canceled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
 | Execute hint, lost connection | "This query's connection was lost when the SQL backend restarted. Reconnect to run queries." |
 | Running placeholder | "Your query is running… {n} rows" |
 

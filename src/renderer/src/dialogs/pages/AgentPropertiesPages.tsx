@@ -127,8 +127,8 @@ function PurgeSection({ open, model, draft, editable }: { readonly open: PagePro
       onKeyDown={event => { if (event.key !== 'Escape') return; event.preventDefault(); event.stopPropagation(); dismiss() }}>
       <Icon name="warning" /><span className="agent-purge-question">{agentPropertiesText.purgeConfirm(displayText(open.server), cutoff ?? '', serverTime)}</span>
       <span className="agent-purge-actions">
-        <button ref={cancel} type="button" onClick={dismiss}>Cancel</button>
         <button type="button" className="danger" onClick={run}>Delete history</button>
+        <button ref={cancel} type="button" onClick={dismiss}>Cancel</button>
       </span>
     </div>}
     {open.inline?.state === 'done' && <p className="field-note" role="status"><Icon name="pass" />{[agentPropertiesText.purged, ...open.inline.messages].join(' ')}</p>}

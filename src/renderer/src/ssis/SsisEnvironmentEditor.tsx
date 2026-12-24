@@ -24,6 +24,7 @@ import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
+import { stepWords } from '../kit/StepList'
 import type { GridViewState } from '../results/ResultsService'
 import { CatalogPanel, CatalogQuestion, freshEnterOnly, usePanelToolbar } from './CatalogPanel'
 import { sensitiveMask } from './properties-view'
@@ -47,7 +48,7 @@ function StepResultsList({ steps }: { readonly steps: readonly ActionStep[] }) {
       return <li key={`${index}-${step.title}`} className={`ssis-env-step is-${step.status}`}>
         <Icon name={icon} />
         <span className="ssis-env-step-title">{displayText(step.title)}</span>
-        <span className="ssis-env-step-status">{step.status}</span>
+        <span className="ssis-env-step-status">{stepWords[step.status]}</span>
         {step.message && <span className="ssis-env-step-msg">{step.message}</span>}
       </li>
     })}
@@ -99,7 +100,7 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: Write
         popoverAriaLabel="Catalog write status"
       >
         <div className="ssis-env-status-popover">
-          <p className="ssis-properties-note">{writing.stopping ? 'Cancelling request in SQL Server…' : `${writing.text}…`}</p>
+          <p className="ssis-properties-note">{writing.stopping ? 'Canceling request in SQL Server…' : `${writing.text}…`}</p>
         </div>
       </StateChipPopover>
       <button type="button" className="danger" disabled={writing.stopping} onClick={() => service.stopCatalogAction(documentId)}>

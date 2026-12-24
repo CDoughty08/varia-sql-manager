@@ -128,7 +128,7 @@ export default function ImportSsisdbModal({
     setSelectedProject('')
     setActiveRequestId(reqId)
     setPhase('catalog')
-    setStatusMessage(`Loading SSISDB folders and projects from ${conn.displayName || conn.server}...`)
+    setStatusMessage(`Loading SSISDB folders and projects from ${conn.displayName || conn.server}…`)
     setError('')
     try {
       const result = await onListCatalogRef.current({ connectionId: conn.id, requestId: reqId })
@@ -254,7 +254,7 @@ export default function ImportSsisdbModal({
 
   const cancelActive = async () => {
     if (!activeRequestId) return
-    setStatusMessage(phase === 'catalog' ? 'Cancelling catalog load...' : 'Cancelling import...')
+    setStatusMessage(phase === 'catalog' ? 'Canceling catalog load…' : 'Canceling import…')
     try {
       await onCancelRequest(activeRequestId)
     } catch (err) {
@@ -285,8 +285,8 @@ export default function ImportSsisdbModal({
     setPhase('importing')
     setError('')
     setStatusMessage(source === 'ssisdb'
-      ? `Streaming /SSISDB/${selectedFolder}/${selectedProject} and scaffolding Clean-Git workspace...`
-      : `Unpacking ${pickedFile!.displayName} into Clean-Git workspace...`)
+      ? `Streaming /SSISDB/${selectedFolder}/${selectedProject} and scaffolding Clean-Git workspace…`
+      : `Unpacking ${pickedFile!.displayName} into Clean-Git workspace…`)
 
     try {
       await onImport({
@@ -446,7 +446,7 @@ export default function ImportSsisdbModal({
           <div className="ssis-import-catalog-list" role="listbox" aria-label="Deployed SSISDB projects">
             {filteredCatalogEntries.length === 0 ? <div className="ssis-diff-placeholder">
               {phase === 'catalog'
-                ? 'Reading SSISDB catalog...'
+                ? 'Reading SSISDB catalog…'
                 : catalogEntries.length > 0 && catalogSearch.trim()
                   ? `No deployed projects match "${catalogSearch.trim()}".`
                   : sqlConnections.length === 0
@@ -478,7 +478,7 @@ export default function ImportSsisdbModal({
               type="text"
               readOnly
               value={pickedFile ? `${pickedFile.displayName} (${formatBytes(pickedFile.sizeBytes)})` : ''}
-              placeholder="Choose a local .ispac archive file..."
+              placeholder="Choose a local .ispac archive file…"
             />
             <button
               type="button"
@@ -488,7 +488,7 @@ export default function ImportSsisdbModal({
               onClick={() => void pickFile()}
             >
               <Icon name="folder-opened" />
-              <span>Browse .ispac...</span>
+              <span>Browse .ispac…</span>
             </button>
           </div>
         </div>}
@@ -502,7 +502,7 @@ export default function ImportSsisdbModal({
                 type="text"
                 readOnly
                 value={destination?.displayPath ?? ''}
-                placeholder="Choose an empty or target workspace folder..."
+                placeholder="Choose an empty or target workspace folder…"
               />
               <button
                 type="button"
@@ -512,7 +512,7 @@ export default function ImportSsisdbModal({
                 onClick={() => void pickDestFolder()}
               >
                 <Icon name="folder-opened" />
-                <span>Browse...</span>
+                <span>Browse…</span>
               </button>
             </div>
           </div>
@@ -600,12 +600,12 @@ export default function ImportSsisdbModal({
       <div className="ssis-deploy-footer">
         <div className="ssis-deploy-footer-left" />
         <div className="ssis-deploy-footer-right">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={close}>
-            Cancel
-          </button>
           <button type="submit" className="ui-button primary" disabled={!canImport}>
             <Icon name="ssis-import" />
             <span>Import &amp; Open Project</span>
+          </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={close}>
+            Cancel
           </button>
         </div>
       </div>
