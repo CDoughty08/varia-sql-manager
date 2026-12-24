@@ -2125,11 +2125,11 @@ try {
   await expect(memoryDetails).toBeHidden()
   await run('-- varia-fake: sets=W1*10 memory=0.96')
   await expect(memory).toHaveAttribute('data-level', 'critical')
-  // Script As's segment, then the query's facts, give way to a long text; the backend status, the editor's segments (Ln/Col,
-  // INS, EOL, encoding), the indicator and the bell keep their size. Every segment keeps one line (step 17 fits a long server name
+  // Script As's segment, then the query's facts, give way to a long text; the editor's segments (Ln/Col, INS, EOL,
+  // encoding) only after all of them; the backend status, the indicator and the bell keep their size. Every segment keeps one line (step 17 fits a long server name
   // into a small window).
   expect(await statusBar(page).locator(`:scope > :not(${part.statusSegment})`).evaluateAll(parts => parts.map(part => getComputedStyle(part).flexShrink + ' ' + getComputedStyle(part).whiteSpace)))
-    .toEqual(['0 nowrap', '1 nowrap', '0 nowrap', '0 nowrap', '0 nowrap'])
+    .toEqual(['0 nowrap', '100000 nowrap', '1 nowrap', '0 nowrap', '0 nowrap'])
   // Closing the results releases them; the backend reports the fall before it answers, and the Results ring empties. Run
   // while a grid has focus, it moves focus to the Results tab, which stays, rather than dropping it with the grid.
   await cell(0, 0).click()

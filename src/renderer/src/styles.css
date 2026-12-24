@@ -2914,7 +2914,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */
 .status-bar > :not(.status-scripting) { flex-shrink: 0; white-space: nowrap; }
 /* The active query's facts, after the backend's state: its run, then server, login (SPID) and database, time and rows. */
-.status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 1000000; min-width: 0; overflow: hidden; margin-left: 16px; }
+.status-bar > .query-status { position: relative; display: flex; align-items: center; gap: 12px; flex-shrink: 100000; min-width: 0; overflow: hidden; margin-left: 16px; }
 .status-bar > .backend-status.compact + .query-status { margin-left: 6px; gap: 0; }
 .query-status .query-status-segments { margin-left: 0; }
 /* The editor's facts are short and all but keep their size: the query's facts give way (and ellipsize) first. Whatever is
