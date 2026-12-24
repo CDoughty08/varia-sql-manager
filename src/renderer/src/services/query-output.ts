@@ -36,6 +36,8 @@ type GridSettings = { [K in GridSetting]: GridSettingValue<K> }
 export interface OutputSnapshot {
   /** Only explicit choices are kept. Untouched settings continue to follow Options. */
   readonly grid?: Readonly<Partial<GridSettings>>
+  /** The height the user gave the open Messages strip, kept whole when a short pane shows less of it. Undefined sizes it automatically. */
+  readonly stripHeight?: number
   readonly shown: boolean
   readonly position: OutputPosition
   readonly available: readonly OutputViewName[]
@@ -100,6 +102,12 @@ export class QueryOutputService extends SnapshotStore<number> {
     if (key === 'cellPreview' && value === false) this.sources!.results.clearPreview(id)
     if (key === 'sortText') this.sources!.results.resort(id)
     if (key === 'layout') this.sources!.results.refreshContext()
+    this.publish(this.getSnapshot() + 1)
+  }
+  setStripHeight(id: string, stripHeight: number | undefined): void {
+    const slot = this.slot(id)
+    if (!slot || slot.state.stripHeight === stripHeight) return
+    slot.state = { ...slot.state, stripHeight }
     this.publish(this.getSnapshot() + 1)
   }
   private selected(id: string, slot: Slot): boolean {

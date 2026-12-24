@@ -4,7 +4,8 @@
 
 ### New and improved
 
-- **Each query tab remembers its results layout** across reruns until you close the tab. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
+- **Each query tab remembers its results layout** across reruns until you close the tab or Varia. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
+- **Resize the messages under your results** by dragging the divider above them. Double-click it to return to automatic sizing. Each query tab keeps its own height.
 
 ### Fixes
 

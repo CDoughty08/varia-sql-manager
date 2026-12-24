@@ -7,10 +7,11 @@ messages and plans. You can keep one grid visible while you read the other query
 to another group or window takes its output with it.
 
 Each query tab remembers its **Tabs** or **Stacked** layout, **White space**, **Sort text by** and **Row size**
-choices. It also remembers whether **Column Profile** and **Cell Preview** are open, their widths and the
-profile's **Selected Columns Only** choice. These choices last across reruns until you close the query tab.
-Set defaults in **Options › Query Results › SQL Server › Results to Grid**. Changing a default also updates
-open tabs where you haven't changed that option. Moving a panel to the left or right applies to all queries.
+choices. It also remembers whether **Column Profile** and **Cell Preview** are open, their widths, the
+profile's **Selected Columns Only** choice and the height of the [Messages strip](#reading-messages). These
+choices last across reruns until you close the query tab or Varia. Set defaults for the grid's choices in
+**Options › Query Results › SQL Server › Results to Grid**. Changing a default also updates open tabs where
+you haven't changed that option. Moving a panel to the left or right applies to all queries.
 
 After upgrading, the workbench removes the old output panels from SQL layouts. If the upgrade notice appears,
 open **Details** to check affected layouts and **Results guide** for the new controls. To put output on a
@@ -709,13 +710,37 @@ Multi-server and Cross-Engine runs add a **Summary** view (in both Tabs and Stac
 
 ## Reading Messages
 
+The **Messages** tab holds the run's log. A query that returns results also shows its messages in a strip under
+**Results** when there is something to read beyond row counts:
+
+| The run | Messages |
+| --- | --- |
+| Returns no results | Only in the **Messages** tab, which opens by itself. |
+| Returns results, with only row counts and Varia's own notes | Only in the **Messages** tab. |
+| Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it. In a shorter pane it stays one line, with the first error in it if there is one. |
+| Returns results and other SQL Server messages, such as warnings or `SET STATISTICS` output | Also in the strip, closed to one line. |
+
+A multi-server run always has a Summary under **Results**, and a run whose results were discarded says so there. Their
+messages follow the same rules as those of a run with results. A successful run with no results but an actual plan opens
+**Execution plan**.
+
+Click the strip's line to open or close it. Closing it lasts for this run. Opening it also applies to later runs, even
+those with only row counts, until you close it. A pane too short for the grids and the strip still starts it closed. After
+a run with only row counts, closing the strip removes its line, and the messages stay in the **Messages** tab.
+
+Drag the divider at the top of an open strip to resize it, or focus the divider and press **Up** and **Down** (with
+**Shift** for larger steps, **End** for the tallest). By itself the strip shows a few lines. You can make it taller, as
+long as a grid keeps its header and about four rows (a comparison, or a cut-off result among several stacked ones, may
+keep fewer). Double-click the divider, or press **Home**, to return to automatic sizing. The height belongs to the query
+tab, and returns when a pane too short for it has room again. Until then the strip is shorter, or closes to its line if
+you didn't open it in this run. The divider doesn't respond while the pane has no room to move it.
+
 The full **Messages** log and the strip under **Results** remember separate selections, scroll positions
 and server filters for the current run. You can read an earlier error in the strip while the full log follows
 new messages. If you scroll up to pause, switching tabs keeps your place. Scroll back to the bottom to follow
 new messages again. The strip takes you to the first error once, so reopening it leaves you where you were.
 
 **Close Results** releases the grids and keeps the log. Running the query again starts a new log.
-A new run keeps your preference for opening the strip.
 
 ## Error source navigation
 
