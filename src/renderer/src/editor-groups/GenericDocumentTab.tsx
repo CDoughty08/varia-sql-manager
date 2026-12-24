@@ -9,7 +9,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import type { TabRenameService } from '../services/tab-rename'
 import TabRenameBox from '../TabRenameBox'
 import type { TabDocumentAdapter } from './tab-document-host'
-import TabCloseButton from './TabCloseButton'
+import TabCloseButton, { tabMiddleClick } from './TabCloseButton'
 
 const accentVariable = (accent: string | undefined): Record<string, string> => accent ? { '--tab-accent': accent } : {}
 
@@ -72,6 +72,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
   const hasMetadata = customContent !== undefined && customContent !== null && customContent !== false
     ? true
     : !!item.subtitle
+  const closing = { disabled: storeBusy, focusShown: () => adapter.focusDocument(adapter.store.getSnapshot().activeId), close: () => adapter.close(id, 'toolbar') }
   return <div
     className={selected ? 'query-tab active' : 'query-tab'}
     ref={ref}
@@ -80,6 +81,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
     data-pinned={item.pinned || undefined}
     data-tab-accent={tabAccent ? '' : undefined}
     style={accentVariable(tabAccent)}
+    {...tabMiddleClick(workbench.gestures, closing)}
     onDoubleClick={event => {
       if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin')) return
       if (windowId && workbench.gestures.matches('popout.returnToMain', event)) { adapter.editorGroups.moveToMainWindow(id); return }
@@ -117,8 +119,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
       }}>
       <Icon name={item.pinned ? 'pinned' : 'pin'} />
     </button>}
-    <TabCloseButton name={item.name} title={item.closeTitle} disabled={storeBusy}
-      focusShown={() => adapter.focusDocument(adapter.store.getSnapshot().activeId)} close={() => adapter.close(id, 'toolbar')} />
+    <TabCloseButton name={item.name} title={item.closeTitle} {...closing} />
   </div>
 }
 

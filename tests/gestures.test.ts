@@ -129,6 +129,8 @@ describe('GestureService', () => {
       'documentTabs.rows': event => !!event.ctrlKey,
       'documentTabs.scroll': () => true,
       'documentTabs.rename': () => true,
+      // New with middle-click on a document tab: it closes.
+      'documentTabs.close': () => true,
       'ssisLibrary.insertCopy': event => !!event.shiftKey
     }
     for (const platform of platforms) {

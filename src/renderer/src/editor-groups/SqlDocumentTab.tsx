@@ -20,7 +20,7 @@ import type { LiveConnection } from '../services/connections'
 import { liveQuerySession } from '../services/queries'
 import TabRenameBox from '../TabRenameBox'
 import type { TabDialect, TabMarks } from './tab-document-host'
-import TabCloseButton from './TabCloseButton'
+import TabCloseButton, { tabMiddleClick } from './TabCloseButton'
 import { PaneWindowContext } from './WorkbenchEditorArea'
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
@@ -158,7 +158,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     return () => layout.dispose()
   }, [containerApi, description, tooltip])
   const name = tab?.name
-  const rememberedServer = tab && !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.server : undefined
+  const rememberedServer = tab && !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.displayName || presentation.server : undefined
   const sidText = tab && isQueryDocument(tab) ? String(spid ?? '') : undefined
   useLayoutEffect(() => {
     const host = element.current, boxes = [...host?.querySelectorAll<HTMLElement>('.tab-sid') ?? []]
@@ -193,6 +193,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const tabIconLabel = isMulti ? (isCross ? 'Cross-Engine SELECT' : tab.provider === 'bigquery' ? 'Multi-Project BigQuery' : 'Multi-Server SQL') : kind.label
   const sid = !isMulti && isQuery && spid !== undefined && <span className="tab-sid" title={session} aria-hidden="true">{`SID ${spid}`}</span>
   const metadata = isMulti ? true : !!(sid || rememberedServer || environmentTag(environment))
+  const closing = { disabled: busy, focusShown: () => workbench.documents.focusActive(), close: () => void workbench.commands.execute('file.close', { tabId: id }, 'toolbar') }
   return <div
     className={selected ? 'query-tab active' : 'query-tab'}
     ref={ref}
@@ -205,6 +206,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     data-cross-engine={isCross || undefined}
     data-tab-accent={tabAccent ? '' : undefined}
     style={accentVariable(tabAccent)}
+    {...tabMiddleClick(workbench.gestures, closing)}
     onDoubleClick={event => {
       if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin')) return
       if (windowId && workbench.gestures.matches('popout.returnToMain', event)) { workbench.editorGroups.moveToMainWindow(id); return }
@@ -241,7 +243,6 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       }}>
       <Icon name={tab.pinned ? 'pinned' : 'pin'} />
     </button>}
-    <TabCloseButton name={tab.name} title={running ? `Close ${tab.name} (its query is executing)` : undefined} disabled={busy}
-      focusShown={() => workbench.documents.focusActive()} close={() => void workbench.commands.execute('file.close', { tabId: id }, 'toolbar')} />
+    <TabCloseButton name={tab.name} title={running ? `Close ${tab.name} (its query is executing)` : undefined} {...closing} />
   </div>
 }

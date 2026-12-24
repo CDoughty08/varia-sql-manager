@@ -34,6 +34,11 @@ function alertKeyFor(state: BackendState, notice: BackendNotice | undefined): st
   return ''
 }
 
+/** The backend's Ready as a dot alone, before the connection's facts, which say the rest (QueryStatusBar's `compact`). */
+export function BackendReadyDot({ tooltip }: { readonly tooltip?: string }) {
+  return <span className="backend-status compact" title={tooltip}><span className="status-dot online" /><span className="visually-hidden">Ready</span></span>
+}
+
 export interface BackendBannerProps {
   readonly compact?: boolean
   readonly tooltip?: string
@@ -61,9 +66,7 @@ export default function BackendBanner({ compact = false, tooltip }: BackendBanne
   const restart = () => { void commands.execute('backend.restart', undefined, 'toolbar') }
 
   if (!alertKey) {
-    if (compact && state.status === 'ready') {
-      return <span className="backend-status compact" title={tooltip}><span className="status-dot online" /><span className="visually-hidden">Ready</span></span>
-    }
+    if (compact && state.status === 'ready') return <BackendReadyDot tooltip={tooltip} />
     return <span className="backend-status" title={tooltip}><span className={`status-dot ${state.status === 'ready' ? 'online' : ''}`} />{backendStatusText(state)}</span>
   }
 

@@ -2861,7 +2861,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-status .query-status-segments { margin-left: 0; }
 /* The editor's facts are short and keep their size: the query's facts give way (and ellipsize) first. */
 .status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; margin: 0 var(--varia-space-2); }
-.status-bar.query-popout-footer > .query-status { margin-left: 0; }
+.status-bar.query-popout-footer > .query-status { margin-left: 0; margin-right: auto; }
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
 .status-bar.query-popout-footer > .editor-status { margin-right: 0; }
 .editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); }
@@ -2874,6 +2874,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-status-file { gap: 0; }
 .editor-status-file > * + *::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
+/* A query window can be far narrower than the main one: the login gives way before the server's name there, and the line
+   endings and encoding before both. */
+.query-popout-footer .query-status-login { flex-shrink: 1000000; }
+.query-popout-footer .query-status-server { flex-shrink: 1000; }
+@media (max-width: 620px) {
+  .query-popout-footer .editor-status-file:not(:has(> .editor-status-readonly)), .query-popout-footer .editor-status-file > :not(.editor-status-readonly) { display: none; }
+  .query-popout-footer .editor-status-file > .editor-status-readonly::before { content: none; }
+}
 .editor-status-size-warning { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-warningForeground); font-weight: 500; }
 .editor-status-size-warning[data-tone="error"] { color: var(--varia-errorForeground); }
 .editor-status-sql { anchor-name: --status-intellisense; }

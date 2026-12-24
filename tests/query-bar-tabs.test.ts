@@ -296,7 +296,7 @@ describe('refined 2-line DocumentTab', () => {
     await view.rerender(createElement(DocumentTab, tabProps(connectedId)))
     expect(view.host.querySelector('.tab-sid')?.textContent).toBe('SID 54')
 
-    // 4. Remembered disconnected query: renders the remembered server and the unplugged mark; the words stay in the description.
+    // 4. Remembered disconnected query: renders the connection's name, as the query bar does, and the unplugged mark; the words stay in the description.
     const targetId = '00000000-0000-4000-8000-000000000002'
     let restoredId = ''
     await act(async () => {
@@ -305,11 +305,21 @@ describe('refined 2-line DocumentTab', () => {
       documents.update(restoredId, { targetId, attachWanted: true })
     })
     await view.rerender(createElement(DocumentTab, tabProps(restoredId)))
-    expect(view.host.querySelector('.tab-remembered-server')?.textContent).toBe('server.example')
+    expect(view.host.querySelector('.tab-remembered-server')?.textContent).toBe('Reporting')
     expect(view.host.querySelector('.tab-sid')).toBeNull()
     expect(view.host.querySelector('.tab-disconnected')?.getAttribute('title')).toBe('Reporting (server.example) Disconnected')
     expect(view.host.querySelector('.tab-disconnected')?.textContent).toBe('')
     expect(view.host.getAttribute('aria-description')).toContain('Disconnected')
+  })
+
+  it('closes a query on a middle-click of its tab through File › Close', async () => {
+    const { documents, mount, workbench } = fixture()
+    const tab = documents.create('SQLQuery1.sql', '', 'AppData')
+    vi.spyOn(workbench.gestures, 'matches').mockImplementation(id => id === 'documentTabs.close')
+    const execute = vi.spyOn(workbench.commands, 'execute').mockResolvedValue(undefined as never)
+    const view = await mount(createElement(DocumentTab, tabProps(tab.id)))
+    await act(async () => { view.host.querySelector('.tab-name')!.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 })) })
+    expect(execute).toHaveBeenCalledWith('file.close', { tabId: tab.id }, 'toolbar')
   })
 
   it('marks a tab waiting at its BigQuery cost prompt, in place of Executing, in its icon, description and tooltip, multi-server tabs too', async () => {

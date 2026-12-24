@@ -13,7 +13,7 @@ export type GestureModifier = 'mod' | 'ctrl' | 'alt' | 'shift' | 'meta'
 export const gestureModifiers: readonly GestureModifier[] = ['mod', 'ctrl', 'alt', 'shift', 'meta']
 /** A gesture's modifiers, all held (other modifiers do not matter, as before the catalogue); empty means none needed. */
 export type GestureModifiers = readonly GestureModifier[]
-export type PointerAction = 'click' | 'doubleClick' | 'hover' | 'drag' | 'wheel' | 'backButton' | 'forwardButton'
+export type PointerAction = 'click' | 'doubleClick' | 'middleClick' | 'hover' | 'drag' | 'wheel' | 'backButton' | 'forwardButton'
 /**
  * - `modifier`: a behaviour the modifier switches on while pointing, not a command.
  * - `pointerCommand`: a pointer action that runs a command, which also has a keyboard path (`keyboard`).
@@ -203,6 +203,11 @@ export const gestureCatalog = {
     kind: 'pointerCommand', scope: 'documentTabs', action: 'doubleClick', target: 'a query tab', modifiers: [],
     locked: fixedNotYet, keyboard: ['document.rename']
   },
+  'documentTabs.close': {
+    title: 'Close Tab', description: 'Closes a document\'s tab as its X does, asking first when it has unsaved changes.',
+    kind: 'pointerCommand', scope: 'documentTabs', action: 'middleClick', target: 'a document tab', modifiers: [],
+    choices: [[], ['mod'], ['shift']], keyboard: ['file.close']
+  },
   'documentTabs.newQuery': {
     title: 'New Query in Group', description: 'Creates a query in the editor group whose empty tab strip is double-clicked.',
     kind: 'fixed', scope: 'documentTabs', place: 'emptyTabStrip', action: 'doubleClick', target: 'empty query tab strip space', modifiers: [], keyboard: ['file.new'],
@@ -267,7 +272,7 @@ export function physicalModifiers(modifiers: GestureModifiers, platform: Platfor
   return physicalOrder.filter(modifier => held.has(modifier))
 }
 
-const actionWords: Readonly<Record<PointerAction, string>> = { click: 'Click', doubleClick: 'Double-click', hover: 'Hover', drag: 'Drag', wheel: 'Wheel', backButton: 'Back button', forwardButton: 'Forward button' }
+const actionWords: Readonly<Record<PointerAction, string>> = { click: 'Click', doubleClick: 'Double-click', middleClick: 'Middle-click', hover: 'Hover', drag: 'Drag', wheel: 'Wheel', backButton: 'Back button', forwardButton: 'Forward button' }
 const shortNames = (platform: Platform): Readonly<Record<PhysicalModifier, string>> =>
   platform === 'darwin' ? { ctrl: '⌃', alt: '⌥', shift: '⇧', meta: '⌘' } : { ctrl: 'Ctrl', shift: 'Shift', alt: 'Alt', meta: platform === 'win32' ? 'Win' : 'Super' }
 const longNames = (platform: Platform): Readonly<Record<PhysicalModifier, string>> =>

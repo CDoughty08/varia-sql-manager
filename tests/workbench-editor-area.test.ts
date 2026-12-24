@@ -703,6 +703,39 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       expect(store.getSnapshot().activeId).toBe('c')
       expect(focused.at(-1)).toBe('c')
     })
+
+    it('closes on a middle-click too, with the modifier Shortcuts gives it, and never from the rename box or another button', async () => {
+      const { text, closed, workbench, store } = await mounted([makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx'), makeDoc('c', 'C.dtsx')])
+      const box = text('a')
+      box.focus()
+      const inTab = (id: string, part: string) => host.querySelector<HTMLElement>(`[data-tab-id="${id}"] ${part}`)!
+      /** The press and the release; whether the press would have moved the keyboard to the tab or started autoscroll. */
+      const middle = async (target: HTMLElement, init: MouseEventInit = {}) => {
+        const free = target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1, ...init }))
+        await act(async () => { target.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1, ...init })) })
+        return free
+      }
+      expect(await middle(inTab('b', '.tab-name'))).toBe(false)
+      expect(closed).toEqual([{ id: 'b', source: 'toolbar' }])
+      expect(document.activeElement).toBe(box)
+
+      expect(await middle(inTab('c', '.tab-name'), { button: 2 })).toBe(true)
+      const rename = document.createElement('input')
+      rename.className = 'tab-rename'
+      inTab('c', '.tab-title').append(rename)
+      expect(await middle(rename)).toBe(true)
+      expect(closed).toHaveLength(1)
+
+      workbench.gestures.setModifiers({ 'documentTabs.close': 'mod' })
+      expect(await middle(inTab('c', '.tab-name'))).toBe(false)
+      expect(closed).toHaveLength(1)
+      await act(async () => { store.set({ ...store.getSnapshot(), busy: true }) })
+      await middle(inTab('c', '.tab-name'), { ctrlKey: true })
+      expect(closed).toHaveLength(1)
+      await act(async () => { store.set({ ...store.getSnapshot(), busy: false }) })
+      await middle(inTab('c', '.tab-name'), { ctrlKey: true })
+      expect(closed.map(entry => entry.id)).toEqual(['b', 'c'])
+    })
   })
 
   it('stamps explicit workspace on DockingGuides layer and preserves focus when an aria-modal dialog is open', async () => {

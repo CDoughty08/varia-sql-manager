@@ -918,8 +918,12 @@ try {
   await expect(editorGroups(page)).toHaveCount(16)
   expect(failures).toEqual([])
   for (const tab of extra) {
-    await documentTab(page, tab).focus()
-    await page.keyboard.press('Delete')
+    // The last one by a middle-click, whose release Linux also takes for a paste (blockPrimaryPaste).
+    if (tab === extra.at(-1)) await documentTab(page, tab).click({ button: 'middle' })
+    else {
+      await documentTab(page, tab).focus()
+      await page.keyboard.press('Delete')
+    }
     await expect(documentTab(page, tab)).toHaveCount(0)
   }
   await expect(editorGroups(page)).toHaveCount(1)
@@ -941,7 +945,7 @@ try {
     return label
   })
   expect(renamed).toBe('After sections')
-  console.log('Editor checks: Split Editor Right, focus between groups, Move Editor into Previous Group, compass drops and moves between split tab strips clear both guides and highlights, Join All Editor Groups, a close showing its own group\'s next tab, tab keys, Delete on a focused tab (the shown one or not) while File › Close Query closes the shown one, and the 16-group split cap.')
+  console.log('Editor checks: Split Editor Right, focus between groups, Move Editor into Previous Group, compass drops and moves between split tab strips clear both guides and highlights, Join All Editor Groups, a close showing its own group\'s next tab, tab keys, Delete on a focused tab (the shown one or not), a middle-click closing a tab, while File › Close Query closes the shown one, and the 16-group split cap.')
 
   // A plan panel moves with its Graph / XML choice and edits, while its group borrows the same Monaco editor as a query.
   const planName = 'multiple.sqlplan'

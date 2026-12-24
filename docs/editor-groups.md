@@ -115,8 +115,9 @@ Last Query, or results while focus is in the results pane):
   button go to the list's first and last tab, and the arrows, Home and End move through it. Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
-- **Disconnected queries** show their server's name and an unplugged icon in place of the session chip; the tab's tooltip and
-  description say Disconnected. A preset environment such as PROD is never cut short there: a long server name gives way.
+- **Disconnected queries** show their connection's name (the server's when it has none), as the query and status bars do, and an
+  unplugged icon in place of the session chip; the tab's tooltip and description say Disconnected. A preset environment
+  such as PROD is never cut short there: a long name gives way.
 - **Least width.** A group is at least 200 px wide, so its tab still shows a name, or an equal share of a pane too narrow for
   that (`EditorAreaController.fitGroups`). A tab under 140 px hides Pin (its menu still pins) and the environment.
 - **Dialect icons & active tab emphasis.** Query document tabs display distinct `16×16` engine glyphs (`query-tsql`,
@@ -139,6 +140,8 @@ Last Query, or results while focus is in the results pane):
   the next document in order shows. A tab closed while focused hands focus to the tab shown next.
   A tab's X (`TabCloseButton`) never takes the keyboard: closing another tab leaves it where it was, and closing the shown
   document while typing in it passes it to the next one. When the last document closes that way, **New query** has it.
+  A middle-click on a tab closes it the same way, unsaved prompt included; **Tools › Options › Environment › Shortcuts › Mouse** can ask
+  for a modifier with it (`documentTabs.close`).
 - **New query.** Each group's **+**, or a double-click on empty strip space, opens a new query there with the shown
   document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works, and
   takes the keyboard from a focused tab or Object Explorer.
@@ -159,7 +162,8 @@ Last Query, or results while focus is in the results pane):
   returns a single tab, and the **Move window back into main window** button at the right end of the window's top tab strip docks the entire window
   (or drag it onto another window to dock there).
   Each OS editor window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
-  independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar.
+  independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar, which shows
+  the connection as the main window's does; under 620 px it leaves out the line endings and encoding.
 - **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,
   Help, and Release Notes cannot pop out and skip popout groups during **Move Editor into Next/Previous Group**.
 - **Closing.** Closing the last tab in a split group prefers a sibling split group in the same window (`EditorGroupService.successor`);

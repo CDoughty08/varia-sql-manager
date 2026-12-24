@@ -4,6 +4,7 @@ import { isLiveConnection } from '../services/connection-availability'
 import { isQueryDocument, type QueryTab } from '../documents'
 import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { statusBarAppearance } from '../status-bar-appearance'
+import { BackendReadyDot } from '../BackendBanner'
 import EnvironmentTag from '../EnvironmentTag'
 import QueryStatusBar from '../QueryStatusBar'
 import EditorStatus from '../EditorStatus'
@@ -31,6 +32,7 @@ export default function QueryPopoutWindow({ record, controller }: {
   const activeTab = useServiceSelector(documents, snapshot => activeTabId ? snapshot.documents.find(tab => tab.id === activeTabId) : undefined)
   const activeRunning = useServiceSelector(queries, snapshot => !!activeTabId && !!snapshot[activeTabId]?.running)
   const backendDown = useServiceSelector(backend, snapshot => snapshot.state.status !== 'ready' && snapshot.state.status !== 'starting')
+  const runtime = useServiceSelector(backend, snapshot => snapshot.state.status === 'ready' ? snapshot.state.runtime : undefined)
   const isQuery = !!activeTab && isQueryDocument(activeTab)
   // Single-connection tabs subscribe directly to the active connection object (Object.is skips unrelated connections while
   // propagating every field QueryStatusBar reads: generation, spid, login, serverVersion, database, project, bigQuerySession).
@@ -67,6 +69,8 @@ export default function QueryPopoutWindow({ record, controller }: {
         : (activeTab.multiTargets ?? []).some(target => target.enabled && !!target.connectionId && connections.some(item => item.id === target.connectionId && isLiveConnection(item)))
       : !!liveConnection
   )
+  // As the main window's status bar: a dot, then the server, unless something about the connection needs saying.
+  const compact = runtime !== undefined && activeConnected
   const appearance = statusBarAppearance(displayTab, connection, connections, rememberedTargets)
   const accent = useConnectionAccent(appearance.accentColor)
   const titleText = activeTab ? `${activeTab.dirty ? '* ' : ''}${activeTab.name} — Varia SQL Manager` : 'Query editor — Varia SQL Manager'
@@ -85,7 +89,8 @@ export default function QueryPopoutWindow({ record, controller }: {
       style={{ borderTop: accent ? `2px solid ${accent}` : undefined }}
       onPointerDown={activateOnPrimaryPress} onFocus={activateWindow}>
       {appearance.environment && <span className="status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={appearance.environment} place="status" about={appearance.environmentAbout} /></span>}
-      {activeTab ? <QueryStatusBar tab={activeTab} connection={connection} /> : <span className="query-status" />}
+      {compact && <BackendReadyDot tooltip={`SQL backend: ${runtime}`} />}
+      {activeTab ? <QueryStatusBar tab={activeTab} connection={connection} compact={compact} /> : <span className="query-status" />}
       <EditorStatus tab={activeTab} status={record.status} />
       <NotificationBell />
     </footer>
