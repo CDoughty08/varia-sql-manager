@@ -340,7 +340,7 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
 
     const richTabs: InspectorTab[] = [
       { id: 'overview', title: 'Overview', layout: 'flow', count: 12, modified: true, content: createElement('div', null, 'Overview') },
-      { id: 'storage', title: 'Storage', layout: 'flow', count: 3, countLabel: '3 filegroups', problem: true, content: createElement('div', null, 'Storage') },
+      { id: 'storage', title: 'Storage', layout: 'flow', count: 3, countLabel: '3 filegroups', problem: 'error', content: createElement('div', null, 'Storage') },
       { id: 'indexes', title: 'Indexes', layout: 'fill', content: createElement('div', null, 'Indexes') }
     ]
     act(() => {
@@ -368,6 +368,46 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     const menuItems = [...el.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
     expect(menuItems[0].textContent).toContain('(modified)')
     expect(menuItems[1].textContent).toContain('(needs attention)')
+  })
+
+  it('marks an error and a warning apart, in a place beside the title that is kept whether or not there is one', () => {
+    const tab = (id: string, extra: Partial<InspectorTab> = {}): InspectorTab => ({ id, title: id, layout: 'flow', content: null, ...extra })
+    const el = mount(createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', tabs: [tab('General'), tab('Steps', { problem: 'warning' }), tab('Schedules', { problem: 'error' })], activeTab: 'General', onSelectTab: () => {}
+    }))
+    const button = (id: string) => el.querySelector<HTMLElement>(`[data-inspector-tab="${id}"]`)!
+    const lead = (id: string) => button(id).querySelector<HTMLElement>('.inspector-tab-lead')!
+    expect(['General', 'Steps', 'Schedules'].map(id => lead(id).dataset.problem)).toEqual([undefined, 'warning', 'error'])
+    expect(['General', 'Steps', 'Schedules'].map(id => lead(id).querySelector('.codicon')?.className ?? '')).toEqual(['', expect.stringContaining('codicon-warning'), expect.stringContaining('codicon-error')])
+    expect(button('Steps').textContent).toContain('(has a warning)')
+    expect(button('Steps').title).toContain('Has a warning')
+    expect(button('Schedules').textContent).toContain('(needs attention)')
+    const rules = stylesheetRules(), value = (selector: string, property: string) =>
+      rules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    // Nothing that comes and goes on a tab takes part in the strip's layout.
+    expect(value('.inspector-tab > .inspector-tab-dot', 'position')).toBe('absolute')
+    expect(value('.inspector-tab-lead', 'min-width')).toBe('16px')
+  })
+
+  it('gives a field that a save turned off the focus back once it can be typed in again', () => {
+    const view = (disabled: boolean) => createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', activeTab: 'general', onSelectTab: () => {},
+      tabs: [{ id: 'general', title: 'General', layout: 'flow', content: createElement('input', { id: 'field', disabled }) }]
+    })
+    const el = mount(view(false)), field = el.querySelector<HTMLInputElement>('#field')!
+    act(() => { field.focus() })
+    act(() => { root!.render(view(true)) })
+    // Chromium drops the focus of a field that is disabled, without a blur event.
+    act(() => { field.blur() })
+    act(() => { root!.render(view(false)) })
+    expect(document.activeElement).toBe(field)
+    // Not when the user went elsewhere meanwhile.
+    const other = document.createElement('button')
+    host!.append(other)
+    act(() => { root!.render(view(true)) })
+    act(() => { other.focus() })
+    act(() => { root!.render(view(false)) })
+    expect(document.activeElement).toBe(other)
   })
 
   it('supports Vitals sash pointer drag via followPointerDrag, double-click reset, and keyboard resize without clobbering clamped widths', () => {

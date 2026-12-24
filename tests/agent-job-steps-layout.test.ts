@@ -108,8 +108,9 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     // The SSIS package list is an overlay under its field, not a scroller in the step's flow.
     expect(valueOf('.agent-ssis-pop', 'position')).toBe('absolute')
     expect(atValueOf('job-schedules-main (max-width: 440px)', '.agent-job-schedules-main .property-field-note, .agent-job-schedules-main .property-field-error', 'grid-column')).toBe('1')
-    expect(valueOf('.document-frame[data-agent-several] .agent-several-columns', 'max-height')).toBe('none')
-    expect(valueOf('.document-frame[data-agent-several] .agent-several-columns', 'overflow')).toBe('visible')
+    // The columns panel is a popover that scrolls whole: its list never scrolls inside it.
+    expect(valueOf('.agent-several-columns', 'max-height')).toBeUndefined()
+    expect(valueOf('.agent-several-columns', 'overflow')).toBeUndefined()
 
     const forcedRules = rules.filter(rule => rule.at.some(at => at.includes('forced-colors: active')))
     for (const target of [

@@ -138,6 +138,8 @@ describe('states kit components', () => {
     expect(off).toBe('<button type="button" class="chip" aria-pressed="false"><span class="codicon codicon-lock" data-icon="lock" aria-hidden="true"></span><span>Blocked</span><span class="chip-count">1,234</span></button>')
     const on = html(createElement(Chip, { label: 'All', pressed: true, onToggle: () => {} }))
     expect(on).toBe('<button type="button" class="chip" aria-pressed="true"><span class="codicon codicon-check" data-icon="check" aria-hidden="true"></span><span>All</span></button>')
+    // Among fields its width stays the same on and off: the outline marks it, not a check that comes and goes.
+    expect(html(createElement(Chip, { label: 'Mon', pressed: true, steady: true, onToggle: () => {} }))).toBe('<button type="button" class="chip steady" aria-pressed="true"><span>Mon</span></button>')
     expect(html(createElement(ChipGroup, { label: 'Filter sessions', children: 'x' }))).toBe('<div class="chip-group" role="group" aria-label="Filter sessions">x</div>')
   })
   it('draw the live state and the data\'s age', () => {

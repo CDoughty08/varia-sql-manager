@@ -8,7 +8,7 @@ import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
-import { resizeScript, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
@@ -214,7 +214,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   const { model, draft } = state
   const editable = operatorsDocuments.canEdit(state.id)
   const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'agentOperators.reload', args, label: 'Reload' }, { command: 'agentOperators.save', args, label: state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save', emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentOperators.reload', args, label: 'Reload' }, { command: 'agentOperators.save', args, ...saveVerbLabel(true, state.changes), emphasis: 'primary' }]
   const operator = model?.operators.find(item => item.name === selected) ?? model?.operators[0]
   const notifyingJobs = (model?.jobs ?? []).filter(job => job.email || job.page || job.netSend)
   const loadingOrError = state.phase === 'loading'
@@ -233,7 +233,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
     {
       id: 'matrix', title: 'Alerts Matrix', layout: 'fill',
       count: model?.alerts?.length, modified: state.changes > 0,
-      problem: operatorsDocuments.problems(state.id).some(problem => problem.severity === 'error'),
+      problem: worstProblem(...operatorsDocuments.problems(state.id).map(problem => problem.severity)),
       content: matrixContent
     },
     {
@@ -264,6 +264,10 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
       onScriptResize={size => operatorsDocuments.setFrame(state.id, resizeScript(state.frame, size))} />
     <ReloadQuestion state={state} service={operatorsDocuments} noun="notifications" />
     {dialog === 'delete' && operator && model && <DeleteOperator state={state} model={model} operator={operator} service={operatorsDocuments} onClose={() => setDialog(undefined)} />}
-    {dialog === 'recommended' && model && <AddRecommended state={state} model={model} service={operatorsDocuments} onClose={() => { setDialog(undefined); operatorsDocuments.setAsk(state.id, undefined) }} />}
+    {dialog === 'recommended' && model && <AddRecommended state={state} model={model} service={operatorsDocuments} onClose={() => {
+      setDialog(undefined)
+      // Asked for from another document, the button the dialog would give the focus back to is behind this one.
+      if (state.ask) { operatorsDocuments.setAsk(state.id, undefined); operatorsDocuments.focus(state.id) }
+    }} />}
   </>
 }

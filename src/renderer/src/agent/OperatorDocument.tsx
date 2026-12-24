@@ -7,7 +7,7 @@ import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { secondsOf, timeOf } from '../../../shared/agent/schedule.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { resizeScript, selectSection, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
@@ -163,8 +163,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
   const editable = operatorDocuments.canEdit(state.id), problems = operatorDocuments.problems(state.id) as readonly AgentOperatorProblem[]
   const changed = model?.operator && state.base && draft ? new Set<AgentOperatorField>(changedAgentOperatorFields(state.base, draft)) : new Set<AgentOperatorField>()
   const args = { tabId: state.id }
-  const saveLabel = model?.operator ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
-  const verbs: Verb[] = [{ command: 'agentOperator.reload', args, label: 'Reload' }, { command: 'agentOperator.save', args, label: saveLabel, emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentOperator.reload', args, label: 'Reload' }, { command: 'agentOperator.save', args, ...saveVerbLabel(!!model?.operator, state.changes), emphasis: 'primary' }]
   const sectionFields: Readonly<Record<string, readonly AgentOperatorField[]>> = { general: ['name', 'enabled', 'email', 'pager', 'netSend'], duty: ['duty'], notifications: ['notify'] }
   const content = (section: string) => {
     if (!model || !draft) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the operator" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the operator could not be read.' : ''}</p>
@@ -177,7 +176,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
     layout: 'flow',
     ...section.id === 'notifications' && model?.alerts && draft ? { count: draft.notify.length } : {},
     modified: sectionFields[section.id]!.some(field => changed.has(field)),
-    problem: problems.some(problem => problem.severity === 'error' && sectionFields[section.id]!.includes(problem.field)),
+    problem: worstProblem(...problems.filter(problem => sectionFields[section.id]!.includes(problem.field)).map(problem => problem.severity)),
     content: content(section.id)
   }))
   const name = model?.operator?.name ?? (draft?.name || 'New Operator')

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { menuTitle } from '../../../shared/commands/menus'
@@ -30,12 +30,14 @@ export interface Verb {
   readonly label?: string
   readonly icon?: IconId
   readonly emphasis?: 'primary' | 'outline' | 'danger'
+  /** The longest words the button may show: it keeps room for them, so a label that changes (Save's count) moves nothing beside it. */
+  readonly reserve?: string
 }
 /**
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
  * condition (Split View), whose button then says whether it is on (`aria-pressed`).
  */
-export interface HeaderVerb { readonly key: string; readonly command?: CommandId; readonly label: string; readonly title: string; readonly icon?: IconId; readonly emphasis?: Verb['emphasis']; readonly disabled: boolean; readonly pressed?: boolean; readonly run: () => void }
+export interface HeaderVerb { readonly key: string; readonly command?: CommandId; readonly label: string; readonly title: string; readonly icon?: IconId; readonly emphasis?: Verb['emphasis']; readonly reserve?: string; readonly disabled: boolean; readonly pressed?: boolean; readonly run: () => void }
 export interface FrameSection extends SectionInfo {
   readonly content: ReactNode
   /** Its heading opens and closes it; a collapsed section's content is not rendered. */
@@ -100,13 +102,25 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
     </div>
     {(tools || verbs.length > 0) && <div className="document-actions" role="group" aria-label={`${title} actions`}>
       {tools}
-      {verbs.map((verb, index) => <button key={verb.key} type="button" className={index === primary ? 'document-verb primary' : verb.emphasis && verb.emphasis !== 'primary' ? `document-verb ${verb.emphasis}` : 'document-verb'}
-        data-command={verb.command} title={verb.title} aria-pressed={verb.pressed} disabled={verb.disabled} onClick={verb.run}>
-        {/* A verb with an icon holds its words apart, so a narrow document can show the icon alone (they stay its name). */}
-        {verb.icon ? <><Icon name={verb.icon} /><span className="document-verb-label">{verb.label}</span></> : verb.label}
-      </button>)}
+      {verbs.map((verb, index) => <VerbButton key={verb.key} verb={verb} className={index === primary ? 'document-verb primary' : verb.emphasis && verb.emphasis !== 'primary' ? `document-verb ${verb.emphasis}` : 'document-verb'} />)}
     </div>}
   </header>
+}
+
+/**
+ * One verb's button. A verb that stops being available while it has the focus (Save as it saves, and after) stays focusable until the focus
+ * leaves it: disabled for real, it would drop the focus to the page and the document's keys with it.
+ */
+export function VerbButton({ verb, className }: { readonly verb: Omit<HeaderVerb, 'key'>; readonly className: string }) {
+  const [focused, setFocused] = useState(false)
+  const held = verb.disabled && focused
+  return <button type="button" className={className} data-command={verb.command} data-reserve={verb.reserve} title={verb.title} aria-pressed={verb.pressed}
+    disabled={verb.disabled && !held} aria-disabled={held || undefined} onClick={() => { if (!verb.disabled) verb.run() }}
+    onFocus={() => setFocused(true)}
+    onBlur={event => { if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) setFocused(false) /* else its window lost the focus */ }}>
+    {/* A verb with an icon holds its words apart, so a narrow document can show the icon alone (they stay its name). */}
+    {verb.icon ? <><Icon name={verb.icon} /><span className="document-verb-label">{verb.label}</span></> : verb.label}
+  </button>
 }
 
 /** The fact line under the header, label and value pairs that wrap; a long value is cut, so each pair has a tooltip. */
@@ -354,7 +368,7 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
   return verbs.map((verb, index) => {
     const descriptor = commandDescriptor(verb.command), label = verb.label ?? commandTitle(verb.command, settings, menuTitle(verb.command, platform))
     return {
-      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command)), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis,
+      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command)), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
       disabled: !enabled[index], ...(descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: () => execute(verb.command, verb.args)
     }
   })

@@ -13,12 +13,14 @@ interface ChipProps {
   readonly icon?: IconId
   readonly disabled?: boolean
   readonly title?: string
+  /** Its width stays the same on and off, for chips that sit among fields: a thicker outline marks it on, in place of the check. */
+  readonly steady?: boolean
 }
 
-/** A filter toggle (`aria-pressed`): on, it is filled, outlined in the accent and checked, so the state is not color alone. */
-export function Chip({ label, pressed, onToggle, count, icon, disabled, title }: ChipProps) {
-  return <button type="button" className="chip" aria-pressed={pressed} disabled={disabled} title={title} onClick={onToggle}>
-    {pressed && <Icon name="check" />}
+/** A filter toggle (`aria-pressed`): on, it is filled, outlined in the accent and checked (or, `steady`, outlined twice as thick), so the state is not color alone. */
+export function Chip({ label, pressed, onToggle, count, icon, disabled, title, steady }: ChipProps) {
+  return <button type="button" className={steady ? 'chip steady' : 'chip'} aria-pressed={pressed} disabled={disabled} title={title} onClick={onToggle}>
+    {pressed && !steady && <Icon name="check" />}
     {icon && <Icon name={icon} />}
     <span>{label}</span>
     {count !== undefined && <span className="chip-count">{formatCount(count)}</span>}

@@ -186,18 +186,13 @@ describe("the job document's History section", () => {
     const { jobDocuments, history, deliver, api } = opened()
     const id = jobDocuments.openJob('c1', 'Nightly load')
     await settled()
-    expect(history()).toBeUndefined()
+    // The job opens on General: History is read once for the header's duration and the usual time.
+    expect(history()!.owner.visible()).toBe(true)
     jobDocuments.openHistory(id)
     jobDocuments.history.attach(id, job)
     jobDocuments.history.attach(id, job)
     const view = history()!
     expect(view.spec).toMatchObject({ connectionId: 'c1', source: 'agent.history', args: { jobs: [job], usual: true } })
-    expect(view.owner.visible()).toBe(true)
-    jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, collapsed: ['history'] })
-    expect(view.owner.visible()).toBe(false)
-    jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, collapsed: [], section: 'general' })
-    expect(view.owner.visible()).toBe(false)
-    jobDocuments.openHistory(id)
     expect(view.owner.visible()).toBe(true)
     const failedMessage = 'The job failed.  The Job was invoked by User sa.  The last step to run was step 2 (Load).'
     await deliver({
@@ -313,6 +308,23 @@ describe("the job document's watched state and History", () => {
     expect(jobDocuments.get(id)?.live?.running).toBe(false)
     expect(history()!.refreshes).toBe(refreshes + 2)
   })
+  it('reads the last run for the header as the job opens, though History is closed, then rests', async () => {
+    const { jobDocuments, history, deliver } = opened()
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    const last = jobLastRun(jobDocuments.get(id)!)
+    expect(jobLastRunDuration(last, jobDocuments.history.get(id))).toBeUndefined()
+    expect(history()!.owner.visible()).toBe(true)
+    await deliver({ 0: table(0, [runRow(20, { runDate: '2026-11-20 02:00:00', runDuration: '00:01:07' })]), 1: table(1, []), 3: table(3, [{ usualStep: '0', usualSeconds: '60', usualRuns: '1' }]) })
+    expect(jobLastRunDuration(last, jobDocuments.history.get(id))).toBe('00:01:07')
+    expect(jobDocuments.history.get(id)!.usual!.job).toBe(60)
+    expect(history()!.owner.visible()).toBe(false)
+    // It runs again while its tab shows.
+    jobDocuments.openHistory(id)
+    expect(history()!.owner.visible()).toBe(true)
+    jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, collapsed: ['history'] })
+    expect(history()!.owner.visible()).toBe(false)
+  })
   it('reads the run that just ended for the header though History is closed, then rests', async () => {
     const { jobDocuments, history, live, deliver, connections } = opened()
     const id = jobDocuments.openJob('c1', 'Nightly load')
@@ -320,7 +332,7 @@ describe("the job document's watched state and History", () => {
     jobDocuments.openHistory(id)
     jobDocuments.history.attach(id, job)
     const lists = { 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) }
-    await deliver(lists)
+    for (let sample = 0; sample < 3; sample++) await deliver(lists)
     jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, section: 'general' })
     expect(history()!.owner.visible()).toBe(false)
     const watched = (live.handles as FakeLiveHandle[]).find(handle => handle.spec.source === 'agent.jobs')!

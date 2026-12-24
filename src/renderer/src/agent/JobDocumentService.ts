@@ -25,7 +25,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
-import { initialFrameState, revealSection, type FrameState } from '../kit/document-frame'
+import { initialFrameState, revealSection, worstProblem, type FrameState, type ProblemSeverity } from '../kit/document-frame'
 import type { ScriptContent } from '../kit/ScriptDrawer'
 import type { LiveHandle, LiveService } from '../live/LiveService'
 import { previewDelayMs } from '../properties/DatabasePropertiesService'
@@ -352,7 +352,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
 
   get(id: string): JobDocumentState | undefined { return this.getSnapshot().documents[id] }
   /** The document is the active one and History's read shows: its section is open, Flow draws a run over the graph from it, or the header
-   *  waits for the duration of a run that just ended. */
+   *  waits for the last run's duration (as the job opens, and when a run ends). */
   private historyShows(id: string): boolean {
     const state = this.get(id)
     if (this.options.documents.getSnapshot().activeId !== id || !state) return false
@@ -971,12 +971,13 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     }
     return found
   }
-  /** Each section with an error or warning on it, or a save error landed on one of its fields. */
-  problemSections(id: string): Set<AgentJobSection> {
-    const state = this.get(id)
-    const sections = new Set(this.problems(id).map(problem => agentJobFieldSection[problem.field]))
-    const errorField = jobErrorField(state?.error)
-    if (errorField) sections.add(agentJobFieldSection[errorField])
+  /** Each section with a problem on it, and the worst of them: a save error landed on one of its fields is an error. */
+  problemSections(id: string): Map<AgentJobSection, ProblemSeverity> {
+    const sections = new Map<AgentJobSection, ProblemSeverity>()
+    const add = (field: AgentJobField, severity: ProblemSeverity) => { const section = agentJobFieldSection[field]; sections.set(section, worstProblem(sections.get(section), severity)!) }
+    for (const problem of this.problems(id)) add(problem.field, problem.severity)
+    const errorField = jobErrorField(this.get(id)?.error)
+    if (errorField) add(errorField, 'error')
     return sections
   }
   setFrame(id: string, frame: FrameState): void {
@@ -1598,19 +1599,27 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       if (!moved && !this.historyShows(id)) return
       // Live run turns on when the job starts (remembering the overlay before it) and goes back to that one when the run ends.
       const started = !!next?.running && !state.live?.running, stopped = !next?.running && !!state.live?.running
-      // The header names the run that ended (or ran whole between two samples) at once; History, once opened, reads its duration too.
-      const finished = !!state.live && !!next && !next.running && !next.gone && (stopped || next.lastRun !== state.live.lastRun) && !!this.history.get(id)?.loaded
+      // The header names the run that ended (or ran whole between two samples) at once; History reads its duration.
+      const finished = !!state.live && !!next && !next.running && !next.gone && (stopped || next.lastRun !== state.live.lastRun)
       this.patch(id, {
         live: next,
         ...finished ? { lastRunReads: lastRunSamples } : started ? { lastRunReads: undefined } : {},
         ...started && state.flowOverlay !== 'live' ? { flowOverlay: 'live' as const, flowBefore: state.flowOverlay === 'last' ? 'last' as const : undefined } : {},
         ...stopped && state.flowOverlay === 'live' ? { flowOverlay: state.flowBefore, flowBefore: undefined } : {}
       })
+      // The first run of a job that had none when it opened: nothing has read its history yet.
+      if (finished) this.history.attach(id, jobId)
       // A step ended or the run did: History, while it shows, reads it now rather than at its next sample (event-driven, not a timer); hidden, it
       // stays paused and samples afresh when it shows again.
       if (moved && this.historyShows(id) && (next?.step !== state.live?.step || next?.running !== state.live?.running)) this.history.refresh(id)
     })
     this.views.set(id, { jobId: jobId.toLowerCase(), handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
+    // The header and Vitals name the last run's duration and the job's usual time, which only History reads: it reads them as the job opens, then
+    // waits until its tab shows.
+    if (this.get(id)?.model?.job?.lastRun) {
+      this.patch(id, { lastRunReads: lastRunSamples })
+      this.history.attach(id, jobId)
+    }
   }
 
   /** History took a sample while the header waited for the last run's duration: the wait ends with that run, or after a few samples. */

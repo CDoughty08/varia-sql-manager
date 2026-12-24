@@ -9,7 +9,7 @@ import {
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { resizeScript, selectSection, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorFrame'
@@ -187,8 +187,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
   const editable = proxyDocuments.canEdit(state.id), problems = proxyDocuments.problems(state.id), problemSections = proxyDocuments.problemSections(state.id)
   const changed = new Set<AgentProxyField>(model?.proxy && draft ? changedAgentProxyFields(initialAgentProxyDraft(model), draft) : [])
   const args = { tabId: state.id }
-  const saveLabel = model?.proxy ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
-  const verbs: Verb[] = [{ command: 'agentProxy.reload', args, label: 'Reload' }, { command: 'agentProxy.save', args, label: saveLabel, emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentProxy.reload', args, label: 'Reload' }, { command: 'agentProxy.save', args, ...saveVerbLabel(!!model?.proxy, state.changes), emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the proxy…' : state.phase === 'saving' ? 'Saving the proxy…' : undefined
   const activeTab = state.frame.section === 'subsystems' ? 'proxy' : state.frame.section
   const loadingOrError = state.phase === 'loading'
@@ -202,7 +201,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
       layout: 'flow',
       keepMounted: true,
       modified: changed.has('name') || changed.has('credential') || changed.has('description') || changed.has('enabled') || changed.has('subsystems'),
-      problem: problemSections.has('proxy') || problemSections.has('subsystems'),
+      problem: worstProblem(problemSections.get('proxy'), problemSections.get('subsystems')),
       content: !props ? loadingOrError : <div className="agent-object-flow agent-proxy-flow">
         <h2 className="agent-eyebrow">Proxy Identity</h2>
         <ProxySection {...props} />
@@ -216,7 +215,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
       layout: 'flow',
       count: draft?.principals.length,
       modified: changed.has('principals'),
-      problem: problemSections.has('principals'),
+      problem: problemSections.get('principals'),
       content: !props ? loadingOrError : <div className="agent-object-flow agent-proxy-flow">
         <h2 className="agent-eyebrow">Allowed Principals</h2>
         <PrincipalsSection {...props} />

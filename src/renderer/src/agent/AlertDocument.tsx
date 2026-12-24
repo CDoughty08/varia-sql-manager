@@ -9,7 +9,7 @@ import {
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { resizeScript, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
@@ -240,8 +240,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   const editable = alertDocuments.canEdit(state.id), problems = alertDocuments.problems(state.id) as readonly AgentAlertProblem[]
   const changed = model?.alert && state.base && draft ? new Set<AgentAlertField>(changedAgentAlertFields(state.base, draft)) : new Set<AgentAlertField>()
   const args = { tabId: state.id }
-  const saveLabel = model?.alert ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
-  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, label: saveLabel, emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, ...saveVerbLabel(!!model?.alert, state.changes), emphasis: 'primary' }]
   const flowContent = !model || !draft
     ? state.phase === 'loading' ? <Skeleton rows={4} label="Reading the alert" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the alert could not be read.' : ''}</p>
     : (() => {
@@ -265,7 +264,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   const tabs: InspectorTab[] = [{
     id: 'alert', title: 'Alert', layout: 'flow',
     modified: state.changes > 0,
-    problem: problems.some(problem => problem.severity === 'error'),
+    problem: worstProblem(...problems.map(problem => problem.severity)),
     content: flowContent
   }]
   const name = model?.alert?.name ?? (draft?.name || 'New Alert')

@@ -307,7 +307,7 @@ describe('the job document', () => {
     answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'SQL_ERROR', message: "Saving the job's settings was refused: The specified '@category_name' is invalid.", retryable: true, field: 'category' } } })
     expect(await jobDocuments.save(id)).toBe(false)
     expect(jobDocuments.get(id)?.error?.field).toBe('category')
-    expect([...jobDocuments.problemSections(id)]).toEqual(['general'])
+    expect([...jobDocuments.problemSections(id)]).toEqual([['general', 'error']])
     jobDocuments.updateDraft(id, { category: 'Database Maintenance' })
     expect(jobDocuments.get(id)?.error).toBeUndefined()
     // A refused value that names its field is that field's problem, never the compare (which a job no longer under its name opens).
@@ -996,6 +996,14 @@ describe("the job document's Flow overlays", () => {
     // The section and Flow's run panels attach the view as they mount; whether it runs is the owner's visible().
     jobDocuments.history.attach(id, '11111111-1111-1111-1111-111111111111')
     const historyView = () => (live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-job-history:' + id && !item.disposed)
+    // It reads the last run for the header once, and rests when that has not come after a few samples.
+    expect(historyView()?.owner.visible?.()).toBe(true)
+    let sample = 0
+    const samples = async () => {
+      for (let count = 0; count < 3; count++) historyView()!.deliver({ type: 'live.tick', seq: ++sample, sampledAt: sample, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000 }] })
+      await settled()
+    }
+    await samples()
     expect(historyView()?.owner.visible?.()).toBe(false)
     // Run, from the toolbar: Flow's overlay keeps History's view running while Steps is active; on List or another tab it does not.
     jobDocuments.setStepsView(id, 'flow')
@@ -1022,6 +1030,9 @@ describe("the job document's Flow overlays", () => {
     expect(jobDocuments.flowOverlayOf(id)).toBe('live')
     tick(watched, 4, 4, 0)
     expect(jobDocuments.flowOverlayOf(id)).toBeUndefined()
+    // The run that ended is read for the header's duration, and then it rests.
+    expect(historyView()?.owner.visible?.()).toBe(true)
+    await samples()
     expect(historyView()?.owner.visible?.()).toBe(false)
   })
   it("leaves History's Failed filter and picked run alone when the job starts, unless Live run shows in Flow", async () => {

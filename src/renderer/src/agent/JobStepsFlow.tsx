@@ -321,9 +321,12 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   useLayoutEffect(() => {
     if (openEditor.current === editing) return
     openEditor.current = editing
-    const root = rootRef.current, side = sideRef.current
-    if (!root || !side) return
-    root.scrollTop = stacked && editing ? root.scrollTop + side.getBoundingClientRect().top - root.getBoundingClientRect().top : 0
+    const pane = rootRef.current, side = sideRef.current
+    if (!pane || !side) return
+    // The button that opened or closed the editor went with its panel: the focus goes to the editor's first field, or back to the step in the graph.
+    const doc = pane.ownerDocument
+    if (doc.activeElement === doc.body) (editing ? side.querySelector<HTMLElement>('input:not(:disabled)') : root.current)?.focus({ preventScroll: true })
+    pane.scrollTop = stacked && editing ? pane.scrollTop + side.getBoundingClientRect().top - pane.getBoundingClientRect().top : 0
   }, [editing, stacked])
 
   const activeSideBounds = editing ? AGENT_FLOW_EDIT_SIDE_BOUNDS : AGENT_FLOW_SIDE_BOUNDS

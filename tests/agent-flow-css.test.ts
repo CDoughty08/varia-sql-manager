@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { stylesheetRules } from './fixtures/css-rules'
 
@@ -11,6 +13,12 @@ it('scrolls Flow in its tab at any width, since a container query never matches 
   expect(valueOf('.inspector-pane-fill .agent-flow', 'overflow-y')).toBe('auto')
   const own = rules.filter(rule => rule.at.some(at => at.startsWith('@container agent-flow'))).flatMap(rule => rule.selector.split(',')).filter(selector => /\.agent-flow(?::has\(.*\))?$/.test(selector.trim()))
   expect(own).toEqual([])
+})
+
+it('colors a step\'s outcome inside its cell, since the tone\'s own layout would take the cell out of its row', () => {
+  const panel = readFileSync(join(import.meta.dirname, '../src/renderer/src/agent/FlowRunPanel.tsx'), 'utf8')
+  expect(panel).toContain('<td><span className={toneClass[')
+  expect(panel).not.toContain('<td className={toneClass')
 })
 
 it('stacks the Flow side panel under the graph when the pane cannot fit both, on Flow\'s own width', () => {

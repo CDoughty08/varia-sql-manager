@@ -111,7 +111,7 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
           return <tr key={last.instance} aria-selected={last.instance === view.step}>
             <td>{index + 1}</td>
             <td><button type="button" className="link-button" aria-pressed={last.instance === view.step} onClick={() => { history.selectStep(state.id, last.instance); if (pass.at >= 0) select(pass.at) }}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
-            <td className={toneClass[pass.tone]}>{passWords(pass)}</td>
+            <td><span className={toneClass[pass.tone]}>{passWords(pass)}</span></td>
             <td className="mono">{pass.seconds !== undefined ? durationText(pass.seconds) : ''}</td>
           </tr>
         })}</tbody>

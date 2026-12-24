@@ -10,6 +10,7 @@ import { observeResize, requestFrame } from '../core/windows'
 import Icon from '../Icon'
 import { formatCount } from '../results/status'
 import { DocumentHeader, useHeaderVerbs, type Crumb, type HeaderVerb, type Verb } from './DocumentFrame'
+import type { ProblemSeverity } from './document-frame'
 import {
   defaultInspectorVitals, inspectorStripFade, inspectorTabKey, measureStripTabs, offEdgeTabIds,
   resolveTabShortcutTarget, revealSelectedTab, stepScrollDelta, stripClipState, tabInView, tabShortcutDigit, tabShortcutLabel,
@@ -27,6 +28,8 @@ export interface InspectorKpi {
   readonly sub?: string
   readonly title?: string
   readonly ratio?: readonly RatioSegment[]
+  /** The longest value (and `sub`) it usually shows: it keeps room for them, so one that arrives later moves none of the ones after it. */
+  readonly reserve?: string
 }
 
 export interface InspectorTab {
@@ -38,7 +41,8 @@ export interface InspectorTab {
   readonly count?: number | string
   readonly countLabel?: string
   readonly modified?: boolean
-  readonly problem?: boolean
+  /** The worst problem in the tab: a red error, or an amber warning. */
+  readonly problem?: ProblemSeverity
   readonly disabled?: boolean
   /** Keep mounted while inactive (hidden) so uncontrolled inputs such as PasswordField retain their DOM value across tab switches. */
   readonly keepMounted?: boolean
@@ -93,6 +97,11 @@ export interface ObjectInspectorFrameViewProps {
   readonly rootRef?: Ref<HTMLDivElement>
 }
 
+const problemWords: Readonly<Record<ProblemSeverity, { readonly name: string; readonly tooltip: string }>> = {
+  error: { name: 'needs attention', tooltip: 'Needs attention' },
+  warning: { name: 'has a warning', tooltip: 'Has a warning' }
+}
+
 const tabDomId = (frameId: string, tabId: string) => `${frameId}-tab-${tabId}`
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
@@ -144,10 +153,22 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       setHasFocus(true)
     }
   }, [])
-  const handleRootFocus = () => {
+  const lastFocusedRef = useRef<HTMLElement | null>(null)
+  const handleRootFocus = (event: FocusEvent<HTMLDivElement>) => {
     hadFocusRef.current = true
+    lastFocusedRef.current = event.target as unknown as HTMLElement
     setHasFocus(true)
   }
+  // Saving turns the fields off, which drops the focus of the one being typed in: once it can be typed in again, it has the focus back, unless
+  // the user has gone elsewhere meanwhile.
+  const droppedRef = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const last = lastFocusedRef.current, doc = localRootRef.current?.ownerDocument
+    if (last?.matches(':disabled')) { droppedRef.current = last; return }
+    const dropped = droppedRef.current
+    droppedRef.current = null
+    if (dropped?.isConnected && dropped === last && hadFocusRef.current && doc?.activeElement === doc?.body) dropped.focus({ preventScroll: true })
+  })
   const handleRootBlur = (event: FocusEvent<HTMLDivElement>) => {
     const next = event.relatedTarget as Node | null
     if (next && event.currentTarget.contains(next)) return
@@ -202,7 +223,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   }, [])
 
   // Include content that affects tab width (title, count, modified, problem) so lazy badge arrival updates overflow.
-  const tabSignature = tabs.map(tab => `${tab.id}\x01${tab.title}\x01${tab.count ?? ''}\x01${tab.modified ? 1 : 0}\x01${tab.problem ? 1 : 0}`).join('\0')
+  const tabSignature = tabs.map(tab => `${tab.id}\x01${tab.title}\x01${tab.count ?? ''}\x01${tab.modified ? 1 : 0}\x01${tab.problem ?? ''}`).join('\0')
   const prevTabRef = useRef<string>(currentId)
   useLayoutEffect(() => {
     const changed = prevTabRef.current !== currentId
@@ -381,7 +402,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       {kpis.map(kpi => (
         <div key={kpi.id} className="inspector-kpi-item" title={kpi.title ?? `${kpi.label}: ${kpi.value}`}>
           <dt className="inspector-kpi-label">{kpi.label}</dt>
-          <dd className="inspector-kpi-value">
+          <dd className="inspector-kpi-value" data-reserve={kpi.reserve}>
             <span>{kpi.value}</span>
             {kpi.sub && <span className="inspector-kpi-sub">{kpi.sub}</span>}
             {kpi.ratio && kpi.ratio.length > 0 && <RatioBar mini segments={kpi.ratio} ariaLabel={`${kpi.label}: ${kpi.value}`} />}
@@ -399,13 +420,17 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
             const selected = tab.id === currentId
             const digit = tabShortcutDigit(index, tabs.length)
             const shortcut = digit !== undefined ? tabShortcutLabel(digit, platform) : undefined
-            const tooltip = [tab.title, tab.modified ? 'Modified' : undefined, tab.problem ? 'Needs attention' : undefined, shortcut].filter(Boolean).join(' · ')
+            const tooltip = [tab.title, tab.modified ? 'Modified' : undefined, tab.problem && problemWords[tab.problem].tooltip, shortcut].filter(Boolean).join(' · ')
             return <button key={tab.id} type="button" role="tab" className="inspector-tab page-tab"
               id={tabDomId(id, tab.id)} data-inspector-tab={tab.id}
               aria-selected={selected} aria-controls={`${id}-panel`}
               tabIndex={tab.id === rovingId ? 0 : -1} disabled={tab.disabled} title={tooltip}
               onClick={() => { if (!tab.disabled && tab.id !== currentId) onSelectTab(tab.id) }}>
-              {digit !== undefined && <span className="inspector-tab-idx" aria-hidden="true">{digit}</span>}
+              {/* The key's digit and the problem mark share one place that is always kept, so neither moves the tabs as it comes and goes. */}
+              <span className="inspector-tab-lead" data-problem={tab.problem} aria-hidden="true">
+                {digit !== undefined && <span className="inspector-tab-idx">{digit}</span>}
+                {tab.problem && <Icon name={tab.problem} />}
+              </span>
               <span className="inspector-tab-label tab-label" data-label={tab.title}>{tab.title}</span>
               {tab.count !== undefined && <span className="inspector-tab-count">
                 {tab.countLabel
@@ -413,7 +438,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
                   : <span>{formatTabCount(tab.count)}</span>}
               </span>}
               {tab.modified && <><span className="inspector-tab-dot" aria-hidden="true" /><span className="visually-hidden"> (modified)</span></>}
-              {tab.problem && <><Icon name="error" /><span className="visually-hidden"> (needs attention)</span></>}
+              {tab.problem && <span className="visually-hidden"> ({problemWords[tab.problem].name})</span>}
             </button>
           })}
         </div>
@@ -452,7 +477,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
                 : <span>{formatTabCount(tab.count)}</span>}
             </span>}
             {tab.modified && <><span className="inspector-tab-dot" aria-hidden="true" /><span className="visually-hidden"> (modified)</span></>}
-            {tab.problem && <><Icon name="error" /><span className="visually-hidden"> (needs attention)</span></>}
+            {tab.problem && <span className="inspector-tab-menu-problem" data-problem={tab.problem}><Icon name={tab.problem} /><span className="visually-hidden"> ({problemWords[tab.problem].name})</span></span>}
             {isOff && <span className="inspector-tab-menu-off">off-edge</span>}
             {shortcut && <span className="inspector-tab-menu-key">{shortcut}</span>}
           </button>

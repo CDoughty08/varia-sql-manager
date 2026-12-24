@@ -13,6 +13,7 @@ import { parseSsisCommand } from '../src/shared/agent/ssis-step'
 import type { AgentJobStepRecord } from '../src/shared/agent/steps'
 import type { ApiResult } from '../src/shared/contracts'
 import { documentToastKey } from '../src/renderer/src/agent/document-feedback'
+import { stylesheetRules } from './fixtures/css-rules'
 import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -122,6 +123,20 @@ describe('Create several: the table', () => {
     expect(cut.table.rows).toHaveLength(createSeveralLimits.rows)
     expect(cut.cut).toBe(4)
   })
+  it('names no number in a button until there is something to add or create', () => {
+    expect([0, 1, 3].map(createSeveralText.pasteAdd)).toEqual(['Add rows', 'Add 1 row', 'Add 3 rows'])
+    expect([0, 1, 3].map(createSeveralText.review)).toEqual(['Review and create', 'Review and create 1 job', 'Review and create 3 jobs'])
+  })
+
+  it('keeps the row lines whole and the Check column in view, with the change mark inside its cell', () => {
+    const value = (selector: string, property: string) =>
+      stylesheetRules().filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    expect([value('.agent-several-table .agent-several-check', 'position'), value('.agent-several-table .agent-several-check', 'right')]).toEqual(['sticky', '0'])
+    // A sticky cell of a collapsed table leaves its lines behind.
+    expect(value('.agent-several-table', 'border-collapse')).toBe('separate')
+    expect(value('.agent-several-cell[data-changed]', 'box-shadow')).toContain('inset 2px')
+  })
+
   it('fills names from a pattern with the row\'s package, database, number and source, skipping created rows', () => {
     const context = contextOf()
     let table = addSeveralRow(addSeveralRow(startSeveral(context)))

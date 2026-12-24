@@ -5,8 +5,8 @@ import type { Platform } from '../src/shared/commands/keybindings'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
-import DocumentFrame, { DocumentFrameView, DocumentHeader, FactLine, FrameSectionView, headerVerbs, placeAfterPath, useHeaderVerbs, type FrameSection, type HeaderVerb, type Verb } from '../src/renderer/src/kit/DocumentFrame'
-import { frameLimits, initialFrameState, resizeScript, restoredSection, revealBy, revealSection, scriptLinesLabel, scriptPreview, scriptPreviewNote, scriptSizeKey, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, verbTooltip, type FrameState } from '../src/renderer/src/kit/document-frame'
+import DocumentFrame, { DocumentFrameView, DocumentHeader, FactLine, FrameSectionView, headerVerbs, placeAfterPath, useHeaderVerbs, VerbButton, type FrameSection, type HeaderVerb, type Verb } from '../src/renderer/src/kit/DocumentFrame'
+import { frameLimits, initialFrameState, resizeScript, restoredSection, revealBy, revealSection, scriptLinesLabel, scriptPreview, scriptPreviewNote, scriptSizeKey, scrolledTo, saveVerbLabel, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, verbTooltip, type FrameState, worstProblem } from '../src/renderer/src/kit/document-frame'
 import ScriptDrawer, { scriptDrawerActions, type ScriptContent } from '../src/renderer/src/kit/ScriptDrawer'
 import { scriptDestinations, scriptDestinationSpecs } from '../src/shared/scripting/catalog'
 import { contrastPairs } from '../src/shared/theme/contrast-pairs'
@@ -154,6 +154,15 @@ describe('document frame markup', () => {
     // No crumbs, no controls: the title alone.
     expect(html(createElement(DocumentHeader, { id: 'd', title: 'Activity Monitor' }))).toBe('<header class="document-header"><div class="document-heading"><h1 class="document-title" id="d-title" title="Activity Monitor">Activity Monitor</h1></div></header>')
   })
+  it('keeps room for the longest words of a verb whose label changes, and the worse of two problems', () => {
+    expect([saveVerbLabel(true, 0), saveVerbLabel(true, 1), saveVerbLabel(true, 12), saveVerbLabel(false, 3)]).toEqual([
+      { label: 'Save', reserve: 'Save · 10 changes' }, { label: 'Save · 1 change', reserve: 'Save · 10 changes' }, { label: 'Save · 12 changes', reserve: 'Save · 10 changes' }, { label: 'Create' }
+    ])
+    expect(html(createElement(VerbButton, { className: 'document-verb', verb: { ...verb('Save'), icon: 'save', reserve: 'Save · 10 changes' } }))).toContain('data-reserve="Save · 10 changes"')
+    expect(valueOf('.document-verb[data-reserve]::after', 'content')).toContain('attr(data-reserve)')
+    expect([worstProblem(undefined, 'warning'), worstProblem('warning', 'error'), worstProblem(undefined)]).toEqual(['warning', 'error', undefined])
+  })
+
   it('moves the title up to the last step of the path that shows', () => {
     const gapOf = (width: number, steps: readonly (readonly [top: number, right: number])[]) => {
       const set = vi.fn(), box = (top: number, right: number) => ({ getBoundingClientRect: () => ({ left: 100, top, bottom: top + 16, right: 100 + right }) })

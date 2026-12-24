@@ -187,6 +187,22 @@ function Editor({ seen }: { readonly seen: number[] }) {
   })
 }
 
+describe('The schedule editor\'s fields', () => {
+  it('keeps each phrase in one piece and room for the longest preset\'s sentence, so a preset moves nothing', async () => {
+    const host = await mount(createElement(Editor, { seen: [] }))
+    const sentence = () => host.querySelector<HTMLElement>('.agent-schedule-sentence')!
+    const kept = sentence().dataset.reserve!
+    const weekdays = [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === 'Weekdays at…')!
+    await act(async () => { weekdays.click() })
+    expect(sentence().textContent).toContain('Monday, Tuesday, Wednesday, Thursday, Friday')
+    expect(sentence().textContent!.length).toBeLessThanOrEqual(kept.length)
+    expect([...host.querySelectorAll('.agent-schedule-phrase')].map(phrase => phrase.textContent)).toContain('everyweek(s) on')
+    // On, a preset or a day is outlined, not given a check that would widen it.
+    expect(weekdays.getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('button.chip .codicon-check')).toBeNull()
+  })
+})
+
 describe('The schedule editor\'s time field', () => {
   it('takes 0 2 3 0 typed into the hours as 02:30, then P for PM, and saves msdb\'s hhmmss', async () => {
     const seen: number[] = []

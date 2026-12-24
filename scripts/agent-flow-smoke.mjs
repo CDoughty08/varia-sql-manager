@@ -149,6 +149,8 @@ try {
 
   await job.getByRole('button', { name: 'Close editor' }).click()
   await expect(editor).toHaveCount(0)
+  // The button went with the editor: the focus is back on the step in the graph.
+  await expect(tree).toBeFocused()
   await expect(summarySash).toBeVisible()
   // Stacked, the editor opens below what shows: it comes into view, the wheel goes back to the graph, and closing it does too.
   await expect(flowToolbar).toBeInViewport({ ratio: 1 })

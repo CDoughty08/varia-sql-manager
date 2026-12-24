@@ -5,7 +5,7 @@ import { credentialText, subsystemLabel, type CredentialDocumentModel, type Cred
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { resizeScript, selectSection, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import { type Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
@@ -117,22 +117,21 @@ export default function CredentialDocument({ documentId }: { documentId: string 
   const { model, draft } = state
   const editable = credentialDocuments.canEdit(state.id), problems = credentialDocuments.problems(state.id)
   const args = { tabId: state.id }
-  const saveLabel = model?.credential ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
-  const verbs: Verb[] = [{ command: 'credential.reload', args, label: 'Reload' }, { command: 'credential.save', args, label: saveLabel, emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'credential.reload', args, label: 'Reload' }, { command: 'credential.save', args, ...saveVerbLabel(!!model?.credential, state.changes), emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the credential…' : state.phase === 'saving' ? 'Saving the credential…' : undefined
   const content = (section: string) => {
     if (!model || !draft) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the credential" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the credential could not be read.' : ''}</p>
     const props: SectionProps = { state, model, draft, editable, problems, service: credentialDocuments }
     return section === 'credential' ? <CredentialSection {...props} /> : <UsedBySection state={state} model={model} draft={draft} />
   }
-  const errorSection = problems.some(problem => problem.severity === 'error') || !!state.error?.field
+  const problem = state.error?.field ? 'error' : worstProblem(...problems.map(item => item.severity))
   const visibleSections = credentialSections.filter(section => section.id !== 'usedBy' || !!model?.credential)
   const activeTab = visibleSections.some(section => section.id === state.frame.section) ? state.frame.section : 'credential'
   const tabs: InspectorTab[] = visibleSections.map(section => ({
     id: section.id,
     title: section.title,
     layout: 'flow',
-    ...section.id === 'credential' ? { keepMounted: true, modified: state.changes > 0, problem: errorSection } : { count: model?.usedBy?.length },
+    ...section.id === 'credential' ? { keepMounted: true, modified: state.changes > 0, problem } : { count: model?.usedBy?.length },
     content: content(section.id)
   }))
   const name = model?.credential?.name ?? (draft?.name || 'New Credential')

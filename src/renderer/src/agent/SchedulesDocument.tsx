@@ -10,7 +10,8 @@ import { agentNextRun, formatRun, freq, nextRuns, scheduleProblems, scheduleWhen
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
-import { DocumentFrameView, useHeaderVerbs, type HeaderVerb } from '../kit/DocumentFrame'
+import { saveVerbLabel } from '../kit/document-frame'
+import { DocumentFrameView, useHeaderVerbs, VerbButton, type HeaderVerb } from '../kit/DocumentFrame'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
@@ -68,10 +69,12 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
         {record?.owner && <span className="field-note">Owner <span className="agent-mono">{record.owner}</span></span>}
       </div>
       <div className="agent-schedules-detail-actions">
-        <button type="button" disabled={!state.drafts[key] || busy} onClick={() => service.discard(state.id)}>Discard</button>
-        <button type="button" className="primary" disabled={!service.canSave(state.id)} onClick={() => { void service.saveSelected(state.id) }}>
-          <Icon name="save" />{state.busy === 'saving' ? 'Saving…' : key === newScheduleKey ? 'Create' : sharedCount ? schedulesText.saveShared(sharedCount) : changes ? `Save · ${changes} ${changes === 1 ? 'change' : 'changes'}` : 'Save'}
-        </button>
+        <VerbButton className="document-verb outline" verb={{ label: 'Discard', title: 'Discard', disabled: !state.drafts[key] || busy, run: () => service.discard(state.id) }} />
+        <VerbButton className="document-verb primary" verb={{
+          ...saveVerbLabel(key !== newScheduleKey, changes), ...state.busy === 'saving' ? { label: 'Saving…' } : sharedCount ? { label: schedulesText.saveShared(sharedCount) } : {},
+          ...key === newScheduleKey ? {} : { reserve: schedulesText.saveShared(10) },
+          title: 'Save this schedule', icon: 'save', disabled: !service.canSave(state.id), run: () => { void service.saveSelected(state.id) }
+        }} />
       </div>
     </div>
     <div className="agent-schedules-detail-body">

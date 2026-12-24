@@ -18,7 +18,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SubDialog from '../dialogs/SubDialog'
 import DocumentFrame, { type Verb } from '../kit/DocumentFrame'
-import { resizeScript, selectSection, setScriptOpen } from '../kit/document-frame'
+import { resizeScript, saveVerbLabel, selectSection, setScriptOpen, worstProblem } from '../kit/document-frame'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { type InspectorKpi, type InspectorTab } from '../kit/ObjectInspectorFrame'
@@ -301,7 +301,7 @@ function StaleCompare({ state, service }: { readonly state: JobDocumentState; re
 /** The job was created but is not read since: it is on the server, and only a read shows it. */
 const createdUnread = (state: JobDocumentState) => !!state.unread && !state.model?.job
 /** The header's live state: running (its step), idle with its last outcome, or a job msdb no longer has. */
-function LiveState({ state }: { readonly state: JobDocumentState }) {
+function LiveState({ state, short }: { readonly state: JobDocumentState; /** Vitals' narrow row: the outcome in a word, the whole of it in the tooltip. */ readonly short?: boolean }) {
   const live = state.live, job = state.model?.job
   if (!job) return state.model ? <StatusPill tone="neutral" label={createdUnread(state) ? 'Not read yet' : 'Not saved yet'} /> : null
   if (live?.gone) return <StatusPill tone="critical" label="Deleted" />
@@ -309,8 +309,9 @@ function LiveState({ state }: { readonly state: JobDocumentState }) {
     const running = `${live.retrying ? 'Between retries' : 'Running'}${live.step ? ` · step ${live.step}${live.steps ? ` of ${live.steps}` : ''}` : ''}`
     return <StatusPill tone="running" label={running} />
   }
-  const { outcome } = jobLastRun(state), label = job.enabled ? `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` : 'Disabled'
-  return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={label} />
+  const { outcome } = jobLastRun(state), words = (short ? shortOutcomeWords : outcomeWords)[outcome ?? 5] ?? 'Unknown', label = job.enabled ? short ? words : `Idle · ${words}` : 'Disabled'
+  return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={label}
+    {...short && job.enabled ? { title: `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` } : {}} />
 }
 
 /** Start with its step menu (Start once at step), Stop, and Cross-Server Compare / Copy actions. */
@@ -384,7 +385,7 @@ function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSel
     {
       id: 'state',
       label: 'State',
-      content: <LiveState state={state} />,
+      content: <LiveState state={state} short />,
       copyable: false
     },
     {
@@ -400,7 +401,8 @@ function JobVitals({ state, model, draft, problems, nextRun, usualSeconds, onSel
       mono: true,
       ...nextRun.title ? { title: nextRun.title } : {}
     },
-    ...usualSeconds !== undefined ? [{ id: 'usual', label: 'Usual time', value: durationWords(usualSeconds), mono: true }] : []
+    // Always listed: a row that came with History's read would move everything under it.
+    { id: 'usual', label: 'Usual time', value: usualSeconds !== undefined ? durationWords(usualSeconds) : '—', mono: usualSeconds !== undefined, copyable: usualSeconds !== undefined, ...usualSeconds !== undefined ? {} : { title: 'Known once the job has succeeded in the runs msdb keeps.' } }
   ]
   const identityFacts: FactItem[] = [
     { id: 'jobId', label: 'Job ID', value: job?.jobId ?? (createdUnread(state) ? '—' : 'Not saved yet'), mono: !!job, copyable: !!job },
@@ -451,8 +453,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   const { model, draft } = state
   const editable = jobDocuments.canEdit(state.id), problems = jobDocuments.problems(state.id), problemSections = jobDocuments.problemSections(state.id)
   const args = { tabId: state.id }
-  const saveLabel = model?.job || createdUnread(state) ? state.changes ? `Save · ${state.changes} ${state.changes === 1 ? 'change' : 'changes'}` : 'Save' : 'Create'
-  const verbs: Verb[] = state.phase === 'choosing' ? [] : [{ command: 'agentJob.reload', args, label: 'Reload' }, { command: 'agentJob.save', args, label: saveLabel, emphasis: 'primary' }]
+  const verbs: Verb[] = state.phase === 'choosing' ? [] : [{ command: 'agentJob.reload', args, label: 'Reload' }, { command: 'agentJob.save', args, ...saveVerbLabel(!!model?.job || createdUnread(state), state.changes), emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the job…' : state.phase === 'saving' ? 'Saving the job…' : state.verb === 'starting' ? 'Starting the job…' : state.verb === 'stopping' ? 'Stopping the job…' : undefined
   const frameId = `agent-job-${state.id}`
   const name = jobDocuments.jobName(state.id) ?? 'New Job'
@@ -516,9 +517,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id: jobCopySection,
       title: state.promote ? 'Destination Preflight' : createFromText.section,
       layout: 'flow' as const,
-      problem: state.promote
-        ? (problemSections.has('general') || problems.some(problem => problem.severity === 'error'))
-        : (problemSections.has('general') || problems.some(problem => problem.field === 'steps' && problem.severity === 'error')),
+      problem: problems.some(problem => problem.severity === 'error' && (state.promote || problem.field === 'steps')) ? 'error' : problemSections.get('general'),
       content: <JobCopyChanges state={state} model={model} draft={draft} editable={editable} problems={problems} service={jobDocuments} goTo={goTo} />
     }] : []),
     {
@@ -526,7 +525,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       title: 'General',
       layout: 'flow',
       modified: generalModified,
-      problem: problemSections.has('general') || problemSections.has('targets'),
+      problem: worstProblem(problemSections.get('general'), problemSections.get('targets')),
       content: <GeneralSection {...props} />
     },
     {
@@ -535,7 +534,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       layout: 'fill',
       count: draft.steps.steps.length,
       modified: changedFields.has('steps'),
-      problem: problemSections.has('steps'),
+      problem: problemSections.get('steps'),
       content: <JobSteps state={state} model={model} draft={draft} editable={editable} service={jobDocuments} />
     },
     {
@@ -544,7 +543,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       layout: 'fill',
       count: draft.schedules.filter(entry => !entry.remove).length,
       modified: changedFields.has('schedules'),
-      problem: problemSections.has('schedules'),
+      problem: problemSections.get('schedules'),
       content: <JobSchedules {...props} />
     },
     {
@@ -553,7 +552,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       layout: 'flow',
       count: notifyActiveCount + alertsActiveCount,
       modified: notifyModified,
-      problem: problemSections.has('notifications') || problemSections.has('alerts'),
+      problem: worstProblem(problemSections.get('notifications'), problemSections.get('alerts')),
       content: <NotificationsSection {...props} />
     },
     ...(model.job ? [{
@@ -570,6 +569,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   const usualSeconds = historyView?.usual?.job
   // One run behind all three: its outcome, start and duration. A duration History has not read yet is a dash, never another run's.
   const lastRun = jobLastRun(state), lastRunDuration = state.live?.running ? 'In progress' : jobLastRunDuration(lastRun, historyView)
+  const historyEnded = jobDocuments.history.ended(state.id)
   const kpis: InspectorKpi[] = model && draft ? [
     {
       id: 'lastRun',
@@ -578,20 +578,22 @@ export default function JobDocument({ documentId }: { documentId: string }) {
         : state.live?.running ? (state.live.retrying ? 'Between retries' : 'Running')
           : model.job ? (shortOutcomeWords[lastRun.outcome ?? 5] ?? 'Unknown') : createdUnread(state) ? '—' : 'Not saved yet',
       ...(state.live?.running && state.live.step ? { sub: `Step ${state.live.step}${state.live.steps ? ` of ${state.live.steps}` : ''}` }
-        : !state.live?.running && model.job && lastRun.started ? { sub: stampText(lastRun.started).slice(0, 16) } : {})
+        : !state.live?.running && model.job && lastRun.started ? { sub: stampText(lastRun.started).slice(0, 16) } : {}),
+      reserve: 'Succeeded 2026-10-20 20:00'
     },
     {
       id: 'duration',
       label: 'Duration',
       value: lastRunDuration ?? '—',
       ...(historyView?.loaded && usualSeconds !== undefined ? { sub: `usual ${durationWords(usualSeconds)}` } : {}),
-      ...(!historyView?.loaded ? { title: 'Open History to read recent run durations and usual time.' }
-        : !lastRunDuration && lastRun.started ? { title: 'History has not read this run yet.' } : {})
+      reserve: '00:00:00 usual 59 min',
+      ...(lastRunDuration ? {} : { title: !lastRun.started ? 'The job has not run yet.' : historyEnded ? `The run history could not be read. ${historyEnded.message}` : historyView?.loaded ? 'History does not list this run.' : 'Reading the run history…' })
     },
     {
       id: 'nextRun',
       label: 'Next Run',
       value: nextRun.value,
+      reserve: 'Wed 2026-10-20 20:00',
       ...nextRun.title ? { title: nextRun.title } : {}
     },
     {

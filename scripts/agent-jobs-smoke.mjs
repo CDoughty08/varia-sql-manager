@@ -562,6 +562,7 @@ try {
     await seeToast(page, 'Deleted the history of 3 jobs.')
   })
   expect(deletePlaces, 'the runs do not move when their history is deleted').toHaveLength(1)
+  await expect(viewer().getByRole('button', { name: 'Delete History…', exact: true })).toBeFocused()
   expect((await calls('actions.execute')).filter(call => call.action === 'deleteJobHistory').at(-1)).toMatchObject({ target: { kind: 'agent' }, agentHistory: { all: true } })
   await expect.poll(runs).toEqual([])
   console.log("History passed: View History opens the Log File Viewer on the selected job; sources, filters, each run's rows and message, and Delete History work.")
@@ -590,6 +591,7 @@ try {
   await expect(recycle.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(recycle).toHaveCount(0)
+  await expect(viewer().getByRole('button', { name: 'Recycle', exact: true })).toBeFocused()
   expect(await recycleCalls()).toEqual([])
   await chooseRecycle(page, viewer(), 'Agent log…')
   const recyclePlaces = await placesDuring(agentLog, async () => {
@@ -625,6 +627,7 @@ try {
   await expect(serverRecycle.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(serverRecycle).toHaveCount(0)
+  await expect(viewer().getByRole('button', { name: 'Recycle', exact: true })).toBeFocused()
   expect(await serverRecycleCalls()).toEqual([])
   await chooseRecycle(page, viewer(), 'SQL Server log…')
   await serverRecycle.getByRole('button', { name: 'Recycle', exact: true }).click()

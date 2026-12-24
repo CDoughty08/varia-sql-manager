@@ -246,7 +246,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   its step, or idle with the last outcome), Start with a step menu (Start once at step, which leaves the job's start step
   alone), Stop while it runs, a toggleable Vitals right rail (`Live Status`, `Identity`, `Problems`), Reload and Save, above
   a Hero KPI strip (`Last Run`, `Duration`, `Next Run`, `Owner`). `Last Run` and `Duration` are always of one run: the outcome and start come from the same live sample, and the
-  duration from that run's row in History, a dash until it is read. When a run ends after History was opened, History reads up to three more samples for it whichever tab shows. Tabs (`Ctrl+1`..`5`, via `ObjectInspectorFrame`'s `Ctrl+1..9` / `⌘1..9`): **General** (name, owner, category,
+  duration from that run's row in History, a dash until it is read. History is read once as the job opens, for that duration and the usual time, and when a run ends it reads up to three more samples for it whichever tab shows; otherwise it rests while its tab is closed. The strip, Save and the tabs keep room for their longest usual words, so nothing beside them moves when a value arrives, Save starts to count or a section is marked. A section with an error has a red mark on its tab and one with only warnings an amber triangle. Tabs (`Ctrl+1`..`5`, via `ObjectInspectorFrame`'s `Ctrl+1..9` / `⌘1..9`): **General** (name, owner, category,
   description, enabled, and **Targets**—this server only; multi-server targets come later; only sysadmin changes the owner),
   **Steps**, **Schedules**, **Notifications & Alerts** (e-mail, page, net send, Windows event log and delete, each a level
   and an operator; whether Database Mail can send, read through `sysmail_help_profile_sp` where the login may, and an
@@ -319,7 +319,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   graph releases its canvas and GPU context, and a new one opens where it was. The step menu's edits, Enter and the drop's list need no
   backend, so they stay with the draft when the backend is lost; Start job at this step does not. A pane too
   narrow for the graph beside its panel (a split editor) puts the panel under the graph and
-  scrolls: the docked editor comes into view when it opens, and the graph when it closes. When its pane changes size (Vitals, the docked editor, a sash,
+  scrolls: the docked editor comes into view when it opens, and the graph when it closes, with the focus on the step. When its pane changes size (Vitals, the docked editor, a sash,
   the window), the graph is placed again as it opened, or fitted again after Fit; a view the user panned or zoomed stays, moving only to keep a selected step it showed. History's and the copy review's Edit step links open
   Flow's docked editor when Flow shows. Forced colours, or a GPU that cannot draw, leave List (Flow says why).
   Flow's toolbar **Show** switch (Steps | Run | Live run; `FlowRunPanel.tsx`, the rules in `src/shared/agent/flow-run.ts`)
@@ -390,7 +390,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   (sysadmin only), Category, Description, the e-mail and pager operators and levels, the event log and delete levels, and each step's
   name, command, retries, retry minutes, output file and Run as. A row copying a schedule names it after the row's job ("Job – Schedule")
   unless it was renamed. Fill: Add row, Duplicate row, Paste rows (tab-separated lines, one cell per visible column, also when pasted into
-  a cell; at most 100 rows) and Fill names (`{n}`, `{package}`, `{database}`, `{source}`). The selected row's details list every field it
+  a cell; at most 100 rows) and Fill names (`{n}`, `{package}`, `{database}`, `{source}`); these two and Columns open over the table, and what is typed in them stays when they close. Check, the last
+  column, stays in view while the others scroll under it. The selected row's details list every field it
   differs in from the template, with Reset for those not in a visible column; **Open full editor** opens the row as an unsaved job tab
   ("Row n · name") with every section, whose edits go straight back to the row as its whole draft (shown as Other changes), and Back to
   the table closes it; Save and Reload are off there, it is read-only while the table shows its review or results, and a row removed or created meanwhile leaves the editor a copy of its own. Checks
@@ -404,7 +405,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
 - **Schedules** (`src/shared/agent/schedule.ts` for the encoding, sentences, presets, runs and free-slot check;
   `src/shared/actions/agent-schedule.ts` for the saves). The job document's **Schedules** section lists the job's schedules beside a persisted resizable splitter (`agent.job.schedules`), each
   with its short "when" and whether other jobs share it, and edits the selected one in place with SSMS's own fields (Occurs,
-  Daily frequency, Duration; times are [time fields](#time-fields) on a 12-hour clock and dates the platform's date field (`src/renderer/src/kit/DraftInput.tsx` never writes into it while it is typed in); an ending time of 00:00 is 23:59:59, as msdb stores it; past SSMS's own limits, such as every 365 days, which msdb accepts, the editor warns instead of refusing, and a job's schedule as read is checked only once it is changed), preset chips that only fill those fields ("Every day at…", "Weekdays at…", "Weekly on…", "Every N
+  Daily frequency, Duration; times are [time fields](#time-fields) on a 12-hour clock and dates the platform's date field (`src/renderer/src/kit/DraftInput.tsx` never writes into it while it is typed in); an ending time of 00:00 is 23:59:59, as msdb stores it; past SSMS's own limits, such as every 365 days, which msdb accepts, the editor warns instead of refusing, and a job's schedule as read is checked only once it is changed), preset chips that only fill those fields, without moving them ("Every day at…", "Weekdays at…", "Weekly on…", "Every N
   minutes", "Monthly on day…", and under More… agent start, CPU idle and one time; Managed Instance offers no CPU idle and refuses a schedule set to it, and an idle schedule warns where Agent has no idle CPU condition), SSMS's sentence, the next five runs in server
   time (the describe reads the server's clock; disabled, agent-start and idle schedules say why they have none) and, for
   sysadmin, a **free-slot check**: this schedule's next runs, each lasting the job's usual duration (the median of its last 10

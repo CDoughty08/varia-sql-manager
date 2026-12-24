@@ -123,6 +123,12 @@
 - **The open section's tab stays in view:** narrowing a job, a table's properties or another document with sections keeps the current tab in the strip. If you scroll it away, the button that lists the hidden tabs is highlighted.
 - **Job comparison layouts work at any width:** **Side by side** and **Inline** are a switch above the step command, and a narrow pane keeps the one you chose.
 - **Tidier step options and times:** **On success** and **On failure** show their choices whole, with any warning on full lines below them. A Parse result goes away when you change the step's type. The retry sentence in a step's **More options** fits on one line, its text boxes share one width, and AM is no longer cut off in time fields.
+- **The keyboard focus stays where you work:** after saving a job, alert, operator, proxy, credential or schedule, the focus stays in the document. Closing the step editor in Flow returns it to the graph, and closing **Add Recommended Alerts**, **Agent Properties**, **Delete History** or **Recycle** returns it to the button that opened it.
+- **A job's header is complete and still:** the last run's duration and the usual time show as soon as the job opens, without a visit to History. The buttons, facts and tabs no longer move when **Save** starts counting changes, a tab is marked or a value arrives.
+- **Warnings and errors look different on tabs:** a section with an error has a red mark, and one with only warnings an amber triangle.
+- **A calmer schedule editor:** choosing a preset or a day no longer moves the fields or resizes the buttons, and phrases such as "every 1 week(s) on" stay on one line.
+- **Create several is easier to read:** **Paste rows**, **Fill names** and **Columns** open over the table instead of pushing it down, and the paste box shows several lines. The **Check** column stays in view however many columns you add, and the row lines are unbroken.
+- **Flow's step list lines up:** the outcome of each step in **Steps of the run** sits in its own column again.
 
 #### SSIS Catalog
 

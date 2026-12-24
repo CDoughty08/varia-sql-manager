@@ -19,6 +19,12 @@ export const frameLimits = {
 } as const
 
 /** A section as the list names it; `problem` marks one whose fields need attention (a glyph, and words in its name). */
+/** How bad a problem is, where it is marked on a tab: an error stops the save, a warning does not. */
+export type ProblemSeverity = 'error' | 'warning'
+/** The worse of what a tab or section has: an error over any warning, nothing for none. */
+export function worstProblem(...severities: readonly (ProblemSeverity | undefined)[]): ProblemSeverity | undefined {
+  return severities.includes('error') ? 'error' : severities.includes('warning') ? 'warning' : undefined
+}
 export interface SectionInfo { readonly id: string; readonly title: string; readonly problem?: boolean }
 
 export interface FrameState {
@@ -187,6 +193,12 @@ export function scriptLinesLabel(preview: ScriptPreview): string { return plural
 export function scriptPreviewNote(preview: ScriptPreview): string | undefined {
   if (!preview.truncated) return undefined
   return `Showing the first ${plural(preview.shownLines, 'line')} of ${formatCount(preview.lines)}. ${drawerWays} take the whole script.`
+}
+
+/** The Save verb of a document that counts its unsaved changes: "Create" while there is nothing on the server, else "Save" with how many. A Save
+ *  that can count keeps room for two digits from the start, so the buttons beside it stay where they are at the first change. */
+export function saveVerbLabel(existing: boolean, changes: number): { readonly label: string; readonly reserve?: string } {
+  return existing ? { label: changes ? `Save · ${changes} ${changes === 1 ? 'change' : 'changes'}` : 'Save', reserve: 'Save · 10 changes' } : { label: 'Create' }
 }
 
 /** A section's name in the list: its title, and that it needs attention when it does (the glyph alone is decoration). */

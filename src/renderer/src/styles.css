@@ -3699,6 +3699,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .chip[aria-pressed="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 /* An on chip stays filled under the pointer, so the click that turned it on shows at once, as a key press does. */
 .chip[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
+.chip.steady[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }
 .chip-count { font-weight: 600; font-variant-numeric: tabular-nums; }
 /* A pane toolbar's chips (ChipGroup dense): shorter than its controls, tighter, never wrapping their label. */
 .chip-group.dense { gap: var(--varia-space-0); }
@@ -3785,6 +3786,14 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 }
 .document-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .document-verb { display: inline-flex; align-items: center; gap: 6px; height: var(--varia-control); padding: 0 10px; }
+/* A verb whose words change keeps room for its longest ones, in a row of no height under them, and draws its own in the middle. */
+.document-verb[data-reserve] { display: inline-grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; gap: 0; }
+.document-verb[data-reserve] > .codicon { grid-column: 2; margin-inline-end: 6px; }
+.document-verb[data-reserve] > .document-verb-label { grid-column: 3; }
+.document-verb[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; padding-inline-start: calc(var(--varia-space-4) + 6px); overflow: hidden; visibility: hidden; white-space: nowrap; }
+/* A verb that cannot run now but has the focus keeps it (aria-disabled), drawn as a disabled one is. */
+.document-verb[aria-disabled="true"], .document-verb[aria-disabled="true"]:hover:not(:disabled) { opacity: .4; cursor: default; background: transparent; color: var(--varia-button-secondaryForeground); transition: none; }
+.document-verb.primary[aria-disabled="true"], .document-verb.primary[aria-disabled="true"]:hover:not(:disabled) { background: var(--varia-button-background); color: var(--varia-button-foreground); }
 /* Secondary verbs are borderless, as Calm Pro's are; an outline verb (and a danger one) has the neutral button border. */
 .document-verb.outline, .document-verb.danger { border-color: var(--varia-button-border); }
 /* Stop execution, Kill session…: words in the error colour, hovered or not, so a verb that ends something never looks like the primary one. */
@@ -4216,7 +4225,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .document-sections { container: document-sections / inline-size; }
 .properties-fields { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 /* Catalog Properties: the maintenance note, its icon at the first line. */
+/* A note that starts with an icon in the Agent documents: the icon at the first line, apart from the words. */
+:is([data-agent-job], [data-agent-schedules], [data-agent-proxy], [data-credential], [data-agent-alert], [data-agent-operator]) p.field-note:has(> .codicon:first-child),
 .ssis-catalog-fields > .field-note, .agent-step-edit .field-note:has(> .codicon) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
+:is([data-agent-job], [data-agent-schedules], [data-agent-proxy], [data-credential], [data-agent-alert], [data-agent-operator]) p.field-note > .codicon:first-child,
 .ssis-catalog-fields > .field-note > .codicon, .agent-step-edit .field-note > .codicon { display: inline-flex; flex: none; align-items: center; height: calc(var(--varia-size-xs) * 1.6); font-size: var(--varia-size-sm); }
 .property-field { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 360px); align-items: center; column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
 .property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-1); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
@@ -5207,13 +5219,21 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-schedule-detail, .agent-schedule-entry, .agent-schedule-preview, .agent-schedule-removed { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
 .agent-schedule-preview h3, .agent-schedule-removed h3, .agent-schedules-detail h3 { display: flex; align-items: center; gap: var(--varia-space-2); margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
 .agent-schedule-removed label { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.agent-schedule-sentence { margin: 0; }
+.agent-schedule-sentence { display: grid; margin: 0; }
+.agent-schedule-sentence > strong, .agent-schedule-sentence::after { grid-area: 1 / 1; }
+.agent-schedule-sentence::after { content: attr(data-reserve) / ''; visibility: hidden; font-weight: 600; }
 .agent-schedule-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--varia-space-3); }
 .agent-schedule-runs li, .agent-schedule-jobs li { display: flex; align-items: center; gap: var(--varia-space-1); line-height: var(--varia-row); font-size: var(--varia-size-sm); }
 .agent-schedule-runs li { font-family: var(--varia-font-mono); }
-.agent-schedule-editor { display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-schedule-editor { container: schedule-editor / inline-size; display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-schedule-presets { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
-.agent-schedule-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.agent-schedule-row { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: var(--varia-space-2); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* The words and fields that read as one ("every 1 week(s) on") go to the next line together. */
+.agent-schedule-phrase { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-2); max-width: 100%; white-space: nowrap; }
+.agent-schedule-row > .chip-group { flex: 1 0 100%; }
+/* Room for the row's second line whether the frequency chosen needs it or not, so a preset moves none of the fields under it. */
+.agent-schedule-row[data-kept] { min-height: calc(2 * var(--varia-control) + var(--varia-space-2)); }
+@container schedule-editor (min-width: 860px) { .agent-schedule-row[data-kept="narrow"] { min-height: 0; } }
 .agent-schedule-number { width: 72px; }
 .agent-schedules-doc { display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; height: 100%; min-height: 360px; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
 .agent-schedules-time { margin-left: auto; white-space: nowrap; }
@@ -5352,6 +5372,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .inspector-kpi-item { display: inline-flex; align-items: center; gap: var(--varia-space-2); min-width: 0; }
 .inspector-kpi-label { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .inspector-kpi-value { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin: 0; color: var(--varia-tab-activeForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
+.inspector-kpi-value[data-reserve] { display: inline-grid; grid-template-columns: auto 1fr; align-items: center; gap: 0 var(--varia-space-1); }
+.inspector-kpi-value[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; overflow: hidden; visibility: hidden; white-space: nowrap; }
 .inspector-kpi-sub { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 /* Horizontal tab bar with edge fade, contextual steppers and +N jump menu. No CSS scroll-behavior: smooth on the strip. */
 .inspector-tab-bar { position: relative; flex: none; display: flex; align-items: stretch; min-width: 0; border-top: 1px solid var(--varia-panel-border); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
@@ -5375,8 +5397,16 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .tab-label::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .inspector-tab-count { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 .inspector-tab-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--varia-panelTitle-activeBorder); }
+/* In the tab's own padding, so an edit's first dot moves none of the tabs after it. */
+.inspector-tab { position: relative; }
+.inspector-tab > .inspector-tab-dot { position: absolute; top: calc(50% - 2px); inset-inline-end: var(--varia-space-1); }
+.inspector-tab-lead { display: inline-grid; flex: none; place-items: center; min-width: 16px; height: 16px; }
+.inspector-tab-lead > * { grid-area: 1 / 1; }
+:is(.inspector-tab-lead, .inspector-tab-menu-problem)[data-problem="error"] > .codicon { color: var(--varia-errorForeground); }
+:is(.inspector-tab-lead, .inspector-tab-menu-problem)[data-problem="warning"] > .codicon { color: var(--varia-warningForeground); }
 .inspector-tab-idx { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 var(--varia-space-0); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); font-size: var(--varia-size-xs); line-height: 1; font-variant-numeric: tabular-nums; opacity: 0; }
 .inspector-frame[data-mod-held] .inspector-tab-idx { opacity: 1; }
+.inspector-frame[data-mod-held] .inspector-tab-idx + .codicon { visibility: hidden; }
 .inspector-tab[aria-selected="true"] .inspector-tab-idx { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); }
 .inspector-tab-overflow { flex: none; display: flex; align-items: center; gap: var(--varia-space-0); padding: 0 var(--varia-space-2) 0 var(--varia-space-1); border-left: 1px solid var(--varia-sideBarSectionHeader-border); background: var(--varia-panelTitle-background); }
 .inspector-tab-nav { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); }
@@ -5512,8 +5542,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
   .page-tab:not([aria-selected="true"]), .page-tab:not([aria-selected="true"]):hover:not(:disabled) { padding-bottom: 2px; border-bottom-width: 0; background: transparent; }
   .page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled) { forced-color-adjust: none; border-bottom-color: Highlight; background: Highlight; color: HighlightText; }
   .page-tab[aria-selected="true"]:focus-visible { outline: 2px solid HighlightText; outline-offset: -4px; }
-  .page-tab[aria-selected="true"] > .inspector-tab-count { color: inherit; }
-  .page-tab[aria-selected="true"] > :is(.inspector-tab-dot, .inspector-tab-idx, .connect-tab-badge, .ssis-ed-badge, .ssis-sub-tab-count, .agent-job-diff-badge) { forced-color-adjust: auto; }
+  .page-tab[aria-selected="true"] > .inspector-tab-count, .page-tab[aria-selected="true"] > .inspector-tab-lead > .codicon { color: inherit; }
+  .page-tab[aria-selected="true"] > :is(.inspector-tab-dot, .connect-tab-badge, .ssis-ed-badge, .ssis-sub-tab-count, .agent-job-diff-badge), .page-tab[aria-selected="true"] .inspector-tab-idx { forced-color-adjust: auto; }
   .varia-sash::after { forced-color-adjust: none; background: CanvasText; }
   .varia-sash:not([aria-disabled="true"]):hover::after, .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after { forced-color-adjust: none; background: Highlight; }
   .cap-chip, .cap-chip.on { border-color: CanvasText; }
@@ -5535,21 +5565,26 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-several-sep { align-self: stretch; width: 1px; background: var(--varia-widget-border); }
 .agent-several-end { display: inline-flex; align-items: center; gap: var(--varia-space-2); margin-left: auto; }
 .agent-several-attention { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-warningForeground); }
-.agent-several-panel { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
+.state-chip-popover.agent-several-panel { box-sizing: border-box; width: max-content; min-width: min(420px, calc(100vw - 16px)); max-width: min(720px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.agent-several-panel textarea.property-input { flex: none; width: 100%; }
 .agent-several-panel p { margin: 0; }
-.agent-several-columns { display: flex; flex-wrap: wrap; gap: var(--varia-space-3); max-height: 18em; overflow: auto; }
+.agent-several-columns { display: flex; flex-wrap: wrap; gap: var(--varia-space-3); }
 .agent-several-columns fieldset { display: flex; flex-direction: column; gap: var(--varia-space-0); margin: 0; padding: 0 var(--varia-space-2); border: 0; border-left: 1px solid var(--varia-widget-border); }
 .agent-several-columns legend { padding: 0; font-weight: 600; }
-.agent-several-scroll { overflow: auto; max-height: 50vh; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
-.agent-several-table { border-collapse: collapse; font-size: var(--varia-size-sm); }
+.agent-several-scroll { container: several-table / inline-size; overflow: auto; max-height: 50vh; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
+.agent-several-table { border-collapse: separate; border-spacing: 0; font-size: var(--varia-size-sm); }
 .agent-several-table th, .agent-several-table td { padding: var(--varia-space-0) var(--varia-space-1); text-align: left; white-space: nowrap; border-bottom: 1px solid var(--varia-widget-border); }
 .agent-several-table thead th { position: sticky; top: 0; background: var(--varia-editor-background); font-weight: 600; }
 .agent-several-table tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); }
 .agent-several-table tr[data-locked] { color: var(--varia-descriptionForeground); }
 .agent-several-num { min-width: 2.5em; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.agent-several-cell { border-left: 2px solid transparent; }
-.agent-several-cell[data-changed] { border-left-color: var(--varia-focusBorder); }
-.agent-several-cell[data-error] { border-left-color: var(--varia-errorForeground); }
+.agent-several-cell[data-changed] { box-shadow: inset 2px 0 0 var(--varia-focusBorder); }
+.agent-several-cell[data-error] { box-shadow: inset 2px 0 0 var(--varia-errorForeground); }
+/* What is wrong with a row stays in view however wide the table is, over the columns that scroll under it. */
+.agent-several-table .agent-several-check { position: sticky; right: 0; background: var(--varia-editor-background); box-shadow: inset 1px 0 0 var(--varia-widget-border); padding-inline: var(--varia-space-2); }
+.agent-several-table thead .agent-several-check { z-index: 1; }
+.agent-several-table tr[aria-selected="true"] > .agent-several-check { background: linear-gradient(var(--varia-list-inactiveSelectionBackground), var(--varia-list-inactiveSelectionBackground)), var(--varia-editor-background); }
+.agent-several-check > .status-pill { max-width: min(300px, 40cqi); }
 .agent-several-cell .property-input { width: 14em; min-width: 8em; }
 .agent-several-cell textarea.property-input { width: 20em; }
 .agent-several-cell[data-inherited] select.property-input { color: var(--varia-descriptionForeground); }
@@ -5562,7 +5597,11 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-several-results tr[data-state="skipped"] { color: var(--varia-descriptionForeground); }
 .agent-several-failed { color: var(--varia-errorForeground); }
 @media (forced-colors: active) {
+  /* Forced colors drop shadows: every cell keeps the mark's width as a border there. */
+  .agent-several-cell { border-left: 2px solid Canvas; }
   .agent-several-cell[data-changed] { border-left-color: Highlight; }
+  .agent-several-cell[data-error] { border-left: 2px dashed CanvasText; }
+  .agent-several-table .agent-several-check { border-left: 1px solid CanvasText; }
 }
 /* The Schedules Timeline (AG-14, rx-timeline): TimelineView draws the bars, ticks and now line into the lanes. */
 .agent-timeline-wrap { display: flex; flex-direction: column; gap: var(--varia-space-2); flex: 1; min-height: 0; }
@@ -6576,7 +6615,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-schedules-fill .agent-job-schedules-add-head { margin-top: var(--varia-space-2); }
 .agent-job-schedules-fill .agent-schedule-item[aria-current] { transition: none; }
 .agent-job-schedules-fill .agent-schedule-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
-.agent-job-schedules-fill .agent-job-schedules-main { container-type: inline-size; container-name: job-schedules-main; overflow-y: auto; padding: var(--varia-space-3) var(--varia-space-4); }
+.agent-job-schedules-fill .agent-job-schedules-main { container-type: inline-size; container-name: job-schedules-main; overflow-y: auto; scrollbar-gutter: stable; padding: var(--varia-space-3) var(--varia-space-4); }
 .agent-job-schedules-main > .agent-schedule-detail:has(> .empty-state) { height: 100%; }
 .agent-job-schedules-main .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
 .agent-job-schedules-main .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -6632,10 +6671,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* Create several full-height fill layout (removes 50vh trap & outer scroll). */
 .document-frame[data-agent-several] > .agent-several { flex: 1; min-height: 0; overflow: hidden; }
 .document-frame[data-agent-several] .agent-several-bar,
-.document-frame[data-agent-several] .agent-several-panel,
 .document-frame[data-agent-several] .agent-several-details { flex: none; }
-.document-frame[data-agent-several] .agent-several-panel { max-height: 36vh; overflow-y: auto; }
-.document-frame[data-agent-several] .agent-several-columns { max-height: none; overflow: visible; }
 .document-frame[data-agent-several] .agent-several-details { max-height: 34vh; overflow-y: auto; }
 .document-frame[data-agent-several] .agent-several-scroll { flex: 1 1 0; min-height: 120px; max-height: none; }
 .document-frame[data-agent-several] .agent-several-results { flex: 1; min-height: 0; overflow: auto; }
@@ -6952,14 +6988,22 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-detail-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .agent-schedules-detail-title > h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
 .agent-schedules-detail-actions { flex: none; display: flex; align-items: center; gap: var(--varia-space-1); }
-.agent-schedules-detail-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-3); }
+.agent-schedules-detail-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .agent-schedules-split[data-stacked="true"] .agent-schedules-detail,
 .agent-schedules-split[data-stacked="true"] .agent-schedules-detail-body,
 .agent-schedules-split[data-stacked="true"] .agent-schedules-grid-wrap { overflow: visible; }
 .agent-schedule-editor .property-field { grid-template-columns: 160px minmax(0, 1fr); align-items: start; }
 .agent-schedule-editor .property-field-label { min-height: var(--varia-control); align-items: center; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* Under this width the names go above their fields, so a row's phrases fit one under another. */
+@container schedule-editor (max-width: 460px) {
+  .agent-schedule-editor .property-field { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
+  .agent-schedule-editor .property-field-label { min-height: 0; }
+  .agent-schedule-editor .property-field-note, .agent-schedule-editor .property-field-error { grid-column: 1; }
+}
 .agent-schedule-row { width: 100%; min-width: 0; }
-.agent-schedule-row > .property-input:not(.agent-schedule-number), .agent-schedule-row > .time-field, .agent-schedule-presets > .property-input { width: auto; max-width: 100%; flex: 0 1 auto; }
+.agent-schedule-row > .property-input:not(.agent-schedule-number), .agent-schedule-phrase > .property-input:not(.agent-schedule-number), .agent-schedule-presets > .property-input { width: auto; max-width: 100%; min-width: 0; flex: 0 1 auto; }
+/* It gives way to the words beside it, down to its shorter choices. */
+.agent-schedule-row > .property-input.agent-schedule-type { flex: 1 1 150px; max-width: 260px; }
 .agent-schedules-detail .agent-schedule-sentence { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-schedules-detail .agent-schedule-facts { gap: var(--varia-space-2); }
 .agent-schedules-detail .agent-schedule-facts > section { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); min-width: 0; }
