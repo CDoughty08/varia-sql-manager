@@ -661,16 +661,17 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       await act(async () => {
         root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller }) }))
       })
+      const draw = () => act(async () => { for (let frame = queued.shift(); frame; frame = queued.shift()) frame(performance.now()) })
       /** What the mouse does: the press moves the keyboard to the button unless it is prevented. */
       const press = async (id: string) => {
         const close = host.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"] .tab-close`)!
         close.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
         if (close.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))) close.focus()
         await act(async () => { close.click() })
-        await act(async () => { for (let frame = queued.shift(); frame; frame = queued.shift()) frame(performance.now()) })
+        await draw()
       }
       const text = (id: string) => host.querySelector<HTMLTextAreaElement>(`[data-text="${id}"]`)!
-      return { ...f, controller, press, text }
+      return { ...f, controller, press, draw, text }
     }
 
     it('leaves the keyboard where it is when another tab closes', async () => {
@@ -711,6 +712,29 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       await press('a')
       expect(store.getSnapshot().activeId).toBe('c')
       expect(focused.at(-1)).toBe('c')
+    })
+
+    it('passes the keyboard on from a wrapper around the area, where a press on a divider leaves it', async () => {
+      const { adapter, press, draw, focused, store } = await mounted([makeDoc('a', 'A.dtsx'), makeDoc('b', 'B.dtsx'), makeDoc('c', 'C.dtsx')])
+      adapter.renderWatermark = () => createElement('button', { type: 'button', 'data-empty-focus': true }, 'Open')
+      host.tabIndex = -1
+      const wrapper = () => { host.focus(); expect(document.activeElement).toBe(host); focused.length = 0 }
+      // Another tab: the shown document takes it.
+      wrapper()
+      await press('b')
+      expect([store.getSnapshot().activeId, focused.at(-1)]).toEqual(['a', 'a'])
+      wrapper()
+      await press('a')
+      expect([store.getSnapshot().activeId, focused.at(-1)]).toEqual(['c', 'c'])
+      // Closed from a menu, which gives the focus back to where it was.
+      wrapper()
+      await act(async () => { store.set({ documents: [makeDoc('d', 'D.dtsx')], activeId: 'd' }) })
+      await draw()
+      expect(focused.at(-1)).toBe('d')
+      wrapper()
+      await act(async () => { store.set({ documents: [], activeId: '' }) })
+      await draw()
+      expect(document.activeElement?.textContent).toBe('Open')
     })
 
     it('keeps to its own window while the active document is in another one', async () => {

@@ -56,6 +56,10 @@ export function isElement(value: unknown): value is HTMLElement {
   return !!value && typeof value === 'object' && (value as Node).nodeType === 1 && typeof (value as HTMLElement).focus === 'function' && typeof (value as HTMLElement).closest === 'function'
 }
 
+/** Whether the focus is nowhere for `area`: on nothing, on the page, or on a wrapper around `area`, such as the one Dockview
+ *  puts around a panel, which has the focus after a press on a divider in it. */
+export const focusNowhere = (active: Element | null | undefined, area: Node): boolean => !active || active.contains(area)
+
 /** What a dialog gives focus back to when it closes: the focused element of the window the user is in, a popout's when
  *  the dialog opened from one (whether it shows over the main window or in a dialog window of its own). */
 export function focusToReturn(registry: Pick<typeof windows, 'activeElement'> = windows): HTMLElement | null {

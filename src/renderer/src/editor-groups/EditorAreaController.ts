@@ -1,6 +1,6 @@
 import type { DockviewApi, DockviewGroupPanel, IDockviewPanel, Position } from 'dockview-react'
 import { editorGroupLimits, parseWindowGroupId, restoreEditorLayout, windowGroupId, type EditorGroupsLayout, type EditorTabRows } from '../../../shared/editor-groups'
-import { focusWindowOf, isElement } from '../core/focus'
+import { focusNowhere, focusWindowOf, isElement } from '../core/focus'
 import { nextFrame } from '../core/frame'
 import { focusWhenDrawn } from '../core/modal'
 import { observeResize, windows } from '../core/windows'
@@ -352,10 +352,10 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     this.publish()
   }
 
-  /** Whether closing `panel` leaves the keyboard nowhere: it is in the panel's document (not in the tab strip), or already nowhere in that window. */
+  /** Whether closing `panel` leaves the keyboard nowhere: it is in the panel's document (not in the tab strip), or already nowhere in that window (`focusNowhere`). */
   private losesFocus(panel: IDockviewPanel): boolean {
-    const page = panel.group.element.ownerDocument, active = windows.activeElement()
-    return active === page.body || !!active && panel.group.element.contains(active) && !active.closest('.dv-tabs-and-actions-container')
+    const { element } = panel.group, active = windows.activeElement()
+    return !!active && (focusNowhere(active, element) || element.contains(active) && !active.closest('.dv-tabs-and-actions-container'))
   }
 
   /**
@@ -480,13 +480,12 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     }, { preserveUserInput: true })
   }
 
-  /** The last document closed under the keyboard: it goes to what the empty area offers first (New query), not nowhere. */
+  /** The last document closed under the keyboard: it goes to what the empty area offers first (New query, or what an area of its own marks `data-empty-focus`), not nowhere. */
   private focusEmpty({ root }: PaneRuntime): void {
     const page = root.ownerDocument
     focusWhenDrawn(nextFrame, () => {
-      const active = page.activeElement
-      if (this.disposed || active && active !== page.body || page.querySelector('[aria-modal="true"]')) return
-      root.querySelector<HTMLElement>('.empty-state-actions button:not(:disabled)')?.focus()
+      if (this.disposed || !focusNowhere(page.activeElement, root) || page.querySelector('[aria-modal="true"]')) return
+      root.querySelector<HTMLElement>('.empty-state-actions button:not(:disabled), [data-empty-focus]:not(:disabled)')?.focus()
     }, { preserveUserInput: true })
   }
 

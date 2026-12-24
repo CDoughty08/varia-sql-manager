@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { act, createElement, StrictMode, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { DockviewApi } from 'dockview-react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../src/shared/ssis-studio/layouts'
 import { windowCloseContribution, type LayoutCloseHost } from '../src/renderer/src/contributions/shell'
@@ -117,6 +118,14 @@ function mountSsisDockShell(options?: {
     root.render(options?.strict ? createElement(StrictMode, null, shell) : shell)
   })
   return { f, host, handleRef, loadLayouts, saveLayouts, unmount }
+}
+
+/** Nothing is laid out here: each panel is where its size puts it in a 1440 x 800 dock with Variables open, and all else is the whole dock. */
+function placeWithVariables(api: DockviewApi) {
+  const places: Record<string, DOMRect> = { solutionExplorer: new DOMRect(0, 0, 278, 800), editor: new DOMRect(278, 0, 830, 560), variables: new DOMRect(278, 560, 830, 240), properties: new DOMRect(1108, 0, 332, 800) }
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return places[api.panels.find(({ group }) => group.element === this)?.id ?? ''] ?? new DOMRect(0, 0, 1440, 800)
+  })
 }
 
 describe('DockShell shared outer dock', () => {
@@ -335,11 +344,7 @@ describe('DockShell shared outer dock', () => {
     const sizes = () => Object.fromEntries(api.panels.map(({ id, group }) => [id, [group.api.width, group.api.height]]).sort())
     const before = sizes()
     expect(before).toMatchObject({ solutionExplorer: [278, 800], variables: [830, 240], properties: [332, 800] })
-    // Nothing is laid out here: each panel is where those sizes put it, and all else is the whole dock.
-    const places: Record<string, DOMRect> = { solutionExplorer: new DOMRect(0, 0, 278, 800), editor: new DOMRect(278, 0, 830, 560), variables: new DOMRect(278, 560, 830, 240), properties: new DOMRect(1108, 0, 332, 800) }
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      return places[api.panels.find(({ group }) => group.element === this)?.id ?? ''] ?? new DOMRect(0, 0, 1440, 800)
-    })
+    placeWithVariables(api)
     // The editor never leaves the main window, so nothing closes.
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     act(() => { dock.moveToWindow('editor') })
@@ -350,6 +355,22 @@ describe('DockShell shared outer dock', () => {
       expect([id, dock.location(id), sizes()]).toEqual([id, 'grid', before])
     }
     expect(open).toHaveBeenCalledTimes(3)
+  })
+
+  it.each<[string, (dock: WorkspaceShellHandle<SsisPaneId>) => void, Partial<Record<SsisPaneId, readonly unknown[]>>]>([
+    ['closes', dock => dock.close('solutionExplorer'), { editor: [1108, 560], variables: [1108, 240], properties: [332, 800] }],
+    ['tabs with another', dock => dock.tabWith('solutionExplorer', 'properties'), { editor: [1108, 560], variables: [1108, 240], properties: [332, 800], solutionExplorer: [332, 800] }],
+    ['docks elsewhere', dock => dock.dockAt('solutionExplorer', 'right'), { editor: [830, 560], variables: [1108, 240], properties: [332, 800], solutionExplorer: [278, 560] }]
+  ])('leaves the other panels their sizes when one %s', async (_change, change, expected) => {
+    const { handleRef } = mountSsisDockShell()
+    await flushMicrotasks()
+    const dock = handleRef.current!, api = dock.getApi()!
+    const sizes = () => Object.fromEntries(api.panels.map(({ id, group }) => [id, [group.api.width, group.api.height]]))
+    act(() => { api.layout(1440, 800); dock.reset(); dock.reveal('variables') })
+    expect(sizes()).toEqual({ solutionExplorer: [278, 800], editor: [830, 560], variables: [830, 240], properties: [332, 800] })
+    placeWithVariables(api)
+    act(() => { change(dock) })
+    expect(sizes()).toEqual(expected)
   })
 
   it('scopes paneDrag by workspace and disables pointer events on nested docks while .dock-dragging', () => {

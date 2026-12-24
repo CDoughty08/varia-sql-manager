@@ -2,7 +2,7 @@
 // Save Changes, the one question about the unsaved documents a command closes: what it lists, and what each button answers.
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider, useServiceSnapshot } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -60,6 +60,25 @@ describe('the Save Changes dialog', () => {
     await f.ask()
     await act(async () => { f.dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     expect(await f.answer()).toBeUndefined()
+  })
+  it('keeps Tab inside, both ways', async () => {
+    const f = harness()
+    await f.ask()
+    // Nothing is laid out here, and Tab skips what has no box.
+    const rects = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 10, 10)] as unknown as DOMRectList)
+    cleanups.push(() => rects.mockRestore())
+    const buttons = [...f.dialog()!.querySelectorAll('button')], first = buttons[0]!, cancel = buttons.at(-1)!
+    const tab = (from: HTMLElement, shiftKey = false) => {
+      from.focus()
+      const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      act(() => { from.dispatchEvent(event) })
+      return [document.activeElement, event.defaultPrevented]
+    }
+    expect([first.getAttribute('aria-label'), cancel.textContent]).toEqual(['Close Save Changes', 'Cancel'])
+    expect(tab(cancel)).toEqual([first, true])
+    expect(tab(first, true)).toEqual([cancel, true])
+    // Between them the browser moves it.
+    expect(tab(first)).toEqual([first, false])
   })
   it('cannot save when nothing is selected', async () => {
     const f = harness()

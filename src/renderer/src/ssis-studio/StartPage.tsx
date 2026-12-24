@@ -269,7 +269,7 @@ export default function StartPage({
       </div>}
 
       <section className="ssis-start-actions" aria-label="Get started actions">
-        <button type="button" className="ssis-start-card" onClick={onOpenSolution}>
+        <button type="button" className="ssis-start-card" data-empty-focus onClick={onOpenSolution}>
           <span className="ssis-start-card-icon tone-accent" aria-hidden="true"><Icon name="folder-opened" /></span>
           <span className="ssis-start-card-title">{addMode ? 'Open Another Solution' : 'Open Solution / Project'}</span>
           <span className="ssis-start-card-desc">Open a Visual Studio <code>.sln</code>, <code>.slnx</code>, or <code>.dtproj</code>. Encrypted projects auto-unlock via your OS credential store.</span>

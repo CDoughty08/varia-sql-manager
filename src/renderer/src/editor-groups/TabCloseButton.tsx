@@ -1,5 +1,5 @@
 import type { MouseEvent } from 'react'
-import { isElement } from '../core/focus'
+import { focusNowhere, isElement } from '../core/focus'
 import type { GestureService } from '../core/gestures'
 import Icon from '../Icon'
 
@@ -10,10 +10,10 @@ interface TabClose {
   close(): void
 }
 
-/** Closes a tab the pointer pressed without focusing it: the keyboard stays where it is, unless a tab has it. */
-function closePressed(page: Document, { focusShown, close }: TabClose): void {
-  const active = page.activeElement
-  if (!active || active === page.body || active.closest('.editor-groups .dv-tab')) {
+/** Closes a tab the pointer pressed without focusing it: the keyboard stays where it is, unless a tab or nothing has it. */
+function closePressed(tab: Element, { focusShown, close }: TabClose): void {
+  const page = tab.ownerDocument, active = page.activeElement
+  if (focusNowhere(active, tab) || active?.closest('.editor-groups .dv-tab')) {
     focusShown()
     // A document that takes the keyboard a frame later may be closed by then: the tab must not hold it meanwhile.
     if (active && active === page.activeElement) (active as HTMLElement).blur()
@@ -30,7 +30,7 @@ export function tabMiddleClick(gestures: GestureService, tab: TabClose) {
   return {
     onMouseDown: (event: MouseEvent) => { if (ours(event)) event.preventDefault() },
     onAuxClick: (event: MouseEvent) => {
-      if (ours(event) && !tab.disabled && gestures.matches('documentTabs.close', event)) closePressed(event.currentTarget.ownerDocument, tab)
+      if (ours(event) && !tab.disabled && gestures.matches('documentTabs.close', event)) closePressed(event.currentTarget, tab)
     }
   }
 }
@@ -46,5 +46,5 @@ export default function TabCloseButton({ name, title = `Close ${name}`, ...tab }
 }) {
   return <button type="button" className="tab-close" tabIndex={-1} aria-label={`Close ${name}`} title={title} disabled={tab.disabled}
     onMouseDown={event => event.preventDefault()}
-    onClick={event => closePressed(event.currentTarget.ownerDocument, tab)}><Icon name="close" /></button>
+    onClick={event => closePressed(event.currentTarget, tab)}><Icon name="close" /></button>
 }
