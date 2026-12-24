@@ -171,7 +171,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(src).toContain('<StateChipPopover')
     const above = /role="alert"|role="status"|InlineError|ReadProblem|\{problem\}|StoppingChip|StopQuestion/
     for (const [start, end, label] of [
-      ['<div className="ssis-operations">', '<div className="ssis-operations-grid"', 'the operations list'],
+      ['<div ref={page} className="ssis-operations">', '<div className="ssis-operations-grid"', 'the operations list'],
       ['className="ssis-monitor" data-preview', '<div className="ssis-monitor-body">', 'the monitor'],
       ['className="ssis-page ssis-run"', '<div className="ssis-run-summary">', 'a run'],
       ['<PackageRunHistory', '<LocalGrid', 'a package']
