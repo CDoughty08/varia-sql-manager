@@ -445,6 +445,8 @@ try {
   const unicodePath = artifact('unicode-query.sql')
   await writeFile(unicodePath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("SELECT N'日本語';", 'utf16le')]))
   await dialogs({ openPaths: [savedPath, unicodePath] })
+  // A close's tab goes before its file task ends, and Ctrl+O does nothing while a file task runs.
+  await expect(toolbarButton(page, 'New query')).toBeEnabled()
   await page.keyboard.press('Control+O')
   await expect(documentTabs(page).getByRole('tab')).toHaveCount(3)
   await expect.poll(editorText).toContain('日本語')

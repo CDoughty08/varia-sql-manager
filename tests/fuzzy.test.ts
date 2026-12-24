@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { commandDescriptor, commandIds, paletteLabel } from '../src/shared/commands/catalog'
 import { compareRanked, fuzzyLimits, mergeRanges, prepareQuery, scoreQuery, type RankedItem } from '../src/renderer/src/quickinput/fuzzy'
+import { cpuNow } from './fixtures/cpu-clock'
 
 const labels = ['File: New Query', 'File: Open File…', 'File: Save', 'File: Save As…', 'File: Close Query', 'Edit: Undo', 'Edit: Redo', 'View: Show Object Explorer',
   'View: Save Layout…', 'View: Reset Layout', 'Query: Execute', 'Query: Cancel Executing Query', 'Query: Change Database…', 'Query: Change Connection…', 'Connection: Connect to Server…']
@@ -136,22 +137,22 @@ describe('fuzzy matching', () => {
   it('caps the query, its words, labels, and keywords', () => {
     expect(prepareQuery('  a b c d e f g h i j ').words).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
     expect(prepareQuery('x'.repeat(1000)).words).toEqual(['x'.repeat(fuzzyLimits.query)])
-    const started = performance.now()
+    const started = cpuNow()
     expect(scoreQuery('y'.repeat(1_000_000), 'z'.repeat(1_000_000))).toBeUndefined()
     expect(scoreQuery('z', 'y'.repeat(1_000_000) + 'z')).toBeUndefined()
     expect(scoreQuery('a', 'b', ['b'.repeat(1_000_000) + 'a'])).toBeUndefined()
     expect(scoreQuery('a', 'b', [...Array.from({ length: 16 }, () => 'b'), 'a'])).toBeUndefined()
     expect(scoreQuery('a', 'b', [...Array.from({ length: 15 }, () => 'b'), 'a'])).toMatchObject({ ranges: [] })
-    expect(performance.now() - started).toBeLessThan(500)
+    expect(cpuNow() - started).toBeLessThan(500)
   })
   it('scores 5,000 labels for a three-word query in under 200 ms', () => {
     const words = ['Execute', 'Database', 'Server', 'Query', 'Layout', 'Change', 'Object', 'Explorer', 'Window', 'Theme', 'Connect', 'Restore', 'Backup', 'Index']
     const items = Array.from({ length: 5000 }, (_, index) => `${words[index % 14]}: ${words[(index * 7) % 14]} ${words[(index * 3) % 14]} ${index} ${'detail '.repeat(index % 40)}`)
     const run = () => {
-      const started = performance.now(), prepared = prepareQuery('xpl dtl 9')
+      const started = cpuNow(), prepared = prepareQuery('xpl dtl 9')
       let matches = 0
       for (const label of items) if (scoreQuery(prepared, label, ['keyword', 'other'])) matches++
-      return { elapsed: performance.now() - started, matches }
+      return { elapsed: cpuNow() - started, matches }
     }
     const runs = [run(), run(), run()]
     expect(runs[0].matches).toBeGreaterThan(100)

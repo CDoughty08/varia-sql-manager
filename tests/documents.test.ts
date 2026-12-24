@@ -506,6 +506,30 @@ describe('query documents', () => {
     model(value.id).edit(text + '!')
     expect(documents.get(value.id)?.dirty).toBe(true)
   })
+  it('keeps room in the gutter for a filling value\'s last line number, so no chunk widens it and wraps every line again', () => {
+    const { documents, frames, frame } = documentFixture()
+    const query = documents.create('query.sql', 'SELECT 1', 'master'), editor = new TestEditor()
+    documents.bindEditor(editor.asEditor())
+    const gutters = () => editor.options.flatMap(options => 'lineNumbersMinChars' in options ? [options.lineNumbersMinChars] : [])
+    const fillAll = () => { while (frames.length) frame() }
+    // 90,000 lines fit the gutter Monaco starts with.
+    documents.openText({ name: 'five.xml', text: 'abcd\r\n'.repeat(89_999), kind: 'xml' })
+    fillAll()
+    expect(gutters()).toEqual([])
+    const text = 'abc\n'.repeat(60_000) + 'abc\r\n'.repeat(60_000)
+    const value = documents.openText({ name: 'six.xml', text, kind: 'xml' })
+    frame()
+    expect(documents.isFilling(value.id)).toBe(true)
+    expect(gutters()).toEqual([6])
+    // Another document shown meanwhile has its own gutter.
+    documents.activate(query.id)
+    expect(gutters()).toEqual([6, 5])
+    documents.activate(value.id)
+    expect(gutters()).toEqual([6, 5, 6])
+    // The value's own line count keeps the room once it is all there.
+    fillAll()
+    expect(gutters()).toEqual([6, 5, 6, 5])
+  })
   it('keeps a value dirty when it is typed in while it fills, and stops filling when it closes', async () => {
     const { documents, model, frames, frame } = documentFixture()
     const text = 'x'.repeat(3 * gridLimits.documentChunk)
@@ -556,6 +580,19 @@ describe('query documents', () => {
     expect(editor.model).toBe(model(large.id))
     documents.activate(small.id)
     documents.activate(query.id)
+    expect(editor.options).toEqual([{ matchBrackets: 'never' }, { matchBrackets: 'always' }])
+  })
+  it('leaves bracket matching alone when a large value closes, until its editor shows the next document', () => {
+    const { documents } = documentFixture(), editor = new TestEditor()
+    const query = documents.create('query.sql', 'SELECT (1)', 'master')
+    const large = documents.openText({ name: 'large.xml', text: '<a>' + 'x'.repeat(gridLimits.documentBracketChars) + '</a>', kind: 'xml' })
+    // An editor group's editor: closing its document leaves it empty until the group shows another.
+    documents.showIn(editor.asEditor(), large.id)
+    expect(editor.options).toEqual([{ matchBrackets: 'never' }])
+    void documents.close(large.id)
+    expect(editor.model).toBeNull()
+    expect(editor.options).toEqual([{ matchBrackets: 'never' }])
+    documents.showIn(editor.asEditor(), query.id)
     expect(editor.options).toEqual([{ matchBrackets: 'never' }, { matchBrackets: 'always' }])
   })
   it('gives every model the indentation settings when it is created and whenever they change', () => {

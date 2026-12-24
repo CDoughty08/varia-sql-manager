@@ -15,6 +15,13 @@ internal static partial class QueryStoreSql
 {
     public const string Prologue = "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
 
+    /// <summary>The server's time, which every window is measured from: this machine's clock may be minutes off it.</summary>
+    public const string ServerTimeSql = Prologue + "SELECT SYSDATETIMEOFFSET() AS server_time;";
+
+    /// <summary>How far past the server's time a window ends. Query Store stamps executions from a clock that can run ahead of
+    /// SYSDATETIMEOFFSET, so a window ending at exactly now would leave out the queries that ran last.</summary>
+    public static readonly TimeSpan EndSlack = TimeSpan.FromMinutes(1);
+
     public const int MaxQueries = 200;
     public const int MaxIntervals = 100;
     public const int MaxPlansPerQuery = 100;

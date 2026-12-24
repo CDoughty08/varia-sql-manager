@@ -17,7 +17,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
   detectPreviewLanguage, formatPreviewBytes, formatPreviewContent,
-  inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
+  inspectPreviewText, previewChunkEnd, previewLineNumberChars, previewSource, previewWorkerThreshold, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
 } from './cell-preview'
 import { PreviewSlot } from './PreviewPool'
 import { entryOf, type EntryKey, type TabResults } from './ResultsService'
@@ -226,7 +226,7 @@ function usePreviewEditor(enabled: boolean) {
     return () => adopted.dispose()
   }, [])
 
-  const localOptionsRef = useRef({ wordWrap: true, showWhitespace: false, displayText: '', resolvedLang: 'plaintext' as ResolvedPreviewLanguage, editorVisible: false })
+  const localOptionsRef = useRef({ wordWrap: true, showWhitespace: false, displayText: '', displayLines: 0, resolvedLang: 'plaintext' as ResolvedPreviewLanguage, editorVisible: false })
 
   const cancelFill = useCallback(() => {
     fillCancelRef.current?.()
@@ -267,6 +267,9 @@ function usePreviewEditor(enabled: boolean) {
       return preserveCRLF ? part : part.replace(/\r\n?/g, '\n')
     }
     model.setValue(chunk(0, first))
+    // Room for the last line's number while only the first chunk is there. A gutter that widens during the fill makes
+    // Monaco wrap every line again, in the same task as a chunk.
+    instance.updateOptions({ lineNumbersMinChars: previewLineNumberChars(localOptionsRef.current.displayLines) })
     if (first < text.length && model.getEOL() !== (preserveCRLF ? '\r\n' : '\n')) model.setEOL(preserveCRLF ? 1 : 0)
     instance.setScrollTop(0)
     instance.setScrollLeft(0)
@@ -325,7 +328,7 @@ function usePreviewEditor(enabled: boolean) {
         wordWrap: cur.wordWrap && !hugeSingleLine ? 'on' : 'off',
         renderWhitespace: cur.showWhitespace ? 'all' : 'none',
         folding: true,
-        lineNumbersMinChars: 3,
+        lineNumbersMinChars: previewLineNumberChars(cur.displayLines),
         ...large ? { guides: { bracketPairs: false } } : {},
         matchBrackets: large ? 'never' : 'always'
       })
@@ -521,7 +524,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const editorVisible = showEditor && paneVisible
 
   // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
-  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible }
+  localOptionsRef.current = { wordWrap, showWhitespace, displayText, displayLines, resolvedLang, editorVisible }
 
   // Sync text chunk-by-chunk while visible; pause background fills if the panel or Results pane hides so active tabs stay responsive.
   useEffect(() => {

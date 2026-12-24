@@ -360,7 +360,9 @@ try {
       await expect.poll(loadingInView).toBe(0)
       expect(await rowHeaderAtLeft()).toBe(true)
       expect(await stickyInRows()).toBe(0)
-    }, async () => framesOver((await stats()).frames, 16))
+      // These 12 to 16 frames are too few for a percentile: their p95 is the slowest one, 21 ms on a busy runner. This catches a
+      // frame far slower than that; bench:grid holds the 16 ms limit over 60 jumps (grid.x1.jumpFrameP95Ms).
+    }, async () => framesOver((await stats()).frames, 40))
     const wide = await stats()
     console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}.`)
     expect(wide.nodes).toBeLessThanOrEqual(4000)
