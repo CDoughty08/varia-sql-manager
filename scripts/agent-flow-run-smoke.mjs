@@ -60,8 +60,12 @@ try {
   // step 1 retried once and ran twice, step 2 failed back to step 1, step 3 failed to step 4, which quit reporting failure.
   await expect(show.getByRole('radio', { name: 'Steps', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(show.getByRole('radio', { name: 'Live run' })).toBeDisabled()
+  const add = job.getByRole('button', { name: 'Add step', exact: true }), addAt = await add.boundingBox()
   await show.getByRole('radio', { name: 'Run', exact: true }).click()
   await expect(passes.getByRole('row')).toHaveCount(7)
+  // The run box is in the run's panel, so the toolbar keeps its place.
+  await expect(inspectorPanel(job).getByRole('region', { name: /^Run/ }).filter({ has: runBox })).toBeVisible()
+  expect(await add.boundingBox()).toEqual(addAt)
   await expect(job.getByText('Failed at step 3 (Update statistics)')).toBeVisible()
   await expect(item(1)).toHaveAccessibleName(/This run: ran 2 times: succeeded in 00:00:15 after 1 retry, then succeeded in 00:00:12\.$/)
   await expect(item(2)).toHaveAccessibleName(/This run: ran 2 times: failed in 00:00:20, then succeeded in 00:00:33\.$/)

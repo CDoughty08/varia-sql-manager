@@ -17,6 +17,7 @@ import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
+import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
 import TabLabel from '../kit/TabLabel'
 import { settingsDocumentOptions } from '../services/documents'
@@ -104,6 +105,8 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       renderSideBySide: snapshot.sideBySide,
+      // The switch says which view shows, so a narrow pane keeps the one chosen rather than going inline by itself.
+      useInlineViewWhenSpaceIsLimited: false,
       ignoreTrimWhitespace: snapshot.ignoreWhitespace,
       renderIndicators: true,
       enableSplitViewResizing: true,
@@ -126,6 +129,12 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
     langRef.current = snapshot.language
     diffRef.current = diffEditor
 
+    // Commands that fit the pane have nothing to scroll: without its slider the overview is only the marks, not a gray block.
+    const modified = diffEditor.getModifiedEditor()
+    const overview = () => { host.toggleAttribute('data-fits', modified.getScrollHeight() <= modified.getLayoutInfo().height) }
+    const scrolled = modified.onDidScrollChange(overview), laidOut = modified.onDidLayoutChange(overview)
+    overview()
+
     const unsubOptions = workbench.editorOptions.subscribe(() => {
       if (disposed) return
       const next = workbench.editorOptions.monacoOptions()
@@ -143,6 +152,8 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
     return () => {
       disposed = true
       unsubOptions()
+      scrolled.dispose()
+      laidOut.dispose()
       modelsRef.current = undefined
       langRef.current = undefined
       diffRef.current = undefined
@@ -223,7 +234,12 @@ function FieldDiffTable({ rows, leftTitle, rightTitle, differencesOnly, ariaLabe
   </table>
 }
 
-function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; readonly onSelectStep: (key: string) => void }) {
+function StepsDiffView({ documentId, view, onSelectStep, onSideBySide }: {
+  readonly documentId: string
+  readonly view: JobDiffView
+  readonly onSelectStep: (key: string) => void
+  readonly onSideBySide: (sideBySide: boolean) => void
+}) {
   const diff = view.diff!
   const steps = view.differencesOnly ? diff.steps.filter(step => step.status !== 'same' || step.commandTruncated) : diff.steps
   const selected = steps.find(step => step.key === view.selectedStepKey) ?? steps[0]
@@ -301,6 +317,9 @@ function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; rea
         <div className="agent-job-diff-command-head">
           <strong>Step command diff</strong>
           <span className="field-note mono">{selected.monacoLanguage.toUpperCase()}</span>
+          <Segmented id={`job-diff-${documentId}-layout`} label="Command diff layout" value={view.sideBySide ? 'split' : 'inline'}
+            onChange={value => onSideBySide(value === 'split')}
+            segments={[{ value: 'split', label: 'Side by side' }, { value: 'inline', label: 'Inline' }]} />
         </div>
         <StepCommandDiffViewport
           step={selected}
@@ -457,17 +476,6 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
           >
             <Icon name="whitespace" /><span>Ignore Whitespace</span>
           </button>
-          <button
-            type="button"
-            className="object-diff-btn"
-            aria-pressed={!view.sideBySide}
-            disabled={!hasDiff}
-            onClick={() => jobDiff.toggleSideBySide(documentId)}
-            title={view.sideBySide ? 'Switch command diff to inline view' : 'Switch command diff to side-by-side view'}
-          >
-            <Icon name={view.sideBySide ? 'list-flat' : 'split-horizontal'} />
-            <span>{view.sideBySide ? 'Inline' : 'Side-by-Side'}</span>
-          </button>
         </>}
       </div>
     </div>
@@ -485,7 +493,8 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
         <FieldDiffTable rows={diff.general} leftTitle={leftCol} rightTitle={rightCol} differencesOnly={view.differencesOnly} ariaLabel="General job property differences" />
       </div>}
 
-      {hasDiff && view.section === 'steps' && <StepsDiffView view={view} onSelectStep={key => jobDiff.selectStep(documentId, key)} />}
+      {hasDiff && view.section === 'steps' && <StepsDiffView documentId={documentId} view={view} onSelectStep={key => jobDiff.selectStep(documentId, key)}
+        onSideBySide={sideBySide => jobDiff.setSideBySide(documentId, sideBySide)} />}
 
       {hasDiff && view.section === 'schedules' && <div className="agent-job-diff-scroll">
         {(() => {

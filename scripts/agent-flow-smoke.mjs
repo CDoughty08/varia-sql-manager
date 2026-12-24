@@ -185,6 +185,17 @@ try {
   await expect(percentage).toHaveText('100%')
   await job.getByRole('button', { name: 'Fit to view', exact: true }).click()
   await tree.scrollIntoViewIfNeeded()
+  // Vitals gives the graph its width and takes it back: the fitted graph stays whole in its pane.
+  const whole = async () => {
+    const pane = await tree.boundingBox(), boxes = await Promise.all([1, 2, 3].map(at => item(at).boundingBox()))
+    return boxes.every(box => box.x >= pane.x && box.y >= pane.y && box.x + box.width <= pane.x + pane.width && box.y + box.height <= pane.y + pane.height)
+  }
+  const narrow = (await tree.boundingBox()).width
+  await job.getByRole('button', { name: 'Hide Vitals panel', exact: true }).first().click()
+  await expect.poll(async () => (await tree.boundingBox()).width).toBeGreaterThan(narrow)
+  await showVitals.click()
+  await expect.poll(async () => (await tree.boundingBox()).width).toBe(narrow)
+  await expect.poll(whole).toBe(true)
 
   step = 'drag'
   // A ✗ port dragged onto a step sets Go to step: step 3's failure port (70 % across, at the node's foot) onto step 1. The tree items sit

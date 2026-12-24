@@ -117,8 +117,12 @@
 - **The job header speaks of one run:** Last Run and Duration in Job Properties now always describe the same run. When a run ends, its outcome, start and duration appear without a Reload, and a duration not read yet is a dash instead of an earlier run's.
 - **Reload asks before it discards:** in jobs, alerts, operators, proxies and credentials, **Reload** with unsaved changes now asks first, with the focus on **Keep Editing**. Without changes it reloads at once, as before.
 - **Edit steps in Flow in a small window:** the step editor comes into view when it opens under the graph, and the page scrolls with the mouse wheel. Closing the editor brings the graph back.
-- **History names the step that failed:** a failed run no longer blames the last step that ran when an earlier one failed and the job went on. For a step that ran several times, the difference from its usual time shows once, marked as the total.
-- **Tidier step options and times:** the retry sentence in a step's **More options** fits on one line, its text boxes share one width, and AM is no longer cut off in time fields.
+- **A steadier Flow view:** the graph fits itself again when Vitals, the step editor or a resized window changes its room, and stays where it is once you have moved it. The box that picks a run is now in the run's panel, so choosing **Run** moves nothing in the toolbar.
+- **Delete a step without a jump:** a notification with **Undo** names what changed, in place of a banner that pushed the list down. The keyboard focus goes to the list, so pressing Enter again no longer deletes the next step.
+- **History names the step that failed:** a failed run no longer blames the last step that ran when an earlier one failed and the job went on. For a step that ran several times, the difference from its usual time shows once, marked as the total. In a small window the run's steps stay readable, and the page scrolls.
+- **The open section's tab stays in view:** narrowing a job, a table's properties or another document with sections keeps the current tab in the strip. If you scroll it away, the button that lists the hidden tabs is highlighted.
+- **Job comparison layouts work at any width:** **Side by side** and **Inline** are a switch above the step command, and a narrow pane keeps the one you chose.
+- **Tidier step options and times:** **On success** and **On failure** show their choices whole, with any warning on full lines below them. A Parse result goes away when you change the step's type. The retry sentence in a step's **More options** fits on one line, its text boxes share one width, and AM is no longer cut off in time fields.
 
 #### SSIS Catalog
 

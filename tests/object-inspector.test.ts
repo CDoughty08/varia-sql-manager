@@ -149,6 +149,43 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(frame().hasAttribute('data-mod-held')).toBe(true)
   })
 
+  it('keeps the selected tab in view when the strip narrows, leaves a strip the user scrolled, and marks the button that holds it', () => {
+    const observers: { cb: () => void; target?: Element }[] = []
+    class StubResizeObserver {
+      private readonly entry: { cb: () => void; target?: Element }
+      constructor(cb: () => void) { this.entry = { cb }; observers.push(this.entry) }
+      observe(target: Element) { this.entry.target = target }
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', StubResizeObserver)
+    const el = mount(createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', tabs: makeTabs(5), activeTab: 'sec-5', onSelectTab: () => {}, platform: 'win32'
+    }))
+    const strip = el.querySelector<HTMLElement>('.inspector-tab-strip')!
+    const resize = (width: number) => {
+      Object.defineProperty(strip, 'clientWidth', { configurable: true, value: width })
+      act(() => { observers.filter(item => item.target === strip).forEach(item => item.cb()) })
+    }
+    const more = () => el.querySelector<HTMLElement>('.inspector-tab-more')!
+    setStripGeometry(strip, [100, 100, 100, 100, 100], 500)
+    resize(500)
+    expect(strip.scrollLeft).toBe(0)
+    resize(240)
+    expect(strip.scrollLeft).toBeGreaterThanOrEqual(260)
+    expect(more().hasAttribute('data-holds-selected')).toBe(false)
+    // A background document has no width: nothing moves, and the tab is still followed after it.
+    resize(0)
+    resize(200)
+    expect(strip.scrollLeft).toBeGreaterThanOrEqual(300)
+    // Scrolled back to the first tabs by the user: a resize leaves them there, and the button says where the current one is.
+    strip.scrollLeft = 0
+    act(() => { strip.dispatchEvent(new Event('scroll')) })
+    resize(180)
+    expect(strip.scrollLeft).toBe(0)
+    expect(more().hasAttribute('data-holds-selected')).toBe(true)
+    expect(more().getAttribute('aria-label')).toMatch(/hidden, with the current one, .+\)$/)
+  })
+
   it('hides the Vitals rail, sash, and toggle below 680 px container width without mutating open state', () => {
     const observers: (() => void)[] = []
     class StubResizeObserver {

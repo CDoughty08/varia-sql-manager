@@ -68,6 +68,9 @@ function problemText(problems: readonly AgentStepProblem[], key: string, field: 
   const notes = own.filter(problem => problem.severity === 'warning').map(problem => problem.message)
   return { ...error ? { error } : {}, ...notes.length ? { note: notes.join(' ') } : {} }
 }
+/** The ids of the messages a field shows, for a field whose messages are drawn away from it. */
+const messageIds = (text: { error?: string; note?: string }, id: string): string | undefined =>
+  [text.error && `${id}-error`, text.note && `${id}-note`].filter(Boolean).join(' ') || undefined
 function FieldMessages({ text, id }: { readonly text: { error?: string; note?: string }; readonly id: string }) {
   return <>
     {text.error && <p className="property-field-error" id={`${id}-error`} role="alert"><Icon name="error" />{text.error}</p>}
@@ -184,7 +187,7 @@ function RunAs({ step, model, editable, problems, update, id }: { readonly step:
   </div>
 }
 
-/** On success and On failure: an action, and for "Go to step" the step by its position. */
+/** On success and On failure: an action, and for "Go to step" the step by its position. Their messages are drawn under the two (`StepEditor`). */
 function Target({ state, step, which, editable, problems, update, id }: { readonly state: JobDocumentState; readonly step: AgentStepDraft; readonly which: 'onSuccess' | 'onFail'; readonly editable: boolean; readonly problems: readonly AgentStepProblem[]; readonly update: (patch: Partial<AgentStepDraft>) => void; readonly id: string }) {
   const steps = state.draft!.steps.steps
   const target = which === 'onSuccess' ? step.onSuccessTarget : step.onFailTarget
@@ -198,7 +201,7 @@ function Target({ state, step, which, editable, problems, update, id }: { readon
       <span>{which === 'onSuccess' ? 'On success' : 'On failure'}</span>
     </label>
     <div>
-      <select id={id} className="property-input" value={value} disabled={!editable} aria-invalid={text.error ? true : undefined}
+      <select id={id} className="property-input" value={value} disabled={!editable} aria-invalid={text.error ? true : undefined} aria-describedby={messageIds(text, id)}
         onChange={event => {
           const next = event.target.value
           if (next.startsWith('goto:')) update({ [which]: 4, [targetKey]: next.slice(5) } as Partial<AgentStepDraft>)
@@ -208,7 +211,6 @@ function Target({ state, step, which, editable, problems, update, id }: { readon
         {missing && <option value={value}>{stepTargetShort(state.draft!.steps, step, which === 'onSuccess' ? 'success' : 'fail')}</option>}
         {steps.map((item, at) => item.key === step.key ? null : <option key={item.key} value={`goto:${item.key}`}>{`Go to step ${at + 1}: ${item.name}`}</option>)}
       </select>
-      <FieldMessages text={text} id={id} />
     </div>
   </div>
 }
@@ -360,6 +362,7 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
   const types = model.subsystems?.length ? model.subsystems : [...mainTypes]
   const more = types.filter(type => !(mainTypes as readonly string[]).includes(type))
   const flowNote = problemText(problems, step.key, 'flow')
+  const successNote = problemText(problems, step.key, 'onSuccess'), failNote = problemText(problems, step.key, 'onFail')
   const name = problemText(problems, step.key, 'name'), command = problemText(problems, step.key, 'command'), server = problemText(problems, step.key, 'server')
   const proxy = step.proxyId ? model.proxies?.find(item => item.id === step.proxyId) : undefined
   const account = proxy ? proxy.identity ?? proxy.name : 'the SQL Server Agent service account'
@@ -376,12 +379,21 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
     const text = await service.loadStepScript(state.id, step.key)
     if (text !== undefined && !commandEditor.current?.replace(step.key, text)) service.updateStep(state.id, step.key, { command: text })
   }
-  return <div className="agent-step-edit" role="group" aria-label={`Step ${position + 1}: ${step.name || 'unnamed'}`}>
+  // Delete stays under the pointer and the focus while the next step takes this one's place, so a second Enter would delete that one too: the
+  // focus goes to the step now selected (List's list, Flow's docked editor), or with none left to Add step.
+  const remove = (from: HTMLElement) => {
+    const view = from.closest('[data-agent-steps]')
+    const next = count === 1 ? view?.querySelector<HTMLElement>('[data-add-step]')
+      : view?.querySelector<HTMLElement>('.agent-step-list [role="listbox"]') ?? view?.querySelector<HTMLElement>('.agent-step-edit')
+    service.deleteStepOf(state.id, step.key)
+    next?.focus({ preventScroll: true })
+  }
+  return <div className="agent-step-edit" role="group" tabIndex={-1} aria-label={`Step ${position + 1}: ${step.name || 'unnamed'}`}>
     <div className="agent-step-tools">
       <button type="button" disabled={!editable || position === 0} title={withKey('Move up', upKey)} onClick={() => service.moveStepBy(state.id, step.key, -1)}><Icon name="arrow-up" />Move up</button>
       <button type="button" disabled={!editable || position === count - 1} title={withKey('Move down', downKey)} onClick={() => service.moveStepBy(state.id, step.key, 1)}><Icon name="arrow-down" />Move down</button>
       <button type="button" disabled={!editable || state.draft!.steps.startKey === step.key} onClick={() => service.setStartStep(state.id, step.key)}><Icon name="pin" />Make Start step</button>
-      <button type="button" className="danger" disabled={!editable} onClick={() => service.deleteStepOf(state.id, step.key)}><Icon name="trash" />Delete</button>
+      <button type="button" className="danger" disabled={!editable} onClick={event => remove(event.currentTarget)}><Icon name="trash" />Delete</button>
     </div>
     <FieldMessages text={flowNote} id={`${id}-flow`} />
     <div className="agent-step-grid">
@@ -462,6 +474,8 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
         <Target state={state} step={step} which="onSuccess" editable={editable} problems={problems} update={update} id={`${id}-success`} />
         <Target state={state} step={step} which="onFail" editable={editable} problems={problems} update={update} id={`${id}-fail`} />
       </div>
+      <FieldMessages text={successNote} id={`${id}-success`} />
+      <FieldMessages text={failNote} id={`${id}-fail`} />
       <MoreOptions step={step} model={model} editable={editable} problems={problems} update={update} id={`${id}-more`} />
     </div>
   </div>
@@ -497,7 +511,7 @@ function ViewSwitch({ state, service, forced }: { readonly state: JobDocumentSta
   </span>
 }
 
-/** The Steps section: the delete banner, the list and the selected step's editor. */
+/** The Steps section: the list and the selected step's editor, or the steps as a graph. */
 export default function JobSteps(outer: StepsProps) {
   // A job with more steps than Varia reads keeps its steps as they are: they are listed, never saved.
   const props = outer.model.stepsTruncated ? { ...outer, editable: false } : outer
@@ -518,18 +532,11 @@ export default function JobSteps(outer: StepsProps) {
     service.moveStepTo(state.id, key, from >= 0 && from < index ? index - 1 : index)
   }
   const types = props.model.subsystems?.length ? props.model.subsystems : [...mainTypes]
-  const retargeted = deletion ? deletion.retargeted.map(key => steps.findIndex(step => step.key === key) + 1).filter(at => at > 0) : []
   const forced = useForcedColors()
   const switcher = <ViewSwitch state={state} service={service} forced={forced} />
   const flow = state.stepsView === 'flow' && !forced
   return <div className="agent-job-steps agent-job-steps-fill">
     {props.model.stepsTruncated && <p className="field-note" role="note"><Icon name="info" />{stepText.stepsTruncated}</p>}
-    {deletion && <div className="agent-step-banner" role="status">
-      <Icon name="trash" />
-      <span className="agent-step-banner-text">{[stepText.deleted(deletion.position + 1, deletion.deleted.name), stepText.retargeted(retargeted), deletion.startMoved ? stepText.startMoved : '', stepText.notYet].filter(Boolean).join(' ')}</span>
-      <button type="button" disabled={!editable} onClick={() => service.undoDeleteStep(state.id)}>{stepText.undo}</button>
-      <button type="button" aria-label="Dismiss" onClick={() => service.dismissDeletion(state.id)}><Icon name="close" /></button>
-    </div>}
     {flow ? <JobStepsFlow {...props} switcher={switcher} editor={(step, position) => <StepEditor {...props} step={step} position={position} problems={problems} />} /> : <div className="agent-step-body-wrap" data-agent-steps="">
       <ResizableSplit
         className="agent-job-steps-split"
@@ -585,7 +592,7 @@ export default function JobSteps(outer: StepsProps) {
           </div>
           <div className="agent-step-list-foot">
             <div className="agent-step-add">
-              <button type="button" disabled={!editable || steps.length >= agentLimits.stepsPerJob} title={steps.length >= agentLimits.stepsPerJob ? stepText.tooMany : undefined} onClick={() => service.addStepOf(state.id, adding)}><Icon name="add" />Add step</button>
+              <button type="button" disabled={!editable || steps.length >= agentLimits.stepsPerJob} title={steps.length >= agentLimits.stepsPerJob ? stepText.tooMany : undefined} data-add-step="" onClick={() => service.addStepOf(state.id, adding)}><Icon name="add" />Add step</button>
               <select className="property-input" aria-label="Type of the step to add" value={adding} disabled={!editable} onChange={event => setAdding(event.target.value)}>
                 {types.map(type => <option key={type} value={type}>{stepTypeShort(type)}</option>)}
               </select>

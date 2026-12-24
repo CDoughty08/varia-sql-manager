@@ -12,7 +12,7 @@ import { formatCount } from '../results/status'
 import { DocumentHeader, useHeaderVerbs, type Crumb, type HeaderVerb, type Verb } from './DocumentFrame'
 import {
   defaultInspectorVitals, inspectorStripFade, inspectorTabKey, measureStripTabs, offEdgeTabIds,
-  resolveTabShortcutTarget, revealSelectedTab, stepScrollDelta, stripClipState, tabShortcutDigit, tabShortcutLabel,
+  resolveTabShortcutTarget, revealSelectedTab, stepScrollDelta, stripClipState, tabInView, tabShortcutDigit, tabShortcutLabel,
   vitalsLimits, type InspectorSurface
 } from './object-inspector'
 import { useClearFieldHints } from './PropertyField'
@@ -174,6 +174,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   const [clip, setClip] = useState<{ start: boolean; end: boolean; overflow: boolean }>({ start: false, end: false, overflow: false })
   const [offEdge, setOffEdge] = useState<ReadonlySet<string>>(() => new Set())
   const [menuOpen, setMenuOpen] = useState(false)
+  // Whether the selected tab was in view when the strip was last read: a resize then keeps it there, and leaves a strip the user scrolled away.
+  const selectedInView = useRef(true)
 
   const focusTabButton = useCallback((tabId: string, preventScroll = false) => {
     const button = stripRef.current?.querySelector<HTMLElement>(`[role="tab"][data-inspector-tab="${CSS.escape(tabId)}"]`)
@@ -185,8 +187,13 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     if (!strip) return
     if (reveal) revealSelectedTab(strip)
     const metrics = { scrollLeft: strip.scrollLeft, clientWidth: strip.clientWidth, scrollWidth: strip.scrollWidth }
+    const boxes = measureStripTabs(strip)
     const nextClip = stripClipState(metrics)
-    const nextOff = offEdgeTabIds(metrics, measureStripTabs(strip))
+    const nextOff = offEdgeTabIds(metrics, boxes)
+    const selected = strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.dataset.inspectorTab
+    const box = boxes.find(item => item.id === selected)
+    // A strip in a hidden document has no width to say.
+    if (box && metrics.clientWidth > 0) selectedInView.current = tabInView(metrics, box)
     setClip(prev => prev.start === nextClip.start && prev.end === nextClip.end && prev.overflow === nextClip.overflow ? prev : nextClip)
     setOffEdge(prev => {
       if (prev.size === nextOff.size && [...prev].every(key => nextOff.has(key))) return prev
@@ -212,7 +219,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     const strip = stripRef.current
     if (!hasTabs || !strip) return
     syncStrip(true)
-    const observer = observeResize(strip, () => syncStrip(false))
+    const observer = observeResize(strip, () => syncStrip(selectedInView.current && strip.clientWidth > 0))
     return () => observer.dispose()
   }, [hasTabs, syncStrip])
 
@@ -349,6 +356,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
 
   const showShortcutCues = surface === 'peek' || (modHeld && hasFocus)
   const hiddenCount = offEdge.size
+  const selectedHidden = offEdge.has(currentId) ? currentTab?.title : undefined
   const narrow = containerWidth !== undefined && containerWidth <= vitalsLimits.narrowHideWidth
   const showVitals = !!vitals && vitalsOpen && !narrow
   const vitalsToggle = vitals && onVitalsOpenChange && !narrow ? (
@@ -420,9 +428,9 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
           <Icon name="chevron-right" />
         </button>
         <button ref={moreButtonRef} type="button" className="inspector-tab-more"
-          aria-haspopup="menu" aria-expanded={menuOpen}
-          aria-label={hiddenCount > 0 ? `More tabs (${formatCount(hiddenCount)} hidden)` : 'All tabs'}
-          title={hiddenCount > 0 ? `All sections (${formatCount(hiddenCount)} hidden)` : 'All sections'}
+          aria-haspopup="menu" aria-expanded={menuOpen} data-holds-selected={selectedHidden !== undefined || undefined}
+          aria-label={hiddenCount > 0 ? `More tabs (${formatCount(hiddenCount)} hidden${selectedHidden ? `, with the current one, ${selectedHidden}` : ''})` : 'All tabs'}
+          title={hiddenCount > 0 ? `All sections (${formatCount(hiddenCount)} hidden${selectedHidden ? `, with the current one, ${selectedHidden}` : ''})` : 'All sections'}
           onClick={() => setMenuOpen(open => !open)}>
           <span>{hiddenCount > 0 ? `+${formatCount(hiddenCount)}` : 'All'}</span>
           <Icon name="chevron-down" />

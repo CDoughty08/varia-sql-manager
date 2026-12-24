@@ -69,7 +69,7 @@ function model(names: readonly string[] = ['Check', 'Rebuild', 'Update']): FlowC
 function create(root: HTMLElement, failed = () => { throw new Error('Canvas initialization failed') }, shown = model(), selected = 0, extra: Partial<FlowCanvasOptions> = {}) {
   return new FlowCanvas({ root, model: shown, colors, selected, focused: false, editable: true, select() {}, open() {}, connect() {}, dropped() {}, cameraChanged() {}, failed, ...extra })
 }
-type Rendering = { draw(): void; resize(): void; pool: { active: Map<string, { resolution: number; styleKey: string }> }
+type Rendering = { draw(): void; host: { resize(): void }; pool: { active: Map<string, { resolution: number; styleKey: string }> }
   app: { canvas: HTMLCanvasElement; renderer: { resolution: number; gl: { drawingBufferWidth: number }; canvasText: { _activeTextures: Record<string, unknown> } } } }
 
 it('rasterizes labels at the displayed size and leaves no stale text keys over a long zoom', async () => {
@@ -115,7 +115,7 @@ it('draws again at a new display scale, caps the backing store at what the devic
     queries.at(-1)!.dispatchEvent(new Event('change'))
     expect(backing()).toEqual({ resolution: 16384 / 6000, actual: 16384 })
     gpu.allocatable = 8192
-    rendering.resize()
+    rendering.host.resize()
     expect(backing()).toEqual({ resolution: 8192 / 6000, actual: 8192 })
     const removeWatch = vi.spyOn(queries.at(-1)!, 'removeEventListener')
     canvas.dispose()
@@ -336,7 +336,7 @@ it("fits the loop and changed chips beside the lanes as well as the graph, in a 
   } finally { canvas.dispose(); frames.mockRestore() }
 })
 
-type Pressing = Moving & { drag?: unknown; width: number; rehome(): void }
+type Pressing = Moving & { drag?: unknown }
 
 it("treats macOS's Control+click as a right-click: it selects the step under it and starts no drag or connect", async () => {
   const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
@@ -405,14 +405,82 @@ it("keeps a chip beside a Go to step's → N badge, and a left chip off the Star
   } finally { canvas.dispose(); frames.mockRestore() }
 })
 
+/** A canvas whose pane can change size, and whether a step's box is wholly in it. */
+async function resizable(width: number, height: number, shown: FlowCanvasModel, selected = 0, extra: Partial<FlowCanvasOptions> = {}) {
+  const root = captured(document.createElement('div')), size = { width, height }
+  Object.defineProperty(root, 'clientWidth', { get: () => size.width }); Object.defineProperty(root, 'clientHeight', { get: () => size.height })
+  const canvas = create(root, undefined, shown, selected, extra), placed = canvas as unknown as Pressing & Rendering
+  await Promise.resolve()
+  const resize = (nextWidth: number, nextHeight = size.height) => { Object.assign(size, { width: nextWidth, height: nextHeight }); placed.host.resize() }
+  const inView = (index: number) => {
+    const node = shown.layout.nodes[index]!, { x, y, scale } = placed.camera
+    return x + node.x * scale >= 0 && x + (node.x + node.width) * scale <= size.width && y + node.y * scale >= 0 && y + (node.y + node.height) * scale <= size.height
+  }
+  return { root, canvas, placed, resize, inView }
+}
+
 it('keeps its place while its view has no width (a background tab) rather than zooming right out', async () => {
   const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
-  const canvas = create(sized(900, 600)), placed = canvas as unknown as Pressing
+  const { canvas, placed, resize } = await resizable(900, 600, model())
   try {
-    await Promise.resolve()
     const before = { ...placed.camera }
-    placed.width = 1
-    placed.rehome()
+    resize(0, 0)
+    expect(placed.camera).toEqual(before)
+    resize(900, 600)
     expect(placed.camera).toEqual(before)
   } finally { canvas.dispose(); frames.mockRestore() }
+})
+
+it('places the graph again when its pane changes size: as it opened, or fitted after Fit', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const { canvas, placed, resize, inView } = await resizable(1100, 600, model())
+  try {
+    const wide = { ...placed.camera }
+    // Vitals or the docked editor takes half the width, then gives it back.
+    resize(480)
+    expect([0, 1, 2].map(inView)).toEqual([true, true, true])
+    resize(1100)
+    expect(placed.camera).toEqual(wide)
+    canvas.fit()
+    const fitted = { ...placed.camera }
+    resize(300, 260)
+    expect(placed.camera.scale).toBeLessThan(fitted.scale)
+    expect([0, 1, 2].map(inView)).toEqual([true, true, true])
+    resize(1100, 600)
+    expect(placed.camera).toEqual(fitted)
+  } finally { canvas.dispose(); frames.mockRestore() }
+})
+
+it('leaves a view the user moved where it is when its pane changes size, but for the selected step it was showing', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const { root, canvas, placed, resize, inView } = await resizable(1100, 600, fifty(), 1)
+  try {
+    root.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }))
+    const moved = { ...placed.camera }
+    resize(1000)
+    expect(placed.camera).toEqual(moved)
+    // Too narrow for the selected step where it was: only as far as it needs.
+    resize(500)
+    expect(placed.camera).toMatchObject({ y: moved.y, scale: moved.scale })
+    expect(inView(1)).toBe(true)
+    // Scrolled away from the selected step, the view stays wherever the user put it.
+    root.dispatchEvent(new WheelEvent('wheel', { deltaY: 2000 }))
+    const away = { ...placed.camera }
+    resize(420, 400)
+    expect(placed.camera).toEqual(away)
+  } finally { canvas.dispose(); frames.mockRestore() }
+})
+
+it("places a restored view for the pane's size now, unless the user had moved it", async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const cameraChanged = vi.fn(), first = await resizable(1100, 600, model(), 0, { cameraChanged })
+  first.canvas.fit()
+  const fitted = cameraChanged.mock.lastCall![0]
+  first.canvas.dispose()
+  const again = await resizable(300, 260, model(), 0, { camera: fitted, revealSelected: false })
+  const kept = await resizable(300, 260, model(), 0, { camera: { ...fitted, placement: 'free' }, revealSelected: false })
+  try {
+    expect([0, 1, 2].map(again.inView)).toEqual([true, true, true])
+    expect(kept.placed.camera).toEqual({ x: fitted.x, y: fitted.y, scale: fitted.scale })
+  } finally { again.canvas.dispose(); kept.canvas.dispose(); frames.mockRestore() }
 })

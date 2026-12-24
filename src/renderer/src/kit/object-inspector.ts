@@ -97,6 +97,12 @@ export function revealSelectedTabOffset(metrics: StripMetrics, tab: Pick<TabBox,
   return Math.max(0, Math.min(maxScroll, tabRight + fade - metrics.clientWidth))
 }
 
+/** Whether the strip shows as much of a tab as it can: all of it, or a strip's width of one wider than the strip. */
+export function tabInView(metrics: StripMetrics, tab: Pick<TabBox, 'left' | 'width'>, fade: number = inspectorStripFade): boolean {
+  const shown = Math.min(tab.left + tab.width, metrics.scrollLeft + metrics.clientWidth) - Math.max(tab.left, metrics.scrollLeft)
+  return shown >= Math.min(tab.width, metrics.clientWidth - fade) - 2
+}
+
 /** Ids of tabs that are partially or wholly outside the strip's visible viewport. */
 export function offEdgeTabIds(metrics: StripMetrics, tabs: readonly TabBox[], tolerance = 2): ReadonlySet<string> {
   const viewLeft = metrics.scrollLeft

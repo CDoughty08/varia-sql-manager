@@ -14,7 +14,7 @@ import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import {
   chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentHeadingProblems, documentProgress, documentState, documentTab, documentVerb, editorSurface, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
-  liveGrid, part, placesDuring, quickInputRows, seeToast, statusBar, stepCardFlowGeometry, submitConnect, toolbarButton, unsavedMark
+  liveGrid, part, placesDuring, quickInputRows, seeToast, statusBar, stepCardFlowGeometry, submitConnect, toasts, toolbarButton, unsavedMark
 } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
@@ -345,11 +345,19 @@ try {
   expect((await calls('language.parse')).at(-1)).toMatchObject({ text: '-- Update statistics\nSELECT 3;' })
   await top.getByRole('button', { name: 'Make Start step', exact: true }).click()
   await list.getByRole('option', { name: /Check integrity/ }).click()
-  await job('Nightly').getByRole('group', { name: 'Step 2: Check integrity', exact: true }).getByRole('button', { name: 'Delete', exact: true }).click()
+  const listTop = (await list.boundingBox()).y
+  await job('Nightly').getByRole('group', { name: 'Step 2: Check integrity', exact: true }).getByRole('button', { name: 'Delete', exact: true }).focus()
+  await page.keyboard.press('Enter')
   await expect(list.getByRole('option')).toHaveCount(2)
-  await expect(job('Nightly').getByRole('status').filter({ hasText: "Deleted step 2 'Check integrity'." })).toBeVisible()
+  // The list keeps its place and takes the focus, so Enter again deletes nothing.
+  await expect(list).toBeFocused()
+  await page.keyboard.press('Enter')
+  const deleted = toasts(page).filter({ hasText: "Deleted step 2 'Check integrity'." })
+  await expect(deleted).toBeVisible()
+  await expect(list.getByRole('option')).toHaveCount(2)
+  expect((await list.boundingBox()).y).toBe(listTop)
   await page.screenshot({ path: 'artifacts/agent-job-steps.png' })
-  await job('Nightly').getByRole('button', { name: 'Undo', exact: true }).click()
+  await deleted.getByRole('button', { name: 'Undo', exact: true }).click()
   await expect(list.getByRole('option')).toHaveCount(3)
   await job('Nightly').getByRole('group', { name: 'Nightly actions', exact: true }).getByRole('button', { name: /^Save · [0-9]+ changes$/ }).click()
   await seeToast(page, 'The job was saved.')

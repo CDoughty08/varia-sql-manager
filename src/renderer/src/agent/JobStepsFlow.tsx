@@ -25,7 +25,7 @@ import Icon from '../Icon'
 import type { Camera } from '../plans/geometry'
 import type { FlowCanvas, FlowCanvasColors, FlowCanvasModel, FlowCanvasNode } from './FlowCanvas'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
-import { LastRunPanel, LiveRunPanel, RunPicker, useFlowRun } from './FlowRunPanel'
+import { LastRunPanel, LiveRunPanel, useFlowRun } from './FlowRunPanel'
 import { flowCamera, setFlowCamera } from './step-models'
 import { jobHistoryCopy } from './JobHistory'
 
@@ -278,11 +278,8 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
     if (canvas.current) canvas.current.reveal(selected); else released.current.reveal = true
   }, [selected])
   useLayoutEffect(() => place(cameraRef.current))
-  // The docked editor narrows the graph, as closing it widens it: the graph is placed again for its new width (Fit when it no longer fits).
-  // Watched on what the layout shows (an editor needs a step), so deleting the last step under the editor places it too.
+  // An editor needs a step, so deleting the last step under it closes it.
   const editing = !!state.stepEditor && !!selectedStep
-  const firstPlace = useRef(true)
-  useEffect(() => { if (firstPlace.current) { firstPlace.current = false; return } canvas.current?.recenter() }, [editing])
   // Stacked, the editor opens under the graph, below what shows: it scrolls into view, and closing it brings the graph back.
   const rootRef = useRef<HTMLDivElement>(null)
   const openEditor = useRef(false)
@@ -428,12 +425,11 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
         {([['targets', 'Steps'], ['last', 'Run'], ['live', 'Live run']] as const).map(([value, label]) => <button key={value} type="button" role="radio" className="segmented-option" data-show={value}
           aria-checked={shown === value} tabIndex={shown === value ? 0 : -1} disabled={value !== 'targets' && unsaved || value === 'live' && !running}
           title={value !== 'targets' && unsaved ? 'A new job has no runs to draw: save it first.' : value === 'live' && !running ? 'Live run shows while the job runs; it turns on by itself when the job starts.' : undefined}
-          onClick={() => service.setFlowOverlay(state.id, value)}>{value === 'live' && running && <Icon name="play" />}<TabLabel text={label} /></button>)}
+          onClick={() => service.setFlowOverlay(state.id, value)}>{value === 'live' && <Icon name="play" />}<TabLabel text={label} /></button>)}
       </span>
       <span className="visually-hidden" role="status">{showNotice}</span>
-      {shown === 'last' && <RunPicker state={state} service={service} />}
       <span className="agent-flow-sep" />
-      <button type="button" disabled={!editable || steps.length >= agentLimits.stepsPerJob} title={steps.length >= agentLimits.stepsPerJob ? stepText.tooMany : undefined}
+      <button type="button" data-add-step="" disabled={!editable || steps.length >= agentLimits.stepsPerJob} title={steps.length >= agentLimits.stepsPerJob ? stepText.tooMany : undefined}
         onClick={() => service.addStepOf(state.id, adding)}><Icon name="add" />Add step</button>
       <select className="property-input agent-flow-type" aria-label="Type of the step to add" value={adding} disabled={!editable} onChange={event => setAdding(event.target.value)}>
         {service.stepTypes(state.id).map(type => <option key={type} value={type}>{stepTypeShort(type)}</option>)}

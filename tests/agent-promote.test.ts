@@ -430,6 +430,47 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     }))
   })
 
+  it('shows the step commands in the layout its switch says at any width, and drops the overview slider while the command fits', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-dev'), server: 'DEV-SQL', displayName: 'DEV-SQL', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-prod'), server: 'PROD-SQL', displayName: 'PROD-SQL', engineEdition: 3 })
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: makeJobModel(), elapsedMs: 1 } }))
+    const created: Record<string, unknown>[] = [], updates: Record<string, unknown>[] = [], hosts: HTMLElement[] = []
+    const layoutChanged: (() => void)[] = []
+    let scrollHeight = 40
+    const nothing = () => ({ dispose() {} })
+    const modified = { getScrollHeight: () => scrollHeight, getLayoutInfo: () => ({ height: 200 }), onDidScrollChange: nothing, onDidLayoutChange: (listener: () => void) => { layoutChanged.push(listener); return nothing() } }
+    const monaco = {
+      ...fixture.monaco, Uri: { parse: (value: string) => ({ toString: () => value }) },
+      editor: {
+        ...fixture.monaco.editor,
+        createDiffEditor: (host: HTMLElement, options: Record<string, unknown>) => {
+          hosts.push(host); created.push(options)
+          return { createViewModel: () => ({ dispose() {} }), setModel() {}, updateOptions: (next: Record<string, unknown>) => { updates.push(next) }, getModifiedEditor: () => modified, dispose() {} }
+        },
+        createModel: (text: string) => ({ getValue: () => text, setValue() {}, updateOptions() {}, isDisposed: () => false, dispose() {} })
+      }
+    }
+    const diffId = fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-prod', jobName: 'Nightly ETL' })
+    await settled()
+    fixture.jobDiff.setSection(diffId, 'steps')
+    const host = await mount({ ...fixture, monaco } as unknown as Workbench, createElement(JobDiffDocument, { documentId: diffId }))
+    expect(created[0]).toMatchObject({ renderSideBySide: true, useInlineViewWhenSpaceIsLimited: false })
+    expect(hosts[0]!.hasAttribute('data-fits')).toBe(true)
+    scrollHeight = 900
+    layoutChanged.forEach(listener => listener())
+    expect(hosts[0]!.hasAttribute('data-fits')).toBe(false)
+
+    const layout = [...host.querySelectorAll<HTMLElement>('[role="radiogroup"]')].find(group => group.getAttribute('aria-label') === 'Command diff layout')!
+    const options = [...layout.querySelectorAll<HTMLElement>('[role="radio"]')]
+    expect(options.map(option => [option.textContent, option.getAttribute('aria-checked')])).toEqual([['Side by side', 'true'], ['Inline', 'false']])
+    await act(async () => { options[1]!.click(); await settled() })
+    expect(options.map(option => option.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+    expect(updates.at(-1)).toMatchObject({ renderSideBySide: false })
+  })
+
   it('enables Copy Job to Right Server when right job is notFound and creates a new job on destination', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())

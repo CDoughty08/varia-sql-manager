@@ -42,7 +42,7 @@ import {
   buildPromoteDraft, buildPromoteUpdateDraft, insertKeptDestinationStep, runPromotePreflight, suggestedPromoteJobName,
   type PromoteContext, type PromotePreflightReport, type PromoteSsisStatus
 } from '../../../shared/agent/job-promote.ts'
-import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
+import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, stepText, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
 import type { FlowFix } from '../../../shared/agent/flow.ts'
 import type { HistoryRunKey } from '../../../shared/agent/history.ts'
 import { runIsInProgress, type JobHistoryRun } from '../../../shared/agent/job-history.ts'
@@ -283,6 +283,8 @@ export function jobLastRunDuration(last: JobLastRun, history: Pick<JobHistorySta
 }
 /** A run's row can reach History a sample or two after the job reads as idle. */
 const lastRunSamples = 3
+/** The notification that offers a deleted step's Undo, one per document. */
+export const stepDeletionToastKey = (id: string): string => `agent.document.stepDeleted:${id}`
 
 export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> implements Disposable, CustomDocumentProvider {
   readonly kind = 'agentJob' as const
@@ -1098,7 +1100,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const steps = this.get(id)?.draft?.steps.steps ?? [], at = steps.findIndex(step => step.key === key)
     return this.canEditSteps(id) && at >= 0 && at + delta >= 0 && at + delta < steps.length
   }
-  /** Delete acts on the draft at once: steps that went to it quit reporting failure, the banner says which, and Undo puts it back. */
+  /** Delete acts on the draft at once: steps that went to it quit reporting failure, a notification says which, and its Undo puts it all back. */
   deleteStepOf(id: string, key: string): void {
     const state = this.get(id)
     if (!state?.draft || !this.canEditSteps(id)) return
@@ -1109,6 +1111,26 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.updateDraft(id, { steps: result.draft })
     // The last step gone, the docked editor has nothing to edit: it closes, rather than coming back on the next step added.
     this.patch(id, { deletion: result.deletion, step: next?.key, parse: undefined, ...state.stepFile?.running ? {} : { stepFile: undefined }, ...steps.length ? {} : { stepEditor: undefined } })
+    this.offerUndo(id, result.deletion)
+  }
+  /** The delete's notification, which waits until it is dismissed, undone, replaced by the next delete's or no longer true of the draft (`patch`). */
+  private offerUndo(id: string, deletion: StepDeletion): void {
+    const steps = this.get(id)?.draft?.steps.steps ?? []
+    const retargeted = deletion.retargeted.map(key => steps.findIndex(step => step.key === key) + 1).filter(at => at > 0)
+    this.options.notices?.notify({
+      key: stepDeletionToastKey(id), severity: 'info',
+      message: namedNotice(this.noticeName(id), [stepText.deleted(deletion.position + 1, deletion.deleted.name), stepText.retargeted(retargeted), deletion.startMoved ? stepText.startMoved : '', stepText.notYet].filter(Boolean).join(' ')),
+      // Running an action dismisses its toast first, so the deletion is the toast's own rather than the state's.
+      actions: [{ label: stepText.undo, run: () => {
+        if (!this.get(id)) return
+        this.show(id)
+        this.patch(id, { deletion })
+        if (this.canEditSteps(id)) { this.undoDeleteStep(id); return }
+        this.offerUndo(id, deletion)
+        this.feedback.say(id, namedNotice(this.noticeName(id), stepText.undoLater), 'warning')
+      } }],
+      onDismiss: () => this.dismissDeletion(id)
+    })
   }
   undoDeleteStep(id: string): void {
     const state = this.get(id)
@@ -1147,8 +1169,9 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!changed) return
     this.updateDraft(id, { steps: { ...state.draft.steps, steps } })
     if (envRefChanged) this.confirmPromoteSsisEnv(id, key)
-    if (state.parse?.key === key && patch.command !== undefined) this.patch(id, { parse: undefined })
-    if (state.stepFile?.key === key && !state.stepFile.running && (patch.command !== undefined || patch.subsystem !== undefined)) this.patch(id, { stepFile: undefined })
+    const retyped = patch.command !== undefined || patch.subsystem !== undefined
+    if (state.parse?.key === key && retyped) this.patch(id, { parse: undefined })
+    if (state.stepFile?.key === key && !state.stepFile.running && retyped) this.patch(id, { stepFile: undefined })
     if (reverifySsis) void this.verifyPromoteSsis(id).catch(onUnexpectedError)
   }
   /** Load from file… (AG-11, SSMS's Open… on a CmdExec or PowerShell step): main's open dialog and read (`openAgentStepScript`). Resolves the
@@ -1737,6 +1760,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
     this.feedback.clear(id)
+    this.options.notices?.dismissByKey(stepDeletionToastKey(id), { silent: true })
     this.rereadOn.delete(id)
     this.expectedJobs.delete(id)
     this.verbs.delete(id)
@@ -2278,6 +2302,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const next = { ...state, ...patch } as JobDocumentState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
+    if (state.deletion && !next.deletion) this.options.notices?.dismissByKey(stepDeletionToastKey(id), { silent: true })
     // The compare of a stale save is an answer the document waits for: it is drawn there, not said, and what was said before it goes.
     if (next.stale && !state.stale) this.feedback.drop(id)
     this.feedback.follow(id, next.stale || errorInDocument(next) ? undefined : next.error, () => {

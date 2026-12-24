@@ -20,6 +20,7 @@ import {
 import { uiFontFamily } from '../fonts'
 import { pressButton } from '../grid/selection'
 import { fit, zoomAt, type Camera } from '../plans/geometry'
+import type { FlowCameraState, FlowPlacement } from './step-models'
 import type { LabelPool } from '../plans/labels'
 
 export interface FlowCanvasColors {
@@ -72,7 +73,7 @@ export interface FlowCanvasOptions {
   /** macOS's Control+click is a right-click (it opens the step's menu), as in the results grid. */
   readonly platform?: Platform
   /** Where the camera was when this view's last canvas was released (Steps scrolled out of view): the new one opens there. */
-  readonly camera?: Camera
+  readonly camera?: FlowCameraState
   /** Bring the selected step into view on the first placement: a selection made before the canvas existed, or while it was released. */
   readonly revealSelected?: boolean
   /** A step was clicked (selected) or double-clicked (opened); right-click selects before MenuService opens the step's menu. */
@@ -81,7 +82,7 @@ export interface FlowCanvasOptions {
   /** A ✓ or ✗ port was dragged onto a step, or dropped on empty space (the action's submenu opens there). */
   connect(from: number, which: FlowWhich, to: number): void
   dropped(from: number, which: FlowWhich, clientX: number, clientY: number): void
-  cameraChanged(camera: Camera): void
+  cameraChanged(camera: FlowCameraState): void
   failed(): void
 }
 
@@ -114,7 +115,9 @@ export class FlowCanvas {
   private pool?: LabelPool<Text>
   private readonly fitted = new Map<string, string>()
   private camera: Camera = { x: 0, y: 0, scale: 1 }
-  private placed = false
+  private placement: FlowPlacement = 'home'
+  /** The view's size the camera was last placed for; none until the first. */
+  private placed?: { readonly width: number; readonly height: number }
   /** The pulse's animation frame and the current step's box it rings (none while no step runs or motion is reduced). */
   private pulseFrame = 0
   private pulseBox?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
@@ -162,14 +165,19 @@ export class FlowCanvas {
         this.labels = undefined
         this.front = undefined
       },
-      onResize: width => {
-        // The first size places the graph at 100 %, centred, from the top (Fit when it is wider than the view).
-        // The selection made before the canvas existed (List's, or before Retry) is revealed once the view has its size.
-        if (!this.placed && width > 1) {
-          this.placed = true
-          this.moveCamera(this.options.camera ?? this.home())
-          if (this.options.selected >= 0 && (this.options.revealSelected ?? true)) this.reveal(this.options.selected)
-        }
+      onResize: (width, height) => {
+        // A hidden view (its tab in the background) has no size to place by: home() would zoom right out.
+        if (width <= 1 || height <= 1) return
+        const before = this.placed
+        this.placed = { width, height }
+        if (before) { this.resized(before); return }
+        // The first size places the graph at 100 %, centred, from the top (Fit when it is wider than the view), or where the last canvas left
+        // it, for the size the view has now. The selection made before the canvas existed (List's, or before Retry) is then revealed.
+        const { camera } = this.options
+        this.placement = camera ? camera.placement ?? 'free' : 'home'
+        this.moveCamera(camera ?? this.home())
+        if (camera) this.place()
+        if (this.options.selected >= 0 && (this.options.revealSelected ?? true)) this.reveal(this.options.selected)
       },
       onDraw: () => this.draw(),
       onFailed: () => this.options.failed(),
@@ -181,7 +189,6 @@ export class FlowCanvas {
   private get width(): number { return this.host.width }
   private set width(value: number) { this.host.width = value }
   private get height(): number { return this.host.height }
-  private resize(): void { this.host.resize() }
   private invalidate(): void { this.host.invalidate() }
   setLiveTelemetry(active: boolean): void { this.host.setLiveTelemetry(active) }
   private syncTelemetryFromModel(model: FlowCanvasModel): void {
@@ -223,12 +230,15 @@ export class FlowCanvas {
   /** A zoom about a point, its scale kept within the limits before the camera is moved, so the point stays put. */
   private zoomAbout(x: number, y: number, factor: number): void {
     const scale = Math.max(this.minScale(), Math.min(3, this.camera.scale * factor))
-    this.moveCamera(zoomAt(this.camera, x, y, scale / this.camera.scale))
+    if (scale === this.camera.scale) return
+    this.moveCamera(zoomAt(this.camera, x, y, scale / this.camera.scale), 'free')
   }
-  private moveCamera(camera: Camera): void {
-    if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return
+  private moveCamera({ x, y, scale }: Camera, placement = this.placement): void {
+    const camera = { x, y, scale }
+    if (![x, y, scale].every(Number.isFinite) || scale <= 0) return
+    this.placement = placement
     this.camera = { ...camera, scale: Math.max(this.minScale(), Math.min(3, camera.scale)) }
-    this.options.cameraChanged({ ...this.camera })
+    this.options.cameraChanged({ ...this.camera, placement: this.placement })
     this.invalidate()
   }
 
@@ -240,30 +250,31 @@ export class FlowCanvas {
     if (this.connecting && model.flow !== this.options.model.flow) this.cancelConnect()
     Object.assign(this.options, { model, selected, focused, editable })
     this.syncTelemetryFromModel(model)
-    if (grew && this.placed && this.camera.scale === 1) this.rehome()
+    if (grew && this.placed) { this.place(); if (this.placement === 'home') this.reveal(selected) }
     this.invalidate()
   }
   colors(colors: FlowCanvasColors): void { this.options.colors = colors; this.invalidate() }
-  fit(): void { this.moveCamera(fit(this.bounds(), this.width, this.height)); this.host.requestRehydrate() }
-  /** Back to where the graph first showed (100 %, centred, or Fit when wider than the view), once the view has its new size: the docked editor opening or closing. */
-  recenter(): void {
-    this.host.owner.requestAnimationFrame(() => {
-      if (this.host.disposed) return
-      if (this.host.ready) {
-        this.resize()
-        this.rehome()
-      } else {
-        this.rehome()
-        this.host.requestRehydrate()
-      }
-    })
+  fit(): void { this.moveCamera(fit(this.bounds(), this.width, this.height), 'fit'); this.host.requestRehydrate() }
+  /** Places a graph the user has not moved for the view as it is now: fitted again after Fit, else x and the scale as first placed, the scroll kept. */
+  private place(): void {
+    if (this.width <= 1 || this.height <= 1) return
+    if (this.placement === 'fit') this.moveCamera(fit(this.bounds(), this.width, this.height))
+    else if (this.placement === 'home') this.moveCamera({ ...this.home(), y: this.camera.y })
   }
-  /** For a new width: x and the scale as placed first, the scroll kept, and the selected step (the one being edited) still in view. */
-  private rehome(): void {
-    // A hidden view (its tab in the background) has no width to place by: home() would zoom right out.
-    if (this.width <= 1) return
-    this.moveCamera({ ...this.home(), y: this.camera.y })
-    if (this.options.selected >= 0) this.reveal(this.options.selected)
+  /** The pane changed size (Vitals, the docked editor, a sash, the window): the graph is placed again, or, where the user moved it, only as far as
+   *  the selected step (the one being edited) needs to stay in the view it was in. */
+  private resized(before: { readonly width: number; readonly height: number }): void {
+    const { selected } = this.options
+    const kept = this.placement === 'home' || (before.width !== this.width || before.height !== this.height) && this.shows(selected, before)
+    this.place()
+    if (kept) this.reveal(selected)
+  }
+  /** A step's whole box is in a view of this size. */
+  private shows(index: number, { width, height }: { readonly width: number; readonly height: number }): boolean {
+    const node = this.options.model.layout.nodes[index]
+    if (!node) return false
+    const { x, y, scale } = this.camera, left = x + node.x * scale, top = y + node.y * scale
+    return left >= 0 && top >= 0 && left + node.width * scale <= width && top + node.height * scale <= height
   }
   zoom(factor: number): void { this.zoomAbout(this.width / 2, this.height / 2, factor); this.host.requestRehydrate() }
   /** 100%, about the middle of the view. */
@@ -314,7 +325,7 @@ export class FlowCanvas {
     const bounds = this.options.root.getBoundingClientRect()
     const multiplier = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.height : 1
     if (event.ctrlKey || event.metaKey) this.zoomAbout(event.clientX - bounds.left, event.clientY - bounds.top, Math.exp(-event.deltaY * multiplier * 0.005))
-    else this.moveCamera({ ...this.camera, x: this.camera.x - (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * multiplier, y: this.camera.y - (event.shiftKey ? 0 : event.deltaY) * multiplier })
+    else this.moveCamera({ ...this.camera, x: this.camera.x - (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * multiplier, y: this.camera.y - (event.shiftKey ? 0 : event.deltaY) * multiplier }, 'free')
   }
   private down = (event: PointerEvent) => {
     if (this.drag || this.connecting) return
@@ -341,7 +352,7 @@ export class FlowCanvas {
     if (this.drag?.id === event.pointerId) {
       const dx = event.clientX - this.drag.x, dy = event.clientY - this.drag.y
       if (Math.abs(dx) + Math.abs(dy) > 2) this.drag.moved = true
-      if (this.drag.moved) { this.moveCamera({ ...this.camera, x: this.camera.x + dx, y: this.camera.y + dy }); this.drag.x = event.clientX; this.drag.y = event.clientY }
+      if (this.drag.moved) { this.moveCamera({ ...this.camera, x: this.camera.x + dx, y: this.camera.y + dy }, 'free'); this.drag.x = event.clientX; this.drag.y = event.clientY }
       return
     }
     if (!event.buttons && event.pointerType !== 'touch') {

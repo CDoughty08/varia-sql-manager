@@ -3932,8 +3932,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-job-facts dd { margin: 0; }
 /* The job document's Steps (AG-6b): the steps list beside the selected step's editor. */
 .agent-job-steps { display: flex; flex-direction: column; gap: var(--varia-space-2); }
-.agent-step-banner { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); font-size: var(--varia-size-sm); border-left: 2px solid var(--varia-warningForeground); background: var(--varia-list-hoverBackground); }
-.agent-step-banner-text { flex: 1; }
 .agent-step-body { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: var(--varia-space-4); align-items: start; }
 .agent-step-list { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
 .agent-step-list [role="listbox"] { display: flex; flex-direction: column; gap: 1px; }
@@ -3955,6 +3953,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-step-add { display: flex; gap: var(--varia-space-1); }
 .agent-step-add select { width: auto; }
 .agent-step-edit { display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; }
+/* Outside, as the docked editor's fields reach its edge. */
+.agent-step-edit:focus-visible { outline-offset: var(--varia-space-0); }
 .agent-step-tools { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
 .agent-step-tools button.danger { color: var(--varia-errorForeground); }
 .agent-step-grid { display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -3975,6 +3975,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .agent-step-inline > .property-input.agent-step-path { flex: none; width: 100%; font-family: var(--varia-font-mono); }
 .agent-step-command { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .agent-step-command-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.agent-step-foot-targets { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-step-editor { position: relative; height: 220px; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); resize: vertical; overflow: hidden; min-height: 96px; }
 .agent-step-editor-host { position: absolute; inset: 0; }
 .agent-step-parse { font-size: var(--varia-size-sm); }
@@ -4093,7 +4094,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Show: Steps | Run | Live run, and Run's run box (mocks rx-flow-lastrun, rx-flow-running). */
 .agent-flow-label { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .agent-flow-show .segmented-option { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.agent-flow-run { width: auto; max-width: 260px; }
+.agent-flow-run { width: 100%; max-width: none; }
 .agent-flow-passes { width: 100%; font-size: var(--varia-size-sm); }
 .agent-flow-passes tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .agent-flow-agent-message { display: block; margin-top: var(--varia-space-1); font-size: var(--varia-size-xs); }
@@ -4215,8 +4216,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .document-sections { container: document-sections / inline-size; }
 .properties-fields { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 /* Catalog Properties: the maintenance note, its icon at the first line. */
-.ssis-catalog-fields > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
-.ssis-catalog-fields > .field-note > .codicon { display: inline-flex; flex: none; align-items: center; height: calc(var(--varia-size-xs) * 1.6); font-size: var(--varia-size-sm); }
+.ssis-catalog-fields > .field-note, .agent-step-edit .field-note:has(> .codicon) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
+.ssis-catalog-fields > .field-note > .codicon, .agent-step-edit .field-note > .codicon { display: inline-flex; flex: none; align-items: center; height: calc(var(--varia-size-xs) * 1.6); font-size: var(--varia-size-sm); }
 .property-field { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 360px); align-items: center; column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
 .property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-1); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
 .property-field[data-changed] .property-field-label { font-weight: 600; }
@@ -5136,7 +5137,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .lfv-details-head > button { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .lfv-message { flex: 1; margin: 0; padding: var(--varia-space-1) var(--varia-space-2); overflow: auto; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .lfv-message-empty { margin: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
-.agent-step-banner > button[aria-label="Dismiss"], .agent-last-run-head > button { justify-content: center; }
+.agent-last-run-head > button { justify-content: center; }
 .lfv-delete-jobs { max-height: 140px; margin: var(--varia-space-2) 0; overflow: auto; }
 .lfv-delete-scope { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0; padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); }
 .lfv-delete-older { display: flex; gap: var(--varia-space-1); padding-left: var(--varia-space-5); }
@@ -5383,6 +5384,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .inspector-tab-nav:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .inspector-tab-more { display: inline-flex; align-items: center; gap: var(--varia-space-0); height: 22px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .inspector-tab-more:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
+/* The current section's tab is out of the strip's view: its button says so in the tab's place. */
+.inspector-tab-more[data-holds-selected], .inspector-tab-more[data-holds-selected]:hover:not(:disabled) { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
 .inspector-tab-more[aria-expanded="true"] { border-color: var(--varia-chip-activeBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
 .inspector-tab-more:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .inspector-tab-nav > .codicon, .inspector-tab-more > .codicon { font-size: var(--varia-glyph-sm); }
@@ -6495,7 +6498,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 /* Job › Steps (fill layout + ResizableSplit + balanced 3-col step cards + full-height Monaco). */
 .inspector-pane-fill .agent-job-steps-fill { flex: 1; min-width: 0; min-height: 0; gap: 0; overflow: hidden; }
-.agent-job-steps-fill .agent-step-banner { flex: none; }
 .agent-job-steps-fill .agent-step-body-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .agent-job-steps-fill .agent-job-steps-split { flex: 1; min-width: 0; min-height: 0; }
 .agent-job-steps-fill .agent-step-list { background: var(--varia-sideBar-background); gap: 0; }
@@ -6533,8 +6535,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-editor { flex: 1; height: auto; min-height: 110px; resize: none; }
 .agent-job-steps-fill .varia-split-main .agent-step-ssis { flex: none; overflow: visible; }
 .agent-job-steps-fill .varia-split-main .agent-step-foot { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
-.agent-job-steps-fill .varia-split-main .agent-step-foot-targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); }
-.agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: max-content minmax(0, 1fr); }
+/* Side by side only where both lists show the usual choices ("Quit the job reporting failure") whole. */
+@container step-edit (min-width: 640px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); }
+  .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: max-content minmax(26ch, 1fr); }
+}
 .agent-job-steps-fill .varia-split-main .agent-step-foot-ok { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-successForeground); font-weight: 600; }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-bad { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-errorForeground); font-weight: 600; }
 @container step-edit (max-width: 440px) {
@@ -6543,8 +6548,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   /* The path needs the room: the status keeps its icon (and its name for screen readers and on hover). */
   .agent-job-steps-fill .varia-split-main .agent-ssis-status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-job-steps-fill .varia-split-main .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); align-items: stretch; }
-  .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-2); }
-  .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
 }
 /* Too narrow for two type labels side by side: one per line rather than truncated. */
 @container step-edit (max-width: 300px) {
@@ -6592,14 +6595,15 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-schedules-main .agent-schedule-facts > section { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
 
 /* Job › History (scoped under .agent-job-history-fill so FlowRunPanel.tsx keeps its 240px cap). */
-.agent-job-history-fill { flex: 1; min-width: 0; min-height: 0; gap: 0; overflow: hidden; }
+.agent-job-history-fill { flex: 1; min-width: 0; min-height: 0; gap: 0; overflow: hidden auto; }
 .agent-job-history-fill .agent-job-history-running { flex: none; padding: var(--varia-space-2) var(--varia-space-4); max-height: 180px; overflow-y: auto; }
 .agent-job-history-fill .agent-job-history-topbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-3); flex-wrap: wrap; padding: var(--varia-space-2) var(--varia-space-4); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .agent-job-history-fill .agent-job-history-summary { display: flex; align-items: center; gap: var(--varia-space-3); min-width: 0; }
 .agent-job-history-fill .agent-job-history-summary-text { display: flex; flex-direction: column; gap: 1px; font-size: var(--varia-size-sm); }
 .agent-job-history-fill .agent-job-history-summary-text .field-note { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .agent-job-history-fill .agent-job-history-controls { display: flex; align-items: center; gap: var(--varia-space-3); flex-wrap: wrap; }
-.agent-job-history-fill .agent-job-history-split { flex: 1; min-width: 0; min-height: 0; }
+/* The runs and the chosen one's steps keep room to read where the figures and the chart above them wrap: the section then scrolls. */
+.agent-job-history-fill .agent-job-history-split { flex: 1; min-width: 0; min-height: 320px; }
 .agent-job-history-fill .agent-job-history-rail { background: var(--varia-sideBar-background); }
 .agent-job-history-fill .agent-job-history-runs { flex: 1; min-height: 0; max-height: none; overflow-y: auto; padding: var(--varia-space-1); }
 .agent-job-history-fill .agent-job-history-runs button:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
@@ -14081,6 +14085,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .object-diff-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; overflow: clip; }
 .object-diff-editor-slot { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: clip; }
 .object-diff-monaco-host { position: absolute; inset: 0; }
+.object-diff-monaco-host[data-fits] .diffOverview .diffViewport { visibility: hidden; }
 /* Text comparisons. The tints of added and removed lines are faint, so that comments stay readable on them. The kind also
    shows in the + and - signs, in a bar in the margin as in a results comparison (side by side only: inline, the two margins
    sit next to each other), and in a thin mark where text went in or out between two characters. A tinted line keeps the current line's highlight in the margin alone. */
@@ -14444,8 +14449,9 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .agent-job-diff-step-detail { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .agent-job-diff-step-meta-wrap { flex: 0 1 auto; max-height: 44%; overflow: auto; padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-job-diff-step-detail-head { display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
+.agent-job-diff-command-head > .segmented { margin-left: auto; }
 .agent-job-diff-command-pane { flex: 1 1 0; min-height: 160px; display: flex; flex-direction: column; overflow: hidden; }
-.agent-job-diff-command-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: var(--varia-space-1) var(--varia-space-3); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
+.agent-job-diff-command-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .agent-job-diff-monaco { flex: 1 1 0; min-height: 120px; position: relative; overflow: clip; }
 .agent-job-diff-command-fallback { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); overflow: auto; }
 .agent-job-diff-command-col { padding: var(--varia-space-2) var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-1); }
@@ -14902,6 +14908,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .fleet-server-chip[aria-pressed="true"],
     .cap-chips-toggle[aria-pressed="true"],
     .inspector-tab-menu-item[aria-checked="true"],
+    .inspector-tab-more[data-holds-selected],
     .object-dialog-pages > button[aria-current="page"],
     .object-search-toggle[aria-pressed="true"],
     .dependencies-row[aria-selected="true"],

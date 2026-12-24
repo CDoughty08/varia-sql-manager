@@ -81,6 +81,21 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     expect(valueOf('.agent-job-steps-fill .agent-step-ok, .agent-job-steps-fill .agent-step-bad', 'white-space')).toBe('nowrap')
   })
 
+  it('sets On success and On failure side by side only where both lists show their choices, and a message icon on its first line', () => {
+    const targets = '.agent-job-steps-fill .varia-split-main .agent-step-foot-targets'
+    const wide = rules.filter(rule => rule.at.join(' ') === '@container step-edit (min-width: 640px)')
+    expect(valueOf('.agent-step-foot-targets', 'flex-direction')).toBe('column')
+    expect(valueOf(targets, 'grid-template-columns')).toBeUndefined()
+    expect(wide.find(rule => rule.selector === targets)?.declarations).toContainEqual({ property: 'grid-template-columns', value: 'repeat(2, minmax(0, 1fr))' })
+    expect(wide.find(rule => rule.selector === `${targets} .agent-step-row`)?.declarations).toContainEqual({ property: 'grid-template-columns', value: 'max-content minmax(26ch, 1fr)' })
+    expect(rules.find(rule => rule.selector.includes('.agent-step-edit .field-note:has(> .codicon)'))?.declarations).toContainEqual({ property: 'align-items', value: 'flex-start' })
+  })
+
+  it('keeps the runs and the chosen run readable on a short History page, which then scrolls', () => {
+    expect(valueOf('.agent-job-history-fill', 'overflow')).toBe('hidden auto')
+    expect(valueOf('.agent-job-history-fill .agent-job-history-split', 'min-height')).toBe('320px')
+  })
+
   it('prevents SSIS nested scrollers, stacks narrow SSIS/schedule fields, removes Create several columns cap, and keeps forced-colors selection visible', () => {
     const atValueOf = (atMatch: string, selector: string, property: string) =>
       rules.filter(rule => rule.at.some(at => at.includes(atMatch)) && rule.selector.replace(/\s+/g, ' ').trim() === selector)
@@ -287,6 +302,59 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     expect(fixture.jobDocuments.get(id)?.frame.section).toBe('steps')
   })
 
+  it("deletes a step with the keyboard once: the focus goes to the list, and the notification's Undo puts it back", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const jobModel: AgentJobDocumentModel = {
+      job: {
+        jobId: '11111111-1111-1111-1111-111111111111', name: 'Nightly', enabled: true, description: '', category: '[Uncategorized (Local)]', owner: 'sa',
+        emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0,
+        created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 1, startStepId: 1
+      },
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'],
+      steps: [{ id: 1, name: 'Check', subsystem: 'TSQL', command: 'SELECT 1', onSuccessAction: 3, onFailAction: 2 }, { id: 2, name: 'Load', subsystem: 'TSQL', command: 'SELECT 2', onSuccessAction: 3, onFailAction: 2 }],
+      alertsEditable: true, mail: { checked: false, sysadmin: true }, subsystems: ['TSQL']
+    }
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: jobModel, elapsedMs: 1 } as ActionDescribeResult }))
+    const id = fixture.jobDocuments.openJob('c1', 'Nightly'), jobDocuments = fixture.jobDocuments
+    await settled()
+    jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, section: 'steps' })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, theme: { getSnapshot: () => fixture.theme.state, subscribe: () => () => {} }, monaco: fakeMonaco(), platform: 'win32' } as unknown as Workbench, children: createElement(JobDocument, { documentId: id }) })); await settled() })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const names = () => jobDocuments.get(id)!.draft!.steps.steps.map(step => step.name)
+    const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('.agent-step-edit button')].find(item => item.textContent === name)!
+    const remove = async () => { button('Delete').focus(); await act(async () => { button('Delete').click(); await settled() }) }
+
+    // The last step goes on to a next step that is not there: one message, under both lists, named by the list it is about.
+    await act(async () => { jobDocuments.selectStep(id, 's2'); await settled() })
+    const success = [...host.querySelectorAll<HTMLSelectElement>('.agent-step-foot select')][0]!
+    const note = host.querySelector<HTMLElement>('.agent-step-foot > .field-note')!
+    expect(success.getAttribute('aria-describedby')).toBe(note.id)
+    expect(host.querySelectorAll('.agent-step-foot-targets .field-note')).toHaveLength(0)
+
+    await act(async () => { jobDocuments.selectStep(id, 's1'); await settled() })
+    await remove()
+    expect(names()).toEqual(['Load'])
+    // Another Enter is the list's, not the next step's Delete.
+    expect(document.activeElement).toBe(host.querySelector('.agent-step-list [role="listbox"]'))
+    const toast = fixture.notifications.getSnapshot().visible.find(item => item.message.includes("Deleted step 1 'Check'."))!
+    expect(toast.actions?.map(action => action.label)).toEqual(['Undo'])
+    // The last one leaves no list: Add step takes the focus.
+    await remove()
+    expect(names()).toEqual([])
+    expect((document.activeElement as HTMLElement).textContent).toBe('Add step')
+    const last = fixture.notifications.getSnapshot().visible.filter(item => item.message.includes('Deleted step'))
+    expect(last.map(item => item.message.includes("'Load'"))).toEqual([true])
+    await act(async () => { fixture.notifications.run(last[0]!.id, last[0]!.actions![0]!); await settled() })
+    expect(names()).toEqual(['Load'])
+    expect(fixture.notifications.getSnapshot().visible.filter(item => item.message.includes('Deleted step'))).toEqual([])
+  })
+
   it('preserves saved flowCamera on JobStepsFlow remount without calling revealSelected', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
@@ -319,7 +387,6 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
         update() {}
         colors() {}
         reveal(index: number) { reveals.push(index) }
-        recenter() {}
         dispose() {}
       }
     }))

@@ -73,9 +73,15 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
   const history = service.history
   const view = history.get(state.id)
   const ended = history.ended(state.id)
+  // Its place holds from the first read on, so picking another run or one with fewer facts moves nothing above it.
+  const heading = <>
+    <h4 id={`agent-flow-${state.id}-run`}>Run<span className="agent-flow-sec-right">
+      <button type="button" className="link-button" onClick={() => service.openHistory(state.id)}><Icon name="history" />Open in History</button></span></h4>
+    <RunPicker state={state} service={service} />
+  </>
   const failure = ended && <InlineError message={ended.message} code={ended.code} context={`History of ${model.job?.name ?? 'the job'} on ${state.server}`} actions={ended.code === 'PERMISSION_DENIED' ? [] : [{ label: 'Retry', run: () => history.refresh(state.id) }]} />
-  if (!view?.loaded) return <section className="agent-flow-sec">{failure || <p className="document-status" role="status"><Icon name="loading" spin />Reading the job's history…</p>}</section>
-  if (!run.run) return <section className="agent-flow-sec">{failure}<p className="field-note">{view.failedOnly ? `${jobHistoryCopy.noneFailed} History lists failed runs only; turn Failed off there to draw another run.` : 'This job has no runs in its history yet, so there is nothing to draw over the graph.'}</p></section>
+  if (!view?.loaded) return <section className="agent-flow-sec" aria-labelledby={`agent-flow-${state.id}-run`}>{heading}{failure || <p className="document-status" role="status"><Icon name="loading" spin />Reading the job's history…</p>}</section>
+  if (!run.run) return <section className="agent-flow-sec" aria-labelledby={`agent-flow-${state.id}-run`}>{heading}{failure}<p className="field-note">{view.failedOnly ? `${jobHistoryCopy.noneFailed} History lists failed runs only; turn Failed off there to draw another run.` : 'This job has no runs in its history yet, so there is nothing to draw over the graph.'}</p></section>
   const selected = run.run
   const outcomeRow = run.rows.find(row => row.stepId === 0)
   const failed = failedStep(run.rows)
@@ -86,8 +92,7 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
   const text = history.messageText(state.id)
   return <>
     <section className="agent-flow-sec" aria-labelledby={`agent-flow-${state.id}-run`}>
-      <h4 id={`agent-flow-${state.id}-run`}>Run<span className="agent-flow-sec-right">
-        <button type="button" className="link-button" onClick={() => service.openHistory(state.id)}><Icon name="history" />Open in History</button></span></h4>
+      {heading}
       <dl className="agent-flow-facts">
         <div className="agent-flow-fact"><dt>Started</dt><dd>{selected.started || '—'} (server time)</dd></div>
         <div className="agent-flow-fact"><dt>Duration</dt><dd>{selected.duration || (runIsInProgress(selected) ? 'In progress' : '—')}{usual !== undefined && ` · usual ${durationText(usual)}`}</dd></div>
@@ -122,7 +127,7 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
       <pre className="agent-job-history-message-text">{text}</pre>
       {view.notice && <p className="document-status" role="status">{view.notice}</p>}
     </section>}
-    <p className="field-note">Numbers on the edges are the order the run took them; a step that ran more than once shows {'×'}N and its last passes, and the table lists every pass. The box above the graph and History's list share one selected run.</p>
+    <p className="field-note">Numbers on the edges are the order the run took them; a step that ran more than once shows {'×'}N and its last passes, and the table lists every pass. The run box and History's list share one selected run.</p>
   </>
 }
 
@@ -162,7 +167,7 @@ export function LiveRunPanel({ state, model, run, flow, service }: { readonly st
 }
 
 /** The run box: the runs History lists, newest first; picking one picks it in History too. */
-export function RunPicker({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
+function RunPicker({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
   const view = service.history.get(state.id)
   const runs = view?.runs ?? []
   const selected = view?.selected ? historyRunKeyText(view.selected) : ''
