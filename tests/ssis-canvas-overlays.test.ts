@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
 import { CANVAS_TOP_INSET, computeFitCamera, computeResetCamera, computeRevealCamera, measureCanvasOverlays, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
-import { buildDataFlowScene, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { CARD_BADGE_HEIGHT, CARD_FIRST_BADGE_MIDDLE, CARD_SECOND_BADGE_MIDDLE, secondBadgeFits, TASK_HEIGHT } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { buildDataFlowScene, DF_CARD_HEADER_HEIGHT, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
 import DesignerSaveState from '../src/renderer/src/ssis-studio/canvas/DesignerSaveState'
 import { toolboxFits, toolboxHasRoom } from '../src/renderer/src/ssis-studio/canvas/package-designer-session-types'
@@ -250,8 +251,7 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-designer-headers')).toContain('container: ssis-designer / inline-size;')
     expect(rule('.ssis-designer-bar')).not.toContain('overflow-x')
     expect(css).toMatch(/@container ssis-designer \(max-width: 759px\) \{\s*\.ssis-sub-tab > \.tab-label \{/)
-    expect(css).toMatch(/@container ssis-designer \(max-width: 919px\) \{\s*\.ssis-run-compactable/)
-    expect(css).not.toMatch(/@media \(max-width: \d+px\) \{\s*\.ssis-(?:run-compactable|port-)/)
+    expect(css).not.toMatch(/@(?:media|container)[^{]*\{\s*\.ssis-port-target-(?:prefix|label)/)
     expect(rule('.ssis-params-tab')).toContain('container: ssis-params / inline-size;')
     // In half a window the run bar keeps its icons.
     expect(inContainer('ssis-designer (max-width: 439px)')).toMatch(/\.ssis-run-package > span:not\(\.codicon\) \{ position: absolute;/)
@@ -310,7 +310,29 @@ describe('designer layout rules', () => {
     const selected = at('>Run Selected<'), stop = at('ssis-stop-btn')
     expect(source.slice(selected, stop).match(/<button/g)).toHaveLength(1)
     expect(stop).toBeLessThan(at('>Pause at Start<'))
-    expect(source).toContain('<ReservedLabel text={runStatusLabels[status]} options={allRunStatusLabels} />')
+    expect(source).toContain('<ReservedLabel text={chip.label} options={allRunStatusLabels} />')
+  })
+
+  it('takes the labels of the Run Bar before it folds a button, Stop and the target last', () => {
+    const source = readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')
+    const step = (label: string) => Number(new RegExp(`overflowLabel\\((\\d)\\)[^>]*>(?:<ReservedLabel text=")?${label}`).exec(source)?.[1])
+    expect(['Import SSISDB', 'Problems', 'Output', 'Target:'].map(step)).toEqual([1, 1, 1, 1])
+    expect(['Pause at Start', 'Heat Map', 'Timeline'].map(step)).toEqual([2, 2, 2])
+    expect(['Stop', '\\{targetDisplayLabel', '\\{portabilityBadge.label'].map(step)).toEqual([3, 3, 4])
+    // A button without its label still says what it does.
+    for (const button of source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('overflowLabel('))) expect(button).toContain('aria-label=')
+    expect(css).toMatch(/\.ssis-port-target-label\[data-overflowed\] \+ \.ssis-port-target-label-compact,\s*\.ssis-port-badge-label\[data-overflowed\] \+ \.ssis-port-badge-compact-count \{ display: inline; \}/)
+  })
+
+  it('leaves a gap between the state and Heat Map badges of a box, and puts them side by side in a low one', () => {
+    const gap = CARD_SECOND_BADGE_MIDDLE - CARD_FIRST_BADGE_MIDDLE - CARD_BADGE_HEIGHT
+    expect(gap).toBeGreaterThanOrEqual(4)
+    // Clear of the heat meter along the bottom of the box and of a component's header.
+    for (const meter of [TASK_HEIGHT - 5, DF_CARD_HEADER_HEIGHT - 4]) expect(CARD_SECOND_BADGE_MIDDLE + CARD_BADGE_HEIGHT / 2).toBeLessThan(meter)
+    expect([44, TASK_HEIGHT].map(secondBadgeFits)).toEqual([false, true])
+    const engine = readFileSync('src/renderer/src/ssis-studio/canvas/SsisCanvasEngine.ts', 'utf8')
+    expect(engine.match(/const bh = CARD_BADGE_HEIGHT/g)).toHaveLength(2)
+    expect(engine.match(/node\.y \+ CARD_SECOND_BADGE_MIDDLE/g)).toHaveLength(2)
   })
 
   it('wraps the text of the connection cards of a remote host', () => {

@@ -8635,13 +8635,6 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-studio-run-bar { flex: none; min-height: 32px; display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; padding: 3px 8px; background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; scrollbar-width: none; }
 .ssis-studio-run-bar::-webkit-scrollbar { display: none; }
 .ssis-run-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); gap: 4px; white-space: nowrap; flex: none; }
-@container ssis-designer (max-width: 919px) {
-  .ssis-run-compactable > .ssis-run-compact-label,
-  .ssis-run-source-badge { display: none; }
-}
-@container ssis-designer (max-width: 759px) {
-  .ssis-run-compactable-md > .ssis-run-compact-label-md { display: none; }
-}
 /* With every button that can in More actions, the status keeps its icon and tooltip, and in half a window so does Run Package. */
 .ssis-studio-run-bar:not(:has([data-overflow-item]:not([data-overflowed]))) {
   & > .ssis-bar-sep, & > .ssis-run-timer > [data-icon] { display: none; }
@@ -8661,6 +8654,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-run-btn.is-pressed { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .ssis-run-status-chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; }
 .ssis-run-timer { display: inline-flex; align-items: center; gap: 4px; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); }
+.ssis-run-timer > :last-child { min-width: 7ch; }
 .ssis-sub-tab-count.is-warn { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
 
 .ssis-attach-chip { height: 22px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; border: 1px solid var(--varia-notificationsWarning-border); }
@@ -8707,7 +8701,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-filter-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
 .ssis-exec-meta-pid { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 7px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); white-space: nowrap; }
 .ssis-exec-output-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 18px; user-select: text; background: var(--varia-editor-background); }
-.ssis-exec-output-empty { padding: 14px 12px; color: var(--varia-descriptionForeground); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); }
+.ssis-exec-output-body:has(> .empty-state) { display: flex; flex-direction: column; }
+/* The panel under the canvas can be a few rows high. */
+.ssis-exec-output-dock .empty-state { flex: 1 0 auto; padding: var(--varia-space-2) var(--varia-space-4); font-family: var(--varia-font-ui); }
+.ssis-gantt-dock > .empty-state { flex: 1; overflow: auto; justify-content: safe center; }
 .ssis-exec-groups { display: flex; flex-direction: column; gap: 2px; padding: 2px 6px 6px; }
 .ssis-exec-group { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); overflow: hidden; }
 .ssis-exec-group.is-failed { border-left: 2px solid var(--varia-errorForeground); }
@@ -11231,30 +11228,6 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   color: var(--varia-foreground);
   overflow: hidden;
 }
-.ssis-gantt-empty {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 18px;
-  color: var(--varia-descriptionForeground);
-  font-size: var(--varia-size-xs);
-}
-.ssis-gantt-empty-copy {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.ssis-gantt-empty-copy > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.ssis-gantt-empty-copy strong {
-  color: var(--varia-settings-headerForeground);
-  font-size: var(--varia-size-sm);
-}
 .ssis-gantt-summary { font-size: var(--varia-size-xs); }
 .ssis-gantt-source-badge {
   font-weight: 600;
@@ -12499,17 +12472,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
 }
-@container ssis-designer (max-width: 919px) {
-  .ssis-port-target-prefix { display: none; }
-}
-@container ssis-designer (max-width: 759px) {
-  .ssis-port-target-label { display: none; }
-  .ssis-port-target-label-compact { display: inline; }
-}
-@container ssis-designer (max-width: 559px) {
-  .ssis-port-badge-label { display: none; }
-  .ssis-port-badge-compact-count { display: inline; }
-}
+/* The bar takes its labels away by its own room (ToolbarOverflow.tsx); the short forms stand in for two of them. */
+.ssis-port-target-label[data-overflowed] + .ssis-port-target-label-compact,
+.ssis-port-badge-label[data-overflowed] + .ssis-port-badge-compact-count { display: inline; }
 
 /* PR 8B-2: Remote Execution Host Options, Pairing & Host Management Modal, Tier 1 Reflected Extension Editor */
 .ssis-port-target-menu-footer {

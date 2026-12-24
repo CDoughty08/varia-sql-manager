@@ -32,7 +32,11 @@ import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
 import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
+import { canvasStatusLabels } from '../run-status-labels'
 import {
+  CARD_BADGE_HEIGHT,
+  CARD_FIRST_BADGE_MIDDLE,
+  CARD_SECOND_BADGE_MIDDLE,
   CONTAINER_HEADER_HEIGHT,
   CONTAINER_ICON_LEFT,
   CONTAINER_TITLE_LEFT,
@@ -41,6 +45,7 @@ import {
   hitTestScene,
   nodesInMarquee,
   resolveDropTargetContainer,
+  secondBadgeFits,
   type CanvasHitTarget,
   type ControlFlowScene,
   type DragReparentTarget,
@@ -1857,28 +1862,18 @@ export class SsisCanvasEngine {
         : status === 'failed'
           ? c.error
           : c.muted
-    const label = status === 'running'
-      ? 'Running'
-      : status === 'succeeded'
-        ? 'OK'
-        : status === 'failed'
-          ? 'Failed'
-          : status === 'skipped'
-            ? 'Skipped'
-            : status === 'cancelled'
-              ? 'Stopped'
-              : ''
+    const label = canvasStatusLabels[status]
     if (!label) return rightX
 
     const style = this.styled(this.styles.badge, tone)
     const iconSpace = status === 'succeeded' || status === 'failed' || status === 'running' ? 14 : 0
     const bw = Math.ceil(this.measure(label, style)) + 12 + iconSpace
     if (rightX - bw < minLeftX) return rightX
-    const bh = 18
+    const bh = CARD_BADGE_HEIGHT
     const bx = rightX - bw
     const by = Math.round(centerY - bh / 2)
 
-    g.roundRect(bx, by, bw, bh, 9)
+    g.roundRect(bx, by, bw, bh, bh / 2)
       .fill({ color: status === 'running' ? c.accentSurface : c.overlay, alpha: Math.min(1, alpha + 0.15) })
       .stroke({ color: tone, width: 1.25, alpha: 0.9 })
 
@@ -2052,11 +2047,11 @@ export class SsisCanvasEngine {
     const critDotSpace = metric.isCriticalPath ? 10 : 0
     const bw = Math.ceil(this.measure(label, style)) + 10 + critDotSpace
     if (rightX - bw < minLeftX) return rightX
-    const bh = 16
+    const bh = CARD_BADGE_HEIGHT
     const bx = rightX - bw
     const by = Math.round(centerY - bh / 2)
 
-    g.roundRect(bx, by, bw, bh, 8)
+    g.roundRect(bx, by, bw, bh, bh / 2)
       .fill({ color: tone, alpha: (this.options.colors.isDark ? 0.2 : 0.14) * Math.max(0.75, alpha) })
       .stroke({ color: tone, width: metric.isCriticalPath ? 1.4 : 1.1, alpha: 0.92 })
 
@@ -2181,7 +2176,7 @@ export class SsisCanvasEngine {
     let rightLimit = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, comp.id, comp.refId, comp.name)
     if (diffOverlay) {
-      rightLimit = this.drawDiffOverlayBadge(g, `dfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawDiffOverlayBadge(g, `dfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
     }
     if (node.errorCount > 0) {
       const errText = `! ${node.errorCount}`
@@ -2197,7 +2192,7 @@ export class SsisCanvasEngine {
       }
     }
     if (portTier && portTier !== 'nativeCrossPlatform' && !dimmed && this.camera.scale >= 0.35) {
-      rightLimit = this.drawPortabilityBadge(g, `dfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawPortabilityBadge(g, `dfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
     }
     if (node.errorCount === 0 && (comp.kind === 'DerivedColumn' || comp.kind === 'ConditionalSplit')) {
       const fxW = 22
@@ -2221,7 +2216,7 @@ export class SsisCanvasEngine {
       }
       let subRight = node.x + node.width - 10
       if (heatMetric && !dimmed && this.camera.scale >= 0.35) {
-        subRight = this.drawHeatBadge(g, `dfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + 39, alpha, true, putLabel)
+        subRight = this.drawHeatBadge(g, `dfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + CARD_SECOND_BADGE_MIDDLE, alpha, true, putLabel)
       }
       const subText = comp.displayLabel + (comp.columns.length > 0 ? ` · ${comp.columns.length} cols` : '')
       putLabel(`dfs:${node.id}`, this.fitText(subText, Math.max(36, subRight - textX), subStyle), textX, node.y + 31, subStyle, 0, alpha)
@@ -2579,13 +2574,17 @@ export class SsisCanvasEngine {
     let rightLimit = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
     if (diffOverlay) {
-      rightLimit = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
     }
     if (execStatus) {
-      rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
     }
     if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
-      rightLimit = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
+      rightLimit = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, putLabel)
+    }
+    const heatBelow = secondBadgeFits(node.height)
+    if (heatMetric && !heatBelow && this.camera.scale >= 0.35) {
+      rightLimit = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightLimit, minRightLimit, node.y + CARD_FIRST_BADGE_MIDDLE, alpha, false, putLabel)
     }
     if (node.executable.propertyExpressions.length > 0 && rightLimit - 24 >= minRightLimit) {
       const fxW = 24
@@ -2615,8 +2614,8 @@ export class SsisCanvasEngine {
       }
 
       let subRight = node.x + node.width - 10
-      if (heatMetric && this.camera.scale >= 0.35) {
-        subRight = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + 39, alpha, false, putLabel)
+      if (heatMetric && heatBelow && this.camera.scale >= 0.35) {
+        subRight = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + CARD_SECOND_BADGE_MIDDLE, alpha, false, putLabel)
       }
       const subText = node.executable.disabled
         ? `${spec.label} · Disabled`

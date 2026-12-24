@@ -830,7 +830,7 @@ export function SsisRunAndGanttVisual() {
           <p className="help-muted">
             {ganttSource === 'ssisdb'
               ? 'Imported historical SSISDB execution compared against 30-run baseline medians (works on Windows, Linux and macOS).'
-              : 'Live coalesce-safe spans captured from Local Windows, Local .NET, Remote Windows, or Hybrid Split runs; clicking any bar pans straight to that node on the canvas.'}
+              : 'Task times of a Local Windows, Local .NET, Remote Windows or Hybrid Split run, live while it runs; clicking any bar pans straight to that node on the canvas.'}
           </p>
         </div>
       </div>

@@ -206,6 +206,11 @@
 - **The right process when paused:** **Pause at Start** names the process the package really runs in, so you attach the matching debugger.
 - **Readable labels on data flow paths:** A row count or **Data Viewer** label too wide for the space between two components sits above them instead of covering them.
 - **Pairing choices that wrap:** The two connection types for a new remote execution host show their full descriptions without sideways scrolling.
+- **One name for each run state:** The Run Bar, the diagram, the output and the Data Viewers use the same words, so a stopped run is **Canceled** everywhere. A finished run under a second shows its milliseconds in the Run Bar instead of 00:00.0, and a capped Data Viewer says how many of the rows it shows, such as "the first 50,000 of 60,000 rows".
+- **The Run Bar shortens before it hides:** When space is short, buttons first lose their labels and keep their icons. They move to **More actions** only when the icons do not fit either.
+- **Clear badges with Heat Map on:** The state and the duration of a task no longer touch.
+- **Readable timelines of very short runs:** The time axis has fractions of a millisecond instead of repeating 0ms and 1ms, and tasks that start together are listed in the order they ran.
+- **Clear empty tabs under the diagram:** **Output**, **Problems** and **Timeline** show one centered message in plain words when they have nothing to list.
 <!-- ui-fixes:ssisrun -->
 
 #### Google BigQuery

@@ -3835,6 +3835,7 @@ export default function PackageDesignerTab({
       packageName={graphMeta.packageName || packageName}
       runId={execState?.runId}
       executionActive={execStatus === 'starting' || execStatus === 'paused' || execStatus === 'running'}
+      runStatus={execStatus}
       attachedSpecs={attachedViewers}
       liveViewers={liveViewers}
       onControl={async (runId, viewerId, action) => {

@@ -2,7 +2,7 @@
 // (Execution Performance Heat Map & Parallel Container Gantt Timeline — Local + SSISDB).
 // Erasable TypeScript so Node type stripping can import it directly in tests.
 import { z } from 'zod'
-import type { SsisExecutionSpan, SsisNodePerfStat, SsisPathRowCountUpdate } from './execution.ts'
+import { ssisRunStatusLabels, type SsisExecutionSpan, type SsisNodePerfStat, type SsisPathRowCountUpdate } from './execution.ts'
 
 export const ssisPerfLimits = {
   maxSpans: 2_000,
@@ -225,6 +225,11 @@ export function formatPerfDuration(ms: number): string {
   if (mins < 60) return `${mins}m ${secs}s`
   const hrs = Math.floor(mins / 60)
   return `${hrs}h ${mins % 60}m`
+}
+
+/** A label of a time axis `axisMs` long: a very short one has fractions of a millisecond, so no two labels are the same. */
+export function formatPerfTick(ms: number, axisMs: number): string {
+  return axisMs <= 10 ? `${Number(ms.toFixed(2))}ms` : formatPerfDuration(ms)
 }
 
 export function formatRowsPerSec(rps: number | null | undefined): string {
@@ -859,7 +864,6 @@ export function buildLocalPerfSnapshot(input: {
     warnings.push(`Local execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${input.totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown while per-node aggregates remain exact.`)
   }
 
-  const statusLabel = input.status === 'succeeded' ? 'Succeeded' : input.status === 'cancelled' ? 'Canceled' : 'Failed'
   return {
     source: 'local',
     isLive: false,
@@ -867,7 +871,7 @@ export function buildLocalPerfSnapshot(input: {
     runId: input.runId,
     packageName: input.packageName,
     status: input.status,
-    statusLabel,
+    statusLabel: ssisRunStatusLabels[input.status],
     capturedAt: new Date().toISOString(),
     totalDurationMs,
     criticalPathMs: critical.criticalPathMs,
@@ -1389,7 +1393,6 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     warnings.push(`Live execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown, and counts and durations cover only those until the run ends.`)
   }
 
-  const statusLabel = input.status === 'paused' ? 'Paused' : input.status === 'starting' ? 'Starting' : 'Running'
   return {
     source: 'local',
     isLive: true,
@@ -1397,7 +1400,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     runId: input.runId,
     packageName: input.packageName,
     status: input.status,
-    statusLabel,
+    statusLabel: ssisRunStatusLabels[input.status],
     capturedAt: new Date(nowMs).toISOString(),
     totalDurationMs,
     criticalPathMs: critical.criticalPathMs,

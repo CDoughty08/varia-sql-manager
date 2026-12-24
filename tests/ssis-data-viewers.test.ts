@@ -18,7 +18,8 @@ import { buildDataViewerId, ssisDataViewerLimits, type SsisDataViewerColumn, typ
 import { sqlTypeLabel } from '../src/renderer/src/grid/measure'
 import { selectAll } from '../src/renderer/src/grid/selection'
 import { buildDataViewerMarks, computeViewerDisplayOrder, dataViewerDescriptor, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
-import { viewerSampleNote } from '../src/renderer/src/ssis-studio/DataViewerPanel'
+import { viewerSampleNote, viewerStatusBadge } from '../src/renderer/src/ssis-studio/DataViewerPanel'
+import { canvasStatusLabels, runStatusChip } from '../src/renderer/src/ssis-studio/run-status-labels'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
 function fakeSsisHostProcess() {
@@ -1070,6 +1071,22 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(live.rows).toHaveLength(limit)
 
     expect(viewerSampleNote(live)).toBe('4,104 rows could not be shown and are missing here and from exports.')
+    // The rows left out are among the first ones, so the note counts them as read.
+    const capped = { ...live, rows: live.rows.slice(0, 10), omittedRows: 0, rowsCapped: true, totalRowsSeen: 60_000 }
+    expect(viewerSampleNote(capped)).toBe('Showing the first 10 of 60,000 rows.')
+    expect(viewerSampleNote({ ...capped, omittedRows: 5 })).toMatch(/Showing the first 15 of 60,000 rows\.$/)
+    expect(viewerSampleNote({ ...capped, bytesCapped: true })).toBe('Showing the first 10 of 60,000 rows, all that fit in the 32 MiB viewer limit.')
+    expect(viewerSampleNote({ ...capped, totalRowsSeen: 10 })).toBeUndefined()
+    expect(viewerSampleNote({ ...capped, totalRowsSeen: 10, state: 'streaming' })).toBe('Showing the first 10 rows.')
+  })
+
+  it('names a viewer\'s state as the Run Bar names the run once the run is over', () => {
+    expect(viewerStatusBadge('completed', false).label).toBe('Finished')
+    expect(viewerStatusBadge('completed', false, 'succeeded')).toEqual(runStatusChip('succeeded'))
+    expect(viewerStatusBadge('streaming', false, 'cancelled').label).toBe('Canceled')
+    expect(viewerStatusBadge('detached', false, 'succeeded').label).toBe('Detached')
+    expect(canvasStatusLabels.cancelled).toBe(runStatusChip('cancelled').label)
+    expect(canvasStatusLabels.failed).toBe(runStatusChip('failed').label)
   })
 
   it('has both engines start a new batch at the row limit main accepts', () => {

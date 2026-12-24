@@ -8,6 +8,8 @@ import CanvasSelectionOverflow, { type SelectionOverflowItem } from './canvas/Ca
 export const overflowItem = { 'data-overflow-item': '' } as const
 /** Marks a toolbar text that may be cut short, and goes entirely where less than a word of it would fit. */
 export const overflowText = { 'data-overflow-text': '' } as const
+/** Marks a label its toolbar takes away before it folds any button: all of step 1 first, then of step 2 and so on, until the rest fit. */
+export const overflowLabel = (step: 1 | 2 | 3 | 4) => ({ 'data-overflow-label': step })
 const shortestText = 56
 const overflowedAttribute = 'data-overflowed'
 // The More actions button's width (an icon button is --varia-control square), held by a probe while folding when the
@@ -43,11 +45,21 @@ function dropShortTexts(bar: HTMLElement): void {
   }
 }
 
+/** Takes marked labels out, a step at a time, until the toolbar fits. */
+function dropLabels(bar: HTMLElement): void {
+  const labels = [...bar.querySelectorAll<HTMLElement>('[data-overflow-label]')].filter(label => label.closest('[role="toolbar"], [data-overflow-toolbar]') === bar)
+  for (const step of [...new Set(labels.map(label => Number(label.dataset.overflowLabel)))].sort((a, b) => a - b)) {
+    if (!overflows(bar)) return
+    for (const label of labels) if (Number(label.dataset.overflowLabel) === step) label.setAttribute(overflowedAttribute, '')
+  }
+}
+
 /**
  * Folds the toolbar's marked buttons (`overflowItem`) into a More actions menu, last first, until the rest and the More
  * actions button fit its width; unmarked content (selects, search boxes, status chips) never folds. A folded button
  * stays mounted but not displayed, and its menu item clicks it, so its label, icon, toggle state and disabled state are
  * read from the button. It measures real layout, so a flexible spacer in the toolbar never counts as overflow.
+ * Marked labels (`overflowLabel`) go before any button folds, so a button keeps its icon in the toolbar as long as it can.
  * Marked text (`overflowText`) with room for less than a word goes first, leaving no gap where it was.
  * `keepTrigger`: the menu has actions of its own, so its button is there whether or not anything folds.
  */
@@ -59,6 +71,7 @@ export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[]
   const slot = [...bar.querySelectorAll<HTMLElement>('[data-overflow-trigger]')].find(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar) ?? bar
   const trigger = slot === bar ? null : slot.querySelector<HTMLElement>(':scope > button')
   if (trigger && !keepTrigger) trigger.style.display = 'none'
+  dropLabels(bar)
   dropShortTexts(bar)
   const fits = !overflows(bar)
   if (trigger) trigger.style.display = ''

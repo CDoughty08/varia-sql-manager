@@ -7,7 +7,7 @@ import type {
   SsisNodeExecutionStatus
 } from '../../../shared/ssis-studio/execution'
 import type { SsisDiagnosticItem } from '../../../shared/ssis-studio/diagnostics'
-import type { SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
+import { formatPerfDuration, type SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
 import {
   SSIS_TARGET_AUTO_ID,
   buildPortabilityBadge,
@@ -23,8 +23,8 @@ import TabLabel from '../kit/TabLabel'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
-import { allRunStatusLabels, runStatusLabels } from './run-status-labels'
-import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
+import { allRunStatusLabels, runStatusChip } from './run-status-labels'
+import ToolbarOverflow, { overflowItem, overflowLabel } from './ToolbarOverflow'
 import ExecutionTimelineDock from './ExecutionTimelineDock'
 import ExecutionOutputLog, {
   formatLogTime,
@@ -139,16 +139,9 @@ export function formatElapsed(ms: number): string {
   return `${pad2(mins)}:${pad2(secs)}.${tenths}`
 }
 
-function statusChipInfo(status: SsisExecutionStatus): { readonly tone: string; readonly icon: IconId; readonly spin?: boolean } {
-  switch (status) {
-    case 'starting': return { tone: 'info', icon: 'loading', spin: true }
-    case 'paused': return { tone: 'warn', icon: 'debug-pause' }
-    case 'running': return { tone: 'accent', icon: 'loading', spin: true }
-    case 'succeeded': return { tone: 'ok', icon: 'pass' }
-    case 'failed': return { tone: 'err', icon: 'error' }
-    case 'cancelled': return { tone: 'neutral', icon: 'circle-slash' }
-    default: return { tone: 'neutral', icon: 'circle-outline' }
-  }
+/** The Run Bar's time: a clock while the package runs, and for a finished run under a second the milliseconds the clock would round to 00:00.0. */
+export function formatRunTime(ms: number, finished: boolean): string {
+  return finished && ms < 1000 ? formatPerfDuration(ms) : formatElapsed(ms)
 }
 
 export default function RunBar({
@@ -255,7 +248,8 @@ export default function RunBar({
   const shownElapsedMs = isActive && startedAtMs !== undefined
     ? Math.max(0, liveNow - startedAtMs)
     : (elapsedMs ?? 0)
-  const chip = statusChipInfo(status)
+  const shownElapsed = formatRunTime(shownElapsedMs, !isActive && status !== 'idle' && elapsedMs !== undefined)
+  const chip = runStatusChip(status)
 
   const runBlocked = isActive || !!disabledReason
   const subsetBlocked = runBlocked || selectedCount === 0
@@ -378,7 +372,7 @@ export default function RunBar({
     {/* Before the buttons that fold first, so what a run changes in the bar never moves it. */}
     <button
       type="button"
-      className="ui-button ssis-run-btn ssis-stop-btn ssis-run-compactable-md"
+      className="ui-button ssis-run-btn ssis-stop-btn"
       data-control-variant="secondary"
       aria-label="Stop"
       disabled={!isActive}
@@ -386,13 +380,13 @@ export default function RunBar({
       onClick={onStop}
     >
       <Icon name="debug-stop" />
-      <span className="ssis-run-compact-label-md">Stop</span>
+      <span {...overflowLabel(3)}>Stop</span>
     </button>
 
     {onValidatePackage && <button
       type="button"
       {...overflowItem}
-      className="ui-button ssis-run-btn ssis-validate-btn ssis-run-compactable-md"
+      className="ui-button ssis-run-btn ssis-validate-btn"
       data-control-variant="secondary"
       disabled={validateBlocked}
       aria-label={validating ? 'Validating…' : 'Validate Package'}
@@ -400,13 +394,13 @@ export default function RunBar({
       onClick={onValidatePackage}
     >
       <Icon name={validating ? 'loading' : 'verified'} spin={validating} />
-      <span className="ssis-run-compact-label-md"><ReservedLabel text={validating ? 'Validating…' : 'Validate Package'} options={['Validating…', 'Validate Package']} /></span>
+      <span {...overflowLabel(2)}><ReservedLabel text={validating ? 'Validating…' : 'Validate Package'} options={['Validating…', 'Validate Package']} /></span>
     </button>}
 
     <button
       type="button"
       {...overflowItem}
-      className={`ui-button ssis-run-btn ssis-run-compactable-md${pauseAtStart ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn${pauseAtStart ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={pauseAtStart}
       aria-label="Pause at Start"
@@ -415,7 +409,7 @@ export default function RunBar({
       onClick={onTogglePauseAtStart}
     >
       <Icon name="debug-pause" />
-      <span className="ssis-run-compact-label-md">Pause at Start</span>
+      <span {...overflowLabel(2)}>Pause at Start</span>
     </button>
 
     {showPortabilitySplitPill && <div
@@ -447,8 +441,8 @@ export default function RunBar({
         }}
       >
         <Icon name={targetIcon} />
-        <span className="ssis-port-target-prefix">Target:</span>
-        <span className="ssis-port-target-label">{targetDisplayLabel}</span>
+        <span {...overflowLabel(1)} className="ssis-port-target-prefix">Target:</span>
+        <span {...overflowLabel(3)} className="ssis-port-target-label">{targetDisplayLabel}</span>
         <span className="ssis-port-target-label-compact">{targetCompactLabel}</span>
         <Icon name="chevron-down" />
       </button>
@@ -466,7 +460,7 @@ export default function RunBar({
         {effectivePortabilityLoading && !effectivePortabilityReport
           ? <Icon name="loading" spin />
           : <span className={`ssis-port-dot is-${portabilityBadge.tone}`} aria-hidden="true" />}
-        <span className="ssis-port-badge-label">{portabilityBadge.label}</span>
+        <span {...(portabilityBadge.compactCount ? overflowLabel(4) : {})} className="ssis-port-badge-label">{portabilityBadge.label}</span>
         {portabilityBadge.compactCount && <span className="ssis-port-badge-compact-count">{portabilityBadge.compactCount}</span>}
       </button>}
 
@@ -599,9 +593,9 @@ export default function RunBar({
     <span className="ssis-bar-sep" aria-hidden="true" />
 
     {/* A debugger pause is the state: its chip takes the status chip's place, which stays only to be read out. */}
-    <span className={debuggerBanner ? 'visually-hidden' : `ssis-pill ${chip.tone} ssis-run-status-chip`} title={runStatusLabels[status]} role="status" aria-live="polite">
+    <span className={debuggerBanner ? 'visually-hidden' : `ssis-pill ${chip.tone} ssis-run-status-chip`} title={chip.label} role="status" aria-live="polite">
       <Icon name={chip.icon} spin={chip.spin} />
-      <ReservedLabel text={runStatusLabels[status]} options={allRunStatusLabels} />
+      <ReservedLabel text={chip.label} options={allRunStatusLabels} />
     </span>
     {debuggerBanner}
 
@@ -611,7 +605,7 @@ export default function RunBar({
       data-testid="ssis-run-elapsed"
     >
       <Icon name="watch" />
-      <span>{formatElapsed(shownElapsedMs)}</span>
+      <span>{shownElapsed}</span>
     </span>
 
     <div className="ssis-bar-spacer" />
@@ -619,7 +613,7 @@ export default function RunBar({
     {onToggleHeatMap && <button
       type="button"
       {...overflowItem}
-      className={`ui-button ssis-run-btn ssis-heatmap-pill ssis-run-compactable-md${heatMapEnabled ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn ssis-heatmap-pill${heatMapEnabled ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={heatMapEnabled}
       aria-label="Heat Map"
@@ -631,28 +625,28 @@ export default function RunBar({
       onClick={onToggleHeatMap}
     >
       <Icon name="graph-line" />
-      <span className="ssis-run-compact-label-md"><ReservedLabel text="Heat Map" options={['Heat Map']} /></span>
+      <span {...overflowLabel(2)}><ReservedLabel text="Heat Map" options={['Heat Map']} /></span>
       {/* Only an import says where its metrics are from: a badge that came with every run would fold the buttons after it. */}
-      {hasPerfMetrics && perfImported && perfSourceLabel && <span className="ssis-sub-tab-count ssis-run-source-badge">{perfSourceLabel}</span>}
+      {hasPerfMetrics && perfImported && perfSourceLabel && <span {...overflowLabel(1)} className="ssis-sub-tab-count">{perfSourceLabel}</span>}
     </button>}
 
     {onOpenImportSsisDb && <button
       type="button"
       {...overflowItem}
-      className="ui-button ssis-run-btn ssis-run-compactable"
+      className="ui-button ssis-run-btn"
       data-control-variant="secondary"
       aria-label="Import SSISDB Run"
       title="Import historical execution telemetry and baselines from a connected SSISDB catalog"
       onClick={onOpenImportSsisDb}
     >
       <Icon name="history" />
-      <span className="ssis-run-compact-label">Import SSISDB</span>
+      <span {...overflowLabel(1)}>Import SSISDB</span>
     </button>}
 
     {onToggleTimeline && <button
       type="button"
       {...overflowItem}
-      className={`ui-button ssis-run-btn ssis-run-compactable-md${timelineOpen ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn${timelineOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={timelineOpen}
       aria-label="Timeline"
@@ -660,13 +654,13 @@ export default function RunBar({
       onClick={onToggleTimeline}
     >
       <Icon name="graph" />
-      <span className="ssis-run-compact-label-md"><ReservedLabel text="Timeline" options={['Timeline']} /></span>
+      <span {...overflowLabel(2)}><ReservedLabel text="Timeline" options={['Timeline']} /></span>
     </button>}
 
     {onToggleProblems && <button
       type="button"
       {...overflowItem}
-      className={`ui-button ssis-run-btn ssis-run-compactable${problemsOpen ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn${problemsOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={problemsOpen}
       aria-label="Problems"
@@ -674,7 +668,7 @@ export default function RunBar({
       onClick={onToggleProblems}
     >
       <Icon name="warning" />
-      <span className="ssis-run-compact-label"><ReservedLabel text="Problems" options={['Problems']} /></span>
+      <span {...overflowLabel(1)}><ReservedLabel text="Problems" options={['Problems']} /></span>
       {problemErrorCount > 0 && <span className="ssis-sub-tab-count is-err" title={`${problemErrorCount} ${problemErrorCount === 1 ? 'error' : 'errors'}`}>{problemErrorCount}</span>}
       {problemWarningCount > 0 && <span className="ssis-sub-tab-count is-warn" title={`${problemWarningCount} ${problemWarningCount === 1 ? 'warning' : 'warnings'}`}>{problemWarningCount}</span>}
       {problemErrorCount === 0 && problemWarningCount === 0 && totalProblems > 0 && <span className="ssis-sub-tab-count" title={`${problemInfoCount} info`}>{totalProblems}</span>}
@@ -683,7 +677,7 @@ export default function RunBar({
     <button
       type="button"
       {...overflowItem}
-      className={`ui-button ssis-run-btn ssis-run-compactable${execOutputOpen ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn${execOutputOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={execOutputOpen}
       aria-label="Build & Execution Output"
@@ -691,7 +685,7 @@ export default function RunBar({
       onClick={onToggleOutput}
     >
       <Icon name="output" />
-      <span className="ssis-run-compact-label"><ReservedLabel text="Output" options={['Output']} /></span>
+      <span {...overflowLabel(1)}><ReservedLabel text="Output" options={['Output']} /></span>
       {errorCount > 0 && <span className="ssis-sub-tab-count is-err" title={`${errorCount} ${errorCount === 1 ? 'error' : 'errors'}`}>{errorCount}</span>}
       {warningCount > 0 && <span className="ssis-sub-tab-count is-warn" title={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`}>{warningCount}</span>}
     </button>

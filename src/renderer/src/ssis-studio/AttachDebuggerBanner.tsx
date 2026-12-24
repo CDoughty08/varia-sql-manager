@@ -7,7 +7,8 @@ import Icon from '../Icon'
 import ReservedLabel from '../kit/ReservedLabel'
 import StateChipPopover from '../kit/StateChipPopover'
 import type { SsisExecutionTargetKind } from '../../../shared/ssis-studio/portability'
-import { allRunStatusLabels, runStatusLabels } from './run-status-labels'
+import { ssisRunStatusLabels } from '../../../shared/ssis-studio/execution'
+import { allRunStatusLabels } from './run-status-labels'
 
 /** The process a run pauses in. A Hybrid Split pauses in the local .NET runner, which sends single tasks to the remote host. */
 function pausedProcess(kind: SsisExecutionTargetKind | undefined, band: string | undefined): { readonly name: string; readonly detail: string } {
@@ -84,7 +85,7 @@ export default function AttachDebuggerBanner({
     triggerClassName="ui-button ssis-run-btn ssis-run-status-chip ssis-attach-chip"
     triggerTitle={message ?? 'Waiting for debugger — attach and click Resume'}
     triggerAriaLabel={`Paused at Start, Host PID ${ssisHostPid}. Toggle debugger attach details.`}
-    triggerContent={<><Icon name="debug-pause" /><ReservedLabel text={runStatusLabels.paused} options={allRunStatusLabels} /></>}
+    triggerContent={<><Icon name="debug-pause" /><ReservedLabel text={ssisRunStatusLabels.paused} options={allRunStatusLabels} /></>}
     popoverClassName="ssis-attach-banner"
     popoverRole="status"
     popoverAriaLive="polite"

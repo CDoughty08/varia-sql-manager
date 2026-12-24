@@ -9,6 +9,7 @@ import type {
 } from '../../../shared/ssis-studio/diagnostics'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
@@ -198,13 +199,11 @@ export default function ProblemsPanel({
     </div>}
 
     <div className="ssis-problems-list" role="list" aria-label="Package diagnostics">
-      {filtered.length === 0 ? <div className="ssis-exec-output-empty">
-        {linting
-          ? 'Running offline SSIS Best-Practices Linter…'
-          : combined.length === 0
-            ? 'No problems detected by the offline Best-Practices Linter. Click Validate Package to run live SSIS COM validation on demand.'
-            : 'No problems match the active severity, source, or text filter.'}
-      </div> : filtered.map((diag, idx) => {
+      {filtered.length === 0 ? linting
+        ? <EmptyState icon="loading" title="Checking the package…" />
+        : combined.length === 0
+          ? <EmptyState icon="pass" title="No problems found" detail="The offline checks found nothing. Validate also checks the package with the SSIS runtime." />
+          : <EmptyState icon="filter" title="No matching problems" detail="No problem matches the severity, source and text filters." /> : filtered.map((diag, idx) => {
         const jumpable = !!(diag.nodeId || diag.refId || diag.parentTaskId || diag.surface === 'connections')
         const targetLabel = diag.objectName || diag.subComponent || diag.surface || packageName
         const rowKey = `${diag.source}:${diag.code}:${diag.nodeId ?? diag.refId ?? ''}:${idx}`

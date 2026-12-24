@@ -14,6 +14,11 @@ export type SsisExecutionStatus = typeof ssisExecutionStatuses[number]
 export const ssisNodeExecutionStatuses = ['pending', 'running', 'succeeded', 'failed', 'skipped', 'cancelled'] as const
 export type SsisNodeExecutionStatus = typeof ssisNodeExecutionStatuses[number]
 
+/** The one word for each state of a run, wherever it is shown. */
+export const ssisRunStatusLabels: Readonly<Record<SsisExecutionStatus, string>> = {
+  idle: 'Idle', starting: 'Starting', paused: 'Paused', running: 'Running', succeeded: 'Succeeded', failed: 'Failed', cancelled: 'Canceled'
+}
+
 export const ssisExecutionLogLevels = ['error', 'warning', 'info', 'progress', 'rows'] as const
 export type SsisExecutionLogLevel = typeof ssisExecutionLogLevels[number]
 

@@ -17,6 +17,7 @@ import {
   computePeakParallelism,
   formatDeltaPercent,
   formatPerfDuration,
+  formatPerfTick,
   formatRowsPerSec,
   ssisPerfLimits,
   ssisPerfListRunsSchema,
@@ -592,6 +593,10 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
 
     expect(formatPerfDuration(45)).toBe('45ms')
     expect(formatPerfDuration(1420)).toBe('1.42s')
+    // Every axis has five different labels, the shortest ones too.
+    const axis = (max: number) => [0, 0.25, 0.5, 0.75, 1].map(part => formatPerfTick(max * part, max))
+    expect(axis(1)).toEqual(['0ms', '0.25ms', '0.5ms', '0.75ms', '1ms'])
+    for (const max of [1, 3, 7, 10, 11, 999, 1001, 61_000]) expect(new Set(axis(max)).size, String(max)).toBe(5)
     expect(formatPerfDuration(125_000)).toBe('2m 5s')
     expect(formatRowsPerSec(48_611)).toBe('48.6k/s')
     expect(formatDeltaPercent(42)).toBe('+42% vs avg')
@@ -702,6 +707,18 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     expect(rowsBefore.length).toBe(5)
     const rowsCollapsed = buildTimelineRows(snap, false, new Set(['seq-main']))
     expect(rowsCollapsed.length).toBe(1)
+  })
+
+  it('lists tasks that started in the same millisecond in run order', () => {
+    const task = (nodeId: string, startedAtMs: number, endedAtMs: number, parentNodeId = 'pkg') => ({ nodeId, ...(nodeId === 'pkg' ? {} : { parentNodeId }), executableName: nodeId, kind: nodeId === 'pkg' ? 'Package' : 'Task', status: 'succeeded' as const, startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs })
+    const names = (tasks: ReturnType<typeof task>[]) => {
+      // As the Windows host sends them: runs as they ended, totals by start and id.
+      const nodeStats = [...tasks].sort((a, b) => a.startedAtMs - b.startedAtMs || a.nodeId.localeCompare(b.nodeId)).map(({ startedAtMs, endedAtMs, durationMs, ...rest }) => ({ ...rest, minStartMs: startedAtMs, maxEndMs: endedAtMs, totalDurationMs: durationMs, executionCount: 1 }))
+      const spans = tasks.map(item => ({ ...item, spanId: `${item.nodeId}#1`, iterationIndex: 1 }))
+      return buildTimelineRows(buildLocalPerfSnapshot({ packageId: 'p', packageName: 'P', runId: 'r', status: 'succeeded', elapsedMs: 1, spans, nodeStats, spansTruncated: false, totalSpanCount: spans.length }), false, new Set()).map(row => row.name)
+    }
+    expect(names([task('Parallel Prep', 0, 0), task('Finalize Tag', 0, 0), task('pkg', 0, 0)])).toEqual(['pkg', 'Parallel Prep', 'Finalize Tag'])
+    expect(names([task('Prep', 0, 0), task('Archive', 0, 1), task('pkg', 0, 1)])).toEqual(['pkg', 'Prep', 'Archive'])
   })
 
   it('renders RunBar Heat Map pill, Import SSISDB Run button, and ExecutionOutputDock Timeline tab', () => {

@@ -32,6 +32,12 @@ export const CONTAINER_COLLAPSED_WIDTH = 240
 /** A collapsed container is its header, so the toggle and the title stay where they were. */
 export const CONTAINER_COLLAPSED_HEIGHT = CONTAINER_HEADER_HEIGHT
 export const PORT_RADIUS = 6
+/** The badges at the right of a task or component box: the state's and the Heat Map's are one height, with a gap between the two rows. */
+export const CARD_BADGE_HEIGHT = 16
+export const CARD_FIRST_BADGE_MIDDLE = 22
+export const CARD_SECOND_BADGE_MIDDLE = 42
+/** Whether a box is high enough for the second row; in a lower one its badge goes beside the first, as in a container's header. */
+export const secondBadgeFits = (cardHeight: number) => cardHeight >= CARD_SECOND_BADGE_MIDDLE + CARD_BADGE_HEIGHT / 2 + 4
 export const COLLAPSE_BTN_SIZE = 18
 /** Where the icon and the title of a container header start, after the collapse toggle. */
 export const CONTAINER_ICON_LEFT = 32

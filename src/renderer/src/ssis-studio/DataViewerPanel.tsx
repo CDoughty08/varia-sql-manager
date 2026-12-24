@@ -10,15 +10,16 @@ import {
   type SsisDataViewerAttachSpec,
   type SsisDataViewerColumn,
   type SsisDataViewerExportFormat,
-  type SsisDataViewerExportResult
+  type SsisDataViewerExportResult,
+  type SsisExecutionStatus
 } from '../../../shared/ssis-studio/execution'
-import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import ReservedLabel from '../kit/ReservedLabel'
 import ResizableDock from '../kit/ResizableDock'
 import SearchField from '../kit/SearchField'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
+import { runStatusChip, type RunStatusChip } from './run-status-labels'
 import ToolbarOverflow, { overflowItem, overflowText } from './ToolbarOverflow'
 import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
 
@@ -52,6 +53,8 @@ export interface DataViewerPanelProps {
   readonly packageName: string
   readonly runId?: string
   readonly executionActive: boolean
+  /** The state of the run `runId`. */
+  readonly runStatus?: SsisExecutionStatus
   readonly attachedSpecs: readonly SsisDataViewerAttachSpec[]
   readonly liveViewers: Readonly<Record<string, SsisLiveDataViewerState>>
   readonly onControl: (runId: string, viewerId: string, action: SsisDataViewerAction) => Promise<void>
@@ -69,9 +72,11 @@ export interface DataViewerPanelProps {
   readonly dockLayout?: DockLayoutControl
 }
 
-function viewerStatusBadge(state: string, paused: boolean): { readonly label: string; readonly tone: string; readonly icon: IconId } {
+/** `ended`: how the viewer's run ended, which is then the viewer's state too. A path that ends before its run has finished. */
+export function viewerStatusBadge(state: string, paused: boolean, ended?: SsisExecutionStatus): RunStatusChip {
   if (state === 'detached') return { label: 'Detached', tone: 'neutral', icon: 'debug-disconnect' }
-  if (state === 'completed') return { label: 'Completed', tone: 'ok', icon: 'pass' }
+  if (ended) return runStatusChip(ended)
+  if (state === 'completed') return { label: 'Finished', tone: 'ok', icon: 'pass' }
   if (state === 'paused' || paused) return { label: 'Paused', tone: 'warn', icon: 'debug-pause' }
   if (state === 'stepping') return { label: 'Stepping', tone: 'info', icon: 'arrow-right' }
   if (state === 'streaming') return { label: 'Streaming', tone: 'accent', icon: 'eye' }
@@ -90,11 +95,10 @@ export function viewerSampleNote(live: SsisLiveDataViewerState): string | undefi
   if (live.omittedRows) {
     stripParts.push(`${live.omittedRows.toLocaleString()} ${live.omittedRows === 1 ? 'row' : 'rows'} could not be shown and ${live.omittedRows === 1 ? 'is' : 'are'} missing here and from exports.`)
   }
-  if (live.rowsCapped) {
-    stripParts.push(`Sample capped at ${ssisDataViewerLimits.maxRowsPerViewer.toLocaleString()} rows.`)
-  }
-  if (live.bytesCapped) {
-    stripParts.push('Host tap memory cap (32 MiB) reached; pipeline continues streaming unaffected.')
+  const kept = live.rows.length + live.omittedRows, more = live.totalRowsSeen > kept
+  // A path of exactly the limit's rows is capped too, but nothing is left out of it.
+  if (live.bytesCapped || (live.rowsCapped && (more || live.state !== 'completed'))) {
+    stripParts.push(`Showing the first ${kept.toLocaleString()}${more ? ` of ${live.totalRowsSeen.toLocaleString()}` : ''} rows${live.bytesCapped ? ', all that fit in the 32 MiB viewer limit' : ''}.`)
   }
   return stripParts.length > 0 ? stripParts.join(' ') : undefined
 }
@@ -105,6 +109,7 @@ export default function DataViewerPanel({
   packageName,
   runId,
   executionActive,
+  runStatus,
   attachedSpecs,
   liveViewers,
   onControl,
@@ -284,7 +289,7 @@ export default function DataViewerPanel({
 
   if (!open) return null
 
-  const badge = viewerStatusBadge(activeLive?.state ?? 'idle', isPaused)
+  const badge = viewerStatusBadge(activeLive?.state ?? 'idle', isPaused, activeLive && !executionActive && activeLive.runId === runId ? runStatus : undefined)
   const stripText = activeLive ? viewerSampleNote(activeLive) : undefined
 
   const displayedMatch = findMatchCount > 0 ? ((findMatchIndex % findMatchCount) + findMatchCount) % findMatchCount + 1 : 0

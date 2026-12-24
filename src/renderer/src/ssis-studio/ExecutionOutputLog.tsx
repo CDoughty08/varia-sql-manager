@@ -3,11 +3,12 @@
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts),
 // zero navigator.clipboard calls (uses window.varia.writeClipboardText via preload, tests/keyboard-lint.test.ts).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type {
-  SsisExecutionLogEntry,
-  SsisExecutionLogLevel,
-  SsisExecutionStatus,
-  SsisNodeExecutionStatus
+import {
+  ssisRunStatusLabels,
+  type SsisExecutionLogEntry,
+  type SsisExecutionLogLevel,
+  type SsisExecutionStatus,
+  type SsisNodeExecutionStatus
 } from '../../../shared/ssis-studio/execution'
 import {
   formatPerfDuration,
@@ -17,6 +18,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
@@ -602,10 +604,10 @@ function groupStatusMeta(status: OutputGroupStatus): {
   readonly cls: string
 } {
   switch (status) {
-    case 'running': return { icon: 'loading', spin: true, label: 'Running', cls: 'is-running' }
-    case 'succeeded': return { icon: 'pass', label: 'Succeeded', cls: 'is-succeeded' }
-    case 'failed': return { icon: 'error', label: 'Failed', cls: 'is-failed' }
-    case 'cancelled': return { icon: 'circle-slash', label: 'Canceled', cls: 'is-cancelled' }
+    case 'running': return { icon: 'loading', spin: true, label: ssisRunStatusLabels.running, cls: 'is-running' }
+    case 'succeeded': return { icon: 'pass', label: ssisRunStatusLabels.succeeded, cls: 'is-succeeded' }
+    case 'failed': return { icon: 'error', label: ssisRunStatusLabels.failed, cls: 'is-failed' }
+    case 'cancelled': return { icon: 'circle-slash', label: ssisRunStatusLabels.cancelled, cls: 'is-cancelled' }
     default: return { icon: 'info', label: 'Info', cls: 'is-info' }
   }
 }
@@ -1046,11 +1048,11 @@ export default function ExecutionOutputLog({
         <span className="ssis-exec-log-msg">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</span>
       </div>}
 
-      {visibleEntries.length === 0 ? <div className="ssis-exec-output-empty">
-        {entries.length === 0
-          ? (summary || (status === 'idle' ? 'Run the package or selected tasks to stream live IDTSEvents and Data Flow row counts here.' : 'Waiting for execution events…'))
-          : 'No execution events match the active filter.'}
-      </div> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
+      {visibleEntries.length === 0 ? entries.length > 0
+        ? <EmptyState icon="filter" title="No matching events" detail="No event of this run matches the filter." />
+        : status === 'idle'
+          ? <EmptyState icon="output" title="No output yet" detail="Run the package or selected tasks to see their messages and row counts here." />
+          : <EmptyState icon="output" title={summary ? 'No events in this run' : 'Waiting for the first event…'} detail={summary} /> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
         {(() => {
           let totalExpandedRows = 0
           const expandedFlags = groups.map(group => {

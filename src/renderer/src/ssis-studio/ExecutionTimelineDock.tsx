@@ -5,12 +5,14 @@ import type { IconId } from '../../../shared/icons'
 import {
   formatDeltaPercent,
   formatPerfDuration,
+  formatPerfTick,
   formatRowsPerSec,
   type SsisPerfNodeMetricView,
   type SsisPerfSnapshot,
   type SsisPerfSpanView
 } from '../../../shared/ssis-studio/perf'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import ToolbarOverflow, { overflowItem, overflowText } from './ToolbarOverflow'
 
 export interface ExecutionTimelineDockProps {
@@ -154,12 +156,12 @@ export function buildTimelineRows(
     }
   }
 
+  // Run order. Times are whole milliseconds, so tasks that started in the same one go by their ends, then by which was
+  // recorded first; what has no span of its own keeps its place in the metrics.
+  const recorded = new Map([...spansByNode.keys()].map((key, index) => [key, index]))
+  const recordedAt = (m: SsisPerfNodeMetricView) => recorded.get(m.nodeId.toLowerCase()) ?? recorded.size
   const sortSiblings = (list: SsisPerfNodeMetricView[]) =>
-    list.sort((a, b) =>
-      a.minStartMs - b.minStartMs
-      || b.totalDurationMs - a.totalDurationMs
-      || a.executableName.localeCompare(b.executableName)
-    )
+    list.sort((a, b) => a.minStartMs - b.minStartMs || a.maxEndMs - b.maxEndMs || recordedAt(a) - recordedAt(b))
 
   sortSiblings(roots)
   for (const bucket of childrenByParent.values()) sortSiblings(bucket)
@@ -296,23 +298,13 @@ export default function ExecutionTimelineDock({
   )
 
   if (!snapshot) {
-    return <div className="ssis-gantt-empty" role="region" aria-label="Execution Timeline">
-      <div className="ssis-gantt-empty-copy">
-        <Icon name="graph" />
-        <div>
-          <strong>No execution timeline loaded</strong>
-          <span>Run this package locally to capture sub-50ms coalesce-safe spans, or import a historical SSISDB execution run.</span>
-        </div>
-      </div>
-      {onOpenImportSsisDb && <button
-        type="button"
-        className="ui-button"
-        data-control-variant="secondary"
-        onClick={onOpenImportSsisDb}
-      >
-        <Icon name="history" />
-        <span>Import SSISDB Run</span>
-      </button>}
+    return <div className="ssis-gantt-dock" role="region" aria-label="Execution Timeline">
+      <EmptyState
+        icon="graph"
+        title="No timeline yet"
+        detail="Run this package, or import a past run from SSISDB, to see when each task ran and for how long."
+        actions={onOpenImportSsisDb ? [{ label: 'Import SSISDB Run', run: onOpenImportSsisDb }] : []}
+      />
     </div>
   }
 
@@ -485,20 +477,18 @@ export default function ExecutionTimelineDock({
           className={`ssis-gantt-tick${idx === ticks.length - 1 ? ' is-end' : ''}`}
           style={{ left: `${frac * 100}%` }}
         >
-          {formatPerfDuration(Math.round(axisMaxMs * frac))}
+          {formatPerfTick(axisMaxMs * frac, axisMaxMs)}
         </span>)}
       </div>
       <div className="ssis-gantt-meta-col ssis-gantt-ruler-title">Duration / Delta</div>
     </div>
 
-    <div className="ssis-gantt-rows" role="tree" aria-label="Execution timeline hierarchy">
-      {rowComputed.length === 0 ? <div className="ssis-exec-output-empty">
-        {criticalOnly
-          ? 'No spans matched the critical-path filter.'
-          : isLive
-            ? 'Execution started — streaming live task spans as executables begin…'
-            : 'No completed task spans were recorded for this execution.'}
-      </div> : rowComputed.map(({ row, rowIsRunning, maxEndMs, totalDurationMs }) => {
+    {rowComputed.length === 0 ? <EmptyState
+      icon="graph"
+      title={criticalOnly ? 'Nothing on the critical path' : isLive ? 'Waiting for the first task…' : 'No tasks in this run'}
+      detail={criticalOnly ? 'Turn off Critical Path to see every task.' : isLive ? 'Tasks appear here as they start.' : 'The run recorded no task times.'}
+    /> : <div className="ssis-gantt-rows" role="tree" aria-label="Execution timeline hierarchy">
+      {rowComputed.map(({ row, rowIsRunning, maxEndMs, totalDurationMs }) => {
         const collapsed = collapsedKeys.has(row.key)
         const isSelected = !!selectedNodeId && (
           selectedNodeId.toLowerCase() === row.targetNodeId.toLowerCase()
@@ -630,6 +620,6 @@ export default function ExecutionTimelineDock({
           </div>
         </div>
       })}
-    </div>
+    </div>}
   </div>
 }

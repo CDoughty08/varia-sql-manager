@@ -88,6 +88,24 @@ describe('SSIS toolbar overflow', () => {
     expect(texts.map(text => text.hasAttribute('data-overflowed'))).toEqual([false, true])
   })
 
+  it('takes labels away a step at a time before it folds a button', () => {
+    const bar = toolbar(500, '<b data-overflow-label="2">Stop</b><button data-overflow-item>A</button><b data-overflow-label="1">Output</b><b data-overflow-label="1">Problems</b><button data-overflow-item>B</button>')
+    const gone = () => [...bar.querySelectorAll('[data-overflowed]')].map(item => item.textContent)
+    expect(fitToolbar(bar)).toEqual([])
+    expect(gone()).toEqual([])
+    bar.dataset.width = '480'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(gone()).toEqual(['Output', 'Problems'])
+    bar.dataset.width = '200'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(gone()).toEqual(['Stop', 'Output', 'Problems'])
+    bar.dataset.width = '150'
+    expect(fitToolbar(bar).map(item => item.textContent)).toEqual(['B'])
+    bar.dataset.width = '500'
+    expect(fitToolbar(bar)).toEqual([])
+    expect(gone()).toEqual([])
+  })
+
   it('never folds unmarked content', () => {
     const bar = toolbar(100, '<select></select><input><button>Save</button>')
     expect(fitToolbar(bar)).toEqual([])

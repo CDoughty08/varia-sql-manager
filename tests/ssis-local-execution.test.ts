@@ -15,7 +15,7 @@ import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 import { LongRunService } from '../src/renderer/src/services/long-runs'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import AttachDebuggerBanner from '../src/renderer/src/ssis-studio/AttachDebuggerBanner'
-import RunBar, { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
+import RunBar, { ExecutionOutputDock, formatRunTime } from '../src/renderer/src/ssis-studio/RunBar'
 import ExecutionOutputLog, {
   buildExecutionOutputGroups,
   formatLogEntryForCopy,
@@ -519,6 +519,31 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     expect(idle.reserved).toEqual(['Idle', 'Starting', 'Paused', 'Running', 'Succeeded', 'Failed', 'Canceled'])
     expect(bar('running')).toEqual(idle)
     expect(bar('failed')).toEqual(idle)
+  })
+
+  it('shows a finished run under a second in milliseconds, as the Timeline and the log do', () => {
+    expect([formatRunTime(95, true), formatRunTime(95, false), formatRunTime(1420, true)]).toEqual(['95ms', '00:00.0', '00:01.4'])
+    const noop = () => {}
+    const time = (status: 'idle' | 'cancelled', elapsedMs?: number) => mountUi(createElement(RunBar, {
+      status, elapsedMs, selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 0, warningCount: 0,
+      onRunPackage: noop, onRunSelected: noop, onTogglePauseAtStart: noop, onStop: noop, onToggleOutput: noop
+    })).querySelector('[data-testid="ssis-run-elapsed"]')?.textContent
+    expect([time('idle'), time('cancelled', 95)]).toEqual(['00:00.0', '95ms'])
+  })
+
+  it('shows one centered empty view in every tab of the panel, without internal words', () => {
+    const noop = () => {}, importRun = vi.fn()
+    const empty = (activeTab: 'output' | 'problems' | 'timeline', status: 'idle' | 'running' = 'idle') => {
+      const host = mountUi(createElement(ExecutionOutputDock, { open: true, activeTab, status, packageName: 'Load', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onOpenImportSsisDb: importRun, onClear: noop, onClose: noop }))
+      expect(host.querySelectorAll('.empty-state')).toHaveLength(1)
+      return host.querySelector<HTMLElement>('.empty-state')!
+    }
+    for (const tab of ['output', 'problems', 'timeline'] as const) expect(empty(tab).textContent).not.toMatch(/IDTS|coalesce|span/)
+    expect(empty('output', 'running').textContent).toContain('Waiting for the first event')
+    const action = empty('timeline').querySelector('button')!
+    expect(action.textContent).toBe('Import SSISDB Run')
+    act(() => { action.click() })
+    expect(importRun).toHaveBeenCalledOnce()
   })
 
   it('shows one Paused chip in the Run Bar, in the status place', () => {
