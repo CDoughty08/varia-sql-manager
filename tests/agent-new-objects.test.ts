@@ -173,6 +173,18 @@ describe('a new object\'s document', () => {
     fixture.jobDocuments.newSchedule(job)
     expect(fixture.jobDocuments.shownProblems(job).filter(problem => problem.severity === 'error').map(problem => problem.required)).toEqual([scheduleNameField(key)])
   })
+  it('Save with nothing to save does nothing, so a password asked for later is not an error yet', async () => {
+    const credential = { id: 9, name: 'Cred', identity: 'CONTOSO\\svc', created: '2025-03-02T10:20:00', modified: '2026-11-08T16:02:11.123' }
+    const fixture = workbench({ credentialDocument: { credential, platform: 'box', providers: [], usedBy: [], usedByTruncated: false } }), service = fixture.credentialDocuments
+    const id = service.openCredential('c1', 'Cred')
+    await settled()
+    expect(await service.save(id)).toBe(true)
+    expect(fixture.api.executeObjectAction).not.toHaveBeenCalled()
+    service.setChange(id, true)
+    expect(service.shownProblems(id)).toEqual([])
+    expect(await service.save(id)).toBe(false)
+    expect(service.shownProblems(id).map(problem => problem.message)).toContain(credentialText.secretRequired)
+  })
   it('a proxy\'s new credential shows each error at its own field', async () => {
     const fixture = workbench()
     const id = fixture.proxyDocuments.newProxy('c1')
@@ -322,9 +334,14 @@ describe('the Agent\'s fields and facts', () => {
     const id = fixture.credentialDocuments.openCredential('c1', 'Cred')
     const host = await mount(fixture, CredentialDocument, id)
     const input = rowOf(host, 'Name').querySelector('input')!
-    expect([input.readOnly, input.className]).toEqual([true, 'property-input'])
-    const readOnly = 'input.property-input:read-only:not(:disabled)'
-    expect([value(readOnly, 'background'), value(readOnly, 'border-color')]).toEqual(['transparent', 'transparent'])
+    expect([input.readOnly, input.matches('.property-input[data-fixed]')]).toEqual([true, true])
+    const readOnly = 'input.property-input[data-fixed]'
+    // No border at all: forced colors would paint a transparent one.
+    expect([value(readOnly, 'background'), value(readOnly, 'border')]).toEqual(['transparent', '0'])
+    // Being read-only is not enough: the Device box of Restore Database is too, and its button fills it.
+    expect(rules.map(({ selector }) => selector).filter(selector => selector.includes(':read-only'))).toEqual([])
+    const fresh = workbench()
+    expect(rowOf(await mount(fresh, CredentialDocument, fresh.credentialDocuments.newCredential('c1')), 'Name').querySelector('[data-fixed]')).toBeNull()
     // The focus ring, inside the box, stays clear of the words, which start where the facts' do.
     expect([value(readOnly, 'padding-inline'), value(readOnly, 'margin-inline-start')]).toEqual(['var(--varia-space-1)', 'calc(-1 * var(--varia-space-1))'])
   })

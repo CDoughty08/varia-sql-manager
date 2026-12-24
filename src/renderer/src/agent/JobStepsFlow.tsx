@@ -109,6 +109,13 @@ function actionLine(edge: FlowEdge, steps: readonly AgentStepDraft[]): string {
   return edge.action === 3 ? `Go to the next step · ${target.index + 1} ${name}` : `Go to step ${target.index + 1} · ${name}`
 }
 
+/** An element's width as laid out, nothing in a view that is not shown. */
+function laidOutWidth(element: HTMLElement | null): number | undefined {
+  return element?.getBoundingClientRect().width || element?.clientWidth || undefined
+}
+/** Whether the side panel goes under the graph at this width, as the container queries in styles.css have it: the editor needs more room. */
+const isStacked = (width: number | undefined, editing: boolean) => width !== undefined && width <= (editing ? 1040 : 760)
+
 const forcedQuery = '(forced-colors: active)'
 /** Forced colours replace the canvas's colours, so Flow then offers List instead (as the plan viewer offers its outline). */
 export function useForcedColors(): boolean {
@@ -294,7 +301,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
     const measure = () => {
       const rectWidth = bodyEl.getBoundingClientRect().width
       const clientWidth = bodyEl.clientWidth
-      const inlineWidth = rectWidth > 0 ? rectWidth : (clientWidth > 0 ? clientWidth : undefined)
+      const inlineWidth = laidOutWidth(bodyEl)
       const measuredClient = clientWidth > 0 ? clientWidth : (rectWidth > 0 ? Math.round(rectWidth) : undefined)
       setBodyMetrics(prev => (
         prev.inlineWidth === inlineWidth && prev.clientWidth === measuredClient
@@ -311,23 +318,22 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const [editWidth, setEditWidth] = useState<number>(() => loadSplitWidth(AGENT_FLOW_EDIT_SIDE_KEY, AGENT_FLOW_EDIT_SIDE_BOUNDS))
   const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
 
-  const stacked = bodyMetrics.inlineWidth !== undefined
-    && (bodyMetrics.inlineWidth <= 760 || (editing && bodyMetrics.inlineWidth <= 1040))
+  const stacked = isStacked(bodyMetrics.inlineWidth, editing)
 
   useEffect(() => {
     setDragWidth(undefined)
   }, [editing, stacked])
 
   useLayoutEffect(() => {
-    if (openEditor.current === editing) return
+    // Measured here: opened with the tab (History's Edit step), the editor is there before the state has a width. A hidden view has none, and waits.
+    const pane = rootRef.current, side = sideRef.current, width = laidOutWidth(bodyRef.current)
+    if (openEditor.current === editing || !pane || !side || width === undefined) return
     openEditor.current = editing
-    const pane = rootRef.current, side = sideRef.current
-    if (!pane || !side) return
     // The button that opened or closed the editor went with its panel: the focus goes to the editor's first field, or back to the step in the graph.
     const doc = pane.ownerDocument
     if (doc.activeElement === doc.body) (editing ? side.querySelector<HTMLElement>('input:not(:disabled)') : root.current)?.focus({ preventScroll: true })
-    pane.scrollTop = stacked && editing ? pane.scrollTop + side.getBoundingClientRect().top - pane.getBoundingClientRect().top : 0
-  }, [editing, stacked])
+    pane.scrollTop = editing && isStacked(width, editing) ? pane.scrollTop + side.getBoundingClientRect().top - pane.getBoundingClientRect().top : 0
+  }, [editing, bodyMetrics.inlineWidth])
 
   const activeSideBounds = editing ? AGENT_FLOW_EDIT_SIDE_BOUNDS : AGENT_FLOW_SIDE_BOUNDS
   const activeSideKey = editing ? AGENT_FLOW_EDIT_SIDE_KEY : AGENT_FLOW_SIDE_KEY

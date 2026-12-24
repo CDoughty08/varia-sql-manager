@@ -53,7 +53,7 @@ function CredentialSection(props: SectionProps) {
     <h2 className="agent-eyebrow">Credential</h2>
     <div className="properties-fields credential-general">
       <PropertyField id={ids.name} label="Name" {...name} onLeave={leave('name')} {...credential ? {} : { reserve: credentialText.nameRequired }}>
-        <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} readOnly={!!credential}
+        <input id={ids.name} className="property-input" type="text" maxLength={agentLimits.nameChars} spellCheck={false} value={draft.name} disabled={!editable} readOnly={!!credential} data-fixed={credential ? '' : undefined}
           data-credential-focus={!credential || undefined} {...fieldAria(ids.name, name)} onChange={event => service.updateDraft(state.id, { name: event.target.value })} />
       </PropertyField>
       {credential && <PropertyField id={ids.change} label={credentialText.changeBoth} changed={draft.change} description={credentialText.neverRead}>

@@ -106,7 +106,7 @@ function ProxySection(props: SectionProps) {
           </select>
           {model.canCreateCredential && <button type="button" disabled={!editable} onClick={() => service.setCredentialMode(state.id, 'new')}><Icon name="add" />New credential</button>}
         </span>
-        : <input id={ids.credential} className="property-input" type="text" readOnly value={draft.newCredentialName ? `New credential: ${draft.newCredentialName}` : 'New credential'} {...fieldAria(ids.credential, { ...credential, changed: credentialChanged })} />}
+        : <input id={ids.credential} className="property-input" type="text" readOnly data-fixed="" value={draft.newCredentialName ? `New credential: ${draft.newCredentialName}` : 'New credential'} {...fieldAria(ids.credential, { ...credential, changed: credentialChanged })} />}
     </PropertyField>
     {draft.credentialMode === 'existing' && model.credentialsTruncated && <p className="field-note">Only the first {model.credentials.length.toLocaleString('en-US')} credentials are listed.</p>}
     {draft.credentialMode === 'existing' && picked && <p className="field-note"><Icon name="info" />{agentProxyText.batchRight(picked.identity)}</p>}

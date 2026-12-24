@@ -4,11 +4,12 @@
 // Reset, Open full editor and Remove row). Review lists what each row sends; the results list each row's own outcome, with Open, Back to the
 // table and Enable the created jobs. A bounded HTML table (at most createSeveralLimits.rows rows), not a result grid. JobDocumentService keeps
 // every state; this only draws it.
-import { useEffect, type ClipboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ClipboardEvent, type FocusEvent, type ReactNode } from 'react'
 import {
   createSeveralText, severalCell, severalDifferences, severalDisabled, severalDoneText, severalLocked, severalOtherCount, severalSelectOption, severalSummary, type SeveralCheck, type SeveralColumn,
   type SeveralContext, type SeveralRow
 } from '../../../shared/agent/create-several.ts'
+import { observeResize } from '../core/windows'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
@@ -151,9 +152,21 @@ function ColumnsPanel({ state, service, several, context }: TableProps) {
 
 function Rows({ state, service, several, context, checks }: TableProps) {
   const visible = several.table.columns.map(id => context.columns.find(column => column.id === id)).filter((column): column is SeveralColumn => !!column)
-  return <div className="agent-several-scroll">
+  // Check covers the columns that scroll under it, as the header does the rows: a field that takes the focus scrolls clear of both.
+  const scroll = useRef<HTMLDivElement>(null), corner = useRef<HTMLTableCellElement>(null)
+  useLayoutEffect(() => {
+    const scroller = scroll.current, cell = corner.current
+    if (!scroller || !cell) return
+    const keepClear = () => { const { width, height } = cell.getBoundingClientRect(); scroller.style.scrollPadding = `${Math.ceil(height)}px ${Math.ceil(width)}px 0 0` }
+    keepClear()
+    const observer = observeResize(cell, keepClear)
+    return () => observer.dispose()
+  }, [])
+  // The browser leaves a field where it is while a little of it shows. A pressed one stays under the pointer.
+  const reveal = (event: FocusEvent<HTMLElement>) => { if (!event.target.matches(':active')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }
+  return <div className="agent-several-scroll" ref={scroll} onFocus={reveal}>
     <table className="agent-several-table" aria-label="Jobs to create">
-      <thead><tr><th scope="col"><span className="visually-hidden">Row</span></th>{visible.map(column => <th key={column.id} scope="col">{column.label}</th>)}<th scope="col">{createSeveralText.otherChanges}</th><th scope="col" className="agent-several-check">{createSeveralText.check}</th></tr></thead>
+      <thead><tr><th scope="col"><span className="visually-hidden">Row</span></th>{visible.map(column => <th key={column.id} scope="col">{column.label}</th>)}<th scope="col">{createSeveralText.otherChanges}</th><th scope="col" className="agent-several-check" ref={corner}>{createSeveralText.check}</th></tr></thead>
       <tbody>
         {several.table.rows.map((row, index) => {
           const at = index + 1, check = checks.get(row.key), other = severalOtherCount(context, several.table, row)

@@ -356,6 +356,54 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     expect(fixture.notifications.getSnapshot().visible.filter(item => item.message.includes('Deleted step'))).toEqual([])
   })
 
+  it("brings the stacked Flow editor into view with the focus in it, opened from History's Edit step as well as in Flow", async () => {
+    // Flow's own layout: the pane's top at 100, and the panel under the graph at 700 until the pane scrolls.
+    let width = 900
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const pane = this.closest<HTMLElement>('.agent-flow')
+      return new DOMRect(0, this === pane ? 100 : this.matches('.agent-flow-side') ? 700 - pane!.scrollTop : 0, pane ? width : 0, 0)
+    })
+    cleanups.push(() => rect.mockRestore())
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const jobModel: AgentJobDocumentModel = {
+      job: {
+        jobId: '11111111-1111-1111-1111-111111111111', name: 'Nightly', enabled: true, description: '', category: '[Uncategorized (Local)]', owner: 'sa',
+        emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0,
+        created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 1, startStepId: 1
+      },
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'],
+      steps: [{ id: 1, name: 'Check', subsystem: 'TSQL', command: 'SELECT 1', onSuccessAction: 3, onFailAction: 2 }, { id: 2, name: 'Load', subsystem: 'TSQL', command: 'SELECT 2', onSuccessAction: 1, onFailAction: 2 }],
+      alertsEditable: true, mail: { checked: false, sysadmin: true }, subsystems: ['TSQL']
+    }
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: jobModel, elapsedMs: 1 } as ActionDescribeResult }))
+    const id = fixture.jobDocuments.openJob('c1', 'Nightly'), jobDocuments = fixture.jobDocuments
+    await settled()
+    jobDocuments.setStepsView(id, 'flow')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, theme: { getSnapshot: () => fixture.theme.state, subscribe: () => () => {} }, monaco: fakeMonaco(), platform: 'win32' } as unknown as Workbench, children: createElement(JobDocument, { documentId: id }) })); await settled() })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const show = (section: 'history' | 'steps') => act(async () => { jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, section }); await settled() })
+    const top = () => host.querySelector('.agent-flow')!.scrollTop
+    // Wider than both need, the panel stays beside the graph and nothing scrolls.
+    for (const [from, pane, scrolled] of [['steps', 900, 600], ['history', 900, 600], ['history', 700, 600], ['history', 1200, 0]] as const) {
+      width = pane
+      await act(async () => { jobDocuments.closeStepEditor(id); await settled() })
+      await show(from)
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      await act(async () => { jobDocuments.editStep(id, 's2'); await settled() })
+      expect(top(), `${from} at ${pane}`).toBe(scrolled)
+      expect((document.activeElement as HTMLInputElement).value, `${from} at ${pane}`).toBe('Load')
+    }
+    // Closing it brings the graph back.
+    await act(async () => { jobDocuments.closeStepEditor(id); await settled() })
+    expect(top()).toBe(0)
+  })
+
   it('preserves saved flowCamera on JobStepsFlow remount without calling revealSelected', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())

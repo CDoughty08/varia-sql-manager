@@ -319,6 +319,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   private async runSave(id: string): Promise<boolean> {
     const state = this.get(id)
     if (!state?.model || !state.draft) return false
+    if (this.hasObject(state.model) && state.changes === 0) return true
     if (!this.live(id)) { this.patch(id, { error: fallback('CONNECTION_LOST', this.text.disconnected) }); return false }
     if (state.restored) { this.patch(id, { error: fallback('SQL_ERROR', keptAgentText.notReread(this.noun)) }); return false }
     if (!this.canSave(id)) { this.patch(id, { seen: { ...state.seen, saveTried: true } }); return false }

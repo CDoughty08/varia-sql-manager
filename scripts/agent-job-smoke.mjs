@@ -653,7 +653,19 @@ try {
   for (const column of ['Owner', 'Category', 'Description']) await columnsPanel.getByRole('checkbox', { name: column, exact: true }).check()
   await page.keyboard.press('Escape')
   await expect(severalBar.getByRole('button', { name: /^Columns/ })).toBeFocused()
-  await expect(rows.getByRole('columnheader', { name: 'Check', exact: true })).toBeInViewport({ ratio: 1 })
+  const checkHeader = rows.getByRole('columnheader', { name: 'Check', exact: true })
+  await expect(checkHeader).toBeInViewport({ ratio: 1 })
+  // Nor does it hide the field that Tab goes to in the columns under it.
+  await rows.getByLabel('Name, row 2', { exact: true }).focus()
+  const reached = []
+  for (;;) {
+    const field = await page.evaluate(() => { const active = document.activeElement, box = active.getBoundingClientRect(); return { name: active.getAttribute('aria-label') ?? '', right: box.right } })
+    if (!field.name.endsWith(', row 2')) break
+    reached.push(field.name)
+    expect(field.right, `${field.name} is clear of Check`).toBeLessThanOrEqual((await checkHeader.boundingBox()).x)
+    await page.keyboard.press('Tab')
+  }
+  expect(reached, 'Tab goes through the added columns').toEqual(expect.arrayContaining(['Name, row 2', 'Owner, row 2', 'Description, row 2']))
   await severalBar.getByRole('button', { name: /^Columns/ }).click()
   for (const column of ['Owner', 'Category', 'Description']) await columnsPanel.getByRole('checkbox', { name: column, exact: true }).uncheck()
   await page.keyboard.press('Escape')

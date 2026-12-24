@@ -4272,9 +4272,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 textarea.property-input { height: auto; padding-block: var(--varia-space-1); resize: vertical; }
 .property-input[data-changed] { font-weight: 600; }
 /* A value that cannot be changed here reads as text, not as a box to type in; the focus ring stays, since its text can be selected and copied: the
-   padding holds it clear of the words, which start where the facts' do. */
-input.property-input:read-only:not(:disabled) { margin-inline-start: calc(-1 * var(--varia-space-1)); padding-inline: var(--varia-space-1); border-color: transparent; border-inline: 0; background: transparent; color: var(--varia-foreground); cursor: text; }
-input.property-input:read-only:not(:disabled, :focus-visible) { outline: none; }
+   padding holds it clear of the words, which start where the facts' do. Marked, not every read-only input: one that a picker button fills is a
+   field. No border at all, since forced colors paint a transparent one. */
+input.property-input[data-fixed] { margin-inline-start: calc(-1 * var(--varia-space-1)); padding-inline: var(--varia-space-1); border: 0; background: transparent; color: var(--varia-foreground); cursor: text; }
+input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* An inset focus ring, as the inspector's and Agent's fields: drawn outside it would cover the error line beneath. */
 .property-field-control .property-input:focus-visible { outline-offset: calc(-1 * var(--varia-space-0)); }
 :is(.property-input, .password-field)[aria-invalid="true"]:not(:focus-visible) { border-color: var(--varia-errorForeground); }
