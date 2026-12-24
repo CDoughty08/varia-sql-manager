@@ -671,6 +671,7 @@ try {
   await several.getByRole('button', { name: 'Open full editor', exact: true }).click()
   await expect(documentTab(page, 'Row 2 · Backup HR')).toHaveAttribute('aria-selected', 'true')
   const rowEditor = documentFrame(page, 'Backup HR')
+  await expect(rowEditor.getByLabel('Name', { exact: true })).toBeFocused()
   await inspectorTab(rowEditor, 'General').click()
   await rowEditor.getByLabel('Description', { exact: true }).fill('HR backups.')
   await rowEditor.getByRole('button', { name: 'Back to the table', exact: true }).click()

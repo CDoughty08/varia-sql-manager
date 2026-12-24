@@ -375,7 +375,7 @@ describe('the keyboard focus after a save or a read', () => {
     await settled()
     answers(fixture, { agentJobDocument: { ...offered, job: nightly, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
     await service.startCopy(id, 'Nightly')
-    vi.spyOn(service, 'focus').mockImplementation(shown => { setImmediate(() => focusJobDocument(shown)) })
+    const focus = vi.spyOn(service, 'focus').mockImplementation(shown => { setImmediate(() => focusJobDocument(shown)) })
     const host = await mount(fixture, JobDocument, id)
     const press = async (button: HTMLElement) => { await act(async () => { button.focus(); button.click(); await settled() }) }
     const named = (label: string) => host.querySelector(`[aria-label="${label}"]`)
@@ -387,8 +387,13 @@ describe('the keyboard focus after a save or a read', () => {
     await press(buttonOf(host, createSeveralText.openEditor))
     const editorId = Object.values(service.getSnapshot().documents).find(state => state.row)!.id
     const editor = await mount(fixture, JobDocument, editorId)
-    await act(async () => { focusJobDocument(editorId); service.updateDraft(editorId, { name: 'Weekly', description: 'Loads', owner: 'etl', category: 'Reports' }); await settled() })
+    // The app waits for the new tab to be drawn; here it is mounted after the move was asked for, so that move is made again.
+    await act(async () => { focusJobDocument(focus.mock.lastCall![0]); await settled() })
     expect(editor.contains(document.activeElement)).toBe(true)
+    // The same button goes to the editor it already opened.
+    await press(buttonOf(host, createSeveralText.openEditor))
+    expect(editor.contains(document.activeElement)).toBe(true)
+    await act(async () => { service.updateDraft(editorId, { name: 'Weekly', description: 'Loads', owner: 'etl', category: 'Reports' }); await settled() })
     await press(buttonOf(editor, createSeveralText.backToTable))
     expect(document.activeElement).toBe(named('Name, row 2'))
     // Each Reset takes its difference away: the next one has the focus, then the row, and never the button that leaves the table.

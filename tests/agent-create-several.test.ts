@@ -368,11 +368,14 @@ describe('Create several: the document', () => {
     expect(several.phase).toBe('done')
     expect(several.skipped).toEqual([{ key: 'r4', reason: createSeveralText.existingName }])
     expect(several.table.rows.map(row => row.result?.state)).toEqual(['created', 'created', 'created', undefined, 'failed'])
-    // A created job that does not open says why until one does.
+    // A created job that does not open says why until one does, which then has the focus.
+    const focus = vi.spyOn(jobDocuments, 'focus')
     vi.spyOn(jobDocuments, 'openJob').mockImplementationOnce(() => { throw new Error('Connect to the server first.') }).mockReturnValueOnce('job')
     jobDocuments.openSeveralCreated(id, 'ETL – Load HR')
     expect(notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))).toMatchObject({ severity: 'error', autoHide: false, message: expect.stringContaining('Connect to the server first.') })
+    expect(focus).not.toHaveBeenCalled()
     jobDocuments.openSeveralCreated(id, 'ETL – Load HR')
+    expect(focus.mock.calls).toEqual([['job']])
     expect(documentToast(notifications, id)).toBeUndefined()
     expect(severalDoneText(several.table, 1)).toBe('Done: 3 jobs created (disabled), 1 failed and rolled back, 1 skipped. Each row was its own transaction.')
     expect(documents.get(id)?.dirty).toBe(true)
