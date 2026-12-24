@@ -68,6 +68,15 @@ describe('shared control styles', () => {
     expect(value('.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover', 'opacity')).toBe('max(0.94, var(--tab-inactive-opacity))')
   })
 
+  it('fills a document tab under the pointer in every tab style', () => {
+    expect(value('.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover', 'background')).toBe('var(--varia-list-hoverBackground)')
+  })
+
+  it('lets the compass show through the dragged tab', () => {
+    const ghost = rules.filter(({ selector }) => selector.includes('.docking-compass:not([hidden])') && selector.endsWith('~ .dv-tab-ghost-drag')).flatMap(({ declarations }) => declarations)
+    expect(ghost).toEqual([expect.objectContaining({ property: 'opacity', value: expect.stringMatching(/^\.4\b/) })])
+  })
+
   it('never cuts a preset environment on a document tab without a session, while a custom one keeps its widest size', () => {
     expect(value('.query-tab .environment-tag[data-place="tab"]:not([data-custom], :has(~ .tab-sid))', 'flex-shrink')).toBe('0')
     expect(value('.environment-tag[data-place="tab"]', 'max-width')).toBe('10em')

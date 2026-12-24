@@ -411,6 +411,62 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(controller.popoutCoordinator.ownerOf('new')).toBe(expected.windowId)
   })
 
+  it('moves the keyboard to the empty area\'s first action when the last tab closes under it, and leaves it alone otherwise', async () => {
+    const f = createAdapterFixture('sql', [makeDoc('q1', 'First.sql')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    f.adapter.renderWatermark = () => createElement('div', { className: 'empty-state' }, createElement('div', { className: 'empty-state-actions' }, createElement('button', { type: 'button' }, 'New query')))
+    const frames: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(frame => frames.push(frame))
+    const draw = () => act(async () => { for (let turn = 0; turn < 3; turn++) for (const frame of frames.splice(0)) frame(performance.now()) })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter }) }))
+    })
+    host.querySelector<HTMLElement>('.dv-tab')!.focus()
+    await act(async () => { f.store.set({ documents: [], activeId: '' }) })
+    await draw()
+    expect(document.activeElement?.textContent).toBe('New query')
+    // Closed from elsewhere (another panel has the keyboard): the focus stays there.
+    await act(async () => { f.store.set({ documents: [makeDoc('q2', 'Second.sql')], activeId: 'q2' }) })
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    cleanups.push(() => elsewhere.remove())
+    elsewhere.focus()
+    await act(async () => { f.store.set({ documents: [], activeId: '' }) })
+    await draw()
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
+  it('has one row of tabs in a popout window: its Move window back button stands at the right end of the top right strip', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('q1', 'First.dtsx'), makeDoc('q2', 'Second.dtsx')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+    vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller }) }))
+    })
+    await act(async () => { f.editorGroups.popOut('q1', { wholeGroup: true }) })
+    const record = controller.popoutCoordinator.records[0], page = record.root
+    const handles = () => [...page.querySelectorAll<HTMLElement>('[data-query-popout-drag-handle]')]
+    expect(page.querySelector('.popout-header')).toBeNull()
+    expect(handles()).toHaveLength(1)
+    const back = handles()[0]
+    expect(back.closest('.dv-tabs-and-actions-container')).not.toBeNull()
+    expect([back.tagName, back.getAttribute('aria-label'), back.getAttribute('draggable')]).toEqual(['BUTTON', 'Move window back into main window', 'true'])
+    const { api } = controller.paneFor(record.id)!
+    const box = (left: number) => ({ left, right: left + 400, top: 0, bottom: 600, width: 400, height: 600, x: left, y: 0, toJSON: () => ({}) })
+    page.querySelector<HTMLElement>('.editor-groups-root')!.getBoundingClientRect = () => ({ ...box(0), right: 800, width: 800 })
+    api.getPanel('q1')!.group.element.getBoundingClientRect = () => box(0)
+    // A popout without a size yet gains one with no change of layout.
+    await act(async () => { api.layout(400, 600) })
+    expect(handles()).toHaveLength(0)
+    api.getPanel('q1')!.group.element.getBoundingClientRect = () => box(400)
+    await act(async () => { api.layout(800, 600) })
+    expect(handles()).toHaveLength(1)
+    await act(async () => { handles()[0].click() })
+    expect(controller.popoutCoordinator.records).toHaveLength(0)
+    expect(f.editorGroups.groupOf('q1')!.windowId).toBeUndefined()
+  })
+
   it('reports the covered group as hidden only while its sibling is maximized', async () => {
     const f = createAdapterFixture('sql', [makeDoc('q1', 'First.sql'), makeDoc('q2', 'Second.sql')])
     cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })

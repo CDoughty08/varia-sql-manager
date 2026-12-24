@@ -133,6 +133,13 @@ describe('command catalogue', () => {
     expect(isCommandId('file.new')).toBe(true)
     for (const value of ['__proto__', 'toString', 'constructor', 'file.New', 'theme.mode.dark', '', 1, null, undefined, {}]) expect(isCommandId(value), String(value)).toBe(false)
   })
+  it('gives both split commands an icon, and the window layout commands none, in the Window menu', () => {
+    const icon = (id: CommandId) => commandDescriptor(id).icon
+    expect([icon('editor.splitRight'), icon('editor.splitDown')]).toEqual(['split-horizontal', 'split-vertical'])
+    expect([icon('layout.save'), icon('layout.load'), icon('layout.reset')]).toEqual([undefined, undefined, undefined])
+    // Moving a window back in is not drawn as opening one.
+    expect(icon('editor.moveToMainWindow')).not.toBe(icon('editor.moveToNewWindow'))
+  })
   it('names icons of the registry', () => {
     // tests/icons.test.ts checks the registry against the bundled codicon font.
     expect(commandIds.filter(id => commandDescriptor(id).icon !== undefined && !isIconId(commandDescriptor(id).icon))).toEqual([])

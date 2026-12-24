@@ -83,7 +83,7 @@ guides over the group under the pointer) to tab into that group or split it, or 
 into a new OS query window. Dragging a text tab over another Varia window lights up that window's live docking compass
 (docs/popout-windows.md). In-window Dockview floating is disabled: Shift+click acts as a plain click, and a Shift-drag is
 an ordinary drag. Escape, or leaving the window for another app, cancels a drag at once, with the button still down
-(`DockingGuides.abandon` also ends Dockview's own drag). While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
+(`DockingGuides.abandon` also ends Dockview's own drag). The dragged tab is see-through while the compass shows. While a workspace panel is dragged, the editor area ignores the pointer so the workspace's guides answer.
 
 Commands (`src/shared/commands/catalog.ts`; Ctrl+1–9 pick query tabs as a browser's do, Go to Query 1 to 8 and Go to
 Last Query, or results while focus is in the results pane):
@@ -130,11 +130,15 @@ Last Query, or results while focus is in the results pane):
   reconcile); Move Left and Right never cross that boundary. A pinned tab dragged to another group joins its pinned shelf.
   Pins survive hot exit and Reload Window with the groups (docs/hot-exit.md).
 - **Close All But This** and **Close to the Right** leave pinned tabs open.
+- **Closing several unsaved documents** (Close All, Close All But This, Close to the Right) asks once: **Save Changes**
+  lists them with their files, all checked. Save Selected saves the checked ones and closes the rest without saving,
+  Don't Save Any closes them all, and Cancel closes nothing. Canceling a file dialog on the way stops there. A single
+  unsaved document has its own prompt, as when it is closed alone (`UnsavedReviewService`, `FileService.closeMany`).
 - **Closing** a group's shown document shows the next one in that group (the one before at the strip's end):
   `DocumentService` asks `EditorGroupService.successor`, so the active document changes once. An emptied group goes and
   the next document in order shows. A tab closed while focused hands focus to the tab shown next.
   A tab's X (`TabCloseButton`) never takes the keyboard: closing another tab leaves it where it was, and closing the shown
-  document while typing in it passes it to the next one.
+  document while typing in it passes it to the next one. When the last document closes that way, **New query** has it.
 - **New query.** Each group's **+**, or a double-click on empty strip space, opens a new query there with the shown
   document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works, and
   takes the keyboard from a focused tab or Object Explorer.
@@ -152,7 +156,8 @@ Last Query, or results while focus is in the results pane):
   `Overview`, and `Semantic Diff`) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
   tear-off drag past a window edge (docs/popout-windows.md), sharing the global 16-window editor popout cap; **Move Editor into Next/Previous Group** moves tabs across
   already-open groups and windows within the same workspace, **Move Editor Back into Main Window** (tab menu **Move Back into Main Window**)
-  returns a single tab, and the popout header's **Move window back into main window** button docks the entire window.
+  returns a single tab, and the **Move window back into main window** button at the right end of the window's top tab strip docks the entire window
+  (or drag it onto another window to dock there).
   Each OS editor window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
   independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar.
 - **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,

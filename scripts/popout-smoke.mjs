@@ -288,6 +288,10 @@ try {
   await expect(editorStatus(queryPopout)).toBeVisible()
   await expect(page.getByText('All open queries are in separate windows')).toBeVisible()
   expect(await windowCount()).toBe(2)
+  // One row: the tabs start at the top of the window, and the button that moves it back closes the strip.
+  await expect(queryPopoutDockButton(queryPopout)).toBeVisible()
+  expect((await documentTab(queryPopout, 'SQLQuery1.sql').boundingBox()).y).toBeLessThan(4)
+  expect(await queryPopoutDockButton(queryPopout).evaluate(button => innerWidth - button.getBoundingClientRect().right)).toBeLessThan(16)
   // Security boundary: query popout has no preload and no window.varia IPC bridge.
   expect(await queryPopout.evaluate(() => typeof window.varia)).toBe('undefined')
   // Monaco global stylesheets cloned via onDidRegisterWindow with zero duplicates from preparePopoutDocument.

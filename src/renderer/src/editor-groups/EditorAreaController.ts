@@ -335,6 +335,9 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
         focusWindowOf(ownerPane.root)
         this.focusLater(ownerPane.root.ownerDocument)
       }
+    } else if (!open.size && (tabFocusLeaves || closingFocus || emptyPopouts.length > 0)) {
+      focusWindowOf(mainPane.root)
+      this.focusEmpty(mainPane)
     }
     if (mainOnlyOpenedFromPopout) focusWindowOf(mainPane.root)
     this.adapter.onPaneStateChanged?.()
@@ -466,6 +469,16 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       const active = doc.activeElement
       const activeId = this.adapter.store.getSnapshot().activeId
       if (activeId && (!active || active === doc.body || active === target)) this.adapter.focusDocument(activeId)
+    }, { preserveUserInput: true })
+  }
+
+  /** The last document closed under the keyboard: it goes to what the empty area offers first (New query), not nowhere. */
+  private focusEmpty({ root }: PaneRuntime): void {
+    const page = root.ownerDocument
+    focusWhenDrawn(nextFrame, () => {
+      const active = page.activeElement
+      if (this.disposed || active && active !== page.body || page.querySelector('[aria-modal="true"]')) return
+      root.querySelector<HTMLElement>('.empty-state-actions button:not(:disabled)')?.focus()
     }, { preserveUserInput: true })
   }
 

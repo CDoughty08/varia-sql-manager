@@ -16,6 +16,7 @@ import type { EditorPopoutRecord, TabDocumentAdapter } from './tab-document-host
 
 export const PaneWindowContext = createContext<{ readonly windowId?: string; readonly status?: EditorStatusService }>({})
 const AdapterContext = createContext<TabDocumentAdapter | null>(null)
+const ControllerContext = createContext<EditorAreaController | null>(null)
 const RestoredContext = createContext(false)
 
 const areaThemes = {
@@ -36,25 +37,38 @@ function WorkbenchTab(props: IDockviewPanelHeaderProps) {
   return <GenericDocumentTab headerProps={props} adapter={adapter} windowId={windowId} />
 }
 
+/**
+ * Docks a popout window's documents back: a click, or a drag onto another window. That drag is HTML5's, the only one that
+ * crosses windows on Linux Wayland, which hides where they are.
+ */
+function WindowReturnButton({ controller, adapter, windowId }: { readonly controller: EditorAreaController; readonly adapter: TabDocumentAdapter; readonly windowId: string }) {
+  return <button type="button" className="icon-button popout-dock" draggable data-query-popout-drag-handle={windowId}
+    aria-label="Move window back into main window" title="Move window back into main window, or drag onto another window to dock there"
+    onClick={() => controller.moveWindowToMain(windowId)}
+    onDragStart={event => documentDrag.start(windowId, event.dataTransfer, adapter.workspace)}
+    onDragEnd={() => { documentDrag.end(); controller.clearExternalDragGuides() }}><Icon name="window-return" /></button>
+}
+
 function WorkbenchGroupActions({ group, containerApi }: IDockviewHeaderActionsProps) {
   const adapter = useContext(AdapterContext)!
+  const controller = useContext(ControllerContext)!
   const { windowId } = useContext(PaneWindowContext)
   const [corner, setCorner] = useState(false)
   useEffect(() => {
-    if (windowId) { setCorner(false); return }
     const check = () => {
       const root = group.element.closest('.editor-groups-root')?.getBoundingClientRect(), box = group.element.getBoundingClientRect()
       setCorner(!!root && group.api.location.type === 'grid' && Math.abs(box.top - root.top) < 2 && Math.abs(box.right - root.right) < 2)
     }
     check()
-    const layout = containerApi.onDidLayoutChange(check), location = group.api.onDidLocationChange(check)
-    return () => { layout.dispose(); location.dispose() }
-  }, [group, containerApi, windowId])
+    // A popout has no size yet while its styles load, and gaining one changes no layout.
+    const sources = [containerApi.onDidLayoutChange(check), group.api.onDidLocationChange(check), group.api.onDidDimensionsChange(check)]
+    return () => { for (const source of sources) source.dispose() }
+  }, [group, containerApi])
   return <>
     <TabShelves group={group} windowId={windowId} adapter={adapter} />
     <div className="editor-group-actions">
       {adapter.renderGroupActions?.(group, windowId)}
-      {!windowId && corner && <PaneMenuButton pane="editor" workspace={adapter.workspace} />}
+      {corner && (windowId ? <WindowReturnButton controller={controller} adapter={adapter} windowId={windowId} /> : <PaneMenuButton pane="editor" workspace={adapter.workspace} />)}
     </div>
   </>
 }
@@ -140,25 +154,27 @@ export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus
   return <div className="editor-groups-root" data-editor-workspace={adapter.workspace} {...tabPresentation.attributes}
     style={windowId ? { ...style, height: 0 } : style} ref={root} onPointerDown={activateOnPrimaryPress} onFocus={activatePane}>
     <AdapterContext.Provider value={adapter}>
-      <PaneWindowContext.Provider value={paneContext}>
-        <RestoredContext.Provider value={restored}>
-          <DockviewReact
-            className="editor-groups-dock"
-            theme={areaThemes[themeType]}
-            components={components}
-            tabComponents={tabComponents}
-            defaultTabComponent={WorkbenchTab}
-            disableTabsOverflowList
-            disableFloatingGroups
-            scrollbars="native"
-            rightHeaderActionsComponent={WorkbenchGroupActions}
-            watermarkComponent={WorkbenchWatermark}
-            defaultRenderer="onlyWhenVisible"
-            dndStrategy="pointer"
-            onReady={onReady}
-          />
-        </RestoredContext.Provider>
-      </PaneWindowContext.Provider>
+      <ControllerContext.Provider value={controller}>
+        <PaneWindowContext.Provider value={paneContext}>
+          <RestoredContext.Provider value={restored}>
+            <DockviewReact
+              className="editor-groups-dock"
+              theme={areaThemes[themeType]}
+              components={components}
+              tabComponents={tabComponents}
+              defaultTabComponent={WorkbenchTab}
+              disableTabsOverflowList
+              disableFloatingGroups
+              scrollbars="native"
+              rightHeaderActionsComponent={WorkbenchGroupActions}
+              watermarkComponent={WorkbenchWatermark}
+              defaultRenderer="onlyWhenVisible"
+              dndStrategy="pointer"
+              onReady={onReady}
+            />
+          </RestoredContext.Provider>
+        </PaneWindowContext.Provider>
+      </ControllerContext.Provider>
     </AdapterContext.Provider>
     {adapter.renderPaneOverlay?.(rootElement, windowId)}
   </div>
@@ -169,39 +185,15 @@ function DefaultPopoutWindow({ record, controller, adapter }: {
   readonly controller: EditorAreaController
   readonly adapter: TabDocumentAdapter
 }) {
-  const { gestures } = useWorkbench()
   const activeTabId = useServiceSelector(adapter.editorGroups, snapshot => {
     const owned = snapshot.groups.filter(group => group.windowId === record.id)
     const activeGroup = owned.find(group => group.id === snapshot.activeGroup) ?? owned.find(group => group.activeInWindow) ?? owned[0]
     return activeGroup?.active ?? activeGroup?.documents[0] ?? ''
   })
   const activeDoc = useServiceSelector(adapter.store, snapshot => activeTabId ? snapshot.documents.find(doc => doc.id === activeTabId) : undefined)
-  const returnPhrase = useServiceSelector(gestures, () => gestures.phrase('popout.returnToMain'))
   const titleText = adapter.popoutWindowTitle(activeDoc)
   useEffect(() => { record.title(titleText) }, [record, titleText])
-  const activateWindow = () => { controller.activateWindow(record.id) }
-  const activateOnPrimaryPress = (event: React.PointerEvent) => { if (event.button === 0) activateWindow() }
   return <div className="popout-window query-popout-window" data-editor-popout-window={record.id} data-workspace={adapter.workspace === 'ssis' ? 'ssis-popout' : undefined}>
-    <div className="popout-header query-popout-header" onPointerDown={activateOnPrimaryPress} onFocus={activateWindow}>
-      <span
-        className="query-popout-title"
-        draggable
-        data-query-popout-drag-handle={record.id}
-        title={`Drag onto another window to dock; ${returnPhrase} to move back into main window`}
-        onDoubleClick={event => { if (gestures.matches('popout.returnToMain', event)) controller.moveWindowToMain(record.id) }}
-        onDragStart={event => documentDrag.start(record.id, event.dataTransfer, adapter.workspace)}
-        onDragEnd={() => { documentDrag.end(); controller.clearExternalDragGuides() }}>
-        {activeDoc ? `${activeDoc.dirty ? '● ' : ''}${activeDoc.name}` : 'Editor'}
-      </span>
-      <button
-        type="button"
-        className="icon-button popout-dock"
-        aria-label="Move window back into main window"
-        title="Move window back into main window"
-        onClick={() => controller.moveWindowToMain(record.id)}>
-        <Icon name="window" />
-      </button>
-    </div>
     <main className="workspace query-popout-workspace">
       <WorkbenchEditorPane controller={controller} adapter={adapter} windowId={record.id} localStatus={record.status} />
     </main>

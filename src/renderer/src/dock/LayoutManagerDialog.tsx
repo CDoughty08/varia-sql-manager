@@ -47,26 +47,20 @@ export default function LayoutManagerDialog<TLayout>({
   const [dialogError, setDialogError] = useState('')
   const [notice, setNotice] = useState('')
   const dialog = useRef<HTMLElement | null>(null)
-  const held = useRef<Element | null>(null)
 
   useEffect(() => {
     if (selected && !saved.some(item => item.id === selected)) setSelected('')
   }, [saved, selected])
 
-  // The controls are disabled while an action runs, which drops the focus of the one that started it.
+  // Deleting a layout leaves nothing chosen, which disables the button that has the focus, and the list too once it is empty.
   useLayoutEffect(() => {
-    const page = dialog.current?.ownerDocument, before = held.current
-    if (busy || !before || !page) return
-    held.current = null
-    const now = page.activeElement
-    if (now && now !== page.body && now !== dialog.current) return
-    const target = before.isConnected && !before.matches(':disabled') ? before as HTMLElement : dialog.current
-    target?.focus()
-  }, [busy])
+    if (!dialog.current?.ownerDocument.activeElement?.matches('.layout-dialog :disabled')) return
+    dialog.current.querySelector<HTMLElement>(saved.length ? '#saved-layout' : '#layout-name')?.focus()
+  }, [selected, saved.length])
 
+  // The buttons are aria-disabled, not disabled, while an action runs: the one that started it keeps the focus.
   async function runAction(work: () => Promise<void>) {
     if (busy) return
-    held.current = dialog.current?.ownerDocument.activeElement ?? null
     setBusy(true); setDialogError(''); setNotice('')
     try { await work() } catch (error) { setDialogError(errorMessage(error)) } finally { setBusy(false) }
   }
@@ -91,13 +85,13 @@ export default function LayoutManagerDialog<TLayout>({
         <p className="field-note">Use a panel’s … menu to dock it, or turn on Window › Panel Tabs to drag it. Drag the edges between panels to resize them. {readOnly ? 'Workspace layouts cannot be saved this session. Restart Varia to retry.' : 'Your current layout is remembered automatically.'}</p>
         <label htmlFor="layout-name">Layout name</label>
         <form className="layout-row" onSubmit={submit(save)}>
-          <input className="ui-field" id="layout-name" autoFocus={!loading} maxLength={64} value={name} placeholder={placeholder} disabled={busy} aria-describedby="layout-replaces" onChange={event => setName(event.target.value)} />
-          <button type="submit" {...loading ? secondary : primary} disabled={busy || readOnly || !name.trim()}>Save layout</button>
+          <input className="ui-field" id="layout-name" autoFocus={!loading} maxLength={64} value={name} placeholder={placeholder} readOnly={busy} aria-describedby="layout-replaces" onChange={event => setName(event.target.value)} />
+          <button type="submit" {...loading ? secondary : primary} aria-disabled={busy || undefined} disabled={readOnly || !name.trim()}>Save layout</button>
         </form>
         <p className="field-note layout-line" id="layout-replaces">{replaces && 'Saving replaces the layout with this name.'}</p>
         <label htmlFor="saved-layout">Saved layouts</label>
         <form className="layout-row" onSubmit={submit(load)}>
-          <select className="ui-field" id="saved-layout" autoFocus={loading} value={selected} disabled={busy || !saved.length} onKeyDown={event => {
+          <select className="ui-field" id="saved-layout" autoFocus={loading} value={selected} disabled={!saved.length} onKeyDown={event => {
             // Enter in a list would open it, not submit its form.
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); if (selected) event.currentTarget.form?.requestSubmit() }
           }} onChange={event => {
@@ -107,21 +101,21 @@ export default function LayoutManagerDialog<TLayout>({
             <option value="">Choose a layout</option>
             {saved.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
-          <button type="submit" {...loading ? primary : secondary} disabled={busy || !selected}>Load layout</button>
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy || readOnly || !selected} onClick={() => void runAction(async () => {
+          <button type="submit" {...loading ? primary : secondary} aria-disabled={busy || undefined} disabled={!selected}>Load layout</button>
+          <button type="button" className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} disabled={readOnly || !selected} onClick={() => void runAction(async () => {
             await onDelete(selected)
             setSelected('')
             setNotice('Saved layout deleted.')
           })}>Delete</button>
         </form>
         <div className="layout-file-actions">
-          <button className="ui-button" data-control-variant="secondary" autoFocus={loading && !saved.length} disabled={busy} onClick={() => void runAction(async () => {
+          <button className="ui-button" data-control-variant="secondary" autoFocus={loading && !saved.length} aria-disabled={busy || undefined} onClick={() => void runAction(async () => {
             if (await onImport()) setNotice('Layout imported. Give it a name to keep a saved copy.')
           })}>Import layout…</button>
-          <button className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void runAction(async () => {
+          <button className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} onClick={() => void runAction(async () => {
             if (await onExport()) setNotice('Current layout exported.')
           })}>Export current layout…</button>
-          <button className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void runAction(async () => {
+          <button className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} onClick={() => void runAction(async () => {
             if (await onReset()) setNotice('Default layout restored.')
           })}>Reset default layout</button>
         </div>
@@ -129,7 +123,7 @@ export default function LayoutManagerDialog<TLayout>({
       <DialogFooter status={<span className="layout-outcome">
         {dialogError && <span className="layout-error" role="alert">{dialogError}</span>}
         {notice && <span className="layout-notice" role="status">{notice}</span>}
-      </span>} trailing={<button className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>Done</button>} />
+      </span>} trailing={<button className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) onClose() }}>Done</button>} />
     </section>
   </div>, document.body)
 }

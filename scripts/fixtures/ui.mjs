@@ -902,6 +902,9 @@ export async function dockPopoutBack(page) {
   await closed
 }
 export const queryPopoutDockButton = page => page.getByRole('button', { name: 'Move window back into main window', exact: true })
+/** Save Changes: the one question about the unsaved documents a command closes, when there are several. */
+export const unsavedDocuments = page => page.getByRole('dialog', { name: 'Save Changes', exact: true })
+export const closeWithoutSaving = page => unsavedDocuments(page).getByRole('button', { name: "Don't Save Any", exact: true }).click()
 export const queryPopoutDragHandle = page => page.locator(part.queryPopoutDragHandle)
 export const editorAreaRoot = page => page.locator(part.editorGroupsRoot)
 /** Native input stays with the previous Electron window after a DOM-only focus change. */

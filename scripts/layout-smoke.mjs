@@ -219,6 +219,14 @@ try {
   expect(await page.evaluate(({ x, y, backdrop }) => !!document.elementFromPoint(x, y)?.closest(backdrop), { x: sashBox.x + sashBox.width / 2, y: sashBox.y + sashBox.height / 2, backdrop: part.modalBackdrop })).toBe(true)
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Layout saved.')
+  // From the button too: it keeps the keyboard while the layout is saved, and the dialog never takes it.
+  await page.evaluate(() => { globalThis.layoutFocus = []; document.addEventListener('focusin', event => globalThis.layoutFocus.push(event.target.getAttribute('role') ?? event.target.textContent), true) })
+  const saveLayout = layoutDialog.getByRole('button', { name: 'Save layout', exact: true })
+  await saveLayout.focus()
+  await page.keyboard.press('Enter')
+  await expect(layoutDialog.getByRole('status')).toContainText('Layout saved.')
+  await expect(saveLayout).toBeFocused()
+  expect(await page.evaluate(() => globalThis.layoutFocus)).toEqual(['Save layout'])
   // The name is now a saved one and the outcome shows; neither note moves a control.
   await expect(layoutDialog).toContainText('Saving replaces the layout with this name.')
   expect(await layoutDialog.boundingBox()).toEqual(layoutBox)

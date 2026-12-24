@@ -730,6 +730,8 @@ try {
   await page.mouse.move(guide.x + guide.width / 2, guide.y + guide.height / 2, { steps: 3 })
   await expect(page.locator(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', 'right')
   await expect(page.locator(part.dockingPreview)).toBeVisible()
+  // The compass is read through the dragged tab, which the pointer carries over it.
+  await expect.poll(() => page.locator(part.tabGhost).evaluate(ghost => Number(getComputedStyle(ghost).opacity))).toBeLessThanOrEqual(.4)
   // Escape ends the whole drag, Dockview's part of it too, with the button still down; letting go then moves nothing.
   await expect(page.locator(part.tabGhost)).toHaveCount(1)
   await page.keyboard.press('Escape')

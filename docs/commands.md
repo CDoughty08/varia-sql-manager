@@ -116,9 +116,9 @@ keys it uses are listed below.
 | Toggle Results Pane | `view.toggleResultsPane` | Ctrl+R | Ctrl+R | ⌘R | `activeDocumentIsQuery`; checked when `outputPaneVisible` | Window › Show Results Pane |
 | Toggle Output Position | `view.toggleOutputPosition` | — | — | — | `activeDocumentIsQuery` | Window › Toggle Output Position |
 | Switch Between Query and Results | `window.switchPane` | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), ⇧F6 (`!activityMonitorFocus`) | `activeDocumentIsQuery` | — |
-| Save Layout… | `layout.save` | — | — | — | Always | View › Save Layout…; Window › Save Window Layout… |
-| Load Layout… | `layout.load` | — | — | — | Always | View › Load Layout…; Window › Load Window Layout… |
-| Reset Layout | `layout.reset` | — | — | — | Always | View › Reset Layout; Window › Reset Window Layout |
+| Save Window Layout… | `layout.save` | — | — | — | Always | View › Save Window Layout…; Window › Save Window Layout… |
+| Load Window Layout… | `layout.load` | — | — | — | Always | View › Load Window Layout…; Window › Load Window Layout… |
+| Reset Window Layout | `layout.reset` | — | — | — | Always | View › Reset Window Layout; Window › Reset Window Layout |
 | Switch to SQL Workbench | `workspace.switchSql` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'sql'` | View › SQL Workbench |
 | Switch to SSIS Studio | `workspace.switchSsis` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'ssis'` | View › SSIS Studio |
 | Toggle SQL Workbench / SSIS Studio | `workspace.toggle` | Ctrl+Shift+W (`ssisStudioEnabled`) | Ctrl+Shift+W (`ssisStudioEnabled`) | ⇧⌘W (`ssisStudioEnabled`) | `ssisStudioEnabled` | — |
@@ -944,9 +944,9 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **Q**uery History | `view.queryHistory` | Always |
 | `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
 | `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
-| `1_layout` | **S**ave Layout… | `layout.save` | Always |
-| `1_layout` | **L**oad Layout… | `layout.load` | Always |
-| `1_layout` | **R**eset Layout | `layout.reset` | Always |
+| `1_layout` | **S**ave Window Layout… | `layout.save` | Always |
+| `1_layout` | **L**oad Window Layout… | `layout.load` | Always |
+| `1_layout` | **R**eset Window Layout | `layout.reset` | Always |
 | `2_monitor` | Activity **M**onitor | `activity.open` | Always |
 | `2_monitor` | I**n**tegration Services Operations | `ssis.allOperations` | Always |
 | `2_monitor` | View Recent Deadloc**k**s… | `deadlocks.recent` | Always |

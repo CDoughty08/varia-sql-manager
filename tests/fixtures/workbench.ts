@@ -24,6 +24,7 @@ import { FileService } from '../../src/renderer/src/services/files'
 import { keptSession } from '../../src/renderer/src/services/session'
 import { RecentFilesService } from '../../src/renderer/src/services/recent-files'
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
+import { UnsavedReviewService } from '../../src/renderer/src/services/unsaved-review'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
 import { SqlFormattingService } from '../../src/renderer/src/services/sql-formatting'
 import type { StatementPreviewService } from '../../src/renderer/src/editor/statement-preview'
@@ -531,7 +532,9 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const sampleDialog = new SampleDialogService(results)
   const resultsSearch = new ResultsSearchService({ results, timers: options.timers ?? browserTimers })
   const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values)
+  const unsavedReview = new UnsavedReviewService()
   const files = new FileService(documents, queries, api, {
+    reviewUnsaved: unsavedReview.ask,
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     hotExit: (final = true) => api.hotExit ? keptSession(documents, id => connections.get(id)?.server, {
       pinnedOnly: !settings.get('environment.documents.hotExit'), connectionTargets, assertConnectionsReady: () => connections.assertCheckpointReady(final)
@@ -794,6 +797,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     shellOptions,
     bookmarks,
     editorDialogs,
+    unsavedReview,
     inputMode,
     tabRename,
     editorGroups,
@@ -1012,6 +1016,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     inspector.dispose()
     bookmarks.dispose()
     editorDialogs.dispose()
+    unsavedReview.dispose()
     shellOptions.dispose()
     settings.dispose()
     ssisWatched.dispose()
@@ -1059,6 +1064,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     shellOptions,
     bookmarks,
     editorDialogs,
+    unsavedReview,
     monaco,
     panes,
     output,

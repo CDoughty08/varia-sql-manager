@@ -56,7 +56,7 @@ describe('gesture catalogue', () => {
         expect(gesture.keyboard.every(command => keyboardReachable(command, platform)), `${id} on ${platform}: ${gesture.keyboard.join(', ')}`).toBe(true)
       }
     }
-    // The rule fails a command the keyboard cannot reach: Save Layout has no key and no context menu item.
+    // The rule fails a command the keyboard cannot reach: Save Window Layout has no key and no context menu item.
     expect(keyboardReachable('document.rename', 'darwin')).toBe(true)
     expect(keyboardReachable('pane.moveToMainWindow', 'linux')).toBe(true)
     expect(keyboardReachable('layout.save', 'win32')).toBe(false)

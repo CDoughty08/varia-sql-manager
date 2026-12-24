@@ -1,0 +1,78 @@
+// @vitest-environment happy-dom
+// Save Changes, the one question about the unsaved documents a command closes: what it lists, and what each button answers.
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it } from 'vitest'
+import { WorkbenchProvider, useServiceSnapshot } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { UnsavedReviewService } from '../src/renderer/src/services/unsaved-review'
+import UnsavedDocumentsDialog from '../src/renderer/src/UnsavedDocumentsDialog'
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
+
+const listed = [{ id: 'a', name: 'a.sql', place: 'C:/a.sql' }, { id: 'b', name: 'b.sql', place: 'Not saved to a file' }]
+
+function harness() {
+  const unsavedReview = new UnsavedReviewService(), container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  function Host() {
+    const documents = useServiceSnapshot(unsavedReview)
+    return documents ? createElement(UnsavedDocumentsDialog, { documents }) : null
+  }
+  act(() => { root.render(createElement(WorkbenchProvider, { workbench: { unsavedReview } as unknown as Workbench, children: createElement(Host) })) })
+  cleanups.push(() => { act(() => { root.unmount() }); unsavedReview.dispose(); container.remove() })
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
+  const press = (label: string) => act(async () => { [...dialog()!.querySelectorAll('button')].find(button => button.textContent === label)!.click() })
+  const check = (label: string) => act(async () => { dialog()!.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!.click() })
+  let answer: ReturnType<UnsavedReviewService['ask']> | undefined
+  const ask = () => act(async () => { answer = unsavedReview.ask(listed) })
+  return { unsavedReview, dialog, press, check, ask, answer: () => answer! }
+}
+
+describe('the Save Changes dialog', () => {
+  it('lists every document with where it is kept, all selected, and starts on the button that saves them', async () => {
+    const f = harness()
+    await f.ask()
+    expect([...f.dialog()!.querySelectorAll('tbody tr')].map(row => [...row.querySelectorAll('td')].slice(1).map(cell => cell.textContent))).toEqual([['a.sql', 'C:/a.sql'], ['b.sql', 'Not saved to a file']])
+    expect([...f.dialog()!.querySelectorAll('input')].every(input => input.checked)).toBe(true)
+    expect(document.activeElement?.textContent).toBe('Save Selected')
+    const footer = [...f.dialog()!.querySelectorAll('button')].slice(-3).map(button => button.textContent)
+    expect(footer).toEqual(['Save Selected', "Don't Save Any", 'Cancel'])
+  })
+  it('answers with the selected ones, with none, and with nothing for Cancel and Escape', async () => {
+    const f = harness()
+    await f.ask()
+    await f.check('Save b.sql')
+    await f.press('Save Selected')
+    expect(await f.answer()).toEqual(new Set(['a']))
+    expect(f.dialog()).toBeNull()
+    await f.ask()
+    await f.press("Don't Save Any")
+    expect(await f.answer()).toEqual(new Set())
+    await f.ask()
+    await f.press('Cancel')
+    expect(await f.answer()).toBeUndefined()
+    await f.ask()
+    await act(async () => { f.dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(await f.answer()).toBeUndefined()
+  })
+  it('cannot save when nothing is selected', async () => {
+    const f = harness()
+    await f.ask()
+    await f.check('Select all documents')
+    expect([...f.dialog()!.querySelectorAll('button')].find(button => button.textContent === 'Save Selected')!.disabled).toBe(true)
+  })
+  it('cancels a question the workbench drops or replaces', async () => {
+    const f = harness()
+    await f.ask()
+    const first = f.answer()
+    await f.ask()
+    expect(await first).toBeUndefined()
+    await act(async () => { f.unsavedReview.dispose() })
+    expect(await f.answer()).toBeUndefined()
+  })
+})

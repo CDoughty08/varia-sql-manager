@@ -473,12 +473,12 @@ try {
   expect(failures).toEqual([])
 
   // 17. Recently used commands come first, and survive a restart.
-  await palette('reset layout', 'View: Reset Layout')
+  await palette('reset layout', 'View: Reset Window Layout')
   await page.keyboard.press('Enter')
   await expect(widget()).toHaveCount(0)
   await textbox().focus()
   await page.keyboard.press('F1')
-  await expect(quickInputRows(page).first()).toContainText('View: Reset Layout')
+  await expect(quickInputRows(page).first()).toContainText('View: Reset Window Layout')
   await expect(quickInputRows(page).first()).toContainText('Recently used')
   await page.keyboard.press('Escape')
   await application.evaluate(({ session }) => session.defaultSession.flushStorageData())
@@ -486,7 +486,7 @@ try {
   await launch()
   await textbox().focus()
   await page.keyboard.press('F1')
-  await expect(quickInputRows(page).first()).toContainText('View: Reset Layout')
+  await expect(quickInputRows(page).first()).toContainText('View: Reset Window Layout')
   await page.keyboard.press('Escape')
   expect(failures).toEqual([])
   console.log('Palette checks passed: open and close paths, keyboard navigation, focus restoration, disabled hints, native menu state, pickers, chord pass-through, F5 by focus, Go to Query, modal blocking, theme preview, IME, robustness, codicons, and recently used commands across a restart.')
