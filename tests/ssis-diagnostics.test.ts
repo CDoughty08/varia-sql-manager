@@ -476,13 +476,13 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     expect(onJump).toHaveBeenCalledWith(sampleValidate[0])
 
     // Filter by Linter source only -> hides validation error, keeps 2 linter rows.
-    const linterTab = [...el.querySelectorAll('[role="tab"]')].find(t => t.textContent?.includes('Linter (2)'))
+    const linterTab = [...el.querySelectorAll('[role="radio"]')].find(t => t.textContent?.includes('Linter (2)'))
     expect(linterTab).toBeTruthy()
     act(() => { (linterTab as HTMLButtonElement).click() })
     expect(el.querySelectorAll('[role="listitem"]').length).toBe(2)
 
     // Filter by Warnings severity -> keeps SSIS001 only.
-    const warningsTab = [...el.querySelectorAll('[role="tab"]')].find(t => t.textContent?.includes('Warnings (1)'))
+    const warningsTab = [...el.querySelectorAll('[role="radio"]')].find(t => t.textContent?.includes('Warnings (1)'))
     expect(warningsTab).toBeTruthy()
     act(() => { (warningsTab as HTMLButtonElement).click() })
     const filteredRows = [...el.querySelectorAll('[role="listitem"]')]

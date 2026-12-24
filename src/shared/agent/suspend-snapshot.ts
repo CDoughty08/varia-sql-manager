@@ -359,3 +359,11 @@ export function formatRestoreDiffSummary(diff: SuspendRestoreDiff): string {
   if (diff.stayingDisabled.length > 0) parts.push(`${diff.stayingDisabled.length} staying disabled`)
   return parts.join(' · ')
 }
+
+const two = (value: number): string => String(value).padStart(2, '0')
+/** When a snapshot was taken, in this computer's time and as the job monitors write a time: yyyy-MM-dd HH:mm:ss. */
+export function snapshotTimeText(iso: string): string {
+  const at = new Date(iso)
+  return Number.isNaN(at.getTime()) ? iso
+    : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`
+}

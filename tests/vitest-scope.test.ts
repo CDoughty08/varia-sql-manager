@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
+import vitestConfig from '../vitest.config'
 import { classifyVitestIsolation, classifyVitestOsScope, vitestFiles } from '../scripts/vitest-scope.mjs'
 
 describe('Vitest isolation and OS scope classification', () => {
@@ -44,5 +45,14 @@ describe('Vitest isolation and OS scope classification', () => {
       expect(source, file).not.toMatch(/\bprocess\.platform\b/)
       expect(source, file).not.toMatch(/from\s+['"](?:node:)?child_process['"]/)
     }
+  })
+
+  it('gives every project the electron stand-in, never the package that downloads Electron as it loads', async () => {
+    const { dialog } = await import('electron')
+    expect(() => dialog.showMessageBox).toThrow("mock 'electron' in the test that needs it")
+    const projects = (vitestConfig.test?.projects ?? []) as { test: { name: string; alias: { find: RegExp; replacement: string }[] } }[]
+    expect(projects.map(project => project.test.name)).toEqual(['stateless', 'isolated'])
+    for (const { test } of projects)
+      expect(test.alias.find(({ find }) => find.test('electron'))?.replacement, test.name).toMatch(/[\\/]tests[\\/]fixtures[\\/]electron\.ts$/)
   })
 })

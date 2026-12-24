@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { gridLimits } from '../src/renderer/src/grid/constants'
+import { selectorAlternatives } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { contentHeight, dragSplitter, minGridHeight, mountedRange, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from '../src/renderer/src/grid/stack'
 
@@ -224,16 +225,14 @@ describe('stacked result sets', () => {
   })
   it('keep the results\' focus rings visible: inset where controls touch a clipping edge, and apart from the selected view under forced colours', () => {
     const rules = stylesheetRules()
-    const declared = (selector: string, property: string, forced = false) => rules.filter(rule => rule.selector.split(',').map(part => part.trim()).includes(selector) && (forced ? rule.at.includes('@media (forced-colors: active)') : !rule.at.length))
+    const declared = (selector: string, property: string) => rules.filter(rule => rule.selector.split(',').map(part => part.trim()).includes(selector) && !rule.at.length)
       .flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
     for (const selector of ['.rs-caption-toggle:focus-visible', '.rs-caption-save:focus-visible', '.messages-strip-toggle:focus-visible']) expect(declared(selector, 'outline-offset'), selector).toBe('-2px')
-    // Arrow keys select the view they reach, so the focused view is the selected one: its ring must differ from selection's.
-    const selected = [declared('.output-views button.active', 'outline', true), declared('.output-views button.active', 'outline-offset', true)]
-    const focused = [declared('.output-views button.active:focus-visible', 'outline', true), declared('.output-views button.active:focus-visible', 'outline-offset', true)]
-    expect(selected).toEqual(['2px solid Highlight', '-2px'])
-    expect(focused[0]).toBeDefined()
-    expect(focused).not.toEqual(selected)
-    expect(focused[0]).not.toBe(selected[0])
+    // Arrow keys select the view they reach, so the focused view is the selected one: its ring shows inside selection's fill.
+    const forced = (selector: string) => new Map(rules.filter(rule => rule.at.includes('@media (forced-colors: active)') && selectorAlternatives(rule.selector).includes(selector)).flatMap(rule => rule.declarations).map(item => [item.property, item.value]))
+    const selected = forced('.output-views button.active'), focused = forced('.output-views button.active:focus-visible')
+    expect([selected.get('background'), selected.get('color'), selected.get('forced-color-adjust')]).toEqual(['Highlight', 'HighlightText', 'none'])
+    expect([focused.get('outline'), focused.get('outline-offset')]).toEqual(['2px solid HighlightText', '-3px'])
   })
 
   // #349: a stack mounted with a pending reveal has no height for its first layout; a scroll made then is undone by the

@@ -25,7 +25,7 @@ export interface AgentOverviewFixDeps {
 export const agentOverviewFixText = {
   noAgentNode: 'Expand the server in Object Explorer until its SQL Server Agent node shows, then try again.',
   cannotStart: 'SQL Server Agent cannot be started from Varia now: use the SQL Server Agent node in Object Explorer, which says why.',
-  firstJobs: (shown: number, all: number) => `Change owner… opened for the first ${shown} of ${all} jobs, as each is its own request; check again once they are done.`
+  firstJobs: (shown: number, all: number) => `Change Owner… opened for the first ${shown} of ${all} jobs, as each is its own request; check again once they are done.`
 }
 
 export function createAgentOverviewFixes(deps: AgentOverviewFixDeps): AgentOverviewFixes {

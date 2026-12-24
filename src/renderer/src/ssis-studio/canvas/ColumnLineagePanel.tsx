@@ -9,7 +9,8 @@ import type {
   SsisSchemaPropagationPlanDto
 } from '../../../../shared/ssis-studio/dataflow'
 import Icon from '../../Icon'
-import { clearSearchBox } from '../search-box'
+import SearchField from '../../kit/SearchField'
+import TabLabel from '../../kit/TabLabel'
 
 export interface ColumnLineagePanelProps {
   readonly taskKey?: string
@@ -132,29 +133,29 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
     aria-label="Column Lineage Inspector"
     style={width !== undefined ? { width: `${width}px` } : undefined}
   >
+    {/* No icons and short names: both tabs, with their counts, fit the dock at its narrowest, so choosing one never scrolls them. */}
     <div className="ssis-lineage-header">
       <div className="ssis-lineage-tabs" role="tablist" aria-label="Data Flow inspector tabs">
         <button
           type="button"
           role="tab"
           aria-selected={panelTab === 'lineage'}
-          className={`ssis-lineage-tab${panelTab === 'lineage' ? ' is-active' : ''}`}
+          className="page-tab"
           onClick={() => setPanelTab('lineage')}
         >
-          <Icon name="type-hierarchy" />
-          <span>Column Lineage</span>
+          <TabLabel text="Lineage" />
           <span className="ssis-sub-tab-count">{Object.keys(tracesByLineageId).length}</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={panelTab === 'diagnostics'}
-          className={`ssis-lineage-tab${panelTab === 'diagnostics' ? ' is-active' : ''}`}
+          className="page-tab"
           onClick={() => setPanelTab('diagnostics')}
         >
-          <Icon name={errorCount > 0 ? 'error' : 'warning'} />
-          <span>Diagnostics</span>
-          {diagnostics.length > 0 && <span className={`ssis-sub-tab-count${errorCount > 0 ? ' is-err' : ''}`}>
+          <TabLabel text="Diagnostics" />
+          {diagnostics.length > 0 && <span className={`ssis-sub-tab-count${errorCount > 0 ? ' is-err' : ''}`}
+            title={`${errorCount} ${errorCount === 1 ? 'error' : 'errors'}, ${warnCount} ${warnCount === 1 ? 'warning' : 'warnings'}`}>
             {diagnostics.length}
           </span>}
         </button>
@@ -201,24 +202,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
     {panelTab === 'lineage' ? <div className="ssis-lineage-body">
       {/* M-14: Keep column search visible at the top of the Lineage tab so wide selected components never push it off-screen */}
       <div className="ssis-toolbox-search-row">
-        <div className="ssis-search-box">
-          <Icon name="search" />
-          <input
-            type="search"
-            value={filter}
-            placeholder="Search columns or origin…"
-            aria-label="Search pipeline columns"
-            onChange={event => setFilter(event.target.value)}
-          />
-          {filter && <button
-            type="button"
-            className="ui-button icon-button ssis-search-clear"
-            aria-label="Clear column search"
-            onClick={event => clearSearchBox(event.currentTarget, () => setFilter(''))}
-          >
-            <Icon name="close" />
-          </button>}
-        </div>
+        <SearchField label="Search pipeline columns" placeholder="Search columns or origin…" value={filter} onChange={setFilter} />
       </div>
 
       {/* Active Trace Summary & Ordered Hop-by-Hop Chain */}

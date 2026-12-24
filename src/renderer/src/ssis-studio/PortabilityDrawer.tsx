@@ -18,6 +18,8 @@ import { windowOf } from '../core/windows'
 import Icon from '../Icon'
 import { isBackdropPress } from '../kit/backdrop'
 import ModalPortal from '../kit/ModalPortal'
+import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { trapFocus } from '../trap-focus'
 import MonacoDiffField from './MonacoDiffField'
 
@@ -544,17 +546,7 @@ export default function PortabilityDrawer({
         </div>}
 
         <div className="ssis-port-filters">
-          <label className="ssis-port-search-wrap">
-            <Icon name="search" />
-            <input
-              type="search"
-              className="ssis-port-search-input"
-              placeholder="Filter rule, node, or component…"
-              aria-label="Filter portability findings"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
-          </label>
+          <SearchField className="ssis-port-search" label="Filter portability findings" placeholder="Filter rule, node, or component…" value={searchQuery} onChange={setSearchQuery} />
           <select
             className="ssis-port-category-select"
             aria-label="Filter by portability category"
@@ -747,11 +739,11 @@ export default function PortabilityDrawer({
                 type="button"
                 role="tab"
                 aria-selected={idx === migrationFileIdx}
-                className={`ssis-port-mig-file-tab${idx === migrationFileIdx ? ' is-active' : ''}`}
+                className={`ssis-sub-tab${idx === migrationFileIdx ? ' is-active' : ''}`}
                 onClick={() => setMigrationFileIdx(idx)}
               >
                 <Icon name="file-code" />
-                <span>{file.relativePath}</span>
+                <TabLabel text={file.relativePath} />
                 {file.changed && <span className="ssis-port-mig-changed-dot" title="Modified by Roslyn migrator" />}
               </button>
             ))}

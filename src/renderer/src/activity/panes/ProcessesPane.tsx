@@ -9,6 +9,7 @@ import type { LiveTone } from '../../../../shared/live/catalog'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import { Chip, ChipGroup } from '../../kit/Chip'
+import SearchField from '../../kit/SearchField'
 import { LiveGridPane, type LiveFilters } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
@@ -108,7 +109,7 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
   </div>
 }
 
-/** The filter box: sent when typing pauses, on Enter, or when it loses focus; Escape puts back what was sent. */
+/** The filter box: sent when typing pauses, on Enter, or when it loses focus; Escape clears it. */
 function FilterBox({ id, value, clearSeq, onCommit, onDraft }: { readonly id: string; readonly value: string; readonly clearSeq: number; readonly onCommit: (text: string) => void; readonly onDraft: (drafting: boolean) => void }) {
   const [draft, setDraft] = useState(value)
   const commit = useRef(onCommit)
@@ -127,14 +128,7 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: { readonly id: st
   }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
-    else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
   }
-  const inputId = `activity-${id}-processes-filter`
-  return <span className="activity-filter-box">
-    <Icon name="search" />
-    <label htmlFor={inputId} className="visually-hidden">Filter sessions</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Filter sessions" value={draft} maxLength={activityLimits.filterText}
-      title={`Matches ${(sessions.textColumns ?? []).map(columnCaption).join(', ')}`} onChange={event => change(event.target.value)} onKeyDown={keyDown}
-      onBlur={() => { if (draft !== value) onCommit(draft) }} />
-  </span>
+  return <SearchField id={`activity-${id}-processes-filter`} className="activity-filter-box" label="Filter sessions" spellCheck={false} placeholder="Filter sessions" value={draft} maxLength={activityLimits.filterText}
+    title={`Matches ${(sessions.textColumns ?? []).map(columnCaption).join(', ')}`} onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }

@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { act, createElement } from 'react'
@@ -387,14 +386,12 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
       type('azure')
       expect(host.querySelectorAll(row).length).toBe(all - 2)
       for (const item of host.querySelectorAll<HTMLElement>(row)) expect(`${item.textContent} ${item.title}`).toContain('Azure')
-      const clear = host.querySelector<HTMLButtonElement>('.ssis-search-clear')!
+      const clear = host.querySelector<HTMLButtonElement>('.search-field-clear')!
       act(() => { clear.focus(); clear.click() })
       expect(input.value).toBe('')
       expect(document.activeElement).toBe(input)
       expect(host.querySelectorAll(row).length).toBe(all)
     }
-    // Varia's own clear button replaces the browser's.
-    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toContain('.ssis-search-box > input:has(+ .ssis-search-clear)::-webkit-search-cancel-button { display: none; }')
   })
 
   it('prevents clearCache() race with in-flight scan from repopulating stale cache entries', async () => {

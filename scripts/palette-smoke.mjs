@@ -479,7 +479,7 @@ try {
   await textbox().focus()
   await page.keyboard.press('F1')
   await expect(quickInputRows(page).first()).toContainText('View: Reset Layout')
-  await expect(quickInputRows(page).first()).toContainText('recently used')
+  await expect(quickInputRows(page).first()).toContainText('Recently used')
   await page.keyboard.press('Escape')
   await application.evaluate(({ session }) => session.defaultSession.flushStorageData())
   await application.close()

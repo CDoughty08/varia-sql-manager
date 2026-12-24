@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -918,8 +918,8 @@ try {
   await expect(editorGroups(page)).toHaveCount(2)
   const planGroup = () => editorGroups(page).filter({ has: page.getByRole('tab', { name: planName, exact: true }) })
   const otherGroup = () => editorGroups(page).filter({ hasNot: page.getByRole('tab', { name: planName, exact: true }) })
-  const graph = () => planGroup().getByRole('button', { name: 'Graph', exact: true })
-  const xml = () => planGroup().getByRole('button', { name: 'XML source', exact: true })
+  const graph = () => planGroup().getByRole('radio', { name: 'Graph', exact: true })
+  const xml = () => planGroup().getByRole('radio', { name: 'XML source', exact: true })
   const planText = () => planGroup().locator('.monaco-editor .view-lines')
   const returnToGraph = async () => {
     await planCanvas(planGroup()).focus()
@@ -948,7 +948,7 @@ try {
   await expect.poll(() => activeDocumentName(page)).toBe(secondTab)
   await xml().click()
   await expect.poll(() => activeDocumentName(page)).toBe(planName)
-  await expect(xml()).toHaveAttribute('aria-pressed', 'true')
+  await expect(xml()).toHaveAttribute('aria-checked', 'true')
   await expect(planText()).toContainText('ShowPlanXML')
   await planGroup().locator('.monaco-editor [role="textbox"]').focus()
   await page.keyboard.press('Control+Home')
@@ -964,7 +964,7 @@ try {
   await expect(planText()).toContainText('group edit')
   await page.keyboard.press('Control+Alt+ArrowLeft')
   await expect(editorGroups(page)).toHaveCount(1)
-  await expect(xml()).toHaveAttribute('aria-pressed', 'true')
+  await expect(xml()).toHaveAttribute('aria-checked', 'true')
   await expect(planText()).toContainText('group edit')
   await planGroup().locator('.monaco-editor [role="textbox"]').focus()
   await page.keyboard.press('Control+S')
@@ -1014,7 +1014,9 @@ try {
   await chord('X')
   const picker = quickInput(page)
   await expect(picker).toBeVisible()
-  await expect(picker.locator(part.quickInputGroup, { hasText: /^Table$/ })).toBeVisible()
+  await expect(picker.locator(part.quickInputTitle)).toHaveText('Insert Snippet')
+  await expect(picker.locator(part.quickInputGroup)).toHaveCount(0)
+  await expect(quickInputRows(page).filter({ hasText: 'Table · ' }).first()).toBeAttached()
   await page.keyboard.type('create table')
   await expect(quickInputActive(page).locator(part.quickInputLabel)).toHaveText('Create Table')
   await page.keyboard.press('Enter')

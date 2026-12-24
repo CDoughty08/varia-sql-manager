@@ -996,7 +996,7 @@ describe('P1-26, P2-02, P2-04, P2-08: Interactive SchemaPropagationDrawer, Colum
       act(() => { diagCard.click() })
       expect(onSelectLineage).toHaveBeenCalledWith('10')
       expect(onFocusComponent).toHaveBeenCalledWith('c1')
-      const lineageTab = [...host.querySelectorAll('button[role="tab"]')].find(b => b.textContent?.includes('Column Lineage'))!
+      const lineageTab = [...host.querySelectorAll('button[role="tab"]')].find(b => b.textContent?.includes('Lineage'))!
       expect(lineageTab.getAttribute('aria-selected')).toBe('true')
     } finally {
       act(() => root.unmount())

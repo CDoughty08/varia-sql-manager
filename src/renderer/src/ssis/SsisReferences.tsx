@@ -3,9 +3,10 @@ import { displayText } from '../../../shared/explorer/refs.ts'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import type { SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { LocalGrid } from '../grid/LocalGrid'
+import { GrownGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import InlineError from '../kit/InlineError'
+import SearchField from '../kit/SearchField'
 import type { LiveRowActions } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount } from '../results/status'
@@ -105,14 +106,14 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     </p>}
     <div className="ssis-references-bar" role="toolbar" aria-label="References" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
       <button type="button" ref={addRef} disabled={!canEdit} onClick={() => service.openAddReference(documentId)}><Icon name="add" />{referencesText.add}</button>
-      <button type="button" ref={removeRef} disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
+      <button type="button" ref={removeRef} className="danger" disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
     </div>
     {editor.adding && <AddPanel documentId={documentId} model={model} />}
     {editor.removing !== undefined && <RemoveQuestion documentId={documentId} model={model} referenceId={editor.removing} />}
     {model.references.length === 0 ? <p className="ssis-properties-note">{referencesText.empty}</p>
       : <div className="ssis-properties-grid">
-        <LocalGrid table={table} label="References" preset="page" fit maxRows={Infinity} suggestedName={`${displayText(model.name)}-References`} state={gridState} rows={rows}
+        <GrownGrid table={table} label="References" preset="page" fit maxRows={Infinity} suggestedName={`${displayText(model.name)}-References`} state={gridState} rows={rows}
           onActiveRow={row => service.selectReference(documentId, row === undefined ? undefined : model.references[row]?.id)} />
       </div>}
   </div>
@@ -144,7 +145,6 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
   const keys = (event: KeyboardEvent) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); move(event.key === 'ArrowDown' ? 1 : -1) }
     else if (event.key === 'Enter' && choice && !taken) { event.preventDefault(); void service.confirmAddReference(documentId) }
-    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) }
   }
   const supplied = choice ? suppliedBy(model, choice.folder, choice.environment) : []
   const covers = choice ? unsupplied(model, model.references).filter(binding => supplied.includes(binding)) : []
@@ -154,9 +154,9 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
     <div className="ssis-references-field">
       <label htmlFor={`${documentId}-ref-filter`}>Environment</label>
       <div className="ssis-references-picker">
-        <input ref={filterRef} id={`${documentId}-ref-filter`} type="search" placeholder="Filter environments" value={editor.filter} role="combobox" aria-expanded="true" aria-controls={listId}
+        <SearchField inputRef={filterRef} id={`${documentId}-ref-filter`} label="Environment" placeholder="Filter environments" value={editor.filter} role="combobox" aria-expanded="true" aria-controls={listId}
           aria-activedescendant={choice ? optionId(choice) : undefined} aria-autocomplete="list" autoComplete="off" spellCheck={false}
-          onChange={event => service.setReferenceFilter(documentId, event.target.value.slice(0, 256))} onKeyDown={keys} />
+          onChange={text => service.setReferenceFilter(documentId, text.slice(0, 256))} onKeyDown={keys} />
         <div id={listId} role="listbox" aria-label="Environments" className="ssis-references-options">
           {groups.length === 0 && <div className="ssis-references-empty">{referencesText.noMatch}</div>}
           {groups.map(group => group.items.length === 0

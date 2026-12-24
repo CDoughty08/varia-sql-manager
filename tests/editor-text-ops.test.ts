@@ -6,6 +6,7 @@ import {
   caseEdits,
   computeMinimalTextEdits,
   indentEdits,
+  lineNumberChars,
   mapSelectionsThroughTextEdits,
   minimalEditsToTextEdits,
   textOpLimits,
@@ -300,5 +301,17 @@ describe('computeMinimalTextEdits & O(n + C log L) selection mapping (SF1, SF8)'
     for (const goLine of goLines) {
       expect(touchedLines.has(goLine), `GO line ${goLine} was mutated`).toBe(false)
     }
+  })
+})
+
+describe('lineNumberChars', () => {
+  it('fits the last line number, a final empty line included, and never goes below the least', () => {
+    expect([lineNumberChars('', 3), lineNumberChars('\n'.repeat(998), 3), lineNumberChars('\n'.repeat(999), 3)]).toEqual([3, 3, 4])
+    expect([lineNumberChars('a\r\n'.repeat(99_998), 5), lineNumberChars('a\r\n'.repeat(99_999), 5)]).toEqual([5, 6])
+  })
+  it('counts a lone CR as a line break, as Monaco does, and a CRLF as one', () => {
+    expect([lineNumberChars('a\r'.repeat(99_998), 5), lineNumberChars('a\r'.repeat(99_999), 5)]).toEqual([5, 6])
+    // 999 breaks of all three kinds, then one more.
+    expect([lineNumberChars('a\rb\r\nc\n'.repeat(332) + '\r\n\r', 3), lineNumberChars('a\rb\r\nc\n'.repeat(333), 3)]).toEqual([3, 4])
   })
 })

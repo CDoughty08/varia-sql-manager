@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorDocumentKeys, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorDocumentKeys, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, serverTypeChoice, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { checkBigQueryHints, checkBigQueryRunHints, checkQueryHintEditor, checkQueryHintHover, checkQueryHintIsolation, checkSqlServerHints } from './fixtures/query-hints.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -98,7 +98,7 @@ async function caretAt(count) {
 async function connectBigQuery() {
   await toolbarButton(page, 'Connect').click()
   const { window: connectWin, dialog } = await connectDialogWindow(application)
-  await dialog.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true }).click()
+  await serverTypeChoice(dialog, 'BigQuery').click()
   await expect(dialog.getByText(/^Emulator account /)).toBeVisible()
   await dialog.getByLabel('Project', { exact: true }).fill('varia-fake')
   await dialog.getByRole('button', { name: 'Load datasets', exact: true }).click()

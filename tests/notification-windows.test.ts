@@ -184,3 +184,17 @@ it('returns to the local SQL editor only while its workspace is visible', () => 
   focusToastOwner(document, editor)
   expect(editor.focus).toHaveBeenCalledOnce()
 })
+
+it('copies the whole of an error whose sentence is cut on screen', async () => {
+  const notifications = new NotificationService({ timers: manualTimers().timers })
+  const message = `${'The step failed. '.repeat(50)}Completed before the failure: Rename. The rest was rolled back.`
+  notifications.notify({ severity: 'error', message, report: { code: 'SQL_ERROR' } })
+  const copied: string[] = [], host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => { root.render(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications, writeClipboard: async text => { copied.push(text); return { ok: true } } })) })
+  expect(host.querySelector('.toast-message')!.textContent).toHaveLength(notificationLimits.message)
+  await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === 'Copy details')!.click() })
+  expect(copied).toEqual([`Code: SQL_ERROR\nMessage: ${message}`])
+  await act(async () => { root.unmount() })
+})

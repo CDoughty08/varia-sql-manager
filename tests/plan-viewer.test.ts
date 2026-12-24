@@ -346,7 +346,7 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
 
     await show(released, view !== 'hidden')
     expect(localHost.querySelector('.plan-notice')?.textContent).toContain(released.note)
-    expect(button('Fit batch').disabled).toBe(!prepared)
+    expect(localHost.querySelector<HTMLButtonElement>('button[aria-label="Fit batch"]')!.disabled).toBe(!prepared)
     expect(button('Live').disabled).toBe(true)
     expect(localHost.textContent).not.toContain('select live_only')
     expect(mocks.dispose).toHaveBeenCalledTimes(1)
@@ -365,7 +365,7 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
       sources = [input]
       await show({ ...released, running: false })
     }
-    expect(button('Actual').getAttribute('aria-pressed')).toBe('true')
+    expect(button('Actual').getAttribute('aria-checked')).toBe('true')
     expect(localHost.querySelector('[role="treeitem"]')?.textContent).toContain('Scan')
     if (prepared) expect(pending).toHaveLength(2)
     else {
@@ -627,7 +627,7 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     // H26: rapid camera zoom ticks update the zoom button without re-rendering PlanViewer.
     const rendersBeforeZoom = viewerRenders
     const cameraChanged = mocks.canvas.mock.lastCall?.[0].cameraChanged as (camera: { x: number; y: number; scale: number }) => void
-    const zoomButton = () => localHost.querySelector<HTMLButtonElement>('button[aria-label="Reset plan zoom to 100%"]')!
+    const zoomButton = () => localHost.querySelector<HTMLButtonElement>('button[aria-label="Reset zoom to 100%"]')!
     await act(async () => {
       cameraChanged({ x: 10, y: 20, scale: 1.25 })
       cameraChanged({ x: 12, y: 24, scale: 1.5 })
@@ -766,7 +766,7 @@ it('uses a single Load action for live plus actual and restores a finished query
     await act(async () => mocks.observe?.(true, false))
     expect(resumed).toHaveBeenCalledOnce()
     expect(replace.isPaused()).toBe(true)
-    expect(button('Live').getAttribute('aria-pressed')).toBe('true')
+    expect(button('Live').getAttribute('aria-checked')).toBe('true')
     expect(preparation.mounted.stats.nodes).toBe(2)
     expect(document.activeElement).toBe(button('Outline'))
   } finally {

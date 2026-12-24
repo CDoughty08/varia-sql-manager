@@ -540,7 +540,7 @@ describe('MultiTargetPopover', () => {
     })
     await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
     await act(async () => { host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
-    const filterInput = document.body.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+    const filterInput = document.body.querySelector<HTMLInputElement>('.multi-target-filter input')!
     expect(filterInput).not.toBeNull()
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -1376,7 +1376,7 @@ describe('Round 2 Editor Surfaces regressions', () => {
     await act(async () => { trigger.click() })
     const dialog = document.body.querySelector<HTMLElement>('.multi-target-popover')!
     const body = dialog.querySelector<HTMLElement>('.multi-target-popover-body')!
-    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter input')!
 
     // Simulate a popover currently clamped at offsetHeight/scrollHeight=160 while body scrollHeight reflects actual rows.
     let bodyScrollHeight = 80
@@ -1796,7 +1796,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
     await act(async () => { host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
 
     const dialog = document.body.querySelector<HTMLElement>('.multi-target-popover')!
-    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter input')!
     expect(filterInput).not.toBeNull()
     filterInput.focus()
     await act(async () => {
@@ -1813,7 +1813,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
     })
     await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
 
-    expect(dialog.querySelector('.multi-target-filter-input')).toBeNull()
+    expect(dialog.querySelector('.multi-target-filter input')).toBeNull()
     expect(dialog.querySelectorAll('.multi-target-row')).toHaveLength(7)
     expect(document.activeElement).toBe(dialog)
 
@@ -1823,7 +1823,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
       addSqlConnection(connections, 'sql-9', 'Server 9', { database: 'master' })
     })
     await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
-    expect(dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!.value).toBe('')
+    expect(dialog.querySelector<HTMLInputElement>('.multi-target-filter input')!.value).toBe('')
     expect(dialog.querySelectorAll('.multi-target-row')).toHaveLength(9)
   })
 
@@ -2145,7 +2145,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
       }
     })
     await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
-    expect(dialog.querySelector('.multi-target-filter-input')).not.toBeNull()
+    expect(dialog.querySelector('.multi-target-filter input')).not.toBeNull()
     expect(document.activeElement).toBe(doneBtn)
 
     // 4. With showFilter active (> 8 rows), requesting 'bigquery' scrolls BQ section into view while focusing filterInput.
@@ -2153,7 +2153,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
     await act(async () => { requestMultiTargetPopover(tab.id, 'bigquery') })
     expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' })
     expect(scrollSpy.mock.instances.at(-1)).toBe(bqSection)
-    expect(document.activeElement).toBe(dialog.querySelector('.multi-target-filter-input'))
+    expect(document.activeElement).toBe(dialog.querySelector('.multi-target-filter input'))
 
     // 5. Deferred pendingOpen preserves requested provider across mount.
     await act(async () => { dialog.querySelector<HTMLButtonElement>('.multi-target-popover-close')!.click() })
@@ -2429,7 +2429,7 @@ describe('Round 6 Editor Surfaces regressions', () => {
 
     const dialog = document.body.querySelector<HTMLElement>('.multi-target-popover')!
     const countEl = () => dialog.querySelector<HTMLElement>('.multi-target-section-count')!
-    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter input')!
     const setFilterText = async (value: string) => {
       await act(async () => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!

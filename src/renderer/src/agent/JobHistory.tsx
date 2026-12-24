@@ -25,12 +25,13 @@ import { ChartView, chartColor, type ChartBarPattern, type ChartBarsConfig, type
 import { formatClock } from '../live/chart-format'
 import type { LiveSnapshot } from '../live/LiveService'
 import { MetricRing, type RingReader } from '../live/ring'
+import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
-import Tile from '../kit/Tile'
+import Tile, { failureTone } from '../kit/Tile'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 import { jobHistoryText } from './JobHistoryService'
 import SsisExecutionLink from './SsisExecutionLink'
@@ -187,7 +188,7 @@ export function AgentHistoryTiles({ analytics }: { readonly analytics: JobHistor
       caption="Failures"
       value={failed.toLocaleString('en-US')}
       context={lastFailed ? `last ${dayOfStamp(lastFailed.started)}` : 'none'}
-      {...(failed > 0 ? { tone: 'critical' as const } : {})}
+      {...failureTone(failed)}
     />
     <Tile
       caption="Median"
@@ -689,6 +690,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
             <Segmented
               id={`agent-job-history-${state.id}-window-seg`}
               labelledBy={windowLabelId}
+              manual
               segments={windowSegments}
               value={String(windowValue)}
               onChange={next => history.setWindow(state.id, next === 'all' ? 'all' : Number(next) as 20 | 50 | 100)}
@@ -697,6 +699,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
             <Segmented
               id={`agent-job-history-${state.id}-runs`}
               labelledBy={filterLabelId}
+              manual
               segments={[{ value: 'all', label: 'All' }, { value: 'failed', label: 'Failed' }]}
               value={view.failedOnly ? 'failed' : 'all'}
               onChange={next => history.setFailedOnly(state.id, next === 'failed')}
@@ -751,7 +754,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
           )}
         </>}
       >
-        {selected ? <RunDetail state={state} model={model} run={selected} service={service} /> : <p className="field-note agent-job-history-empty">Choose a run to inspect its steps and message.</p>}
+        {selected ? <RunDetail state={state} model={model} run={selected} service={service} /> : <EmptyState icon="history" title="No run selected" detail="Choose a run to see its steps and message." />}
       </ResizableSplit>
     </>}
   </div>

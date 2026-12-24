@@ -12,7 +12,7 @@ import {
   fleetJobActivityTitle, fleetLimits, fleetServicePollIntervalMs, groupFleetSelection, isFleetRowDisabled,
   isFleetRowFailed, isFleetRowRunning, partitionFleetTargets,
   type FleetBulkPlan, type FleetFilterState, type FleetJobRow, type FleetKpis, type FleetOutcomeFilter,
-  type FleetServerState, type FleetServerStatus
+  type FleetServerBulkGroup, type FleetServerState, type FleetServerStatus
 } from '../../../shared/agent/fleet'
 import {
   agentAvailability, agentJobsProbe, agentJobsSource, agentServiceProbe,
@@ -34,7 +34,7 @@ import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
-import { bulkLine, endBulk, jobActivityText, type BulkLineState, type BulkOwner } from './JobActivityService'
+import { bulkLine, endBulk, jobActivityText, type BulkLineState, type BulkOwner, type SelectedJob } from './JobActivityService'
 import { agentBinding, freshStartEvidence, noStarts, type AgentJobStarts, type StartResult } from './AgentJobStarts'
 import type { SuspendSnapshotService } from './SuspendSnapshotService'
 
@@ -62,6 +62,12 @@ export interface FleetBulkRun {
   readonly stopping: boolean
 }
 
+/** What waits for an answer before anything is sent: a verb on Production servers, or Suspend Jobs' label. The jobs are the ones
+ *  selected when it was asked, so a sample arriving under the dialog cannot change them. */
+export type FleetRequest =
+  | { readonly kind: 'bulk'; readonly verb: AgentBulkVerb; readonly plan: FleetBulkPlan }
+  | { readonly kind: 'suspend'; readonly group: FleetServerBulkGroup; readonly selected: readonly SelectedJob[] }
+
 export interface FleetOverflowServer {
   readonly connectionId: string
   readonly label: string
@@ -83,6 +89,7 @@ export interface FleetJobActivityState {
   readonly selectedRowKeys: readonly string[]
   readonly selectedRows: readonly FleetJobRow[]
   readonly bulk?: FleetBulkRun
+  readonly request?: FleetRequest
   /** Optional explicit server scope when opened from Object Explorer multi-select; cleared by "Include all". */
   readonly scopedIds?: readonly string[]
 }
@@ -124,6 +131,11 @@ interface ServerSlot {
   readSeq: number
   tableVersion?: string
 }
+
+/** A Fleet row as the single-server monitor's verbs take a job. */
+export const fleetSelectedJob = (row: FleetJobRow): SelectedJob => ({
+  id: row.jobId, name: row.name, enabled: row.enabled === 'Yes', status: row.status, lastRun: row.lastRun, owner: row.owner, category: row.category
+})
 
 function countRowStats(rows: readonly FleetJobRow[]): { readonly runningCount: number; readonly failedCount: number; readonly disabledCount: number } {
   let runningCount = 0
@@ -203,6 +215,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   private readonly slots = new Map<string, ServerSlot>()
   private batch?: BulkOwner
   private pending?: { readonly current: () => boolean; invalidated: boolean }
+  private review?: { readonly cancel: () => void; readonly confirm: () => Promise<void> }
   private readonly gridStates = new Map<string, GridViewState>()
   private readonly staggerWaveMs: number
   private rowsRevision = 0
@@ -402,6 +415,41 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   bulkUnavailable(verb?: AgentBulkVerb): string | undefined {
     const snap = this.getSnapshot()
     return fleetBulkUnavailable(snap.selectedRows, !!snap.bulk?.running, verb)
+  }
+
+  /** The one server the selected jobs are on, for a verb that works on one server at a time. */
+  selectedServer(): FleetServerBulkGroup | undefined {
+    const { groups } = this.bulkPlan()
+    return groups.length === 1 ? groups[0] : undefined
+  }
+
+  /** The bar's and the row menu's Start, Stop, Enable and Disable: Production servers are asked about first. */
+  async askBulk(verb: AgentBulkVerb): Promise<void> {
+    if (this.bulkUnavailable(verb)) return
+    const rows = [...this.getSnapshot().selectedRows], plan = groupFleetSelection(rows)
+    if (!plan.productionServers.length) return this.runBulk(verb, rows)
+    this.review = this.prepareBulk(verb, rows)
+    this.publish({ ...this.getSnapshot(), request: { kind: 'bulk', verb, plan } })
+  }
+
+  suspendUnavailable(): string | undefined {
+    return this.bulkUnavailable('disable') ?? (this.selectedServer() ? undefined : 'Select jobs from one server to suspend them.')
+  }
+  askSuspend(): void {
+    const group = this.selectedServer()
+    if (!group || this.suspendUnavailable()) return
+    this.publish({ ...this.getSnapshot(), request: { kind: 'suspend', group, selected: group.jobs.map(fleetSelectedJob) } })
+  }
+
+  /** Answers the open request. Confirming a bulk verb runs it; Suspend's own dialog sends its jobs with its label. */
+  closeRequest(confirmed: boolean): void {
+    const { request } = this.getSnapshot(), review = this.review
+    if (!request) return
+    this.review = undefined
+    this.publish({ ...this.getSnapshot(), request: undefined })
+    if (request.kind !== 'bulk') return
+    if (confirmed) void review?.confirm()
+    else review?.cancel()
   }
 
   /**
@@ -1262,6 +1310,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
   closed(id: string): void {
     if (this.getSnapshot().documentId !== id) return
     this.pending = undefined
+    this.review = undefined
     this.batch?.starts?.cancel()
     this.batch = undefined
     for (const slot of this.slots.values()) this.disposeSlot(slot)

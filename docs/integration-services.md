@@ -15,9 +15,13 @@ references, below), which adds and removes a project's environment references; a
 
 ## Monitoring several executions
 
-In **All Executions**, select a row to inspect its run alongside the list. The preview keeps the execution ID
-when the list changes. In a narrow group, use **Choose another execution** to return to the list. Press Enter
-or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
+In **All Executions**, select a row to inspect its run alongside the list. The preview's side of the document is
+there from the start, so nothing moves when a run appears in it or you close it, and a double-click on its row opens the run. The preview keeps the execution ID
+when the list changes. Its header is the full page's, with the same buttons for this run (**Stop Operation** and **Pause**
+only while it runs) and **Close preview** at the top right. With no preview open, its side says how to open one: click a
+run, or press Space on the selected one. In a narrow group the preview takes the list's place, and **Choose another
+execution** returns to the list; the filters fold behind a **Filters** button, which counts those that
+are on, so the rows keep most of the height. Press Enter or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
 grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
 continue working. When a run already has its own tab, **Focus run** returns there.
 
@@ -121,7 +125,7 @@ under Configure Catalog in the reference below.
 
 Each connection has one **Operations** document. Select an execution and choose **Open in tab** to keep that run open
 while investigating others. **Open beside** puts it next to the source. If that would hide an investigation in another
-group, Varia asks before moving the tab. Each execution has its own filters, task selection and live updates. A second
+group, Varia asks before moving the tab. Either way the keyboard focus goes to the execution's messages. Each execution has its own filters, task selection and live updates. A second
 open of the same execution on the same connection focuses its tab. Closing the tab leaves the package running.
 
 **Open** drills down in Operations. If you return to a history entry whose execution is already open separately,
@@ -133,26 +137,36 @@ place in the history ("3 of 4"). Back and Forward show a step as it was left, wi
 F5 or Refresh reads the shown step again. A new step after Back drops the steps that were ahead, as a browser does.
 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
-  under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. While a
-  **Stop Operation** request is in flight (for example, waiting on SSISDB locks), an inline **Cancel** button lets you
-  cancel it from the UI. Stop results appear in a toast. Changing the selection or navigating to another page
-  dismisses an unanswered confirmation and tells you which operation was left alone. During refresh or after a
+  under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. **Stop Operation** asks
+  beside its button, over the page: **Keep running**, Escape, a click elsewhere or another tab leaves the operation alone. While a
+  request is in flight (for example, waiting on SSISDB locks), the header shows **Stopping operation**; choose it to
+  **Cancel** the request. When the list can no longer be read, its last rows stay and the header says since when they are
+  stale; choose that for the reason and **Refresh**. Stop results appear in a toast. When the operation's row or page goes from under
+  an open question without a click (the list refreshes, or a command takes you elsewhere), the question closes and a toast names the operation that was left alone. During refresh or after a
   timeout you can still stop a running execution using the last known package path. The catalog check verifies
-  the path before sending the request.
+  the path before sending the request. When you disconnect the server and keep the tab, the header says **Disconnected**, the
+  tiles keep their last counts, dimmed, with the time they were read, and the filters turn grey until you connect again. A name still being typed in one then waits there, applied to nothing.
+  Back and Forward still walk the pages already read; a page that was not read says **Disconnected**, and Older run, Newer run,
+  Last execution and the bars of the run history lead nowhere until then.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
-  a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
+  a row goes to that run, and the grid's selected run is outlined in the chart. Failed runs are tinted as in Operations, and
+  so are the errors and warnings among a run's messages. `ssis.packageRuns` reads it.
 - **A run** (Open on an operation, the package node's **Last Execution** — or **Current Live Execution** while the package is
   running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
-  duration (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run.
+  duration (with the package's usual time), error and warning counts, caller and environment, with arrows for Older run and Newer run. The run you step from stays, dimmed, until the next one is
+  read (a running one with the messages it streamed), and the arrow keeps the focus, so Enter steps on, once for each press. In a run's own tab a step
+  leads to the other run's own tab, where the same arrow has the focus once that run is read, unless you have gone back to the first tab beside it. Back and Forward (Alt+Left and Alt+Right) keep it on the same control
+  between two runs. Any other page you go to takes the focus on its rows, or on its first button when it has none.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`
   (`ssis.execution.live`, configurable `1 s / 2 s / 5 s` interval, Pause/Resume, and **Stop Operation** right in the header),
   streaming live messages newest-first through `LiveGridPane`, updating live task bars and `%` progress from `PreExecute` /
   `OnProgress` / `PostExecute` events, and live **Data Flows** row counts from `catalog.execution_data_statistics`. Two ticks
-  after reaching a final status, it settles cleanly into a finalized static view with **Re-run…**, Older run and Newer run.
+  after reaching a final status, it settles cleanly into a finalized static view, whose live controls turn grey where they are.
+  If the updates stop while the run goes on, the header says **Live updates stopped**; choose it for the reason and **Refresh**.
   Below the header: a callout with where a failed run failed, which tasks never ran (the first three, then how many more) and
-  its first error (Show errors keeps only the errors); this run against the package's 29 runs before it (the run history, with
+  its first error (Show errors keeps only the errors); this run and the package's 29 before it (the run history, with
   a line saying how this run compares with the median, the success rate and the failures, and All runs to go to the package's
   runs) and the task timeline (each task's bar against the run, its usual end dashed, its time and how far it is from usual; a
   task in a loop says how many times it ran; the first 8 tasks, running ones, failed ones and the chosen one show, and Show all
@@ -163,6 +177,8 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   - **Messages**: chips for the SSIS events the run logged, in the order a run logs them (All, Problems, then PreValidate,
     PostValidate, PreExecute, Information, Warning, Error, TaskFailed and the rest, each with its count), and the messages in a
     core grid filling the rest of the page, newest first, with the grid's column filters, sort, Copy and Save Results As.
+    A task chosen on the timeline shows as a tag after the chips; its cross brings every task's messages back. Where the
+    chips have less room than they need they scroll, and the one that is on stays in view.
     Beside it (below it in a narrow document) the selected message reads whole, with its source, path, source type and code,
     and its own Copy: the grid shows one line of a message, and real ones run to paragraphs.
   - **Data Flows**: aggregated row counts and buffer counts per Data Flow path (`catalog.execution_data_statistics`, populated at
@@ -180,18 +196,21 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 The package page and the run page chart a package's runs the same way: one bar per run, oldest on the left, its height the
 run's duration on a round scale (the value axis on the left, start days or, when every run started the same day, times
 under it). Succeeded runs are in the accent colour, failed and unexpectedly ended runs in the error colour, canceled and
-never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar.
+never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar, and a failed one as a
+taller one, so it is not missed.
 A dashed line is the median of the succeeded (and completed) runs (between two middle runs, their mean; on a run page the
 header's usual duration), and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without reading
 numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out).
-The legend names each colour and mark. On a run page this run is outlined and labelled This run, so even a run of seconds
-against a median of minutes is easy to find (when the bars reach the right end, the median's label moves to the left, clear of it), and measured against the
-others (it is left out of the median).
+The legend names each colour and mark, and gives the median. On a run page this run is outlined and labelled This run in the
+row over the plot, clear of every bar, so even a run of seconds against a median of minutes is easy to find, and it is measured
+against the others (it is left out of the median).
+Two runs picked to compare (**Select 2 Runs**, or Shift+Click on a bar) carry their numbers, 1 for the older and 2 for the newer,
+in the same row, and are outlined inside their bars, where the grid's selected run is outlined around its own.
 
-Hovering or focusing a bar shows its card: ID, status, start, duration against the median, errors, warnings (every operation
+Hovering anywhere in a run's column, or focusing its bar, shows its card: ID, status, start, duration against the median, errors, warnings (every operation
 message, as the package's runs count them, so a run that failed before its package logged can show an error the run's own
 message counts do not) and caller. It
-sits over the bar, or under the chart when the page has no room above. A click or Enter opens that run in the document
+sits over the bar, or under the chart when the page has no room above. A click in the column or Enter opens that run in the document
 (Back returns). The bars are one tab stop: Left and Right move between them, Home and End go to the oldest and newest.
 
 The package page adds tiles over the chart, for the runs it shows (the header's facts count every run read): success rate
@@ -218,10 +237,10 @@ count, the bound parameters it supplies and its validation status.
 
 - **Add reference** (the toolbar button, or Add Reference… on the list's menu) opens a panel below the toolbar with SSMS's
   Browse Environments tree: "Local folder (Finance)" with the project's folder's environments, then SSISDB with every folder
-  and its environments, and a filter box (Up and Down move, Enter adds, Escape closes). Picking under Local folder adds a
-  reference that follows the project if it moves to another folder (relative); picking under a folder of SSISDB adds one to
-  that folder (absolute). Before you add it, the panel says which bound parameters the environment would supply; an
-  environment the project references already cannot be picked.
+  and its environments, and a filter box (Up and Down move, Enter adds; Escape clears the text, then closes the panel).
+  Picking under Local folder adds a reference that follows the project if it moves to another folder (relative); picking
+  under a folder of SSISDB adds one to that folder (absolute). Before you add it, the panel says which bound parameters the
+  environment would supply; an environment the project references already cannot be picked.
 - **Remove** (with a reference selected, or Remove Reference… on its row's menu) asks in place, with Cancel focused, and
   names the bound parameters no other reference would supply afterwards; a SQL Server Agent job step that names the
   reference stops working too.
@@ -241,8 +260,8 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 - **Environment Properties › Variables**: **Add variable** (`createEnvironmentVariable`), **Edit value**
   (`setEnvironmentVariableValue`, write-only password input for sensitive variables), **Edit property**
   (`setEnvironmentVariableProperty` for `Description`, `setEnvironmentVariableProtection` for `Sensitive`), **Delete variable** (`deleteEnvironmentVariable`),
-  **Delete environment** (`deleteEnvironment` with confirmation), and **Clone Environment…** (`cloneEnvironment`). Because
-  SSISDB never returns `sensitive = 1` variable values, Clone Environment prompts for replacement sensitive values or lets
+  **Delete environment** (`deleteEnvironment` with confirmation), and **Clone environment…** (`cloneEnvironment`). The deletes
+  are in the error colour. Because SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
   you mark individual sensitive variables **Skip** (with a clear warning) and reports per-step outcomes cleanly since SSISDB
   executes catalog steps without an outer transaction.
 - **Project & Package Properties › Parameters**: **Edit binding…** and **Reset to default** bind any project (`object_type = 20`)
@@ -269,9 +288,11 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
   or `Shift+Click` two bars → **Compare Executions**, or **Compare With…**), from a Run Page (**Compare with Previous
   Succeeded** or **Compare With…**), from the Operations grid context menu (**Compare With…**), or from the Command
   Palette (**Integration Services: Compare Executions…**). The comparison view displays:
-  - **Header Delta Strip:** Baseline vs. Target execution IDs, status pills, start times, total duration delta
-    (e.g., `+14.2s / +38%`), environment/server/package summary, **Swap Sides**, **Refresh**, **Copy Comparison Summary**
-    (Markdown), and **Open in SSIS Studio**.
+  - **Summary:** Baseline and Target execution IDs, status pills, start times, durations and environments (and packages,
+    when they differ), with what changed between them: the status first, then the total duration delta (e.g.,
+    `+00:00:14 / +38%`; durations under ten seconds show tenths, and the delta is of the exact times). **Swap Sides**, **Copy Comparison Summary** (Markdown)
+    and **Open in SSIS Studio** are here; the page's header has **Refresh**, which reads both runs again. The delta is
+    coloured as slower or faster only between two runs that finished: a failed run's short time is no improvement.
   - **Parameters & Overrides Diff:** Compares parameter values and sources (`Default`, `Configured`, `Set for this run`,
     matching `catalog.execution_parameter_values`) in a filterable, copyable `LocalGrid`. For `sensitive = 1` parameters,
     Varia never reads or renders plaintext values — sensitive rows show strictly `Sensitive · source changed` or
@@ -279,7 +300,8 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
   - **Task Duration Delta Table & Bars:** Matches tasks across runs by `catalog.executables.executable_guid` (`DTSID`),
     normalized `package_path`, or unambiguous task name, sorts by largest absolute delta, regressions first, or execution
     order, renders Calm Pro side-by-side duration bars highlighting regressions vs. improvements (requiring both ≥ 5% and
-    ≥ 100 ms to avoid millisecond jitter), respects `tasksTruncated` without fabricating added/removed rows, caps the
+    ≥ 100 ms to avoid millisecond jitter, and that the task succeeded on both sides, in runs that finished or that another
+    task failed), respects `tasksTruncated` without fabricating added/removed rows, caps the
     rendered list at 25 rows with a **Show all** toggle, and surfaces status-change badges.
   - **Data Flow Row-Count Deltas:** Compares `catalog.execution_data_statistics` per Data Flow path (`source → destination`)
     in a filterable, copyable `LocalGrid` showing baseline rows, target rows, signed delta, percentage change, and buffer

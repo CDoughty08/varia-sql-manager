@@ -12,6 +12,7 @@ import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import { liveArgsSchemas } from '../src/shared/live/schema'
 import { liveProbes } from '../src/shared/live/catalog'
 import { limits } from '../src/shared/ipc/wire/protocol'
+import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
 import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
 import { AgentBulkResults } from '../src/renderer/src/agent/AgentBulkResults'
 import { SnapshotStore } from '../src/renderer/src/core/store'
@@ -19,7 +20,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { stampOf } from '../src/renderer/src/agent/AgentJobStatusService'
-import { activeFilters, bulkLine, jobActivityArgs, jobActivityText, listProblems, pillNote, selectionRows } from '../src/renderer/src/agent/JobActivityService'
+import { activeFilters, bulkLine, jobActivityArgs, jobActivityText, listProblems, selectionRows } from '../src/renderer/src/agent/JobActivityService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -38,20 +39,26 @@ const row = (id: string, name: string, status = 'Idle', lastRun = '2026-11-15 02
 /** A LiveGrid stand-in whose selection is rows of jobs. */
 class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   clear() { this.publish({ newRows: 0, following: true, lost: false } as LiveGridSnapshot) }
-  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }], failure?: 'error' | 'missing') {
+  /** The active row's key is not read yet, as just after a click or a swap. */
+  forgetKey() { this.publish({ ...this.getSnapshot(), activeKey: undefined }) }
+  /** `again`: a pick in the revision shown, whose reads fail as asked from here on; otherwise a new revision's. */
+  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }], failure?: 'error' | 'missing' | 'busy', again = false) {
     const columns = 13
+    let refusals = failure === 'busy' ? 2 : 0
     const handle = {
       getWindow: async (first: number, count: number) => {
         if (failure === 'error') throw new DOMException('The table went away.', 'AbortError')
+        if (refusals-- > 0) throw Object.assign(new Error('Busy.'), { code: 'TOO_MANY_REQUESTS' })
         if (failure === 'missing' && first) return { first, count: 0, colStart: 0, colEnd: columns, text: [], flags: new Uint8Array() }
         const slice = rows.slice(first, first + count)
         return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flatMap(row => row.slice(0, columns)), flags: new Uint8Array(slice.length * columns) }
       }
     }
+    const descriptor = { rowsAvailable: rows.length, columns: Array.from({ length: 15 }, () => ({})) }, shown = again ? this.getSnapshot().table : undefined
     this.publish({
       newRows: 0, following: true, lost: false, activeKey: rows[0]?.[12],
       selection: { entry: 'live', active: { row: blocks[0]?.top ?? 0, column: 0 }, blocks: blocks.map(block => ({ kind: 'rows', anchor: { row: block.top, column: 0 }, focus: { row: block.bottom, column: 14 } })) },
-      table: { handle, descriptor: { rowsAvailable: rows.length, columns: Array.from({ length: 15 }, () => ({})) } }
+      table: shown ? Object.assign(shown, { handle }) : { handle, descriptor }
     } as unknown as LiveGridSnapshot)
   }
 }
@@ -74,8 +81,11 @@ describe("agent.jobs' shared rules", () => {
     expect(agentAvailability({ agentXps: 0, serviceState: 4 })).toBe('xpsOff')
     expect(agentAvailability({ agentXps: 0 })).toBe('unknown')
     expect(agentBanner('running', undefined, true, false)).toBeUndefined()
+    expect((['stopped', 'xpsOff', 'unknown'] as const).map(state => agentBanner(state, undefined, false, false)?.label)).toEqual(['Agent stopped', 'Agent XPs off', 'Agent unavailable'])
     expect(agentBanner('stopped', { agentXps: 0, serviceState: 1, startupType: 4 }, true, false)).toMatchObject({ start: false, text: expect.stringContaining('Disabled') })
     expect(agentBanner('xpsOff', undefined, false, true)?.text).toContain('mssql-conf')
+    // Only the job list has a Next Run column to explain.
+    expect(agentBanner('stopped', { agentXps: 0, serviceState: 1 }, true, false)?.text).toContain('Next Run is not current')
     expect(agentStatusOverride('stopped')).toBe('Agent stopped')
     expect(agentStatusOverride('running')).toBeUndefined()
   })
@@ -121,10 +131,6 @@ describe("agent.jobs' shared rules", () => {
     expect(listProblems(probe({ code: 'TIMEOUT', message: 'Timed out.' }))).toEqual({ failure: { code: 'TIMEOUT', message: 'Timed out.' }, stale: true })
     expect(listProblems(probe({ code: 'AGENT_DISABLED', message: 'XPs off.' }))).toEqual({ stale: true })
     expect(listProblems(probe(undefined, 'fresh'))).toEqual({ stale: false })
-    // The pill says why the rows are not current.
-    expect(pillNote('running', { code: 'PERMISSION_DENIED', message: 'denied', denied: true })).toBe('No access')
-    expect(pillNote('stopped', undefined)).toBe('Agent unavailable')
-    expect(pillNote('running', undefined)).toBeUndefined()
   })
   it('follows a started job: Starting… until it runs or a newer run ends, then its outcome; unknown when it never shows', () => {
     const start: WatchedJob = { before: 20261115023000, idleSamples: 0, seenRunning: false }
@@ -272,7 +278,7 @@ describe('Job Activity Monitor', () => {
     handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.service', costMs: 1, effectiveIntervalMs: 10_000, status: [{ id: 'agentXps', value: 1 }, { id: 'serviceState', value: 1 }] }] })
     expect(jobActivity.shownAvailability(id)).toBe('stopped')
     connections.markLostBefore(2)
-    // Lost, the last reading is no news: the banner, note, tiles and pill wait for a live one.
+    // Lost, the last reading is no news: the header, note and tiles wait for a live one.
     expect(jobActivity.availability(id)).toBe('stopped')
     expect(jobActivity.shownAvailability(id)).toBe('pending')
     jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
@@ -498,6 +504,40 @@ describe('Job Activity Monitor', () => {
   })
 })
 
+describe('The selected jobs', () => {
+  it('stay selected while the results port is too busy to read them, and a verb waits for them', async () => {
+    const { jobActivity, api } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    vi.useFakeTimers()
+    try {
+      grid.select([row(nightly, 'Nightly')], undefined, 'busy')
+      const run = jobActivity.runBulk(id, 'startJob')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await run
+    } finally { vi.useRealTimers() }
+    expect(jobActivity.get(id)?.selected.map(job => job.name)).toEqual(['Nightly'])
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(1)
+  })
+  it('are counted and read while the active row\'s key is not known yet, and none are once nothing is selected', async () => {
+    const { jobActivity } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')])
+    grid.forgetKey()
+    await settled()
+    expect(jobActivity.selectedCount(id)).toBe(2)
+    expect(jobActivity.get(id)?.selected.map(job => job.name)).toEqual(['Nightly', 'Backup'])
+    expect(jobActivity.bulkUnavailable(id)).toBeUndefined()
+    grid.clear()
+    await settled()
+    expect(jobActivity.selectedCount(id)).toBe(0)
+    expect(jobActivity.get(id)?.selected).toEqual([])
+  })
+})
+
 describe("The status bar's running job", () => {
   it('says the outcome is unknown for a Start answered after its connection was lost, and opens no view', () => {
     const { agentJobs, handles, connections } = monitor()
@@ -603,7 +643,7 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     const off = monitor()
     const id = off.jobActivity.open('c1')
     off.handle().deliver(stopped as never)
-    // Varia off Windows: the verb is greyed with the client rule's reason, so the banner shows Start disabled with it.
+    // Varia off Windows: the verb is greyed with the client rule's reason, so the chip's popover shows Start disabled with it.
     const greyed = off.jobActivity.startAgentTarget(id)!
     expect(greyed.reason).toBe('Starting and stopping SQL Server Agent needs Varia on Windows.')
     expect(off.commands.isEnabled('explorer.startAgent', greyed.args)).toBe(false)
@@ -624,7 +664,7 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     expect(await fixture.commands.execute('explorer.startAgent', start.args, 'toolbar')).toBe(true)
     expect(fixture.dialogs.current).toMatchObject({ dialog: 'startAgent', connectionId: 'c1', target: { kind: 'agent' } })
   })
-  it('follows the Agent node only while the banner offers Start', () => {
+  it('follows the Agent node only while the header offers Start', () => {
     const fixture = workbenchFixture({ windowsClient: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -635,7 +675,7 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     expect(fixture.jobActivity.startAgentOffered(id)).toBe(false)
     handle.deliver({ ...stopped, seq: 2 } as never)
     expect(fixture.jobActivity.startAgentOffered(id)).toBe(true)
-    // Disabled: the banner says so and offers no Start.
+    // Disabled: the chip says so and offers no Start.
     handle.deliver({ ...stopped, seq: 3, samples: [{ ...stopped.samples[0], status: [{ id: 'agentXps', value: 1 }, { id: 'serviceState', value: 1 }, { id: 'startupType', value: 4 }] }] } as never)
     expect(fixture.jobActivity.startAgentOffered(id)).toBe(false)
   })
@@ -711,7 +751,7 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     expect(commands.isEnabled('agent.openJob', { tabId: id })).toBe(false)
   })
   it("opens View History from the row menu on the rows a right-click selected, greyed as the bar's button is", async () => {
-    const { jobActivity, commands, logViewer } = monitor()
+    const fixture = monitor(), { jobActivity, commands, logViewer } = fixture
     const id = jobActivity.open('c1')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     jobActivity.attachGrid(id, grid as unknown as LiveGrid)
@@ -731,10 +771,20 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
     expect(await commands.execute('agent.viewHistory', { target: { kind: 'jobActivity', tabId: id }, tabId: id }, 'menu')).toBe(true)
     await vi.waitFor(() => expect(opened).toHaveBeenCalled())
     expect(opened.mock.calls.at(-1)![1]).toEqual({ jobs: [backup] })
-    // More than the cap: its rows are not all read, so View History is greyed with the bar's reason.
-    grid.select(Array.from({ length: agentLimits.startJobs + 1 }, (_, at) => row(`00000000-0000-0000-0000-${String(at).padStart(12, '0')}`, `Job ${at}`)))
-    expect(commands.isEnabled('agent.viewHistory', { tabId: id })).toBe(false)
-    expect(commands.unavailableReason('agent.viewHistory', { tabId: id })).toBe(bulkUnavailable(agentLimits.startJobs + 1))
+    // More than the viewer checks one by one: greyed with the reason, and the palette opens every job.
+    const many = (count: number) => Array.from({ length: count }, (_, at) => row(`00000000-0000-0000-0000-${String(at).padStart(12, '0')}`, `Job ${at}`))
+    grid.select(many(agentLimits.historyJobs))
+    expect(commands.isEnabled('agent.viewHistory', { tabId: id })).toBe(true)
+    for (const count of [agentLimits.historyJobs + 1, agentLimits.startJobs + 1]) {
+      grid.select(many(count))
+      expect(commands.isEnabled('agent.viewHistory', { tabId: id })).toBe(false)
+      expect(commands.unavailableReason('agent.viewHistory', { tabId: id })).toBe('Select at most 64 jobs to view their history.')
+      fixture.documents.activate(id)
+      opened.mockClear()
+      expect(await commands.execute('agent.viewHistory', undefined, 'palette')).toBe(true)
+      await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+      expect(opened.mock.calls.at(-1)![1]).toEqual({})
+    }
   })
   it("lets the monitor's own service reading win for Start, and reads again at once when a start of Agent ends on its connection", () => {
     const fixture = workbenchFixture({ windowsClient: true })
@@ -777,6 +827,25 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     buttons.forEach(button => button.click())
     for (const handler of [activity, current, review]) expect(handler).toHaveBeenCalledTimes(1)
   })
+  it('keeps a Fleet tile plain at zero, and marks failures as every page does', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.fleetJobActivity.open()
+    const state = fixture.fleetJobActivity.getSnapshot(), id = fixture.documents.active!.id
+    const tones = async (count: number) => {
+      vi.spyOn(fixture.fleetJobActivity, 'getSnapshot').mockReturnValue({ ...state, kpis: { ...state.kpis, running: count, failed: count, disabled: count, serversWithIssues: 0 } })
+      const host = document.createElement('div'), root = createRoot(host)
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(FleetJobActivity, { documentId: id }) })) })
+      const tiles = Array.from(host.querySelectorAll('.agent-tiles .agent-tile')).slice(0, 3).map(tile => [tile.getAttribute('data-tone'), tile.querySelector('.tile')!.hasAttribute('data-failed')])
+      act(() => root.unmount())
+      return tiles
+    }
+    expect(await tones(0)).toEqual([[null, false], [null, false], [null, false]])
+    expect(await tones(2)).toEqual([['accent', false], ['error', true], [null, false]])
+    vi.restoreAllMocks()
+  })
   it('renders 4 KPI tiles without duplicate View chips, a single grouped toolbar with portal menus, and a split Last Run drawer', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
     fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
@@ -800,6 +869,18 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(host.querySelector('[role="group"][aria-label="View"]')).toBeNull()
     const tiles = Array.from(host.querySelectorAll<HTMLButtonElement>('.agent-tiles .agent-tile'))
     expect(tiles).toHaveLength(4)
+
+    // A zero is a plain number; only a count above zero takes its tile's colour, and a failed one the shared failure treatment.
+    const tones = () => Array.from(host.querySelectorAll('.agent-tiles .agent-tile'), tile => [tile.getAttribute('data-tone'), tile.querySelector('.tile')!.hasAttribute('data-failed')])
+    const count = (seq: number, metrics: number[]) => act(async () => {
+      handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics }] } as never)
+    })
+    await count(1, [0, 0, 0, 0, 0])
+    expect(tones()).toEqual(tiles.map(() => [null, false]))
+    await count(2, [2, 2, 2, 2, 2])
+    // Disabled stays plain, never fainter than a zero.
+    expect(tones()).toEqual([['accent', false], ['error', true], ['warning', false], [null, false]])
+
     const toolbar = host.querySelector('[role="toolbar"][aria-label="Job actions"]')!
     expect(toolbar).not.toBeNull()
     expect(toolbar.textContent).toContain('Select a job')
@@ -826,10 +907,15 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const moreMenu = document.body.querySelector<HTMLElement>('[role="menu"][aria-label="More actions"]')!
     expect(moreMenu).not.toBeNull()
     const menuItems = Array.from(moreMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
-    expect(menuItems.map(item => item.textContent)).toEqual(['Change owner…', 'Attach schedule…', 'Change category…', 'View history', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
+    expect(menuItems.map(item => item.textContent)).toEqual(['Change Owner…', 'Attach Schedule…', 'Change Category…', 'View History', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
     expect(menuItems[4]!.disabled).toBe(true)
     expect(menuItems[5]!.disabled).toBe(true)
     expect(menuItems[6]!.disabled).toBe(true)
+    // With more jobs than the viewer checks, View History says why it is greyed.
+    expect(menuItems[3]!.disabled).toBe(false)
+    await act(async () => { grid.select(Array.from({ length: agentLimits.historyJobs + 1 }, (_, at) => row(`00000000-0000-0000-0000-${String(at).padStart(12, '0')}`, `Job ${at}`))); await settled() })
+    expect([menuItems[3]!.disabled, menuItems[3]!.title]).toEqual([true, 'Select at most 64 jobs to view their history.'])
+    await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
     await act(async () => { moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.body.querySelector('[role="menu"][aria-label="More actions"]')).toBeNull()
 
@@ -887,7 +973,123 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(logViewerSpy).toHaveBeenCalledWith('c1', { jobs: [nightly] })
   })
 
-  it('moves focus to the first enabled menuitem when ArrowDown is pressed on a mouse-opened JamToolbarMenu trigger', async () => {
+  it('counts and offers the picked jobs at once while the results port is too busy to read them, and acts on none but those', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.jobActivity.open('c1'), grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(JobActivityMonitor, { documentId: id }) })) })
+    fixture.jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    const bar = host.querySelector<HTMLElement>('[role="toolbar"][aria-label="Job actions"]')!
+    const button = (name: string) => [...bar.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
+    const shown = () => ({ count: /Select a job|\d+ jobs? selected/.exec(bar.textContent!)?.[0], off: ['Start', 'More actions', 'Last run'].filter(name => button(name).disabled) })
+    const state = () => fixture.jobActivity.get(id)!
+    expect(shown()).toEqual({ count: 'Select a job', off: ['Start', 'More actions', 'Last run'] })
+    const jobs = [row(nightly, 'Nightly'), row(backup, 'Backup')]
+    const pick = (top: number, bottom: number, again = true) => act(async () => { grid.select(jobs, [{ top, bottom }], 'busy', again); await settled() })
+    await pick(0, 0, false)
+    expect(state().selected).toEqual([])
+    expect(shown()).toEqual({ count: '1 job selected', off: [] })
+    await act(async () => { await vi.waitFor(() => expect(state().selected.map(job => job.name)).toEqual(['Nightly']), { timeout: 10_000 }) })
+    // Another job picked: Last run and Suspend Jobs… wait for it rather than take the job read before.
+    await pick(1, 1)
+    expect(shown()).toEqual({ count: '1 job selected', off: [] })
+    expect(state().selected).toEqual([])
+    await act(async () => { button('Last run').click(); void fixture.commands.execute('agent.suspendJobs', { tabId: id }, 'toolbar'); await settled() })
+    expect([state().expanded, state().suspendOpen]).toEqual([undefined, undefined])
+    await act(async () => { await vi.waitFor(() => expect(state().suspendOpen).toBe(true), { timeout: 10_000 }) })
+    expect(state().expanded?.name).toBe('Backup')
+    expect(state().selected.map(job => job.name)).toEqual(['Backup'])
+    await act(async () => fixture.jobActivity.setSuspendOpen(id, false))
+    await pick(0, 1)
+    expect(shown()).toEqual({ count: '2 jobs selected', off: ['Last run'] })
+  })
+
+  const iconOf = (button: Element) => [button.textContent, button.querySelector('[data-icon]')?.getAttribute('data-icon')] as const
+  it('folds verbs into More actions by the toolbar\'s width alone, keeps the count after them, and opens a form under the list', async () => {
+    const show = async (width: number) => {
+      const measured = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
+      const fixture = workbenchFixture({ windowsClient: true })
+      fixture.api.push(readyBackend())
+      fixture.connect(connectionInfo('c1'))
+      const id = fixture.jobActivity.open('c1'), grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+      const host = document.createElement('div')
+      document.body.append(host)
+      const root = createRoot(host)
+      cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(JobActivityMonitor, { documentId: id }) })) })
+      measured.mockRestore()
+      fixture.jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+      const bar = host.querySelector<HTMLElement>('[role="toolbar"][aria-label="Job actions"]')!
+      const verbs = () => [...bar.querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent!)
+      const none = verbs()
+      await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
+      expect(verbs()).toEqual(none)
+      await act(async () => { bar.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
+      const items = [...[...document.body.querySelectorAll('[role="menu"][aria-label="More actions"]')].at(-1)!.querySelectorAll('[role="menuitem"]')]
+      return { fixture, id, host, bar, verbs: none.slice(2), more: items.map(item => item.textContent), icons: [...bar.querySelectorAll('button'), ...items].map(iconOf) }
+    }
+    const wide = await show(1300)
+    expect(wide.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'More actions', 'Last run'])
+    expect(wide.more[0]).toBe('Change Owner…')
+    // The count is after every verb, so its text moves none of them.
+    const count = [...wide.bar.querySelectorAll('span')].find(item => item.textContent === '2 jobs selected')!
+    expect(wide.bar.querySelector('button[aria-label="More actions"]')!.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const middle = await show(1000)
+    expect(middle.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'More actions', 'Last run'])
+    expect(middle.more.slice(0, 2)).toEqual(['Suspend Jobs…', 'Change Owner…'])
+    const narrow = await show(900)
+    expect(narrow.verbs).toEqual(['Start', 'Stop', 'More actions', 'Last run'])
+    expect(narrow.more.slice(0, 4)).toEqual(['Enable', 'Disable', 'Suspend Jobs…', 'Change Owner…'])
+
+    // Each verb has its command's icon, as in the context menus.
+    const icon = (id: Parameters<typeof commandDescriptor>[0]) => commandDescriptor(id).icon
+    expect(Object.fromEntries(narrow.icons)).toMatchObject({
+      Start: icon('agent.startJobs'), Stop: icon('agent.stopJobs'), Enable: icon('agent.enableJobs'), Disable: icon('agent.disableJobs'), 'Change Owner…': icon('agent.changeJobOwner'),
+      'Attach Schedule…': icon('agent.attachJobSchedule'), 'Change Category…': icon('agent.changeJobCategory')
+    })
+
+    // A form comes after the list, so the jobs it is for stay where they are.
+    await act(async () => { void wide.fixture.jobActivity.openForm(wide.id, 'changeOwner'); await settled() })
+    const form = wide.host.querySelector('[data-bulk-form="changeOwner"]')!, list = wide.host.querySelector('.agent-jobs-grid')!
+    expect(list.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('folds the Fleet toolbar\'s verbs the same way, its chips and count at the right end', async () => {
+    const shown = async (width: number) => {
+      const measured = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
+      const fixture = workbenchFixture({ windowsClient: true })
+      fixture.api.push(readyBackend())
+      fixture.connect(connectionInfo('c1'))
+      const id = fixture.fleetJobActivity.open()
+      const host = document.createElement('div')
+      document.body.append(host)
+      const root = createRoot(host)
+      cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(FleetJobActivity, { documentId: id }) })) })
+      measured.mockRestore()
+      const bar = host.querySelector<HTMLElement>('[role="toolbar"][aria-label="Fleet job actions"]')!
+      return { fixture, bar, verbs: [...bar.querySelectorAll('button')].slice(1).map(button => button.getAttribute('aria-label') ?? button.textContent!) }
+    }
+    const wide = await shown(1300)
+    expect(wide.verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'View run', 'More actions'])
+    expect(wide.bar.lastElementChild!.textContent).toMatch(/^Select jobs/)
+    expect((await shown(1130)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'More actions'])
+    expect((await shown(1000)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'More actions'])
+    // Its verbs have their commands' icons too.
+    const { fixture, bar } = await shown(1300)
+    fixture.fleetJobActivity.bulkUnavailable = () => undefined
+    await act(async () => { fixture.fleetJobActivity.toggleView('running') })
+    await act(async () => { bar.querySelector<HTMLButtonElement>('button[aria-label="Enable / Disable"]')!.click() })
+    const items = [...document.body.querySelectorAll('[role="menu"][aria-label="Enable / Disable"] [role="menuitem"]')]
+    expect(items.map(iconOf)).toEqual([['Enable', commandDescriptor('agent.enableJobs').icon], ['Disable', commandDescriptor('agent.disableJobs').icon]])
+  })
+
+  it('moves focus to the first enabled menuitem when ArrowDown is pressed on a mouse-opened toolbar menu trigger', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -994,6 +1196,74 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(host.querySelector('[role="region"][aria-label="Step message preview"]')!.textContent).toContain('Backup step 1 message.')
   })
 
+  it('says in the header that Agent stopped or the jobs were not read again, moving nothing below it', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.jobActivity.open('c1')
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.jobs')!
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+    const workbench = { ...fixture, explorerStatus: { subscribe: () => () => {} } } as unknown as Workbench
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(JobActivityMonitor, { documentId: id }) })); await settled() })
+    const sample = (seq: number, agentXps: number, serviceState: number, startupType = 2) => act(async () => {
+      handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.service', costMs: 1, effectiveIntervalMs: 10_000, status: [{ id: 'agentXps', value: agentXps }, { id: 'serviceState', value: serviceState }, { id: 'startupType', value: startupType }] }] })
+      await settled()
+    })
+    const failing = { state: 'failing' as const, intervalMs: 5000, effectiveIntervalMs: 5000, error: { probe: 'agent.jobs.list' as const, message: 'Lock request time out period exceeded.', code: 'SQL_ERROR' as const, retryInMs: 0, terminal: false } }
+    const read = async (probe: object) => act(async () => { handle.set({ probes: { 'agent.jobs.list': probe } } as never); await settled() })
+    const chips = () => [...host.querySelectorAll<HTMLButtonElement>('.document-header .state-chip-trigger')], pill = () => host.querySelector('.document-header .live-pill')
+    const said = () => host.querySelector('.document-header [role="status"]')!.textContent
+    /** What stands from the header down to the list. */
+    const above = () => { const parts = [...host.querySelector('.agent-jobs')!.children].map(part => part.className); return parts.slice(0, parts.indexOf('agent-jobs-grid') + 1) }
+    const popover = (name: string) => document.querySelector(`.state-chip-popover[aria-label="${name}"]`)
+    await sample(1, 1, 4)
+    const before = above()
+    expect(before).toEqual(['agent-tiles', 'agent-jobs-toolbar', 'agent-jobs-grid'])
+    expect([chips(), said()]).toEqual([[], ''])
+    expect(pill()).not.toBeNull()
+
+    // Stopped: a chip in place of the interval, whose popover says it in full and offers the Agent node's Start.
+    await sample(2, 0, 1)
+    expect(above()).toEqual(before)
+    expect(chips().map(chip => chip.textContent)).toEqual(['Agent stopped'])
+    expect(pill()).toBeNull()
+    expect(said()).toContain('SQL Server Agent is not running')
+    await act(async () => chips()[0]!.click())
+    const start = popover('SQL Server Agent')!.querySelector('button')!
+    expect(popover('SQL Server Agent')!.textContent).toContain('Next Run is not current')
+    expect([start.textContent, start.disabled]).toEqual(['Start Agent…', false])
+    const run = vi.spyOn(fixture.commands, 'execute').mockResolvedValue(true)
+    start.focus()
+    await act(async () => start.click())
+    expect(run).toHaveBeenCalledWith('explorer.startAgent', expect.objectContaining({ target: expect.objectContaining({ kind: 'explorer' }) }), 'toolbar')
+    expect(popover('SQL Server Agent')).toBeNull()
+    expect(document.activeElement).toBe(chips()[0])
+    // A Disabled service has no Start to offer.
+    await sample(3, 0, 1, 4)
+    await act(async () => chips()[0]!.click())
+    expect(popover('SQL Server Agent')!.querySelector('button')).toBeNull()
+    await sample(4, 1, 4)
+    expect([chips(), popover('SQL Server Agent')]).toEqual([[], null])
+
+    // A first read that failed shows where the jobs would be; once jobs were read, a failed one leaves them in place.
+    const area = () => host.querySelector('.agent-jobs-grid')!
+    await read(failing)
+    expect(area().querySelector('.inline-error')?.textContent).toContain('Lock request time out')
+    expect(chips()).toEqual([])
+    handle.tables.set('agent.jobs.list:0', { descriptor: { columns: [], rowsAvailable: 3, truncated: false } } as never)
+    await read({ ...failing })
+    expect(area().querySelector('.inline-error')).toBeNull()
+    expect(above()).toEqual(before)
+    expect(chips().map(chip => chip.textContent)).toEqual(['Jobs not read'])
+    await act(async () => chips()[0]!.click())
+    const asked = handle.refreshes
+    expect(popover('Jobs')!.textContent).toContain('Lock request time out')
+    await act(async () => popover('Jobs')!.querySelector('button')!.click())
+    expect(handle.refreshes).toBe(asked + 1)
+  })
   it('keeps Between retries mutually exclusive with view tiles, coalesces Clear filters, and prevents blur-commit on Clear filters', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
     cleanups.push(() => fixture.dispose())

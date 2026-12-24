@@ -232,12 +232,12 @@ describe('SsisPropertyGrid', () => {
       onChange: vi.fn()
     }))
 
-    const chips = [...host.querySelectorAll<HTMLButtonElement>('.ssis-props-chip')]
+    const chips = [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Filter properties"] [role="radio"]')]
     const allChip = chips.find(b => b.textContent?.includes('All'))!
     const modChip = chips.find(b => b.textContent?.includes('Modified'))!
     const fxChip = host.querySelector<HTMLButtonElement>('button[aria-label*="Expressions"]')!
 
-    expect(allChip.getAttribute('aria-pressed')).toBe('true')
+    expect(allChip.getAttribute('aria-checked')).toBe('true')
     expect(allChip.textContent).toContain('8')
     // Modified: Description (non-empty), MaximumErrorCount (5 != 1), DelayValidation (has fx), DTS:Owner (custom) => 4
     expect(modChip.textContent).toContain('4')
@@ -246,12 +246,12 @@ describe('SsisPropertyGrid', () => {
 
     // Click Modified chip
     act(() => { modChip.click() })
-    expect(modChip.getAttribute('aria-pressed')).toBe('true')
+    expect(modChip.getAttribute('aria-checked')).toBe('true')
     expect(host.querySelectorAll('.ssis-props-row')).toHaveLength(4)
 
     // Click fx chip
     act(() => { fxChip.click() })
-    expect(fxChip.getAttribute('aria-pressed')).toBe('true')
+    expect(fxChip.getAttribute('aria-checked')).toBe('true')
     const fxRows = [...host.querySelectorAll('.ssis-props-row')]
     expect(fxRows).toHaveLength(1)
     expect(fxRows[0]!.textContent).toContain('DelayValidation')

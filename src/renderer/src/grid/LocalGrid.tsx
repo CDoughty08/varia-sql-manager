@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { maxClipboardText } from '../../../shared/contracts'
 import type { LiveTone } from '../../../shared/live/catalog'
@@ -18,11 +18,35 @@ import { isHiddenColumn } from './hidden-columns'
 import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters } from './local-filter'
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
+import { columnsWiden, type StartMost } from './measure'
 import { scrollbarSize } from './scrollbar'
 import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, overlappingSelectionMessage, type GridSelection } from './selection'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
+
+/** The text lengths an owner-kept state's columns were last sized for (`widest`), and those of the part of the list shown since. */
+const sizedFor = new WeakMap<GridViewState, { readonly widest: readonly number[]; readonly part?: string; readonly seen: readonly number[] }>()
+/**
+ * For a list its owner reads again under one kept state (a document's Refresh): when a value has outgrown the widths the first
+ * read gave, the columns the user has not sized are measured again. Called by the grid's parent, so it runs after the grid
+ * has taken the new table and before its next frame. `part` names what the owner narrowed the read to (undefined: the whole
+ * list): choosing another part moves no column, whatever it holds; longer values in a new read of the same part do.
+ */
+export function useGrownColumns(table: LocalTableData, state: GridViewState | undefined, part?: string): void {
+  useEffect(() => {
+    if (!state || !table.rows.length) return
+    const last = sizedFor.get(state), widest = last?.widest ?? []
+    if (last && state.sized && part !== undefined && part !== last.part) {
+      sizedFor.set(state, { widest, part, seen: columnsWiden([], table).widest })
+      return
+    }
+    const sized = state.sized, seen = part === undefined ? [] : last?.seen ?? []
+    const next = columnsWiden(widest.map((length, at) => Math.max(length, seen[at] ?? 0)), table, sized)
+    sizedFor.set(state, part === undefined || !sized || next.grew || !last ? { widest: next.widest, part, seen: [] } : { widest, part, seen: next.widest })
+    if (next.grew) state.sized = false
+  }, [table, state, part])
+}
 
 const visibleLocalColumnCount = (columns: LocalTableData['columns']): number => {
   let count = columns.length
@@ -60,6 +84,12 @@ export interface LocalGridProps {
   /** Header funnels over the table's own values (a results grid's popover), filtering the rows in memory; Copy and Save
    *  write the rows the filters keep. Off by default: most local tables are a handful of rows. */
   readonly filterable?: boolean
+  /** By column name, a text the column's first width always has room for, as LiveGridPane's: the grid sizes its columns from
+   *  its first rows, and a longer word may come after them. Read when the grid is built. */
+  readonly widest?: Readonly<Record<string, string>>
+  /** By column name, the most a column's first width takes: a long name leaves room for the column after it. Read when the
+   *  grid is built. */
+  readonly startMost?: Readonly<Record<string, StartMost>>
   /** Called when the grid's active row changes (mapped to the table's own row index, or undefined). */
   readonly onActiveRow?: (row: number | undefined) => void
   /** Called when the user activates a row (Enter or double-click on a cell); returns true if handled. */
@@ -70,6 +100,8 @@ export interface LocalGridProps {
   readonly toneLabel?: (tone: LiveTone) => string | undefined
   /** Stable per-row keys (matching `table.rows` indexes) so live swaps remap selection to the same row instead of positional index. */
   readonly rowKeys?: readonly string[]
+  /** The column (its index in the table) that takes the room the others leave: a log's message. Read when the grid is built. */
+  readonly fillColumn?: number
 }
 
 /** The most keys a local table sorts by, as a results view's. */
@@ -112,7 +144,7 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * work as in a results grid; Copy and Save write the same text through the TypeScript twin of ResultTextWriter (copy
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
-function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys }: LocalGridProps) {
+function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, widest, startMost, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys, fillColumn }: LocalGridProps) {
   const { commands, platform, settings } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
@@ -144,8 +176,8 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const apiRef = useRef<GridShellApi | undefined>(undefined)
   const sourceRef = useRef<LocalSource | undefined>(undefined)
   const own = useMemo<GridViewState>(() => state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }, [state, bound])
-  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel })
-  latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel }
+  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel, fillColumn })
+  latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel, fillColumn }
   const rowKind = rowActions?.kind
   const rows = shown.rows.length, columns = shown.columns.length
   const dataColumns = visibleLocalColumnCount(shown.columns)
@@ -203,6 +235,10 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     const view = create({
       handle: source, descriptor: localDescriptor(shown, shown.cutCells), state: own, entry: 'local', resultNumber: 1, resultCount: 1, label: latest.current.label,
       showTypes: false, clipboardKeys: false, sortable, outerScroll, onWide: setWide,
+      ...widest ? { widest: shown.columns.map(column => Object.hasOwn(widest, column.name) ? widest[column.name] : undefined) } : {},
+      ...startMost ? { startMost: shown.columns.map(column => Object.hasOwn(startMost, column.name) ? startMost[column.name] : undefined) } : {},
+      // Keyed rows are a live list's, whose later rows can hold wider values.
+      growColumns: !!sourceRowKeys.current, fillColumn: latest.current.fillColumn,
       ...latest.current.toneLabel ? { toneLabel: tone => latest.current.toneLabel?.(tone) } : {},
       onSelection: selection => { reportActiveRow(sourceRef.current, selection); if (showSummary) setLocalSummary(computeLocalSummary(sourceRef.current, selection)) },
       // Edit › Copy's copy event: output.copy, as in a results grid.
@@ -400,6 +436,24 @@ export const localGridText = { noneMatch: 'No rows match the column filters. Cle
 
 /** A local table's grid: a throw while rendering it stays in its frame (GridErrorBoundary), whose Retry renders it again. */
 export function LocalGrid(props: LocalGridProps) {
-  // Another kept state is another grid: its sort, selection and scroll come back together.
-  return <GridErrorBoundary contents="rows" frameProps={{ className: 'local-grid', 'data-local-grid': props.preset }}><LocalGridBody key={props.state ? instanceKey(props.state) : 'own'} {...props} /></GridErrorBoundary>
+  return <GridFrame preset={props.preset}><KeyedBody {...props} /></GridFrame>
+}
+const GridFrame = ({ preset, children }: { readonly preset: LocalGridPreset; readonly children: ReactNode }) =>
+  <GridErrorBoundary contents="rows" frameProps={{ className: 'local-grid', 'data-local-grid': preset }}>{children}</GridErrorBoundary>
+// Another kept state is another grid: its sort, selection and scroll come back together.
+const KeyedBody = (props: LocalGridProps) => <LocalGridBody key={props.state ? instanceKey(props.state) : 'own'} {...props} />
+
+export interface GrownGridProps extends LocalGridProps {
+  /** The whole table, when the one shown is it filtered by the owner, so that a filter moves no column. */
+  readonly sized?: LocalTableData
+  /** What the owner read of the list, when it did not read all of it: a filter that reads again moves no column either. */
+  readonly part?: string
+}
+/** A LocalGrid whose owner reads its table again (useGrownColumns). */
+export function GrownGrid(props: GrownGridProps) {
+  return <GridFrame preset={props.preset}><GrownBody {...props} /></GridFrame>
+}
+function GrownBody({ sized, part, ...props }: GrownGridProps) {
+  useGrownColumns(sized ?? props.table, props.state, part)
+  return <KeyedBody {...props} />
 }

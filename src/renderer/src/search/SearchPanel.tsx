@@ -9,6 +9,7 @@ import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkben
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import { formatAge } from '../kit/format'
+import SearchField from '../kit/SearchField'
 import { indexKeyResetText } from '../results/memory-details'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import EnvironmentTag from '../EnvironmentTag'
@@ -1372,11 +1373,8 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${paneSize! * 100}%` } : undefined}>
     <div className="object-search-query">
       <div className="object-search-bar">
-        <div className="object-search-field" role="search">
-          <Icon name="search" />
-          <input ref={inputRef} type="text" data-object-search-focus aria-label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
-            maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} onChange={event => set({ text: event.target.value })} onKeyDown={onInputKey} />
-          {state.text && <button type="button" className={pane ? 'icon-button' : 'icon-button object-search-toggle'} tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)" onClick={() => { set({ text: '' }); root.current?.querySelector<HTMLElement>('[data-object-search-focus]')?.focus() }}><Icon name="close" /></button>}
+        <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
+          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} onChange={text => set({ text })} onKeyDown={onInputKey}>
           {pane ? <SearchPopover label={`Search options${optionsActive ? ': active' : ''}`} title="Search options" icon="settings-gear" compact active={optionsActive}>
             {(['caseSensitive', 'wholeWord', 'regex'] as const).map((key, index) => <label key={key} className="object-search-check">
               <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match Case', 'Match Whole Word', 'Use Regular Expression'][index]}</span>
@@ -1388,7 +1386,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
               <input type="checkbox" checked={state.ignoreDeclaration && state.scope !== 'names'} disabled={state.scope === 'names'} onChange={() => set({ ignoreDeclaration: !state.ignoreDeclaration })} /><span>{ignoreDeclarationLabel}</span>
             </label>
           </SearchPopover> : <>{toggle('caseSensitive', 'Match Case', 'case-sensitive')}{toggle('wholeWord', 'Match Whole Word', 'whole-word')}{toggle('regex', 'Use Regular Expression', 'regex')}{toggle('fuzzy', fuzzyLabel, 'fuzzy-match', fuzzyTitle)}{toggle('ignoreDeclaration', ignoreDeclarationLabel, 'references', ignoreDeclarationTitle)}</>}
-        </div>
+        </SearchField>
         {pane && inlineTools}
       </div>
       {!pane && !spanning && state.database !== undefined && <DatabaseScope database={state.database} onClear={() => { focusInput(); set({ database: undefined }) }} />}

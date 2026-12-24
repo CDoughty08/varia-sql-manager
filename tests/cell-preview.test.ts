@@ -219,7 +219,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     facts: () => container.querySelector('.profile-facts')?.textContent,
     stats: () => container.querySelector('.cell-preview-stat')?.textContent,
     pretty: () => act(() => { container.querySelector<HTMLButtonElement>('button[title="Pretty-print JSON or XML"]')!.click() }),
-    options: () => ({ language: language().value, raw: pressed(raw()), wrap: pressed(button('Word Wrap')), whitespace: pressed(button('Show White Space')) }),
+    options: () => ({ language: language().value, raw: raw().getAttribute('aria-checked') === 'true', wrap: pressed(button('Word Wrap')), whitespace: pressed(button('Show White Space')) }),
     customize: () => {
       act(() => { language().value = 'json'; language().dispatchEvent(new Event('change', { bubbles: true })) })
       act(() => { raw().click() })
@@ -374,7 +374,10 @@ describe('CellPreviewPanel remounts', () => {
     const panel = previewFixture()
     panel.render(true)
     await panel.answer(0, '{"x":"' + 'x'.repeat(previewWorkerThreshold) + '"}')
+    // Raw can be picked while the value is still being formatted.
+    expect(panel.options().raw).toBe(false)
     panel.raw()
+    expect(panel.options().raw).toBe(true)
     expect(panel.canPin()).toBe(false)
     await panel.answer(1, '{ "x": "formatted" }')
     expect(panel.canPin()).toBe(true)
@@ -610,6 +613,29 @@ describe('CellPreviewPanel component', () => {
       panel.raw()
       expect(model.getEOL()).toBe('\r\n')
     }
+  })
+
+  it('sizes the line numbers for the whole value before its second chunk, and back for a short one', async () => {
+    const calls: unknown[] = []
+    const instance = { updateOptions: vi.fn((options: object) => { if ('lineNumbersMinChars' in options) calls.push(options.lineNumbersMinChars) }), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
+    const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(75)
+    cleanups.push(() => { create.mockRestore(); frame.mockRestore() })
+    const model = {
+      updateOptions: vi.fn(), dispose: vi.fn(), isDisposed: () => false, getLanguageId: () => 'json', getEOL: () => '\n',
+      setValue: vi.fn((value: string) => { calls.push(value.length) }), getLineCount: () => 1, getLineMaxColumn: () => 1, applyEdits: vi.fn(() => { calls.push('chunk') })
+    }
+    const panel = previewFixture({ editor: { createModel: () => model, setModelLanguage: vi.fn() } })
+    panel.render(true)
+    calls.length = 0
+    await panel.answer(0, 'x\n'.repeat(12_000))
+    act(() => { frame.mock.calls.at(-1)![0](0) })
+    // The width follows the small first chunk: before it, the editor could still hold the last long value.
+    expect(calls).toEqual([grid.documentFirstChunk, 5, 'chunk'])
+    calls.length = 0
+    panel.render(true, 1)
+    await panel.answer(1, 'next')
+    expect(calls.at(-1)).toBe(3)
   })
 
   it('keeps the editor and focus across an empty target, clearing text and cancelling its fill', async () => {

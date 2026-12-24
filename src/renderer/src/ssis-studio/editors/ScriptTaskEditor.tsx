@@ -1,7 +1,7 @@
 // Calm Pro native Control Flow Script Task Editor (Wave 2).
 // Fixed-height 4-tab editor: Script & Source, Variables (dual searchable pickers),
 // References (NuGet + Verify + Shared C# Libraries), and Expressions (<DTS:PropertyExpression>).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   parseScriptTaskConfigResult,
   serializeScriptTaskConfig,
@@ -19,6 +19,9 @@ import {
   type SsisSharedScriptIndexEntry
 } from '../../../../shared/ssis-studio/scripts'
 import Icon from '../../Icon'
+import SearchField from '../../kit/SearchField'
+import Segmented from '../../kit/Segmented'
+import TabLabel from '../../kit/TabLabel'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
 
@@ -106,6 +109,7 @@ export default function ScriptTaskEditor({
   // Live backend inspection state
   const [inspected, setInspected] = useState<SsisScriptInspectTargetView | null>(null)
   const [inspectLoading, setInspectLoading] = useState(false)
+  const tierId = useId()
   const [tier, setTier] = useState<SsisScriptTier>(initialTier)
   const [packages, setPackages] = useState<readonly SsisScriptNuGetPackageRef[]>([])
   const [sharedLibraries, setSharedLibraries] = useState<readonly SsisScriptSharedLibraryRef[]>([])
@@ -202,6 +206,7 @@ export default function ScriptTaskEditor({
   const isVisualBasic = config.language.trim().toLowerCase() === 'visualbasic'
   const isLinked = Boolean(inspected?.isLinked)
   const isExternalized = Boolean(inspected?.externalized)
+  const tierLock = isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined
 
   const linkedEntry = useMemo(
     () => taskSharedScripts.find(s => s.sourcePath.toLowerCase() === (inspected?.sourcePath || selectedSharedPath).toLowerCase()),
@@ -444,43 +449,43 @@ export default function ScriptTaskEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'script'}
-        className={`ssis-ed-tab${tab === 'script' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('script')}
       >
         <Icon name="ssis-script" />
-        <span>Script &amp; Source</span>
+        <TabLabel text="Script & Source" />
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={tab === 'variables'}
-        className={`ssis-ed-tab${tab === 'variables' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('variables')}
       >
         <Icon name="symbol-variable" />
-        <span>Variables</span>
+        <TabLabel text="Variables" />
         {totalVarCount > 0 && <span className="ssis-ed-badge">{totalVarCount}</span>}
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={tab === 'references'}
-        className={`ssis-ed-tab${tab === 'references' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('references')}
       >
         <Icon name="package" />
-        <span>References</span>
+        <TabLabel text="References" />
         {totalRefCount > 0 && <span className="ssis-ed-badge">{totalRefCount}</span>}
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={tab === 'expressions'}
-        className={`ssis-ed-tab${tab === 'expressions' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('expressions')}
       >
         <Icon name="ssis-expression" />
-        <span>Expressions</span>
+        <TabLabel text="Expressions" />
         {propertyExpressions.length > 0 && <span className="ssis-ed-badge">{propertyExpressions.length}</span>}
       </button>
     </div>
@@ -676,35 +681,10 @@ export default function ScriptTaskEditor({
           </label>
           <div className="ssis-ed-field">
             <span className="ssis-ed-label">Execution Tier</span>
-            <div
-              className="ssis-script-ed-tier-switch"
-              role="radiogroup"
-              aria-label="Script Task Execution Tier"
-              title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
-            >
-              <button
-                type="button"
-                role="radio"
-                aria-checked={tier === 'tierA'}
-                disabled={isVisualBasic || isExternalized}
-                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
-                className={`ssis-script-ed-tier-btn${tier === 'tierA' ? ' is-active' : ''}`}
-                onClick={() => { setTier('tierA'); onDirtyChange?.(true) }}
-              >
-                Tier A · {defaultTierATargetFramework}
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={tier === 'tierB'}
-                disabled={isVisualBasic || isExternalized}
-                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
-                className={`ssis-script-ed-tier-btn${tier === 'tierB' ? ' is-active' : ''}`}
-                onClick={() => { setTier('tierB'); onDirtyChange?.(true) }}
-              >
-                Tier B · {defaultTierBDisplayName} Proxy
-              </button>
-            </div>
+            <Segmented id={tierId} label="Script Task Execution Tier" value={tier} disabled={isVisualBasic || isExternalized} onChange={next => { setTier(next as SsisScriptTier); onDirtyChange?.(true) }} segments={[
+              { value: 'tierA', label: `Tier A · ${defaultTierATargetFramework}`, title: tierLock },
+              { value: 'tierB', label: `Tier B · ${defaultTierBDisplayName} Proxy`, title: tierLock }
+            ]} />
             {isExternalized && !isVisualBasic && <span className="ssis-script-ed-lock-hint">
               <Icon name="lock" />
               <span>Switch Execution Tier in the C# Script Editor (Edit Script…)</span>
@@ -761,15 +741,7 @@ export default function ScriptTaskEditor({
               <span className="ssis-pill accent">{config.readOnlyVariables.length} selected</span>
             </div>
             <div className="ssis-script-ed-var-search">
-              <input
-                type="search"
-                className="ui-field"
-                aria-label="Filter ReadOnlyVariables"
-                data-ssis-non-dirty="true"
-                placeholder="Filter package & project variables…"
-                value={roFilter}
-                onChange={event => setRoFilter(event.target.value)}
-              />
+              <SearchField label="Filter ReadOnlyVariables" placeholder="Filter package & project variables…" value={roFilter} onChange={setRoFilter} data-ssis-non-dirty="true" />
             </div>
             {config.readOnlyVariables.length > 0 && <div className="ssis-script-ed-var-chips">
               {config.readOnlyVariables.map(name => <span key={name} className="ssis-script-ed-var-chip">
@@ -837,15 +809,7 @@ export default function ScriptTaskEditor({
               <span className="ssis-pill warn">{config.readWriteVariables.length} selected</span>
             </div>
             <div className="ssis-script-ed-var-search">
-              <input
-                type="search"
-                className="ui-field"
-                aria-label="Filter ReadWriteVariables"
-                data-ssis-non-dirty="true"
-                placeholder="Filter writable User:: variables…"
-                value={rwFilter}
-                onChange={event => setRwFilter(event.target.value)}
-              />
+              <SearchField label="Filter ReadWriteVariables" placeholder="Filter writable User:: variables…" value={rwFilter} onChange={setRwFilter} data-ssis-non-dirty="true" />
             </div>
             {config.readWriteVariables.length > 0 && <div className="ssis-script-ed-var-chips">
               {config.readWriteVariables.map(name => <span key={name} className="ssis-script-ed-var-chip is-rw">

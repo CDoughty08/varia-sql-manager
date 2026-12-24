@@ -14,7 +14,9 @@ import PasswordField from '../kit/PasswordField'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
 import Switch from '../kit/Switch'
-import { credentialFieldLabels, credentialSections, type CredentialDocumentService, type CredentialDocumentState } from './CredentialDocumentService'
+import { errorInDocument } from './document-feedback'
+import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import { credentialSections, type CredentialDocumentService, type CredentialDocumentState } from './CredentialDocumentService'
 
 const fieldId = (documentId: string, key: string) => `credential-${documentId}-${key}`
 
@@ -66,6 +68,7 @@ function CredentialSection(props: SectionProps) {
           <PasswordField key={`confirm-${state.secretEpoch}`} id={ids.confirm} maxLength={agentLimits.credentialSecretChars + 1} disabled={!editable} aria-invalid={mismatch || undefined}
             onValue={value => service.setSecret(state.id, 'confirm', value)} />
         </PropertyField>
+        {draft.change && <p className="field-note"><Icon name="lock" />{credentialText.scriptSecret}</p>}
       </>}
       {!credential && model.providers.length > 0 && <PropertyField id={ids.provider} label="Provider" {...provider}>
         <select id={ids.provider} className="property-input" value={draft.provider} disabled={!editable} {...fieldAria(ids.provider, provider)} onChange={event => service.updateDraft(state.id, { provider: event.target.value })}>
@@ -104,7 +107,7 @@ function UsedBySection({ state, model, draft }: Pick<SectionProps, 'state' | 'mo
   </div>
 }
 
-/** The Credential document: header (where it is, Reload and Save), what the last action said, Credential and Used by, and the Script drawer. */
+/** The Credential document: header (where it is, Reload and Save), Credential and Used by, and the Script drawer. */
 export default function CredentialDocument({ documentId }: { documentId: string }) {
   const { credentialDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(credentialDocuments)
@@ -132,18 +135,14 @@ export default function CredentialDocument({ documentId }: { documentId: string 
     content: content(section.id)
   }))
   const name = model?.credential?.name ?? (draft?.name || 'New Credential')
-  const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' || state.error?.code === 'STALE' ? [{ label: 'Reload', run: () => credentialDocuments.reload(state.id) }] : []
-  const field = state.error?.field as CredentialField | undefined
+  const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => credentialDocuments.reload(state.id) }] : []
+  const failure = errorInDocument(state)
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
-    {state.error && !field && <InlineError message={state.error.message} code={state.error.code} context={`Credential ${name} on ${state.server}`} actions={recovery} />}
-    {field && <p className="property-field-error" role="alert"><Icon name="error" />{`Not saved: ${credentialFieldLabels[field] ?? field}. ${state.error?.message ?? ''}`}</p>}
-    {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
+    {failure && <InlineError message={failure.message} code={failure.code} context={`Credential ${name} on ${state.server}`} actions={recovery} />}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
-    {draft?.change && <p className="field-note"><Icon name="lock" />{credentialText.scriptSecret}</p>}
   </>
   const header = { title: name, subtitle: model?.credential ? 'Credential Properties' : 'New Credential', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Security' }, { label: 'Credentials' }] }
-  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`credential-${state.id}`} surface="full" {...header} verbs={verbs} banner={banner}
+  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`credential-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'credential', credentialDocuments.live(state.id))} />} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => credentialDocuments.setFrame(state.id, selectSection(state.frame, visibleSections, id))}
     attributes={{ 'data-credential': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void credentialDocuments.deliver(state.id, destination) }}

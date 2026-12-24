@@ -16,7 +16,8 @@ export type StateChipTone = 'info' | 'success' | 'warning' | 'error'
 
 export interface StateChipPopoverProps {
   readonly open: boolean
-  readonly onOpenChange: (open: boolean) => void
+  /** `pressed` when a press outside closed it: what is pressed may take the focus right after. */
+  readonly onOpenChange: (open: boolean, pressed?: boolean) => void
   readonly tone: StateChipTone
   /** Anchors the floating popover above (status bar) or below (toolbar/RunBar) the chip trigger. */
   readonly placement?: StatePopoverPlacement
@@ -28,30 +29,41 @@ export interface StateChipPopoverProps {
   readonly dismissOnModal?: boolean
   /** Pass `null` to render inline (tests); omit to stay in the trigger’s modal or its document body. */
   readonly portalTarget?: HTMLElement | null
-  /** Toolbar actions use the same metrics as their neighbouring buttons, independent of chip typography. */
-  readonly triggerButton?: { readonly size?: 'dense'; readonly variant?: 'secondary' }
+  /**
+   * The control the popover belongs to when that is not a chip of its own (a header's Stop Operation, whose question this
+   * is): no trigger is drawn, Tab stays among the popover's own controls, and the popover closes when the control goes out
+   * of sight. Called as the popover opens.
+   */
+  readonly anchor?: () => HTMLElement | null
+  /** Draws the trigger as a button instead of a chip, with its neighbouring buttons' metrics; 'verb' is a header's borderless one. */
+  readonly triggerButton?: { readonly size?: 'dense'; readonly variant?: 'secondary' } | 'verb'
   readonly triggerClassName?: string
   readonly triggerTitle?: string
   readonly triggerAriaLabel?: string
   readonly triggerDisabled?: boolean
   readonly triggerDataAttributes?: Readonly<Record<string, string | undefined>>
   readonly triggerOnPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void
-  readonly triggerContent: ReactNode
+  /** What the chip shows; needed unless `anchor` names another control. */
+  readonly triggerContent?: ReactNode
   readonly popoverClassName?: string
-  readonly popoverRole?: 'dialog' | 'alert' | 'status' | 'region'
+  readonly popoverRole?: 'dialog' | 'alertdialog' | 'alert' | 'status' | 'region'
   readonly popoverAriaLabel?: string
+  readonly popoverAriaDescribedBy?: string
   readonly popoverAriaLive?: 'polite' | 'assertive' | 'off'
   readonly popoverDataAttributes?: Readonly<Record<string, string | undefined>>
   /** When true, moves focus into the popover (first focusable descendant or popover container) when opened. */
   readonly autoFocusPopover?: boolean
   /** When true, moves focus into the popover only when opened via keyboard activation (Enter/Space), not pointer or programmatic open. */
   readonly autoFocusOnKeyboard?: boolean
+  /** When true, Tab past either end closes the popover and returns focus to the trigger, as Escape does. */
+  readonly tabCloses?: boolean
   /** Form actions can dismiss and return focus to the trigger just like Escape. */
   readonly children: ReactNode | ((dismiss: () => void) => ReactNode)
 }
 
 const VIEWPORT_MARGIN = 8
 const TRIGGER_GAP = 6
+const focusableIn = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
 /**
  * Reusable Tier 2 zero-shift feedback primitive: renders an interactive status/toolbar chip directly in a Fragment
@@ -67,6 +79,7 @@ export default function StateChipPopover({
   dismissOnOutsideClick = true,
   dismissOnModal = true,
   portalTarget,
+  anchor,
   triggerButton,
   triggerClassName,
   triggerTitle,
@@ -78,31 +91,43 @@ export default function StateChipPopover({
   popoverClassName,
   popoverRole = 'dialog',
   popoverAriaLabel,
+  popoverAriaDescribedBy,
   popoverAriaLive,
   popoverDataAttributes,
   autoFocusPopover = false,
   autoFocusOnKeyboard = false,
+  tabCloses = false,
   children
 }: StateChipPopoverProps) {
   const workbench = useOptionalWorkbench()
   const menus = workbench?.menus
   const popoverId = useId()
-  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const triggerStyle = triggerButton === 'verb' ? undefined : triggerButton
+  const triggerRef = useRef<HTMLElement | null>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
-  const setTriggerNode = useCallback((node: HTMLButtonElement | null) => {
+  const setTriggerNode = useCallback((node: HTMLElement | null) => {
     triggerRef.current = node
     // The modal guard redirects focus outside the active dialog. Keep its popovers in the same focus scope.
     setPortalRoot(node?.closest<HTMLElement>('[aria-modal="true"]') ?? node?.ownerDocument.body ?? null)
   }, [])
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
+  const anchorRef = useRef(anchor)
+  anchorRef.current = anchor
+  const anchored = anchor !== undefined
+  // Before the effects below, which read the trigger.
+  useLayoutEffect(() => {
+    if (!anchored || !open) return
+    setTriggerNode(anchorRef.current?.() ?? null)
+    return () => setTriggerNode(null)
+  }, [anchored, open, setTriggerNode])
 
-  const close = useCallback((restoreFocus: boolean) => {
+  const close = useCallback((restoreFocus: boolean, pressed?: boolean) => {
     const popover = popoverRef.current
     const active = popover?.ownerDocument.activeElement
     const wasInside = !!popover && isNode(active) && popover.contains(active)
-    onOpenChangeRef.current(false)
+    onOpenChangeRef.current(false, pressed)
     if (restoreFocus && wasInside) triggerRef.current?.focus({ preventScroll: true })
   }, [])
 
@@ -165,9 +190,7 @@ export default function StateChipPopover({
       const popover = popoverRef.current
       if (popover) {
         const firstFocusable = popover.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)')
-          ?? popover.querySelector<HTMLElement>(
-            'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-          )
+          ?? popover.querySelector<HTMLElement>(focusableIn)
         ;(firstFocusable ?? popover).focus({ preventScroll: true })
       }
     } else if (!wasPopoverOpenRef.current) {
@@ -195,11 +218,16 @@ export default function StateChipPopover({
     positionPopover()
 
     const view = doc.defaultView ?? window
-    const onResize = () => positionPopover()
+    const onResize = () => {
+      // What hides the control (a list the preview replaces) does not hide the popover, which is outside it.
+      if (anchorRef.current && trigger && trigger.getClientRects().length === 0) close(false)
+      else positionPopover()
+    }
     view.addEventListener('resize', onResize)
     view.addEventListener('scroll', onResize, true)
+    // What is laid out anew around the trigger (a page turned narrow after the window's resize) moves it at its own size.
     const observed: Element[] = []
-    if (trigger) observed.push(trigger)
+    for (let at: Element | null = trigger; at; at = at.parentElement) observed.push(at)
     if (popover) observed.push(popover)
     const resizeObs = observed.length > 0 ? observeResize(observed, onResize) : undefined
 
@@ -211,7 +239,8 @@ export default function StateChipPopover({
         const inTrigger = !!trigger && (path.includes(trigger) || (!!eventTarget && trigger.contains(eventTarget)))
         const inPopover = !!popover && (path.includes(popover) || (!!eventTarget && popover.contains(eventTarget)))
         if (inTrigger || inPopover) return
-        close(false)
+        // What is pressed takes the focus next, unless it takes none (a filter's chip, a count): then it is not lost.
+        close(true, true)
       }
       doc.addEventListener('pointerdown', onPointerDown, true)
       disposers.push(() => doc.removeEventListener('pointerdown', onPointerDown, true))
@@ -253,6 +282,14 @@ export default function StateChipPopover({
 
       const adoption = windows.onDidAdopt(() => close(false))
       disposers.push(() => adoption.dispose())
+
+      // The popover is outside the workspace of its trigger, which keeps its place while the other workspace covers it.
+      const layer = trigger?.closest('.workspace-layer')
+      if (layer && typeof MutationObserver === 'function') {
+        const switched = new MutationObserver(() => { if (layer.getAttribute('data-workspace-hidden') === 'true') close(false) })
+        switched.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
+        disposers.push(() => switched.disconnect())
+      }
     }
 
     if (dismissOnModal) {
@@ -289,6 +326,16 @@ export default function StateChipPopover({
   const handlePopoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Keep Enter local to the popover. Allow native button activation without invoking the modal's default action.
     if (event.key === 'Enter' && event.currentTarget.closest('[aria-modal="true"]')) event.stopPropagation()
+    // It is last in the document, so Tab past its ends would go to the title bar or the status bar.
+    if (event.key === 'Tab' && (anchored || tabCloses) && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      const popover = event.currentTarget, stops = [...popover.querySelectorAll<HTMLElement>(focusableIn)]
+      const at = stops.indexOf(popover.ownerDocument.activeElement as HTMLElement)
+      if (event.shiftKey ? at > 0 : at < stops.length - 1) return
+      event.preventDefault()
+      if (anchored) stops.at(event.shiftKey ? -1 : 0)?.focus({ preventScroll: true })
+      else close(true)
+      return
+    }
     if (event.key !== 'Escape') return
     event.preventDefault()
     event.stopPropagation()
@@ -303,6 +350,7 @@ export default function StateChipPopover({
     data-placement={placement}
     role={popoverRole}
     aria-label={popoverAriaLabel}
+    aria-describedby={popoverAriaDescribedBy}
     aria-live={popoverAriaLive}
     tabIndex={-1}
     onKeyDown={handlePopoverKeyDown}
@@ -312,12 +360,12 @@ export default function StateChipPopover({
   </div> : null
 
   return <>
-    <button
+    {!anchored && <button
       ref={setTriggerNode}
       type="button"
-      className={[triggerButton ? 'ui-button state-button-trigger' : 'state-chip-trigger', triggerClassName].filter(Boolean).join(' ')}
-      data-control-size={triggerButton?.size}
-      data-control-variant={triggerButton?.variant}
+      className={[triggerButton ? `${triggerButton === 'verb' ? 'document-verb' : 'ui-button'} state-button-trigger` : 'state-chip-trigger', triggerClassName].filter(Boolean).join(' ')}
+      data-control-size={triggerStyle?.size}
+      data-control-variant={triggerStyle?.variant}
       data-tone={tone}
       title={triggerTitle}
       aria-label={triggerAriaLabel}
@@ -340,7 +388,7 @@ export default function StateChipPopover({
       {...triggerDataAttributes}
     >
       {triggerContent}
-    </button>
+    </button>}
     {popoverNode && (target ? createPortal(popoverNode, target) : popoverNode)}
   </>
 }

@@ -632,7 +632,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       {!target ? <EmptyState
         className="ssis-properties-empty"
         icon="list-flat"
-        title="No object selected."
+        title="No object selected"
         detail="Click a project, package, canvas background, task, constraint, or connection manager to inspect its properties."
       /> : loadingKey === targetKey ? <EmptyState
         className="ssis-properties-empty"
@@ -641,12 +641,12 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       /> : loadError ? <EmptyState
         className="ssis-properties-empty"
         icon="warning"
-        title="Could not load properties."
+        title="Could not load properties"
         detail={loadError}
       /> : !descriptors ? <EmptyState
         className="ssis-properties-empty"
         icon="info"
-        title="Selected object is no longer available."
+        title="Selected object is no longer available"
         detail="Select another item in Solution Explorer or on the package canvas."
       /> : <SsisPropertyGrid
         descriptors={descriptors}

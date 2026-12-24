@@ -182,7 +182,7 @@ describe('shared control styles', () => {
   })
 
   it('shows a choice in SSIS Properties at once, without the fade of a hover', () => {
-    for (const selector of ['.ssis-props-sort-btn.is-active', '.ssis-props-chip.is-active', '.ssis-props-row.is-focused']) expect(value(selector, 'transition'), selector).toBe('none')
+    for (const selector of ['.ssis-props-sort-btn.is-active', '.ssis-props-row.is-focused']) expect(value(selector, 'transition'), selector).toBe('none')
   })
 
   it('writes the headings of groups in one style, in sentence case', () => {
@@ -273,12 +273,12 @@ describe('forced colors', () => {
   })
 
   it('marks what is selected or switched on with the system selection colors', () => {
-    const selected = ['button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]', '.plan-document-tools button[aria-pressed="true"]',
+    const selected = ['button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
       '.deadlock-recent-item[aria-selected="true"]', '.deadlock-node-chip[aria-selected="true"]', '.deadlock-matrix tbody tr[data-selected]', '.qs-plan-legend-pill.is-selected',
-      '.ssis-tree-row.is-selected', '.ssis-sub-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active', '.ssis-props-chip.is-active',
-      '.ssis-dv-tab.is-active', '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']
+      '.ssis-tree-row.is-selected', '.output-views button.active', '.ssis-sub-tab.is-active', '.ssis-dock-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active',
+      '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']
     // SSIS Studio lists its pressed buttons once, for their hover; each needs the system colors too.
-    const studio = base.filter(({ selector }) => selector.includes('button.ssis-sub-tab.is-active:hover') || selector.includes('button.ssis-tier-btn.is-active:hover'))
+    const studio = base.filter(({ selector }) => selector.includes('button.ssis-sub-tab.is-active:hover'))
       .flatMap(({ selector }) => [...selector.matchAll(/button(\.ssis-[\w-]+\.is-\w+):hover/g)].map(match => match[1]))
     expect(studio.length).toBeGreaterThan(10)
     expect([...selected, ...studio].filter(selector => !having(selector, 'background', 'Highlight') || !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
@@ -321,8 +321,10 @@ describe('forced colors', () => {
 
   it('underlines only the open tab of every strip whose closed tabs hide a transparent border', () => {
     const strips = base.filter(({ selector, declarations }) => /(?:tab|tabs > button|\[role="tab"\])$/.test(selector) && declarations.some(({ property, value }) => property === 'border-bottom' && value === '2px solid transparent')).map(({ selector }) => selector)
-    expect(strips).toEqual(expect.arrayContaining(['.connection-tabs > button', '.inspector-tab', '.deadlock-inspector-tabs > [role="tab"]', '.ssis-ed-tab']))
-    expect(strips.filter(selector => !having(selector, 'border-bottom-color', 'Canvas') || !having(selector, 'border-bottom-color', 'Highlight'))).toEqual([])
+    expect(strips).toEqual(['.object-dialog-tabs > button', '.page-tab'])
+    // A page's tabs may lie over the line under their strip, so theirs give up the border instead of painting it with the page's color.
+    const closed = (selector: string) => having(selector, 'border-bottom-color', 'Canvas') || having(`${selector}:not([aria-selected="true"])`, 'border-bottom-width', '0')
+    expect(strips.filter(selector => !closed(selector) || !having(`${selector}[aria-selected="true"]`, 'border-bottom-color', 'Highlight'))).toEqual([])
   })
 
   it('keeps the keys and swatches that carry a color, and tells run outcomes apart by the pattern the chart draws', () => {

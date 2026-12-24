@@ -25,6 +25,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
+import TabLabel from '../../kit/TabLabel'
 
 export interface LookupEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -170,17 +171,17 @@ export default function LookupEditor({
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="Lookup Transform sections">
-      <button type="button" role="tab" aria-selected={tab === 'general'} className={`ssis-ed-tab${tab === 'general' ? ' is-active' : ''}`} onClick={() => setTab('general')}>
+      <button type="button" role="tab" aria-selected={tab === 'general'} className="page-tab" onClick={() => setTab('general')}>
         <Icon name="settings-gear" />
-        <span>General &amp; Cache</span>
+        <TabLabel text="General & Cache" />
       </button>
-      <button type="button" role="tab" aria-selected={tab === 'connection'} className={`ssis-ed-tab${tab === 'connection' ? ' is-active' : ''}`} onClick={() => setTab('connection')}>
+      <button type="button" role="tab" aria-selected={tab === 'connection'} className="page-tab" onClick={() => setTab('connection')}>
         <Icon name="database" />
-        <span>Connection &amp; Query</span>
+        <TabLabel text="Connection & Query" />
       </button>
-      <button type="button" role="tab" aria-selected={tab === 'columns'} className={`ssis-ed-tab${tab === 'columns' ? ' is-active' : ''}`} onClick={() => setTab('columns')}>
+      <button type="button" role="tab" aria-selected={tab === 'columns'} className="page-tab" onClick={() => setTab('columns')}>
         <Icon name="plan-join" />
-        <span>Join &amp; Output Columns</span>
+        <TabLabel text="Join & Output Columns" />
         {(config.joins.length + config.outputs.length) > 0 && <span className="ssis-ed-badge">{config.joins.length + config.outputs.length}</span>}
       </button>
     </div>

@@ -11,10 +11,10 @@ import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/bl
 import type { IconId } from '../../../../shared/icons'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
+import SearchField from '../../kit/SearchField'
 import PaneMenuButton from '../../PaneMenuButton'
 import { allProjectsOf, solutionDisplayName } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
-import { clearSearchBox } from '../search-box'
 import TrustBanner from '../TrustBanner'
 import SolutionFavoritesBand from './SolutionFavoritesBand'
 import SolutionTree from './SolutionTree'
@@ -203,19 +203,7 @@ export default function SolutionExplorerPane({
 
     {hasWorkspace ? <>
       <div className="ssis-explorer-filter-row">
-        <div className="ssis-search-box">
-          <Icon name="search" />
-          <input
-            type="search"
-            value={filter}
-            aria-label="Filter solution items"
-            placeholder="Filter solutions, projects, packages…"
-            onChange={event => onFilterChange(event.target.value)}
-          />
-          {filter && <button type="button" className="ui-button icon-button ssis-search-clear" aria-label="Clear filter" onClick={event => clearSearchBox(event.currentTarget, () => onFilterChange(''))}>
-            <Icon name="close" />
-          </button>}
-        </div>
+        <SearchField className="ssis-explorer-search" label="Filter solution items" placeholder="Filter solutions, projects, packages…" value={filter} onChange={onFilterChange} />
         {secondaryTools}
       </div>
 

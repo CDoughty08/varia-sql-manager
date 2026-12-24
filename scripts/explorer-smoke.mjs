@@ -65,7 +65,7 @@ const openExplorerMenu = async () => {
   await expect(panelMenu).toBeVisible()
   return panelMenu
 }
-const searchBox = () => page.getByRole('textbox', { name: 'Search in Object Explorer', exact: true })
+const searchBox = () => page.getByRole('searchbox', { name: 'Search in Object Explorer', exact: true })
 /** With no search text, the closed Search options button, the inline filter/view toolbar and any top-band shortcuts sit between the box and tree. */
 async function tabPastExplorerShortcuts(key) {
   const count = await page.getByRole('group', { name: 'Servers above', exact: true }).getByRole('button').count()

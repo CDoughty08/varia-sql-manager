@@ -249,7 +249,7 @@ describe('designer layout rules', () => {
   it('narrows the designer, run and parameter bars by their own width and never scrolls the designer bar', () => {
     expect(rule('.ssis-designer-headers')).toContain('container: ssis-designer / inline-size;')
     expect(rule('.ssis-designer-bar')).not.toContain('overflow-x')
-    expect(css).toMatch(/@container ssis-designer \(max-width: 679px\) \{\s*\.ssis-sub-tab-label \{/)
+    expect(css).toMatch(/@container ssis-designer \(max-width: 679px\) \{\s*\.ssis-sub-tab > \.tab-label \{/)
     expect(css).toMatch(/@container ssis-designer \(max-width: 919px\) \{\s*\.ssis-run-compactable/)
     expect(css).not.toMatch(/@media \(max-width: \d+px\) \{\s*\.ssis-(?:run-compactable|port-)/)
     expect(rule('.ssis-params-tab')).toContain('container: ssis-params / inline-size;')
@@ -383,22 +383,14 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-expr-live-main, .ssis-expr-overrides')).toContain('height: 118px;')
   })
 
-  it('draws one focus ring around the property search', () => {
-    const grid = readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')
-    expect(grid).toMatch(/\.ssis-props-search-input:focus-visible \{\s*outline: none;/)
-    expect(grid).toMatch(/forced-colors: active\) \{\s*\.ssis-props-search:focus-within \{\s*outline:/)
-  })
-
   // Plain fields drew the ring two pixels outside themselves, and boxes around a field only recoloured their border.
   it('shows the focus of every field in an SSIS editor as the shared field does', () => {
     const ring = 'outline: var(--varia-space-0) solid var(--varia-focusBorder);'
     const inset = 'outline-offset: calc(-1 * var(--varia-space-0));'
     expect(rule('.ui-field:focus-visible, .ui-button:focus-visible')).toContain(`${ring} ${inset}`)
-    expect(rule('.ssis-search-box:focus-within, .ssis-expr-editor-box:focus-within, .ssis-ed-monaco-box:focus-within, .ssis-deploy-catalog-search:focus-within')).toContain(`${ring} ${inset}`)
+    expect(rule('.ssis-expr-editor-box:focus-within, .ssis-ed-monaco-box:focus-within')).toContain(`${ring} ${inset}`)
     const grid = readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')
-    for (const selector of ['.ssis-props-search:focus-within', '.ssis-props-input:focus-visible,\n.ssis-props-select:focus-visible,\n.ssis-props-add-input:focus-visible']) {
-      expect(grid.replace(/\r/g, ''), selector).toContain(`${selector} {\n  ${ring}\n  ${inset}\n}`)
-    }
+    expect(grid.replace(/\r/g, '')).toContain(`.ssis-props-input:focus-visible,\n.ssis-props-select:focus-visible,\n.ssis-props-add-input:focus-visible {\n  ${ring}\n  ${inset}\n}`)
     const editor = readFileSync('src/renderer/src/ssis-studio/ConnectionManagerEditor.tsx', 'utf8')
     const fields = editor.split(/(?=<(?:input|select|textarea)\s)/).slice(1).map(text => text.slice(0, 160)).filter(text => !/type="checkbox"/.test(text))
     expect(fields.length).toBeGreaterThan(20)

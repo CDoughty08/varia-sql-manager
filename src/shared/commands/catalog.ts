@@ -751,8 +751,8 @@ export const commandCatalog = {
     title: 'Compare With…', category: 'Object Explorer', icon: 'git-compare', keywords: ['compare', 'diff', 'schema', 'object', 'ddl', 'server', 'database'], methods: ['scripting.script'], providers: both,
     precondition: "backendReady && explorerScriptCreate == 'enabled'", unavailableHint: 'Select a scriptable object in Object Explorer to compare.',
     menus: [
-      { menu: 'explorer.context', group: '2_script', order: 3, mnemonic: 'c', when: "explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost" },
-      { menu: 'search.hit.context', group: '2_script', order: 2, mnemonic: 'm', when: "explorerScriptCreate == 'enabled'" }
+      { menu: 'explorer.context', group: '2_script', order: 3, mnemonic: 'c', when: "explorerScriptCreate == 'enabled' && explorerNode != 'background' && explorerNode != 'agentJob' && !explorerMultiSelected && !explorerServerLost" },
+      { menu: 'search.hit.context', group: '2_script', order: 2, mnemonic: 'm', when: "explorerScriptCreate == 'enabled' && explorerSelectionKind != 'agentJob'" }
     ]
   },
   // SSMS's Modify: ALTER to a new query window, for modules and triggers.
@@ -1476,7 +1476,7 @@ export const commandCatalog = {
   },
   // Deadlock Graph Viewer (QOL-17): live system_health deadlocks and .xdl file viewing on the Pixi canvas.
   'deadlocks.recent': {
-    title: 'View Recent Deadlocks…', category: 'Tools', icon: 'graph',
+    title: 'View Recent Deadlocks…', category: 'Tools', icon: 'deadlock',
     keywords: ['deadlock', 'graph', 'systemhealth', 'xdl', 'xml', 'locks', 'victim', 'activity', 'events'],
     methods: ['deadlocks.list', 'deadlocks.get'],
     precondition: 'backendReady && !documentBusy',
@@ -1487,7 +1487,7 @@ export const commandCatalog = {
     ]
   },
   'deadlocks.openFile': {
-    title: 'Open Deadlock Graph…', category: 'File', icon: 'graph',
+    title: 'Open Deadlock Graph…', category: 'File', icon: 'deadlock',
     keywords: ['deadlock', 'xdl', 'graph', 'open', 'xml', 'victim'],
     precondition: '!documentBusy',
     unavailableHint: 'Wait for the open document task to finish.',

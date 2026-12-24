@@ -17,6 +17,7 @@ export interface QuickPickItem {
   readonly tooltip?: string
   readonly icon?: IconId
   readonly keybinding?: KeybindingLabel
+  /** The label of the item's group, in sentence case. */
   readonly group?: string
   readonly keywords?: readonly string[]
   readonly disabled?: boolean
@@ -56,6 +57,7 @@ export interface QuickPickOptions<T extends QuickPickItem> {
   readonly purpose?: 'commands' | 'queryHints'
   readonly ariaLabel: string
   readonly placeholder: string
+  /** The title row; a picker without one shows its `ariaLabel` there. Quick access (it passes a `prefix`) has none: its box says what it searches. */
   readonly title?: string
   readonly value?: string
   /** A quick access prefix such as '>': it is not part of the filter, and 'afterPrefix' selects the text after it. */
@@ -71,7 +73,7 @@ export interface QuickPickOptions<T extends QuickPickItem> {
    */
   readonly sort?: 'score' | 'none' | 'grouped'
   readonly matchOnDescription?: boolean
-  /** Most recent first. With an empty filter these rows come first, under "recently used". */
+  /** Most recent first. With an empty filter these rows come first, under "Recently used". */
   readonly recentIds?: readonly string[]
   /** False keeps the widget open after an accept, for rows that switch mode. */
   readonly hideOnAccept?: boolean
@@ -408,7 +410,7 @@ export class QuickInputService extends SnapshotStore<QuickInputView> implements 
       session.matched = undefined
       const recent = session.entries.filter(entry => entry.recentRank !== undefined).sort((a, b) => a.recentRank! - b.recentRank!)
       ordered = recent.length
-        ? [...recent.map(entry => ({ entry, group: 'recently used' })), ...session.entries.filter(entry => entry.recentRank === undefined).map(entry => ({ entry, group: `other ${noun}` }))]
+        ? [...recent.map(entry => ({ entry, group: 'Recently used' })), ...session.entries.filter(entry => entry.recentRank === undefined).map(entry => ({ entry, group: `Other ${noun}` }))]
           .map(row => ({ ...row, ranges: [], descriptionRanges: [] }))
         : session.entries.map(entry => ({ entry, ranges: [], descriptionRanges: [], group: entry.view.group }))
       if (sort === 'grouped' && !recent.length) ordered.sort(byGroup)
@@ -463,7 +465,7 @@ export class QuickInputService extends SnapshotStore<QuickInputView> implements 
     if (this.current !== session) return
     const { options } = session
     this.publish({
-      visible: true, session: session.id, ariaLabel: options.ariaLabel, placeholder: options.placeholder, title: options.title, noun: options.noun, prefix: options.prefix ?? '',
+      visible: true, session: session.id, ariaLabel: options.ariaLabel, placeholder: options.placeholder, title: options.title ?? (options.prefix === undefined ? options.ariaLabel : undefined), noun: options.noun, prefix: options.prefix ?? '',
       rows: session.rows, activeIndex: session.activeIndex, busy: session.busy || session.answerBusy, loading: session.loading, message: session.hint ?? session.loadMessage ?? session.truncation ?? session.answerMessage, input: this.input,
       ...options.anchor ? { anchor: options.anchor } : {}
     })

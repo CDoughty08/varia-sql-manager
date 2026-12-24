@@ -23,6 +23,9 @@ import { isCopyKey } from '../search/hit-actions'
 import { outlineCopyText } from './plan-copy'
 import { PlanPropertiesPane, type PlanMissingIndexTarget } from './PlanProperties'
 import StateChipPopover from '../kit/StateChipPopover'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
+import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
 export interface PlanViewerHandle { getCamera(): Camera | undefined; setCamera(camera: Camera): void; restoreCamera(camera: Camera): void; getSelectedOperator(): string
@@ -48,7 +51,6 @@ export interface PlanNavigation {
   select?(id: string): void; selectStatement?(id: string): void; cameraChanged?(camera: Camera): void
 }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The execution plan could not be opened.'
-const formatZoomPercent = (scale: number) => `${(scale * 100).toLocaleString(undefined, { maximumFractionDigits: scale < 0.01 ? 3 : 0 })}%`
 const outlineRowHeight = 32
 const filterDebounceMs = 120
 
@@ -157,17 +159,6 @@ const PlanOperatorTree = memo(function PlanOperatorTree({
     })}</div>
   </div>
 })
-
-function PlanZoomResetButton({ initial, subscribe, disabled, onReset }: {
-  readonly initial: number
-  readonly subscribe: (listener: (scale: number) => void) => () => void
-  readonly disabled: boolean
-  readonly onReset: () => void
-}) {
-  const [scale, setScale] = useState(initial)
-  useEffect(() => subscribe(next => setScale(current => current === next ? current : next)), [subscribe])
-  return <button type="button" aria-label="Reset plan zoom to 100%" onClick={onReset} disabled={disabled}>{formatZoomPercent(scale)}</button>
-}
 
 export function findOperators(statements: readonly PlanStatement[], query: string, warningsOnly: boolean): { node: PlanNode; statement: number }[] {
   const needle = query.trim().toLocaleLowerCase()
@@ -296,18 +287,10 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   useEffect(() => setPropertiesWidth(preferences['queryResults.plan.propertiesWidth']), [preferences['queryResults.plan.propertiesWidth']])
   const [gpuFailed, setGpuFailed] = useState(false)
   const [retry, setRetry] = useState(0)
-  const zoomScale = useRef(saved?.camera?.scale ?? 1)
-  const zoomListeners = useRef(new Set<(scale: number) => void>())
-  const notifyZoom = (scale: number) => {
-    if (zoomScale.current === scale) return
-    zoomScale.current = scale
-    for (const listener of zoomListeners.current) listener(scale)
-  }
-  const subscribeZoom = useCallback((listener: (scale: number) => void) => {
-    zoomListeners.current.add(listener)
-    listener(zoomScale.current)
-    return () => { zoomListeners.current.delete(listener) }
-  }, [])
+  const [zoomStore] = useState(() => new ZoomStore(saved?.camera?.scale))
+  const zoomPlan = useCallback((factor: number) => canvas.current?.zoom(factor), [])
+  const resetPlanZoom = useCallback(() => canvas.current?.actualSize(), [])
+  const fitBatch = useCallback(() => canvas.current?.fit(), [])
   const [hovered, setHovered] = useState<HoveredOperator>()
   const sqlView = useRef<HTMLElement>(null)
   const returnToGraph = useRef(false)
@@ -379,7 +362,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       if (![value.x, value.y, value.scale].every(Number.isFinite) || value.scale <= 0) return
       const clamped = { ...value, scale: Math.max(0.00001, Math.min(3, value.scale)) }
       camera.current = clamped
-      notifyZoom(clamped.scale)
+      zoomStore.set(clamped.scale)
       canvas.current?.restoreCamera(clamped)
     },
     selectOperator: id => { if (id) selection.current(id); else clearSelection() } }), [])
@@ -387,7 +370,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   sourceRef.current = sources
   const preparedSources = useRef<{ generation: number; sources: readonly PlanSource[] } | undefined>(undefined)
   const sourceKey = useMemo(() => JSON.stringify(sources.map(({ key, revision }) => [key, revision])), [sources])
-  const labelId = useId()
+  const labelId = useId(), modeId = useId()
   useLayoutEffect(() => () => {
     const view = { ...latest.current, camera: camera.current, consumedXml: consumedXml.current,
       scroll: restoreOutline.current ?? outlineScroll.current }
@@ -488,7 +471,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       canvas.current = new PlanCanvas({ root: element, statements: layoutRef.current.statements, layout: layoutRef.current.layout, colors: paletteRef.current, camera: camera.current,
         select: id => selection.current(id), hover: setHovered,
         minimap: canvasPreferences.current.minimap, rowFlow: canvasPreferences.current.flow, collapsed: canvasPreferences.current.collapsed, matchedIds: canvasPreferences.current.matchedIds,
-        cameraChanged: value => { camera.current = value; notifyZoom(value.scale); events.current.onCameraChanged?.(value); navigationRef.current?.cameraChanged?.(value) }, failed: () => setGpuFailed(true) })
+        cameraChanged: value => { camera.current = value; zoomStore.set(value.scale); events.current.onCameraChanged?.(value); navigationRef.current?.cameraChanged?.(value) }, failed: () => setGpuFailed(true) })
       canvas.current.setLiveTelemetry?.(liveRunningRef.current)
       canvas.current.select(latest.current.selected, revealPending.current)
       revealPending.current = false
@@ -526,7 +509,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   useEffect(() => {
     const value = navigation?.camera
     if (!value) return
-    camera.current = value; notifyZoom(value.scale); canvas.current?.restoreCamera(value)
+    camera.current = value; zoomStore.set(value.scale); canvas.current?.restoreCamera(value)
   }, [navigation?.camera, content.layout])
   const operatorCosts = useMemo(() => allOperatorCosts(content.statements), [content.statements])
   const statementShares = useMemo(() => batchStatementCostShares(content.statements), [content.statements])
@@ -746,8 +729,10 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   }}>
     <div className="plan-tools" role="toolbar" aria-label="Plan navigation">
       {live && <>
-        <button type="button" aria-pressed={mode === 'live'} onClick={() => setMode('live')} disabled={released}>Live</button>
-        <button type="button" aria-pressed={mode === 'actual' && !noCapture} onClick={() => setMode('actual')} disabled={noCapture || live.running && !sources.length}>Actual</button>
+        <Segmented id={modeId} label="Plan shown" manual value={mode === 'actual' && noCapture ? '' : mode} onChange={next => setMode(next as typeof mode)} segments={[
+          { value: 'live', label: 'Live', disabled: released },
+          { value: 'actual', label: 'Actual', disabled: noCapture || live.running && !sources.length }
+        ]} />
         <span className="plan-tools-fact">{live.running ? 'Query running' : 'Query ended'}</span>
       </>}
       <button ref={outlineButton} type="button" aria-pressed={outline} onClick={() => void settings.toggle('queryResults.plan.outline')}>Outline</button>
@@ -770,11 +755,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
           return <option key={entry.id} value={entry.id}>{index + 1}. {shareLabel}{entry.text.trim().slice(0, 72) || [entry.type || 'Statement', entry.batchLabel].filter(Boolean).join(' · ')}</option>
         })}
       </select></label>
+      <ZoomControls store={zoomStore} disabled={!content.layout} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
       <button type="button" onClick={() => canvas.current?.fit(activeStatement)} disabled={!content.layout}>Fit statement</button>
-      <button type="button" onClick={() => canvas.current?.fit()} disabled={!content.layout}>Fit batch</button>
-      <button type="button" aria-label="Zoom out plan" onClick={() => canvas.current?.zoom(1 / 1.2)} disabled={!content.layout}>Zoom out</button>
-      <PlanZoomResetButton initial={zoomScale.current} subscribe={subscribeZoom} disabled={!content.layout} onReset={() => canvas.current?.actualSize()} />
-      <button type="button" aria-label="Zoom in plan" onClick={() => canvas.current?.zoom(1.2)} disabled={!content.layout}>Zoom in</button>
       {!outline && filterActive && <span className="plan-filter-pill" role="status">
         <button type="button" className="plan-filter-pill-open" onClick={() => { pendingPillFocus.current = 'filter'; void settings.toggle('queryResults.plan.outline') }} title="Show plan outline to edit filter">
           {`Filter: ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`}
@@ -844,7 +826,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     </div>}
     <div className="plan-body">
       <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineWidth }}>
-        <input ref={filterInput} type="search" aria-label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={event => { setQuery(event.target.value); outlineScrollApi.current?.syncScroll(0) }} />
+        <SearchField inputRef={filterInput} className="plan-outline-search" label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
           <span className="plan-outline-summary" role="status">{shown.length} {appliedQuery.trim() || warningsOnly ? 'matching' : ''} operators{ranking !== 'plan' ? ' available' : ''}</span>

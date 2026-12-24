@@ -12,7 +12,7 @@ export type GridMove = 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' 
 export type GridAction =
   /** Moves the active cell (collapsing the selection to it), or with `extend` moves the last block's far corner. */
   | { readonly type: 'move'; readonly move: GridMove; readonly extend: boolean }
-  /** Shift+Space and Ctrl+Space: whole rows or whole columns over the last block. */
+  /** Shift+Space and Ctrl+Space: whole rows or whole columns over the last block (no columns in a grid with `pickedRows`). */
   | { readonly type: 'selectRows' | 'selectColumns' | 'selectAll' }
   /** Enter opens a link cell; Escape cancels a drag, a resize, or the tab's copy or save; copy and copyHeaders are a live grid's mod+C and mod+Shift+C. */
   | { readonly type: 'open' | 'escape' | 'copy' | 'copyHeaders' }

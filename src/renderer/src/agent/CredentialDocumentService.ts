@@ -13,7 +13,7 @@ import { AgentObjectDocumentService, type AgentObjectDocumentServiceOptions, typ
 export type CredentialDocumentState = AgentObjectDocumentState<CredentialDocumentModel, CredentialDraft>
 export type CredentialSection = 'credential' | 'usedBy'
 export const credentialSections: readonly { readonly id: CredentialSection; readonly title: string }[] = [{ id: 'credential', title: 'Credential' }, { id: 'usedBy', title: 'Used by' }]
-export const credentialFieldLabels: { readonly [F in CredentialField]: string } = { name: 'Name', identity: 'Identity', secret: 'Password', provider: 'Provider' }
+const credentialFieldLabels: { readonly [F in CredentialField]: string } = { name: 'Name', identity: 'Identity', secret: 'Password', provider: 'Provider' }
 
 const text: AgentObjectDocumentText = {
   readFailed: 'The credential could not be read: it may have been dropped or renamed. Refresh Object Explorer.',
@@ -47,6 +47,7 @@ export class CredentialDocumentService extends AgentObjectDocumentService<Creden
   }
 
   protected tabName(target: ObjectRef): string { return credentialTabName(target.kind === 'credential' ? target.name : undefined) }
+  protected fieldLabel(field: string): string | undefined { return credentialFieldLabels[field as CredentialField] }
   protected existing(target: ObjectRef): boolean { return target.kind === 'credential' }
   protected modelOf(result: ActionDescribeResult): CredentialDocumentModel | undefined { return result.credentialDocument }
   protected hasObject(model: CredentialDocumentModel): boolean { return !!model.credential }

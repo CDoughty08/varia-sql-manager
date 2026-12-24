@@ -7,10 +7,12 @@ import { commandTitle, type SettingsValues } from '../../../shared/settings/cata
 import { nextFrame } from '../core/frame'
 import type { CommandArgs, CommandId } from '../core/types'
 import { useCommandsEnabled, useCommandsToggled, useKeybindingsRevision } from '../core/useCommand'
+import { observeResize } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
 import ScriptDrawer, { type ScriptDrawerProps } from './ScriptDrawer'
+import { PillTooltips } from './StatusPill'
 
 /** One step of the path to the document's object: the server (connection), a folder, a database. Its tooltip is `title`, or the label, which may be cut. */
 export interface Crumb { readonly label: string; readonly title?: string }
@@ -28,6 +30,11 @@ export interface Verb {
   readonly label?: string
   readonly icon?: IconId
   readonly emphasis?: 'primary' | 'outline' | 'danger'
+  /** For the header of a part of a document (Operations' preview), which the command does not see until the part has focus:
+   *  whether the verb can run there, whether it is on, and what runs it. The command's own by default. */
+  readonly disabled?: boolean
+  readonly pressed?: boolean
+  readonly run?: () => void
 }
 /**
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
@@ -60,13 +67,33 @@ interface HeaderProps {
   readonly verbs?: readonly HeaderVerb[]
 }
 
+/** The room a narrow path has left after the last step it shows, as `--document-path-gap` on the heading: what follows the path moves up by it, and
+ *  as that is no layout of theirs, the path's own width stays as it was. */
+export function placeAfterPath(path: HTMLElement): void {
+  const box = path.getBoundingClientRect()
+  let end = box.left
+  for (const step of path.querySelectorAll('li')) {
+    const at = step.getBoundingClientRect()
+    if (at.top < box.bottom - 1) end = at.right
+  }
+  path.parentElement?.style.setProperty('--document-path-gap', `${Math.max(0, box.right - end)}px`)
+}
+
 /** The header row: where the object is (connection and path), its name, its state, then its controls and verbs. */
 export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools, verbs = [] }: HeaderProps) {
   // Only the first primary verb is filled, so a document never offers two equal calls to action.
   const primary = verbs.findIndex(verb => verb.emphasis === 'primary')
+  const path = useRef<HTMLElement>(null), steps = crumbs.map(crumb => crumb.label).join('\n')
+  useLayoutEffect(() => {
+    const shown = path.current
+    if (!shown) return
+    placeAfterPath(shown)
+    const watch = observeResize(shown, () => placeAfterPath(shown))
+    return () => watch.dispose()
+  }, [steps])
   return <header className="document-header">
     <div className="document-heading">
-      {crumbs.length > 0 && <nav className="document-crumbs" aria-label="Location">
+      {crumbs.length > 0 && <nav ref={path} className="document-crumbs" aria-label="Location">
         <ol>{crumbs.map((crumb, index) => <li key={index} title={crumb.title ?? crumb.label}>
           <span className="document-crumb">{crumb.label}</span><Icon name="chevron-right" />
         </li>)}</ol>
@@ -74,7 +101,7 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
       {/* The title is cut on one line where the header is narrow, so its tooltip is the whole of it. */}
       <h1 className="document-title" id={`${id}-title`} title={title}>{title}</h1>
       {subtitle && <span className="document-subtitle">{subtitle}</span>}
-      {state}
+      {state && <PillTooltips.Provider value={true}>{state}</PillTooltips.Provider>}
     </div>
     {(tools || verbs.length > 0) && <div className="document-actions" role="group" aria-label={`${title} actions`}>
       {tools}
@@ -333,7 +360,7 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
     const descriptor = commandDescriptor(verb.command), label = verb.label ?? commandTitle(verb.command, settings, menuTitle(verb.command, platform))
     return {
       key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command)), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis,
-      disabled: !enabled[index], ...(descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: () => execute(verb.command, verb.args)
+      disabled: verb.disabled ?? !enabled[index], ...(descriptor.toggled === undefined ? {} : { pressed: verb.pressed ?? !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
     }
   })
 }

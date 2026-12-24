@@ -13,9 +13,10 @@ import { observeResize } from '../core/windows'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { gridLimits } from '../grid/constants'
 import { LocalGrid } from '../grid/LocalGrid'
+import { columnsWiden } from '../grid/measure'
 import { scrollbarSize } from '../grid/scrollbar'
 import type { GridViewState } from '../results/ResultsService'
-import { bindChart, ChartView, chartLimits, forcedColorsDashes, probeCurrent, type ChartLabels, type ChartLink, type ChartScale, type ChartSeries, type ChartSource, type ChartWindow, chartColumnsWiden, chartTable } from './ChartView'
+import { bindChart, ChartView, chartLimits, forcedColorsDashes, probeCurrent, type ChartLabels, type ChartLink, type ChartScale, type ChartSeries, type ChartSource, type ChartWindow, chartTable } from './ChartView'
 
 export interface LiveChartProps {
   readonly handle: ChartSource
@@ -125,7 +126,7 @@ export function LiveChart(props: LiveChartProps) {
   useEffect(() => {
     if (widest.current.state !== gridState) widest.current = { state: gridState, lengths: [] }
     if (!table.data.rows.length) return
-    const next = chartColumnsWiden(widest.current.lengths, table.data, gridState.sized)
+    const next = columnsWiden(widest.current.lengths, table.data, gridState.sized)
     widest.current.lengths = next.widest
     if (next.grew) gridState.sized = false
   }, [table, gridState])

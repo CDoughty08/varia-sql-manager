@@ -33,8 +33,8 @@ controls. Drag the separator toward the editor to give the graph more space.
 
 ### Navigation
 
-- Drag or scroll to pan; pinch or Ctrl+scroll (⌘+scroll on macOS) to zoom, or use the toolbar's Zoom out, Zoom in and
-  percentage (reset) buttons. Up/Down and Home/End select operators; Left/Right collapse or expand a branch, or move to the
+- Drag or scroll to pan; pinch or Ctrl+scroll (⌘+scroll on macOS) to zoom, or use the toolbar's zoom
+  group: out, the percentage (back to 100%), in and **Fit batch**. Up/Down and Home/End select operators; Left/Right collapse or expand a branch, or move to the
   parent or first child. **Fit statement** and **Fit batch** fit the view to the active
   statement or the whole batch.
 - The virtual outline lists every operator, including inputs hidden in the graph, and supplies the row-flow wording to

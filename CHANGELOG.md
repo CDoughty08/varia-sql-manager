@@ -25,7 +25,38 @@
 - **One look for headings and expanders:** Headings inside pages use one style instead of capitals on some pages only, and sections that open and close, such as **Error details** and connection folders, have Varia's chevron.
 - **One spelling:** Messages, statuses and labels now say **Canceled**, **color** and **gray** throughout, and actions that open or wait for something end with a proper ellipsis. Plan history and plan comparisons show their status in words, such as "completed with errors", and so do the steps of an SSIS environment change, such as **Stopped**.
 
-<!-- ui-fixes:pages -->
+- **One search box:** search and filter boxes across pages, panels and dialogs now have the same look, with a magnifier, a
+  button that clears them, and Escape to empty them. A second Escape then closes the dialog or menu as before.
+- **Choices look like choices:** where a page asks for one of a few options, such as the server type in the Connect window,
+  what Resource Waits, Data File I/O and TempDB & Memory show, the engine in Query History, Graph or XML source for a plan or
+  deadlock, Pretty or Raw in Cell Preview, a BigQuery tab's session mode, or the script tier, comparison mode and list filters
+  in SSIS Studio, the options sit together in one control that the arrow keys move through. Picking one no longer shifts the
+  controls beside it. Where a change saves files, restarts something, asks a server or rebuilds a graph, such as the
+  server type, the script tier, the source of a restore, the mode of an SSIS comparison, the runs in a job's history, the
+  jobs in BigQuery Job History or Graph and XML source, the arrow keys only move and Enter or Space picks.
+- **Consistent page tabs:** tabs in properties pages, Activity Monitor, the Deadlock Graph Viewer, the Connect window,
+  Execute Package, a package run, job comparisons, Column Lineage, the SSIS editors and SSIS Remote Execution Hosts share one size and
+  style, and selecting a tab no longer shifts the ones beside it. In high contrast the selected tab is filled.
+- **Matching header buttons:** Refresh and its neighbors look the same at the top of the Deadlock Graph Viewer, Query Store
+  and Query History, and Query Store and Query History show only their icons when the pane is narrow. Query Store's
+  status and Refresh stay in view while its filters scroll. Table Properties now says Discard Changes, as Database
+  Properties does.
+- **Red only when something failed:** the summary tiles on the SQL Server Agent and Integration Services pages stay plain
+  at zero, and a count of failures is red, with a red outline and an icon. The SSIS solution overview uses the
+  same tiles.
+- **The same zoom buttons on every graph:** execution plans, deadlock graphs, job flows and the SSIS package comparison all
+  offer zoom out, the current percentage, zoom in and fit, in that order. Choose the percentage to go back to 100%. In a
+  narrow SSIS comparison the legend shrinks to its icons, so the buttons stay in view.
+- **Clear messages when nothing is selected:** schedules, job runs and compared steps, search results, BigQuery jobs and plan
+  stages, plan operators, table columns, Integration Services messages, SSIS comparisons, deadlocks, Query Store, Query
+  History, Column Profile and Cell Preview all say what is missing and what to choose, in the same style. A schedule filter that matches nothing offers to clear it.
+- **Query Store says which server it is on:** its tab names the database and then the server, and the start of its toolbar names
+  both, so the same database on two servers is easy to tell apart. Its chart tooltip is now the same size as Activity Monitor's.
+- **Tab icons that differ:** Deadlocks, Query Store, Activity Monitor and Integration Services Operations each have their own
+  icon, in tabs, menus and the command palette.
+- **Every picker has a title:** lists that a command opens, such as Change Database and Insert Snippet, say what they are for.
+  Describe Output Schema keeps its question about sending the document in view while you type. Insert Snippet shows
+  each category beside the snippet, without a line above every row.
 
 <!-- ui-fixes:tabs -->
 
@@ -44,6 +75,8 @@
 <!-- ui-fixes:results -->
 
 <!-- ui-fixes:output -->
+
+- **Long values load without shifting:** The text in Cell Preview and in tabs opened from a cell no longer moves sideways or wraps again as the line numbers get longer while the value loads.
 
 #### Execution plans
 
@@ -65,13 +98,36 @@
 
 #### SQL Server Agent
 
-<!-- ui-fixes:agentmon -->
+- **Commands reach only the jobs you picked:** the job monitors select nothing on their own, and a job hidden by a filter or removed from the server leaves the selection instead of passing it to another job. A refresh on a busy server keeps the jobs you picked.
+- **Job counts and commands agree:** the number of selected jobs no longer reads as none for a moment after a click or a refresh.
+- **Right-click works as expected:** right-clicking a job always offers its commands, and right-clicking a column header offers **Sort** and **Fit Column** again instead of selecting every job. Ctrl+Space no longer selects every job either; Ctrl+A still does. F5 refreshes both job monitors.
+- **Columns fit what arrives later:** columns in the live monitors widen when longer values come in and keep any width you set, and a value that is still cut ends with an ellipsis.
+- **Steady job toolbars:** buttons and the job list stay in place as you select jobs or suspend them. In narrower windows, commands move into **More actions** instead of wrapping, and the notes at the toolbar's end no longer run over the buttons or get cut off.
+- **Bulk changes keep the list in view:** Change Owner, Attach Schedule and Change Category now open under the job list, so the jobs you are changing no longer slide down, and the picked job stays in view above the form. In a small window an open **Last run** panel and the results of an earlier action make room for the form instead of hiding it, so Attach Schedule always shows a schedule to pick.
+- **Agent messages no longer push the page:** saving or switching jobs, schedules, alerts, operators, proxies and credentials reports its result in one notification that names what it is about and goes when it no longer applies, as does a fix or link in Agent Overview that fails, and progress shows in the header without moving or shortening anything there. When a saved job or schedule cannot be read back, the header keeps saying so after the notification is dismissed, and a job just created is not offered for creation again. The title is now the last thing a narrow window shortens, and the path before it gives way in whole steps instead of leaving stray arrows; a job draws **Compare…** and **Copy to Server…** as icons there. **Create several** says in its header when the server is disconnected. Comparing a copied job with its source opens beside its button. A job or schedule kept from last session keeps saying so until it has been read again, and a warning says when kept changes were dropped because their schedule was deleted meanwhile.
+- **Whole error messages:** when an error is too long for its notification, its tooltip and **Copy details** now have all of it, including what had already been done or undone.
+- **The same commands in both job monitors:** Fleet Job Activity Monitor now has the toolbar, right-click menu and names of Job Activity Monitor, opens that menu beside the picked job from the keyboard too, writes empty values as NULL, and calls its settings **Refresh every** and **Servers read at once**. **Change Owner**, **Attach Schedule** and **Change Category** are in its **More actions** too, and open in Job Activity Monitor for the jobs' server.
+- **Job Activity Monitor stays put when Agent stops:** a chip in its header says that SQL Server Agent stopped, with **Start Agent…** in its popover, or that the jobs could not be read again, with **Retry**. The buttons and the job list no longer move down for it.
+- **View History says how many jobs it takes:** with more than 64 jobs picked, both job monitors gray it out and say why instead of showing an error afterwards.
+- **A steadier Log File Viewer:** **Recycle** is now one menu that names the Agent and SQL Server logs, and its result and Delete History's no longer push the list down. **Delete History** speaks of one job when only one is checked. Buttons stay put as you choose logs, the title stays readable in small windows, the **Step #** box is no longer cut off, and messages use the free width of the list. While SQL Server Agent is stopped or the history cannot be read again, a chip in its header says so instead of a line that pushes the lists down.
+- **Agent menus and wording that agree:** **New** on SQL Server Agent also offers **Operator…** and, for SQL Server on Windows, **Alert…**; the Alerts folder offers **Add Recommended Alerts…**, written the same in Agent Overview and Operators and Notifications; jobs have a single **Compare Job…**; everything under **New** has the same icon; **Send test e-mail** has an envelope icon; **Enable** has the same icon in the job monitors' toolbars as in the menus; and dates and button order are consistent. **Delete** now has a bin icon throughout Object Explorer.
+- **A tidier Schedules list:** every row has the same height and lines up its text, so switching a schedule on or off moves nothing. The header counts schedules instead of calling them all shared, and the timeline hides its scroll slider when everything fits.
+- **Icons after a restart:** Varia no longer starts without icons when it reopens straight into a job or another tab without an editor.
 
 <!-- ui-fixes:agentjob -->
 
 #### SSIS Catalog
 
-<!-- ui-fixes:ssisops -->
+- **All Executions keeps its place:** The preview has its side of the page from the start, so a double-click on a run opens it even though the first click already shows it, and while the list refreshes. The row you choose is previewed even when the list refreshes at that moment, and the preview has the execution page's header and buttons. Without a run to show, it says why.
+- **Stopping a run moves nothing:** Stop Operation asks beside its button, over the page, stays beside it when the window's width changes, and takes the question back when you go to another tab or workspace. However the question closes, the keyboard focus goes back to the page, which stays as it was scrolled, and so it does after Retry on a message in the header. A stop on its way shows in the header, with Cancel behind it, and nothing beside it moves. Other messages about an operation, and a list that can no longer be read, no longer push the page down either.
+- **Step through runs without losing your place:** Older run and Newer run are arrow buttons, the header's buttons take a row of their own where there is little room, and a running execution's number is always whole. With the arrows, and with Back and Forward, the run you leave stays on the page, dimmed, until the next one is read, and an arrow pressed again meanwhile steps on. The path at the top stays, and so does the keyboard focus. A running execution keeps the messages it streamed until then, and the focus stays on its messages when its live updates stop. The header then says so, with the reason and Refresh behind it. A list or package page you go to has the focus on its rows. The same holds from a run's own tab, where the next run opens in its own, and for Open in tab and Open beside, unless you go back to the page you came from first. The Details tab no longer scrolls the header out of view, and it lists its facts as the catalog's property pages do.
+- **Statuses, times and messages are no longer cut off:** Operations leaves room for the longest status and a whole time, and an execution's messages for the names of the usual events, whatever the first rows hold and however long the list was out of sight, and a long task name no longer pushes the message out of view, in the narrower preview either. The catalog's lists widen when a refresh brings longer names, and a message filter moves no column.
+- **Comparing executions is fair to both runs:** A duration is coloured as faster or slower only where both runs, or both runs of a task, finished their work, so a run that failed after 35 seconds is no improvement on one that took three minutes. The page writes durations and results as the run page does, so a run has one duration on both, and says how the runs differ, status first. Refresh is in its header only, the title and path are no longer repeated below it, and both check boxes read Changed only. The page and its copied summary write Environment in full, and a task found in only one of them says Only in baseline or Only in target.
+- **A run history you can read and point at:** Anywhere in a run's column shows its card and opens it, and a run that failed within seconds has a bar you can see. No label covers a bar, runs picked to compare are numbered 1 and 2, and the heading says which runs it covers.
+- **Operations works in a narrow tab:** The filters fold behind a Filters button that says how many are on, so most of the height goes to the rows. The keyboard focus stays on the filters or goes to their button or the list, whether you clear them, press a count or change the window's width. Choose another execution appears only with a preview open.
+- **Operations says when it is disconnected:** After Disconnect and Keep Tabs the header says Disconnected, the counts are dimmed and dated instead of saying Now, and the filters turn off; a name you were still typing in one waits there. The buttons that would read another run turn off too and say why, and a page that was never read says Disconnected instead of Loading. No error is logged any more.
+- **Filters no longer move when you choose one:** A filter's check mark has its own room or takes its icon's place, here and in Activity Monitor, Search Objects and the other panes with such filters. A task you choose on a run's timeline shows as a tag after the message filters, with one cross to take it off, and the filter that is on stays in view. The bar over the messages lines up with the cards and the grid, without a second line under it.
+- **States and labels are easier to tell apart:** Failed runs in a package's list, and errors and warnings among a run's messages, are tinted as in Operations. A pressed count is filled, so a ring only ever means the keyboard focus, and the buttons that delete, remove or stop are in red. Clone environment is written like the buttons beside it. A warning you read beside the messages has an amber icon, not an error's red, and a section's heading is highlighted once under the pointer instead of underlined twice. Labels line up with their values in every property list, and on the catalog's pages the code font is only for names, no longer for identifiers and version numbers.
 
 - **Clone and property override tables are visible:** Clone Environment shows its variables, with the fields for sensitive values and Skip, and Execute Package's Property overrides show their rows. Both were collapsed to nothing. Add override goes to the new row's Property path, also in a long list.
 - **Execute Package holds still while you type:** The bar about missing values is gone. The header says how many values are missing; choose it to list them and go straight to a field. Ticking Environment, the first override, a preset's secret and a long preset name no longer move anything either, however narrow the document is. In a short document the page scrolls, so the parameters stay in reach with the Script drawer open. In a narrower one the state has a line of its own, so the server, folder and project you are about to run on stay readable, and no page's header cuts the last letters of a name while its path can still give way.

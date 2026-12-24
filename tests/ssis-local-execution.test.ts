@@ -1013,7 +1013,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(host.textContent).toContain('1/2 events')
 
     // Switch to Flat mode: search stays active and renders flat chronological list.
-    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    const flatTab = Array.from(host.querySelectorAll('button[role="radio"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
     act(() => { flatTab.click() })
     expect(host.querySelector('[data-testid="ssis-exec-flat-list"]')).toBeTruthy()
     expect(host.querySelectorAll('.ssis-exec-log-row.is-flat-entry').length).toBe(1)
@@ -1057,7 +1057,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(onJumpToNode).toHaveBeenCalledWith('OLE DB Source', 'dataFlow', 'node-df')
 
     // Switch to Flat mode and click clickable source button.
-    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    const flatTab = Array.from(host.querySelectorAll('button[role="radio"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
     act(() => { flatTab.click() })
     const flatSrcBtn = Array.from(host.querySelectorAll('button.ssis-exec-log-src.is-jumpable')).find(b => b.textContent === 'Prepare Staging') as HTMLButtonElement
     act(() => { flatSrcBtn.click() })
@@ -1250,7 +1250,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
 
     // Switching viewMode while Follow is active re-pins to latest scrollHeight.
     mockScrollHeight = 1040
-    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    const flatTab = Array.from(host.querySelectorAll('button[role="radio"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
     act(() => { flatTab.click() })
     expect(body.scrollTop).toBe(1040)
 

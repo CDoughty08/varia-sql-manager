@@ -569,7 +569,13 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
       root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
     })
 
-    expect(host.textContent).toContain('LegacyDb')
+    // The page can change the server's plans, so the server is in its text, not only in a tooltip.
+    expect(host.querySelector('.qs-db-badge')?.textContent).toBe('SQL2016/LegacyDb')
+    // The filters scroll in a narrow pane; the state and Refresh stay beside them.
+    const scrolling = host.querySelector('.qs-toolbar .scroll-strip-viewport')!, pinned = host.querySelector('.qs-toolbar .scroll-strip-end')!
+    expect([scrolling.querySelector('.qs-db-badge'), scrolling.querySelector('[aria-label="Query Store view"]')]).not.toContain(null)
+    expect([...pinned.querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['Query Store status: Read Write', 'Refresh'])
+    expect(scrolling.contains(pinned)).toBe(false)
     expect(host.textContent).toContain('Read Write')
     expect(host.textContent).toContain('32 MB')
     expect(service.availableMetrics(docId)).not.toContain('waitTime')
@@ -970,6 +976,24 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     // Because overview returned actualState === 0 (Off), refresh() must NOT issue a ranked query.
     expect(ops).toEqual(['overview'])
 
+    service.dispose()
+  })
+
+  it('names the server in the tab, so the same database on two servers opens two tabs that differ', () => {
+    const names: string[] = []
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: (_kind: unknown, name: string) => { names.push(name); return { id: name } as never },
+        activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(), registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [{ id: 'a', server: 'sql-a', database: 'AppData' }, { id: 'b', server: 'sql-b', displayName: 'Reporting', database: 'AppData' }] as never },
+      api: { queryStoreQuery: () => new Promise<never>(() => {}), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn() }
+    })
+    service.open('a', 'AppData')
+    service.open('b', 'AppData')
+    // The database leads: a tab cuts the end of a long name, and two databases of one server must still differ.
+    service.open('a', 'SalesArchive')
+    expect(names).toEqual(['AppData · sql-a - Query Store', 'AppData · Reporting - Query Store', 'SalesArchive · sql-a - Query Store'])
     service.dispose()
   })
 

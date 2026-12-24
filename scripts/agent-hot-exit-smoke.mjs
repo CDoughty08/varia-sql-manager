@@ -1,13 +1,13 @@
 // Hot exit for SQL Server Agent documents (AG-6g) against the fake backend's jobs (tests/fixtures/backend.mjs, VARIA_TEST_BACKEND=workbench):
 // a job document with an unsaved edit is kept by a quit that asks nothing, a relaunch on the same
 // profile reopens it with the edit and the unsaved mark, and once its server reconnects the job is read again with the edit on top, ready
-// to save. Native message boxes are stubbed in main and recorded; the profile lives under artifacts/.
+// to save, with the shell's icons drawn though no editor has opened. Native message boxes are stubbed in main and recorded; the profile lives under artifacts/.
 import { closeMs, electron, expect, within } from './fixtures/smoke.mjs'
 import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, liveGrid, statusBar, submitConnect, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
+import { blankIcons, connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, liveGrid, seeToast, statusBar, submitConnect, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'agent-hot-exit-profile-'))
@@ -70,10 +70,14 @@ try {
   // The relaunch reopens the job with the edit; once server-a reconnects (on its own, or by Connect) the job is read again with the edit on top.
   await launch()
   await expect(documentTab(page, 'Job Properties - Nightly')).toBeVisible({ timeout: 30000 })
+  // The restored job is in front, so no editor has mounted: the icons must not wait for one.
+  await expect(documentTab(page, 'Job Properties - Nightly')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('.monaco-editor')).toHaveCount(0)
+  await expect.poll(() => blankIcons(page), { message: 'icons without a glyph before any editor opens' }).toBe(0)
   await documentTab(page, 'Job Properties - Nightly').click()
   await expect(unsavedMark(documentTab(page, 'Job Properties - Nightly'))).toBeVisible()
   await expect(description()).toHaveValue('Kept across a restart.')
-  await expect(job().getByText('Your unsaved changes were restored on the job as read now.', { exact: true })).toBeVisible({ timeout: 30000 })
+  await seeToast(page, 'Your unsaved changes were restored on the job as read now.', { timeout: 30000 })
   await expect(description()).toHaveValue('Kept across a restart.')
   await expect(documentVerb(job(), 'Nightly', 'Save · 1 change')).toBeEnabled()
   await page.screenshot({ path: 'artifacts/agent-hot-exit.png' })

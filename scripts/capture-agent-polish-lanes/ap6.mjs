@@ -208,7 +208,7 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
     // 4. Log File Viewer (Sources rail + Message details split, resize + reopen).
     await documentTab(page, 'Job Activity Monitor - server-a').click()
     await jobCell('Nightly').click()
-    await chooseJamMoreAction(page, jam, 'View history')
+    await chooseJamMoreAction(page, jam, 'View History')
     await expect(documentTab(page, 'Log File Viewer - server-a')).toHaveAttribute('aria-selected', 'true')
     const viewer = documentFrame(page, 'Log File Viewer')
     const runs = liveGrid(page, 'Runs')
@@ -224,7 +224,7 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
 
     await closeDocumentButton(page, 'Log File Viewer - server-a').click()
     await documentTab(page, 'Job Activity Monitor - server-a').click()
-    await chooseJamMoreAction(page, jam, 'View history')
+    await chooseJamMoreAction(page, jam, 'View History')
     await expect(documentTab(page, 'Log File Viewer - server-a')).toHaveAttribute('aria-selected', 'true')
     await expect(documentFrame(page, 'Log File Viewer').getByRole('separator', { name: 'Resize Select logs', exact: true })).toHaveAttribute('aria-valuenow', '260')
 

@@ -12,6 +12,7 @@ import type { DistinctList } from './ResultClient'
 import type { EntryKey, ResultsService } from './ResultsService'
 import { formatCount, plural } from './status'
 import { waitingQueryOf } from '../core/focus'
+import SearchField from '../kit/SearchField'
 
 /** The column the popover filters, and its band (`GridView.filterAnchor`): the popover opens beside it, never over it. */
 export interface ColumnFilterTarget { readonly column: number; readonly anchor: DOMRect }
@@ -703,15 +704,12 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
         <option value="value">Value</option>
       </select>
     </div>
-    <div className="column-filter-search">
-      <span className={codiconClass('search')} aria-hidden="true" />
-      <input ref={searchBox} type="search" aria-label="Search values" placeholder="Search values" value={search} maxLength={wire.search.maxText} disabled={condition === 'null' || condition === 'notNull'}
-        onChange={event => setSearch(event.target.value)} onKeyDown={event => {
-          if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) event.preventDefault()
-          // Down from the search goes to the list, as in Excel's filter list.
-          else if (event.key === 'ArrowDown' && summary && listRows > 0) { event.preventDefault(); viewport.current?.focus({ preventScroll: true }) }
-        }} />
-    </div>
+    <SearchField inputRef={searchBox} label="Search values" placeholder="Search values" value={search} maxLength={wire.search.maxText} disabled={condition === 'null' || condition === 'notNull'}
+      onChange={setSearch} onKeyDown={event => {
+        if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) event.preventDefault()
+        // Down from the search goes to the list, as in Excel's filter list.
+        else if (event.key === 'ArrowDown' && summary && listRows > 0) { event.preventDefault(); viewport.current?.focus({ preventScroll: true }) }
+      }} />
     {load.status === 'loading' && <p className="column-filter-note" role="status">Listing values…</p>}
     {load.status === 'error' && <p className="column-filter-note error" role="alert">{load.message}</p>}
     {readError && <p className="column-filter-note error" role="alert">{readError}</p>}

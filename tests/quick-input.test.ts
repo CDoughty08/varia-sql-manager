@@ -211,6 +211,18 @@ describe('quick input sessions', () => {
   })
 })
 
+describe('quick input titles', () => {
+  it('name every picker, except quick access, whose box says what it searches', async () => {
+    const { service, view } = controller()
+    service.show(options({ ariaLabel: 'Change Database' }))
+    expect(view().title).toBe('Change Database')
+    service.show(options({ ariaLabel: 'Change Database', title: 'Pick one' }))
+    expect(view().title).toBe('Pick one')
+    service.show(options({ ariaLabel: 'Go to Query', prefix: '' }))
+    expect(view().title).toBeUndefined()
+  })
+})
+
 describe('quick input keys', () => {
   const press = (key: string, modifiers: Partial<QuickInputKeyEvent> = {}): QuickInputKeyEvent =>
     ({ key, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, repeat: false, isComposing: false, keyCode: 0, ...modifiers })
@@ -372,8 +384,8 @@ describe('quick input loading', () => {
     const tenants = Array.from({ length: 6000 }, (_, index): DatabaseInfo => ({ name: `tenant_${index}`, isSystem: false, isSnapshot: false }))
     const system = ['master', 'model', 'msdb', 'tempdb'].map((name): DatabaseInfo => ({ name, isSystem: true, isSnapshot: false }))
     const rows = databaseItems([...tenants, { name: 'tenant_snap', isSystem: false, isSnapshot: true }, ...system])
-    expect(rows.slice(0, 5).map(row => [row.label, row.group])).toEqual([['master', 'system databases'], ['model', 'system databases'], ['msdb', 'system databases'], ['tempdb', 'system databases'], ['tenant_0', 'databases']])
-    expect(rows.at(-1)).toMatchObject({ label: 'tenant_snap', group: 'database snapshots' })
+    expect(rows.slice(0, 5).map(row => [row.label, row.group])).toEqual([['master', 'System databases'], ['model', 'System databases'], ['msdb', 'System databases'], ['tempdb', 'System databases'], ['tenant_0', 'Databases']])
+    expect(rows.at(-1)).toMatchObject({ label: 'tenant_snap', group: 'Database snapshots' })
     const { service, labels } = controller()
     service.show(options({ noun: 'databases', items: rows }))
     expect(labels().slice(0, 4)).toEqual(['master', 'model', 'msdb', 'tempdb'])
@@ -434,7 +446,7 @@ describe('quick input filtering', () => {
     const { service, labels, view } = controller()
     service.show(options({ noun: 'commands', items: items('Load Layout', 'Reset Layout', 'Save Layout', 'Zoom'), recentIds: ['Zoom', 'Save Layout', 'gone', 'Zoom'] }))
     expect(labels()).toEqual(['Zoom', 'Save Layout', 'Load Layout', 'Reset Layout'])
-    expect(view().rows.map(row => row.group)).toEqual(['recently used', undefined, 'other commands', undefined])
+    expect(view().rows.map(row => row.group)).toEqual(['Recently used', undefined, 'Other commands', undefined])
     service.filter('layout')
     expect(labels()).toEqual(['Save Layout', 'Load Layout', 'Reset Layout'])
     expect(view().rows.every(row => row.group === undefined)).toBe(true)
@@ -686,8 +698,8 @@ describe('command palette', () => {
     await key('workbench.showCommands')
     const rows = view().rows
     expect(rows.slice(0, 10).map(row => row.item.id)).toEqual(recent.slice(0, 10))
-    expect(rows.map(row => row.group).filter(Boolean)).toEqual(['recently used', 'other commands'])
-    expect(rows[10].group).toBe('other commands')
+    expect(rows.map(row => row.group).filter(Boolean)).toEqual(['Recently used', 'Other commands'])
+    expect(rows[10].group).toBe('Other commands')
     quickInput.filter('>layout')
     expect(view().rows.map(row => row.item.id)).toEqual(['layout.reset', 'layout.save', 'layout.load'])
     quickInput.filter('>reset layout')
@@ -744,11 +756,11 @@ describe('Search', () => {
     expect(explorer.getSnapshot().rows.nodes.some(node => node?.label === 'dbo.Orders')).toBe(false)
     quickInput.filter('orders')
     // Commands match too (o-r-d-e-r-s from the start of Operations, and spread through Clear Saved Search Indexes and Restore Files and Filegroups), between the queries and the objects.
-    const local = [['open queries', 'Orders report.sql'], ['commands', 'Integration Services: Copy Operations with Headers'], [undefined, 'Object Explorer: Clear Saved Search Indexes'], [undefined, 'Object Explorer: Restore Files and Filegroups…']]
+    const local = [['Open queries', 'Orders report.sql'], ['Commands', 'Integration Services: Copy Operations with Headers'], [undefined, 'Object Explorer: Clear Saved Search Indexes'], [undefined, 'Object Explorer: Restore Files and Filegroups…']]
     // The queries and commands are there at once, with the way to Search Objects; the progress bar runs until the servers answer.
-    expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['objects', seeAllObjects]])
+    expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['Objects', seeAllObjects]])
     expect(view().busy).toBe(true)
-    await landed(() => expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['objects', 'dbo.Orders'], [undefined, seeAllObjects]]))
+    await landed(() => expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['Objects', 'dbo.Orders'], [undefined, seeAllObjects]]))
     // Search Objects' own search: names only, approximately too, a few hits from each server.
     expect(api.explorerSearch.mock.calls.at(-1)![0]).toMatchObject({ text: 'orders', in: 'names', match: 'fuzzy', limit: quickSearchHits })
     expect(view().busy).toBe(false)
@@ -760,10 +772,10 @@ describe('Search', () => {
     expect(objectRow(bigQuery, 'BigQuery')).toEqual({ label: 'orders', description: 'BigQuery › varia-alpha › sales', ranges: [[0, 6]] })
     // New text takes the hits away at once: they answered the text before, and Enter must not reveal one of them.
     quickInput.filter('new query')
-    expect(view().rows[0]).toMatchObject({ group: 'commands', item: { label: 'File: New Query' } })
+    expect(view().rows[0]).toMatchObject({ group: 'Commands', item: { label: 'File: New Query' } })
     expect(labels()).not.toContain('dbo.Orders')
     expect(view().busy).toBe(true)
-    await landed(() => expect(view().rows.filter(row => row.item.group === 'objects').map(row => row.item.label)).toEqual([seeAllObjects]))
+    await landed(() => expect(view().rows.filter(row => row.item.group === 'Objects').map(row => row.item.label)).toEqual([seeAllObjects]))
     quickInput.filter('orders')
     await landed(() => expect(view().rows[4]?.item.label).toBe('dbo.Orders'))
     // Past the commands, to the object.
@@ -980,7 +992,7 @@ describe('server and database pickers', () => {
     await done
     await settle()
     expect(api.databases).toHaveBeenCalledWith('server-a')
-    expect(view().rows.map(row => [row.item.label, row.group])).toEqual([['master', 'system databases'], ['AppData', 'databases'], ['Sales', undefined], ['AppData_snap', 'database snapshots']])
+    expect(view().rows.map(row => [row.item.label, row.group])).toEqual([['master', 'System databases'], ['AppData', 'Databases'], ['Sales', undefined], ['AppData_snap', 'Database snapshots']])
     expect(view().rows[view().activeIndex].item.label).toBe('master')
     quickInput.filter('AppD')
     expect(view().rows.map(row => row.item.label)).toEqual(['AppData', 'AppData_snap'])

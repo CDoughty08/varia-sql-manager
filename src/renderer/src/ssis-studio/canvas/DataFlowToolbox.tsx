@@ -22,8 +22,9 @@ import type {
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import { gesturesFor } from '../../core/gestures'
 import Icon from '../../Icon'
+import SearchField from '../../kit/SearchField'
 import SsisComponentIcon from '../SsisComponentIcon'
-import { clearSearchBox, matchesShownText } from '../search-box'
+import { matchesShownText } from '../search-box'
 
 export const SSIS_DF_TOOLBOX_MIME = 'application/x-varia-ssis-df-toolbox'
 export const SSIS_DF_TOOLBOX_EXT_MIME = 'application/x-varia-ssis-df-ext-comp'
@@ -176,24 +177,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
     </div>
 
     <div className="ssis-toolbox-search-row">
-      <div className="ssis-search-box">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={filter}
-          placeholder="Filter components, library & extensions…"
-          aria-label="Filter Data Flow components"
-          onChange={event => setFilter(event.target.value)}
-        />
-        {filter && <button
-          type="button"
-          className="ui-button icon-button ssis-search-clear"
-          aria-label="Clear filter"
-          onClick={event => clearSearchBox(event.currentTarget, () => setFilter(''))}
-        >
-          <Icon name="close" />
-        </button>}
-      </div>
+      <SearchField label="Filter Data Flow components" placeholder="Filter components, library & extensions…" value={filter} onChange={setFilter} />
     </div>
 
     <div className="ssis-toolbox-scroll" role="list" aria-label="Data Flow sources, transforms, and destinations">
