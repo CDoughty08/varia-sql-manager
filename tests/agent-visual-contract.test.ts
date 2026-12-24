@@ -44,6 +44,15 @@ describe('The Schedules grid', () => {
     expect(winner(grid, '.switch-field', 'vertical-align')).toBe('middle')
     expect(winner(grid, 'th', 'min-width')).toBe('22ch')
   })
+  it('starts the Unused note where the cells above it start', () => {
+    const drawn = `<div class="document-body agent-schedules-doc"><div class="agent-schedules-grid-wrap">${grid}<p class="field-note agent-schedules-note"></p></div></div>`
+    /** The sides of a `padding` or `margin` written with one or two values. */
+    const sides = (target: string, property: string) => winner(drawn, target, property)?.split(' ').at(-1)
+    expect(sides('.text', 'padding')).toBe('var(--varia-space-2)')
+    for (const target of ['th', '.agent-schedules-note']) expect(sides(target, 'padding'), target).toBe(sides('.text', 'padding'))
+    expect(sides('.agent-schedules-note', 'margin')).toBe('0')
+    for (const property of ['padding-left', 'padding-inline', 'padding-inline-start', 'margin-left', 'margin-inline', 'margin-inline-start']) expect(winner(drawn, '.agent-schedules-note', property), property).toBeUndefined()
+  })
 })
 
 describe('Schedules timeline and Log File Viewer', () => {
