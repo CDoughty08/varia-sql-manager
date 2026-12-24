@@ -850,7 +850,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const launchCapacity = new LaunchCapacity()
   const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
-  const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
+  const stopTargetMigration = targets.onCoalesced((from, to) => { starts.coalesceTarget(from, to); fleetJobActivity.coalesceScope(from, to) })
   const dialogs = new ObjectDialogService({
     api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
     // Database Properties documents of a database a dialog took offline or brought online follow it.
@@ -1674,7 +1674,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       suspendSnapshots.dispose()
       logViewer.dispose()
       agentOverview.dispose()
-      stopStartMigration()
+      stopTargetMigration()
       starts.dispose()
       agentJobs.dispose()
       jobDocuments.dispose()

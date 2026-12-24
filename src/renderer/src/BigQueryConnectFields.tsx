@@ -59,7 +59,8 @@ export function useBigQueryLists(options: BigQueryConnectionOptions, alive: { re
   current.current = options
   const credential = (from: BigQueryConnectionOptions) => ({ authentication: from.authentication, ...usesKeyFile(from.authentication) && from.keyFile ? { keyFile: from.keyFile } : {}, ...from.impersonateServiceAccount ? { impersonateServiceAccount: from.impersonateServiceAccount } : {} })
   const credentialKey = JSON.stringify(credential(options))
-  const datasetsKey = (from: BigQueryConnectionOptions) => JSON.stringify([credential(from), from.project.trim(), from.location ?? ''])
+  // A project lists the same datasets whatever Location says, and Location follows the saved connection as its name is typed.
+  const datasetsKey = (from: BigQueryConnectionOptions) => JSON.stringify([credential(from), from.project.trim()])
   function cancelDatasets() {
     const id = datasetsId.current
     datasetsId.current = undefined
@@ -138,7 +139,7 @@ export function useBigQueryLists(options: BigQueryConnectionOptions, alive: { re
   useEffect(() => {
     datasetsRequest.current++; cancelDatasets(); datasetsLoaded.current = ''; setDatasets([]); setDatasetsNote(noLoadNote); setDatasetsDetails(undefined); setDatasetsBusy(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [credentialKey, options.project, options.location])
+  }, [credentialKey, options.project])
   useEffect(() => () => { accountRequest.current++; projectsRequest.current++; datasetsRequest.current++; cancelDatasets() }, [])
   return {
     account, checkAccount, projects, projectsBusy, projectsNote, loadProjects, datasets, datasetsBusy, datasetsNote, datasetsDetails, loadDatasets, showDatasets,

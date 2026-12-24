@@ -303,6 +303,30 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.host.textContent).toContain('2 datasets available. This dataset is in EU.')
   })
 
+  it('keeps the datasets listed, or still loading, while a saved connection\'s Location comes and goes with the name typed', async () => {
+    const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', dataset: 'sales', authentication: 'gcloud', location: 'EU' }, favorite: true }
+    const view = await mount({ bigQuery: [saved], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    const listed = () => [view.host.querySelectorAll('#bq-datasets option').length, view.$<HTMLSelectElement>('#connect-bq-location')!.value, view.text().includes('2 datasets available.')]
+    await view.set('#connect-bq-project', 'varia-alpha')
+    let answer!: () => void
+    const datasets = await view.api.discoverDatabases({} as never)
+    view.api.discoverDatabases.mockClear()
+    view.api.discoverDatabases.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve(datasets) }))
+    await view.click('Load datasets')
+    await view.set('#connect-bq-dataset', 'sales')
+    expect(listed()).toEqual([0, 'EU', false])
+    await act(async () => answer())
+    expect(listed()).toEqual([2, 'EU', true])
+    await view.set('#connect-bq-dataset', 'sales_x')
+    expect(listed()).toEqual([2, '', true])
+    await view.set('#connect-bq-location', 'US')
+    expect(listed()).toEqual([2, 'US', true])
+    expect(view.api.discoverDatabases).toHaveBeenCalledOnce()
+    // Another project's datasets are not these.
+    await view.set('#connect-bq-project', 'varia-beta')
+    expect(listed()[0]).toBe(0)
+  })
+
   it('connects through the connection owner with BigQuery\'s options and no password, then hands the receipt on', async () => {
     const view = await mount({ initial: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } })
     await view.set('#connect-bq-dataset', 'sales')

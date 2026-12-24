@@ -604,7 +604,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
-  const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
+  const stopTargetMigration = targets.onCoalesced((from, to) => { starts.coalesceTarget(from, to); fleetJobActivity.coalesceScope(from, to) })
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const ssisCandidates = new SsisCandidateService({
@@ -1003,7 +1003,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     suspendSnapshots.dispose()
     logViewer.dispose()
     agentOverview.dispose()
-    stopStartMigration()
+    stopTargetMigration()
     starts.dispose()
     agentJobs.dispose()
     objectSearch.dispose()

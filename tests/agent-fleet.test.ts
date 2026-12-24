@@ -180,7 +180,7 @@ describe('Fleet Job Activity platform gating and budget caps', () => {
   })
 
   it('partitions 20 eligible + 3 ineligible servers cleanly with overflow reporting', () => {
-    const eligible = Array.from({ length: 20 }, (_, i) => makeCandidate({ id: `sql-${i}`, server: `sql-${i}.corp`, engineEdition: 3 }))
+    const eligible = Array.from({ length: 20 }, (_, i) => makeCandidate({ id: `sql-${i}`, targetId: `target-${i}`, server: `sql-${i}.corp`, engineEdition: 3 }))
     const ineligible = [
       makeCandidate({ id: 'express', server: 'express.corp', engineEdition: 4 }),
       makeCandidate({ id: 'azuresql', server: 'azure.database.windows.net', engineEdition: 5 }),
@@ -196,7 +196,7 @@ describe('Fleet Job Activity platform gating and budget caps', () => {
     expect(raisedPart.overflow).toHaveLength(0)
 
     const scopedPart = partitionFleetTargets([...eligible, ...ineligible], {
-      preferredIds: ['sql-18', 'express', 'sql-19', 'bq'],
+      preferredIds: ['target-18', 'express', 'target-19', 'bq'],
       scopedToPreferred: true
     })
     expect(scopedPart.active.map(c => c.id)).toEqual(['sql-18', 'sql-19'])
@@ -335,6 +335,29 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     service.dispose()
     starts.dispose()
     status.dispose()
+  })
+
+  it('keeps the servers it was opened for through their reconnects and a merge into another target', () => {
+    const { documents } = documentFixture()
+    const server = (id: string, targetId: string) => makeLiveConnection({ id, targetId, server: targetId })
+    const connections = new MutableConnectionsStore([server('a1', 'a'), server('b1', 'b'), server('c1', 'c')])
+    const service = new FleetJobActivityService({ api: { executeObjectAction: vi.fn() }, documents, panes: new PaneService(), live: fakeLive(), connections, staggerWaveMs: 0 })
+    const shown = () => service.getSnapshot().servers.map(item => item.connectionId)
+    try {
+      service.open({ connectionIds: ['b1', 'a1'] })
+      expect(shown()).toEqual(['b1', 'a1'])
+      connections.set([server('c1', 'c')])
+      expect(shown()).toEqual([])
+      connections.set([server('a2', 'a'), server('b2', 'b'), server('c1', 'c')])
+      expect(shown()).toEqual(['b2', 'a2'])
+      // The reconnect found the server already open under another target.
+      connections.set([server('a2', 'a'), server('c1', 'c')])
+      service.coalesceScope('b', 'c')
+      expect(shown()).toEqual(['c1', 'a2'])
+      service.includeAllServers()
+      service.coalesceScope('a', 'c')
+      expect([service.getSnapshot().scopedIds, shown()]).toEqual([undefined, ['a2', 'c1']])
+    } finally { service.dispose() }
   })
 
   it('allows all five jobs to start again after a fresh Fleet list and server clock, including displaced jobs', async () => {

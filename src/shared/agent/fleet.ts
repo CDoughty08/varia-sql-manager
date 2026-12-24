@@ -90,6 +90,9 @@ export function isFleetEligibleConnection(connection: FleetCandidateConnection):
   return evaluateFleetEligibility(connection).eligible
 }
 
+/** What an Object Explorer selection scopes Fleet by: the durable target, since a reconnect replaces the connection id. */
+export const fleetScopeId = (connection: Pick<FleetCandidateConnection, 'id' | 'targetId'>): string => connection.targetId ?? connection.id
+
 export interface FleetPartition<T extends FleetCandidateConnection> {
   /** Active servers subscribed in Fleet JAM (bounded by `maxServers`). */
   readonly active: readonly T[]
@@ -101,7 +104,7 @@ export interface FleetPartition<T extends FleetCandidateConnection> {
 
 /**
  * Filters candidate connections through `agentPlatform()` and caps concurrent active subscriptions to `maxServers`.
- * When `preferredIds` is provided (e.g. Object Explorer multi-select), those eligible connections are prioritized first.
+ * When `preferredIds` (`fleetScopeId`) is provided (e.g. Object Explorer multi-select), those eligible connections are prioritized first.
  * When `scopedToPreferred` is true, only eligible connections in `preferredIds` enter `active`/`overflow`.
  */
 export function partitionFleetTargets<T extends FleetCandidateConnection>(
@@ -131,14 +134,14 @@ export function partitionFleetTargets<T extends FleetCandidateConnection>(
       excluded.push({ connection, reason: check.reason! })
       continue
     }
-    if (options.scopedToPreferred && preferredOrder.size > 0 && !preferredOrder.has(connection.id)) continue
+    if (options.scopedToPreferred && preferredOrder.size > 0 && !preferredOrder.has(fleetScopeId(connection))) continue
     eligible.push(connection)
   }
 
   if (preferredOrder.size > 0) {
     eligible.sort((a, b) => {
-      const ia = preferredOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER
-      const ib = preferredOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER
+      const ia = preferredOrder.get(fleetScopeId(a)) ?? Number.MAX_SAFE_INTEGER
+      const ib = preferredOrder.get(fleetScopeId(b)) ?? Number.MAX_SAFE_INTEGER
       return ia - ib
     })
   }

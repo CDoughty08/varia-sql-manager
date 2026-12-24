@@ -132,6 +132,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   (Ctrl+C, Ctrl+Shift+C, Ctrl+A, Ctrl+S, and Alt+Down for a column's filter).
 - **Fleet Job Activity Monitor** (`src/shared/agent/fleet.ts`, `FleetJobActivityService.ts`, `FleetJobActivity.tsx`). Open via
   **View › Fleet Job Activity Monitor**, the Command Palette, or Object Explorer server multi-select (**Open Fleet Job Activity…**).
+  A page opened for selected servers keeps to them through Disconnect and Reconnect; **Include all servers** ends that.
   Candidate connected servers are filtered strictly through `agentPlatform()` (Standard, Enterprise/Developer, Personal, and Managed Instance;
   Express, Azure SQL Database, Synapse, Fabric, and BigQuery are excluded automatically). To protect Varia's live-stream and statement budgets
   (`live.portStreams` and `live.statements`), active concurrent subscriptions default to **16** servers (configurable 1–24 via

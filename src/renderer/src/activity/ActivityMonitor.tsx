@@ -130,13 +130,14 @@ function Banner({ snapshot, documentId, login, version, edition }: { readonly sn
   const { activity, commands } = useWorkbench()
   const [copied, setCopied] = useState<boolean>()
   const retry: ErrorAction = { label: 'Retry', run: () => activity.retry(documentId) }
+  const reconnect: ErrorAction = { label: 'Reconnect…', run: () => void commands.execute('connection.reconnect', undefined, 'toolbar') }
   const notice = monitorNotice(snapshot)
   // Every banner is the kit's InlineError with the same class, so all of them have the same inset in the same box.
   switch (notice?.kind) {
     case undefined: return null
     case 'lost': return <InlineError className="activity-banner" message={notice.message ?? 'The SQL backend stopped, so the monitor stopped with it.'} code={notice.code}
-      actions={[{ label: 'Reconnect…', run: () => void commands.execute('connection.reconnect', undefined, 'toolbar') }]} />
-    case 'disconnected': return <InlineError className="activity-banner" role="status" copy={false} message="The server was disconnected. Open the Activity Monitor again after connecting." />
+      actions={[reconnect]} />
+    case 'disconnected': return <InlineError className="activity-banner" role="status" copy={false} message="The server was disconnected. Reconnect to it to continue monitoring." actions={[reconnect]} />
     case 'ended': return <InlineError className="activity-banner" message={notice.message} code={notice.code} actions={[retry]} />
     case 'permission': {
       const major = version ? Number.parseInt(version, 10) : undefined, permission = serverStatePermission(Number.isFinite(major) ? major : undefined, edition)

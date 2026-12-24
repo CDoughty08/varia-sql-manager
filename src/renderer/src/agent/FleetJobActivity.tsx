@@ -500,6 +500,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     })
   }
 
+  const scoped = !!state.scopedIds?.length
   const allPaused = state.servers.length > 0 && state.servers.every(server => server.status === 'paused')
   const pill = <span className="live-pill" data-state={allPaused ? 'paused' : state.servers.length > 0 ? 'live' : 'paused'}>
     <Icon name={allPaused ? 'debug-pause' : 'pulse'} />
@@ -556,7 +557,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         </button>
       </div>
 
-      {state.servers.length > 0 && <div className="fleet-server-chips" role="group" aria-label="Filter by server">
+      {(state.servers.length > 0 || scoped) && <div className="fleet-server-chips" role="group" aria-label="Filter by server">
         {state.servers.map(server => {
           const active = state.filter.serverIds.includes(server.connectionId)
           const issue = serverHasIssue(server)
@@ -577,7 +578,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
             </span>
           </button>
         })}
-        {state.scopedIds && state.scopedIds.length > 0 && (
+        {scoped && (
           <button type="button" className="activity-tool fleet-include-all" onClick={() => service.includeAllServers()}
             title="Show all connected Agent-capable servers instead of only the multi-selected subset">
             Include all servers
@@ -787,7 +788,9 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
 
       <div className="agent-jobs-grid">
         {state.servers.length === 0 ? (
-          <EmptyState icon="agent-activity" title="No Agent-capable SQL Servers connected"
+          scoped ? <EmptyState icon="agent-activity" title="The selected servers are not connected"
+            detail="Reconnect them to see their jobs here, or choose Include all servers." />
+          : <EmptyState icon="agent-activity" title="No Agent-capable SQL Servers connected"
             detail="Connect to one or more SQL Server Standard, Enterprise, Developer, or Managed Instance servers. Express, Azure SQL Database, Synapse, Fabric, and BigQuery do not run SQL Server Agent." />
         ) : (
           <>
