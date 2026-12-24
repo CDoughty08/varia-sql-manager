@@ -17,6 +17,7 @@ import {
   type SsisDataFlowPathEditDto,
   type SsisDataFlowRole
 } from '../../../../shared/ssis-studio/dataflow'
+import { withDefaultsSetLater } from '../../../../shared/ssis-studio/properties'
 import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
 import type { Rect } from '../../plans/geometry'
@@ -1981,8 +1982,19 @@ export class DataFlowHistory {
   get isLayoutDirty(): boolean { return this.layoutRevision !== this.savedLayoutVersion }
 
   pushLogical(model: DataFlowModelState): void {
-    const cur = this.entries[this.index]!
+    const before = new Map(this.current.components.map(comp => [comp.id, comp]))
+    const gained = new Map(model.components.filter(comp => {
+      const earlier = before.get(comp.id)
+      return earlier && earlier.properties !== comp.properties && withDefaultsSetLater(earlier, comp) !== earlier
+    }).map(comp => [comp.id, comp]))
     this.entries = this.entries.slice(0, this.index + 1)
+    if (gained.size > 0) {
+      this.entries = this.entries.map(entry => ({
+        ...entry,
+        model: { ...entry.model, components: entry.model.components.map(comp => gained.has(comp.id) ? withDefaultsSetLater(comp, gained.get(comp.id)!) : comp) }
+      }))
+    }
+    const cur = this.entries[this.index]!
     this.entries.push({
       model,
       logicalVersion: ++this.nextLogical,

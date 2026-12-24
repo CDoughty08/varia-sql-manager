@@ -3423,10 +3423,8 @@ export default function DataFlowView({
                     size={16}
                   />
                 </span>
-                <strong className="ssis-sel-title" title={selectedSingleComp.name}>{selectedSingleComp.name}</strong>
-                <span className="ssis-sel-kind" title={`${selectedSingleComp.role} · ${selectedSingleComp.displayLabel}`}>
-                  {selectedSingleComp.role} · {selectedSingleComp.displayLabel}
-                </span>
+                <strong className="ssis-sel-title" title={`${selectedSingleComp.name} (${selectedSingleComp.role} · ${selectedSingleComp.displayLabel})`}>{selectedSingleComp.name}</strong>
+                <span className="ssis-sel-kind"><span>{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span></span>
                 {selectedSingleComp.kind === 'ScriptComponent' ? <>
                   <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptComponent(selectedSingleComp.id) }}>
                     <Icon name="ssis-script" />
@@ -3510,8 +3508,8 @@ export default function DataFlowView({
                 <span className={`ssis-pill ${selectedSinglePath.isErrorOutput ? 'err' : 'info'}`}>
                   {selectedSinglePath.isErrorOutput ? 'Error Output Path' : 'Data Flow Path'}
                 </span>
-                <strong className="ssis-sel-title" title={selectedSinglePath.name}>{selectedSinglePath.name}</strong>
-                <span className="ssis-sel-kind">{selectedSinglePath.carriedLineageIds.length} columns carried</span>
+                <strong className="ssis-sel-title" title={`${selectedSinglePath.name} (${selectedSinglePath.carriedLineageIds.length} columns carried)`}>{selectedSinglePath.name}</strong>
+                <span className="ssis-sel-kind"><span>{selectedSinglePath.carriedLineageIds.length} columns carried</span></span>
                 <button
                   type="button"
                   {...overflowItem}
@@ -3549,8 +3547,8 @@ export default function DataFlowView({
             {activeTrace && <div className="ssis-df-lineage-hud" role="status" aria-live="polite">
               <span className="ssis-df-lineage-hud-dot" aria-hidden="true" />
               <span className="ssis-df-lineage-hud-label">Lineage:</span>
-              <code className="ssis-df-lineage-hud-col">{activeTrace.columnName}</code>
-              <span className="ssis-df-lineage-hud-type">{activeTrace.formattedType}</span>
+              <code className="ssis-df-lineage-hud-col" title={`${activeTrace.columnName} ${activeTrace.formattedType}`}>{activeTrace.columnName}</code>
+              <span className="ssis-df-lineage-hud-type" title={activeTrace.formattedType}>{activeTrace.formattedType}</span>
               <span className="ssis-df-lineage-hud-hops">
                 {activeTrace.originComponentName}
                 <Icon name="arrow-right" />

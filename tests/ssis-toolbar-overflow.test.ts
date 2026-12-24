@@ -216,6 +216,79 @@ describe('SSIS toolbar overflow menu', () => {
   })
 })
 
+describe('SSIS toolbar overflow with room and selection', () => {
+  const proto = HTMLElement.prototype
+  let room = 400
+  const observers = new Set<{ readonly targets: Set<Element>; readonly callback: () => void }>()
+  beforeEach(() => {
+    room = 400
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    // A selection bar: as wide as what it holds, up to the room its parent has.
+    const isBar = (element: HTMLElement) => element.hasAttribute('data-overflow-toolbar')
+    const content = (bar: HTMLElement) => [...bar.querySelectorAll<HTMLElement>(':scope > button, .ssis-toolbar-overflow > *')]
+      .filter(child => !child.closest('[data-overflowed]') && child.style.display !== 'none').reduce((sum, child) => sum + (child.matches('.ssis-toolbar-overflow > *') ? 30 : 100), 0)
+    vi.spyOn(proto, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return isBar(this) ? Math.min(room, content(this)) : 0 })
+    vi.spyOn(proto, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) { return isBar(this) ? content(this) : 0 })
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly entry: { readonly targets: Set<Element>; readonly callback: () => void }
+      constructor(callback: () => void) { this.entry = { targets: new Set(), callback }; observers.add(this.entry) }
+      observe(target: Element) { this.entry.targets.add(target) }
+      unobserve(target: Element) { this.entry.targets.delete(target) }
+      disconnect() { observers.delete(this.entry) }
+    })
+  })
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); observers.clear(); document.body.replaceChildren() })
+  const resized = (target: Element) => { for (const { targets, callback } of [...observers]) if (targets.has(target)) callback() }
+
+  async function mountBar(items?: readonly { readonly id: string; readonly label: string; readonly onSelect: () => void }[]) {
+    const { act, createElement } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { default: ToolbarOverflow } = await import('../src/renderer/src/ssis-studio/ToolbarOverflow')
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    const render = (selectionKey: string) => act(async () => { root.render(createElement('div', { 'data-overflow-toolbar': '' }, createElement('button', { type: 'button' }, 'Edit'),
+      createElement('button', { type: 'button', 'data-overflow-item': '' }, 'Rename'), createElement(ToolbarOverflow, { items, selectionKey }))) })
+    await render('a')
+    return {
+      render, more: () => host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]'), folded: () => host.querySelectorAll('[data-overflowed]').length,
+      open: () => act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() }),
+      resize: (width: number) => act(async () => { room = width; resized(host) }), unmount: () => act(async () => { root.unmount() })
+    }
+  }
+
+  // The bar is only as wide as what it holds, so it never resizes itself when there is room again.
+  it('unfolds when what holds the bar gets wider', async () => {
+    const { resize, folded, more, unmount } = await mountBar()
+    expect(folded()).toBe(0)
+    await resize(140)
+    expect(folded()).toBe(1)
+    expect(more()).not.toBeNull()
+    await resize(400)
+    expect(folded()).toBe(0)
+    expect(more()).toBeNull()
+    await unmount()
+  })
+
+  it('leaves the focus on More actions where it stays after everything unfolds', async () => {
+    const { resize, folded, more, unmount } = await mountBar([{ id: 'own', label: 'Copy', onSelect: vi.fn() }])
+    await resize(140)
+    more()!.focus()
+    await resize(400)
+    expect(folded()).toBe(0)
+    expect(document.activeElement).toBe(more())
+    await unmount()
+  })
+
+  it('closes the menu when another item is selected', async () => {
+    const { open, render, unmount } = await mountBar([{ id: 'own', label: 'Copy', onSelect: vi.fn() }])
+    await open()
+    await render('a')
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
+    await render('b')
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    await unmount()
+  })
+})
+
 describe('SSIS toolbar overflow item labels', () => {
   // A badge follows the text with no space between, which read "Data Viewers2".
   it('separates a count badge from text without an aria-label', () => {

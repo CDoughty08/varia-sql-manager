@@ -815,6 +815,17 @@ try {
   })
   expect(secretContained).toBe(true)
   await secretCancelBtn.click()
+  // However narrow its pane, the bar holds what it shows and More actions; the narrowest one wraps.
+  const paramsBar = page.getByRole('toolbar', { name: 'Project Parameters toolbar' })
+  const barsFitAt = async (pane, bars, width) => {
+    await pane.evaluate((node, limit) => { node.style.flex = 'none'; node.style.width = limit + 'px' }, width)
+    for (const bar of bars) await expect.poll(() => toolbarReach(bar), { message: `${await bar.getAttribute('aria-label')} at ${width} px` }).toEqual({ overflow: 0, covered: [] })
+  }
+  const freePane = pane => pane.evaluate(node => { node.style.removeProperty('flex'); node.style.removeProperty('width') })
+  const paramsPane = page.getByRole('region', { name: /^Project Parameters — / })
+  for (const width of [880, 660, 540, 400, 243]) await barsFitAt(paramsPane, [paramsBar], width)
+  await expect(paramsBar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
+  await freePane(paramsPane)
 
   // Verify default right-dock Properties pane, Project.params Protection Level pill, and .dtproj edit/save/reload.
   const dismissNotifications = async targetPage => {
@@ -949,6 +960,14 @@ try {
   // Verify Schema Propagation / Refresh Metadata surface & Diagnostics inspector tab on Data Flow.
   const dfToolbar = page.getByRole('toolbar', { name: 'Data Flow designer toolbar' })
   await expect(dfToolbar.locator('button').filter({ hasText: 'Refresh Metadata' })).toBeEnabled()
+  // The same in the narrowest half of a split editor, for the bar of the traced column over the canvas too.
+  const dfPane = dfToolbar.locator('..'), lineageBar = dfPane.getByRole('status').filter({ hasText: 'GrossAmount' })
+  for (const width of [660, 440, 340, 243, 208]) {
+    await barsFitAt(dfPane, [dfToolbar], width)
+    await expect.poll(() => toolbarReach(lineageBar), { message: `Lineage bar at ${width} px` }).toEqual({ overflow: 0, covered: [] })
+  }
+  await expect(dfToolbar.getByRole('button', { name: 'More actions', exact: true })).toBeInViewport({ ratio: 1 })
+  await freePane(dfPane)
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
   await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()
@@ -1780,6 +1799,12 @@ try {
         return Boolean(bar && box && box.x >= bar.x && box.x + box.width <= bar.x + bar.width + 0.5)
       }, { message: `${name} keeps ${button} in view` }).toBe(true)
     }
+  }
+  // Neither those bars nor the run bars under them run past their edge or cover More actions.
+  for (const name of [/designer toolbar/, 'Local SSIS execution controls']) {
+    const bars = page.getByRole('toolbar', { name }).filter({ visible: true })
+    await expect(bars).toHaveCount(2)
+    for (const bar of await bars.all()) await expect.poll(() => toolbarReach(bar), { message: `${name} in half a window` }).toEqual({ overflow: 0, covered: [] })
   }
   // Switch back to Finance Prod's LoadSales.dtsx locally in the renderer so ssisActiveWorkspaceIndex saves as 0 (not Main's stale last-opened solution).
   await loadSalesTab12.click()

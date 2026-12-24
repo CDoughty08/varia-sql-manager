@@ -1,10 +1,11 @@
+using System.Globalization;
 using Varia.Ssis.Core;
 
 namespace Varia.Ssis.Engine.Tasks;
 
 /// <summary>
 /// Executes <c>Microsoft.FileSystemTask</c>: Copy/Move/Delete/Rename File, Copy/Move/Delete/Create Directory,
-/// and DeleteDirectoryContent with strict path validation, self-nesting/symlink loop guards, cross-volume move
+/// DeleteDirectoryContent and SetAttributes with strict path validation, self-nesting/symlink loop guards, cross-volume move
 /// fallback, and cancellation checks.
 /// </summary>
 public sealed class FileSystemTaskRunner : ISsisTaskRunner
@@ -39,7 +40,7 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
         var sourcePath = ResolvePath(context, rawSource, isSourceVar);
         string ResolveDestination(bool allowRoot = false) => ValidatePath(context, ResolvePath(context, rawDest, isDestVar), "Destination", allowRoot);
 
-        switch (operation.Trim().ToLowerInvariant())
+        switch (NormalizeOperation(operation))
         {
             case "copyfile":
             {
@@ -159,12 +160,63 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
                 break;
             }
 
+            case "setattributes":
+            {
+                var src = ValidatePath(context, sourcePath, "Source");
+                var raw = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, fsEl, "Attributes", "TaskFileAttributes");
+                if (!TryParseAttributes(raw, out var attributes))
+                {
+                    return Task.FromResult(SsisTaskExecutionOutcome.Failure(
+                        $"File System Task '{context.Executable.ObjectName}' has unsupported attributes '{raw}'."));
+                }
+                File.SetAttributes(src, attributes);
+                break;
+            }
+
             default:
                 return Task.FromResult(SsisTaskExecutionOutcome.Failure(
                     $"File System Task '{context.Executable.ObjectName}' has unsupported operation '{operation}'."));
         }
 
         return Task.FromResult(SsisTaskExecutionOutcome.Success());
+    }
+
+    /// <summary>The package holds the operation's name, an expression can also give its number.</summary>
+    private static string NormalizeOperation(string operation)
+    {
+        var name = operation.Trim();
+        string[] byNumber = ["CopyFile", "MoveFile", "DeleteFile", "RenameFile", "SetAttributes", "CreateDirectory", "CopyDirectory", "MoveDirectory", "DeleteDirectory", "DeleteDirectoryContent"];
+        return (int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number < byNumber.Length ? byNumber[number] : name).ToLowerInvariant();
+    }
+
+    /// <summary>Reads a comma-separated set of names, or the number an expression gives, which are SSIS's own flags and not .NET's.</summary>
+    private static bool TryParseAttributes(string? raw, out FileAttributes attributes)
+    {
+        var flags = 0;
+        (string Name, FileAttributes Attribute)[] known = [("Archive", FileAttributes.Archive), ("Hidden", FileAttributes.Hidden), ("ReadOnly", FileAttributes.ReadOnly), ("System", FileAttributes.System)];
+        attributes = FileAttributes.Normal;
+        if (int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+        {
+            if (number >= 1 << known.Length) return false;
+            flags = number;
+        }
+        else
+        {
+            foreach (var name in (raw ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (name.Equals("Normal", StringComparison.OrdinalIgnoreCase)) continue;
+                var index = Array.FindIndex(known, item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (index < 0) return false;
+                flags |= 1 << index;
+            }
+        }
+        if (flags == 0) return true;
+        attributes = 0;
+        for (var i = 0; i < known.Length; i++)
+        {
+            if ((flags & (1 << i)) != 0) attributes |= known[i].Attribute;
+        }
+        return true;
     }
 
     private static string? ResolvePath(SsisTaskExecutionContext context, string? raw, bool isVariable)

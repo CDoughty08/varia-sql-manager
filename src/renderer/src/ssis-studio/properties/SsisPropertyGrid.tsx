@@ -1,5 +1,5 @@
 // Shared controlled SSIS Property Grid for the docked Properties pane and SsisEditorModal.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   MULTI_VALUE_PLACEHOLDER,
   canResetProperty,
@@ -432,6 +432,8 @@ export default function SsisPropertyGrid({
   </div>
 }
 
+const unixLines = (text: string) => text.replace(/\r\n?/g, '\n')
+
 interface PropertyValueEditorProps {
   readonly descriptor: SsisPropertyDescriptor
   readonly targetKey: string
@@ -588,13 +590,49 @@ function PropertyValueEditor({
     />
   }
 
+  // A one-line field drops the line breaks of its value. A text area reads every line break as \n; the value keeps its own kind.
+  const multiline = Boolean(descriptor.multiline || /[\r\n]/.test(committedText))
   const commitString = () => {
     if (locked || !edited) return
     setEdited(false)
-    if (descriptor.isMixed || draft !== descriptor.value) {
-      onChange(descriptor.id, draft)
+    if (!descriptor.isMixed && draft === (multiline ? unixLines(descriptor.value) : descriptor.value)) return
+    onChange(descriptor.id, multiline && !/(?:^|[^\r])\n/.test(descriptor.value) ? unixLines(draft).replaceAll('\n', '\r\n') : draft)
+  }
+  const revertOnEscape = (event: KeyboardEvent) => {
+    const hadEdits = edited
+    setDraft(committedText)
+    setEdited(false)
+    if (hadEdits) {
+      event.preventDefault()
+      event.stopPropagation()
     }
   }
+
+  // One line high until it has the focus, then it lies over the rows below, so nothing moves.
+  if (multiline) return <textarea
+    className="ssis-props-input ssis-props-textarea"
+    aria-label={descriptor.label}
+    placeholder={descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : undefined}
+    readOnly={locked}
+    rows={1}
+    value={unixLines(draft)}
+    onFocus={event => event.currentTarget.scrollIntoView?.({ block: 'nearest' })}
+    onChange={event => {
+      if (locked) return
+      setDraft(event.target.value)
+      setEdited(true)
+    }}
+    onBlur={event => {
+      event.currentTarget.scrollTop = 0
+      commitString()
+    }}
+    onKeyDown={event => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault()
+        commitString()
+      } else if (event.key === 'Escape') revertOnEscape(event)
+    }}
+  />
 
   return <input
     type="text"
@@ -613,15 +651,7 @@ function PropertyValueEditor({
       if (event.key === 'Enter') {
         event.preventDefault()
         commitString()
-      } else if (event.key === 'Escape') {
-        const hadEdits = edited
-        setDraft(committedText)
-        setEdited(false)
-        if (hadEdits) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-      }
+      } else if (event.key === 'Escape') revertOnEscape(event)
     }}
   />
 }

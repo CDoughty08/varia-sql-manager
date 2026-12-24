@@ -386,7 +386,9 @@
 
 /* Value cell */
 .ssis-props-val {
+  position: relative;
   min-width: 0;
+  min-height: var(--varia-control);
   padding: var(--varia-space-0) var(--varia-space-1);
   display: flex;
   align-items: center;
@@ -413,6 +415,28 @@
 /* Chromium insets a list's text by 4px itself. */
 .ssis-props-select {
   padding-inline-start: 0;
+}
+
+/* Text of several lines: its first line at rest, all of it over the rows below while it is edited. */
+.ssis-props-textarea {
+  display: block;
+  padding-block: 1px;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.ssis-props-textarea:focus {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: var(--varia-space-0);
+  inset-inline: var(--varia-space-1);
+  width: auto;
+  height: calc(6 * var(--varia-line-sm));
+  overflow: auto;
+  white-space: pre-wrap;
+  background: var(--varia-input-background);
+  box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow);
 }
 
 .ssis-props-mono {
@@ -470,19 +494,28 @@
   user-select: text;
 }
 
+/* Over the end of the value while the row is in use, so a changed row keeps its width. A list keeps its arrow free. */
 .ssis-props-action-btn {
-  flex: none;
+  position: absolute;
+  z-index: 3;
+  inset-block-start: 3px;
+  inset-inline-end: calc(var(--varia-space-1) + 1px);
   width: 20px;
   height: 20px;
   padding: 0;
-  border: 1px solid transparent;
+  border: 1px solid var(--varia-input-border);
   border-radius: var(--varia-radius-sm);
-  background: transparent;
+  background: var(--varia-input-background);
   color: var(--varia-descriptionForeground);
   display: inline-grid;
   place-items: center;
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
+}
+
+.ssis-props-select + .ssis-props-action-btn {
+  inset-inline-end: 24px;
 }
 
 .ssis-props-row:hover .ssis-props-action-btn,
@@ -490,10 +523,15 @@
 .ssis-props-row.is-focused .ssis-props-action-btn,
 .ssis-props-action-btn:focus-visible {
   opacity: 1;
+  pointer-events: auto;
+}
+
+.ssis-props-row:is(:hover, :focus-within, .is-focused) .ssis-props-input:not(:last-child) {
+  padding-inline-end: 24px;
 }
 
 .ssis-props-action-btn:hover:not(:disabled) {
-  background: var(--varia-toolbar-hoverBackground);
+  background: linear-gradient(var(--varia-toolbar-hoverBackground), var(--varia-toolbar-hoverBackground)) var(--varia-input-background);
   color: var(--varia-foreground);
   transition: background var(--varia-motion-fast) var(--varia-motion-ease);
 }

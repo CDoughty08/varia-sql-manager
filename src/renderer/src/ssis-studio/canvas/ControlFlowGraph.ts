@@ -2514,6 +2514,29 @@ interface HistoryEntry {
   readonly layoutRevision: number
 }
 
+function forEachExecutable(model: PackageDesignerModel, visit: (exec: SsisExecutableDto) => void): void {
+  const walk = (list: readonly SsisExecutableDto[]) => {
+    for (const exec of list) {
+      visit(exec)
+      walk(exec.executables)
+      for (const handler of exec.eventHandlers) walk(handler.executables)
+    }
+  }
+  walk(model.executables)
+  for (const handler of model.eventHandlers) walk(handler.executables)
+}
+
+/** The model with empty settings, rather than none known, for those of the given tasks that had none yet. */
+function withoutSettings(model: PackageDesignerModel, ids: ReadonlySet<string>): PackageDesignerModel {
+  const each = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => ({
+    ...exec,
+    ...(ids.has(exec.id) && exec.objectDataXml === undefined ? { objectDataXml: '' } : {}),
+    executables: each(exec.executables),
+    eventHandlers: exec.eventHandlers.map(handler => ({ ...handler, executables: each(handler.executables) }))
+  }))
+  return { ...model, executables: each(model.executables), eventHandlers: model.eventHandlers.map(handler => ({ ...handler, executables: each(handler.executables) })) }
+}
+
 export class ControlFlowHistory {
   private readonly stack: HistoryEntry[]
   private index = 0
@@ -2557,6 +2580,11 @@ export class ControlFlowHistory {
   }
 
   pushLogical(next: PackageDesignerModel): void {
+    // Saving leaves the settings of a task alone that is sent without any, so undoing its first ones has to say that it had none.
+    const unset = new Set<string>(), gained = new Set<string>()
+    forEachExecutable(this.current, exec => { if (exec.objectDataXml === undefined) unset.add(exec.id) })
+    if (unset.size > 0) forEachExecutable(next, exec => { if (exec.objectDataXml && unset.has(exec.id)) gained.add(exec.id) })
+    if (gained.size > 0) for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: withoutSettings(entry.model, gained) }
     const rev = this.nextLogicalRev++
     const layoutRev = this.nextLayoutRev++
     this.append({ model: next, logicalRevision: rev, layoutRevision: layoutRev })

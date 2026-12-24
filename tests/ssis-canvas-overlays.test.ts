@@ -139,6 +139,18 @@ describe('column lineage emphasis', () => {
   })
 })
 
+const css = readFileSync('src/renderer/src/styles.css', 'utf8').replaceAll('\r\n', '\n')
+const rule = (selector: string) => css.split('\n').find(line => line.startsWith(`${selector} {`)) ?? ''
+/** The rules a container of this name and width adds. */
+const inContainer = (condition: string) => {
+  const blocks = css.split(`@container ${condition} {`).slice(1).map(text => {
+    let depth = 1, end = 0
+    while (depth > 0) { const char = text[end++]; if (char === '{') depth++; else if (char === '}') depth-- }
+    return text.slice(0, end - 1)
+  })
+  return blocks.join('\n')
+}
+
 describe('the save state of a designer', () => {
   const render = (props: Partial<Parameters<typeof DesignerSaveState>[0]>) => createElement(DesignerSaveState, {
     dirty: false, dirtyLabel: 'Unsaved Data Flow', dirtyTitle: 'unsaved', cleanLabel: 'Data Flow Clean', cleanTitle: 'clean', layoutSaving: false, ...props
@@ -167,11 +179,16 @@ describe('the save state of a designer', () => {
     expect([...host.querySelectorAll('[data-reserve]')].every(item => item.getAttribute('aria-hidden') === 'true')).toBe(true)
     act(() => root.unmount())
   })
+
+  it('stacks the texts it reserves room for, unseen, behind the one it shows', () => {
+    expect(rule('.reserved-label')).toContain('display: inline-grid;')
+    expect(rule('.reserved-label > span')).toContain('grid-area: 1 / 1;')
+    expect(rule('.reserved-label > [data-reserve]')).toContain('visibility: hidden;')
+    expect(rule('.reserved-label > [data-reserve]::after')).toContain('content: attr(data-reserve);')
+  })
 })
 
 describe('designer layout rules', () => {
-  const css = readFileSync('src/renderer/src/styles.css', 'utf8')
-  const rule = (selector: string) => css.split('\n').find(line => line.startsWith(`${selector} {`)) ?? ''
 
   it('lets the Data Flow view shrink with its pane and folds its toolbar instead of scrolling it', () => {
     expect(rule('.ssis-df-view')).toContain('min-width: 0;')
@@ -201,12 +218,50 @@ describe('designer layout rules', () => {
     expect(css).toMatch(/@container ssis-designer \(max-width: 919px\) \{\s*\.ssis-run-compactable/)
     expect(css).not.toMatch(/@media \(max-width: \d+px\) \{\s*\.ssis-(?:run-compactable|port-)/)
     expect(rule('.ssis-params-tab')).toContain('container: ssis-params / inline-size;')
+    // In half a window the run bar keeps its icons.
+    expect(inContainer('ssis-designer (max-width: 439px)')).toMatch(/\.ssis-run-package > span:not\(\.codicon\) \{ position: absolute;/)
+    expect(inContainer('ssis-designer (max-width: 299px)')).toContain('.ssis-designer-bar > .ssis-bar-sep')
+  })
+
+  it('keeps More actions in the Data Flow bar of the narrowest half', () => {
+    const narrow = inContainer('ssis-df-view (max-width: 299px)')
+    expect(narrow).toContain('.ssis-df-bar { padding: 0 var(--varia-space-1); }')
+    expect(narrow).toContain('.ssis-df-bar > .ssis-bar-sep { display: none; }')
+    expect(narrow).toContain('.ssis-df-task-picker { min-width: 64px; }')
+  })
+
+  it('folds the parameter bar into More actions instead of scrolling it', () => {
+    const source = readFileSync('src/renderer/src/ssis-studio/ProjectParamsTab.tsx', 'utf8')
+    const bar = source.slice(source.indexOf('aria-label="Project Parameters toolbar"'))
+    expect(bar.slice(0, bar.indexOf('\n    </div>'))).toMatch(/<ToolbarOverflow \/>\s*$/)
+    const button = (text: string) => bar.slice(bar.lastIndexOf('<button', bar.indexOf(text)), bar.indexOf(text))
+    for (const text of ['title="Reload Project.params"', '<span>Env Matrix</span>']) expect(button(text), text).toContain('{...overflowItem}')
+    for (const text of ['title="Add Parameter"', "'Save Changes' : 'Saved'}"]) expect(button(text), text).not.toContain('overflowItem')
+    expect(rule('.ssis-params-tab > .ssis-studio-toolbar')).toContain('overflow-x: visible;')
+    expect(inContainer('ssis-params (max-width: 539px)')).toMatch(/\.ssis-params-add-label, \.ssis-params-tab \.reserved-label \{ position: absolute;/)
+    expect(inContainer('ssis-params (max-width: 379px)')).toContain('flex-wrap: wrap;')
+  })
+
+  it('keeps the traced column and the button that ends the trace on a small canvas', () => {
+    expect(rule('.ssis-df-lineage-hud-col, .ssis-df-lineage-hud-type')).toMatch(/min-width: 0;.*text-overflow: ellipsis; white-space: nowrap;/)
+    expect(rule('.ssis-df-lineage-hud > :is(.ssis-pill, .ssis-hud-btn)')).toContain('flex: none;')
+    expect(inContainer('(max-width: 439px)')).toContain('.ssis-df-lineage-hud > :is(.ssis-df-lineage-hud-label, .ssis-df-lineage-hud-type) { display: none; }')
+    expect(inContainer('(max-width: 339px)')).toContain('.ssis-df-lineage-hud > .ssis-df-lineage-hud-hops { display: none; }')
+    expect(readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')).toMatch(/ssis-df-lineage-hud-col" title=\{`\$\{activeTrace\.columnName\} \$\{activeTrace\.formattedType\}`\}/)
+  })
+
+  it('fits the zoom buttons in the narrowest canvas', () => {
+    expect(inContainer('(max-width: 239px)')).toContain('.ssis-canvas-hud-bl > .ssis-hud-zoom-pct { display: none; }')
   })
 
   it('keeps the selection bar on one row, cutting the kind first', () => {
     expect(rule('.ssis-selection-hud')).toContain('flex-wrap: nowrap;')
     expect(rule('.ssis-sel-title')).toContain('flex: none;')
     expect(css).toContain('.ssis-selection-hud:not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-sel-title')
+    // A kind with room for less than a word wraps out of sight, and the tooltip of the name still has it.
+    expect(rule('.ssis-sel-kind')).toMatch(/height: var\(--varia-line-xs\);.*flex-wrap: wrap; overflow: hidden;/)
+    expect(rule('.ssis-sel-kind::before')).toContain('height: 100%;')
+    expect(rule('.ssis-sel-kind > span')).toContain('flex: 1 1 56px;')
     for (const file of ['PackageDesignerTab', 'DataFlowView']) {
       const view = readFileSync(`src/renderer/src/ssis-studio/canvas/${file}.tsx`, 'utf8')
       const huds = view.split('className="ssis-selection-hud').slice(1)
@@ -214,6 +269,12 @@ describe('designer layout rules', () => {
       for (const hud of huds) {
         expect(hud.slice(0, hud.indexOf('>')), file).toContain('data-overflow-toolbar=""')
         expect(hud, file).toContain('<ToolbarOverflow')
+      }
+      const kinds = [...view.matchAll(/<strong className="ssis-sel-title" title=(.*)>.*<\/strong>\n\s*<span className="ssis-sel-kind">(<span>)?/g)]
+      expect(kinds.length, file).toBe(view.split('"ssis-sel-kind"').length - 1)
+      for (const [, title, inner] of kinds) {
+        expect(title, file).toMatch(/^\{`\$\{.+\} \(.+\)`\}$/)
+        expect(inner, file).toBe('<span>')
       }
     }
   })
@@ -224,13 +285,19 @@ describe('designer layout rules', () => {
   })
 
   it('gives names and values in the grids the room they need at the default pane widths', () => {
-    const grid = readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')
+    const grid = readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8').replaceAll('\r\n', '\n')
     const block = (selector: string) => grid.slice(grid.indexOf(`\n${selector} {`), grid.indexOf('}', grid.indexOf(`\n${selector} {`)))
     // Half of a 332 px pane, and never less than the names had.
     expect(block('.ssis-props-row-main')).toContain('grid-template-columns: max(120px, 44%, min(164px, 50%)) minmax(0, 1fr);')
     // Neither the mark of a changed value nor the button for an expression takes room from the name.
     expect(block('.ssis-props-key')).toContain('position: relative;')
     for (const selector of ['.ssis-props-mod-dot', '.ssis-props-fx-btn:not(.has-expr)']) expect(block(selector), selector).toContain('position: absolute;')
+    // Nor does the button that resets a value from the value, and unseen it takes no clicks.
+    expect(block('.ssis-props-val')).toContain('position: relative;')
+    expect(block('.ssis-props-action-btn')).toMatch(/position: absolute;[\s\S]*opacity: 0;\n {2}pointer-events: none;/)
+    expect(block('.ssis-props-select + .ssis-props-action-btn')).toContain('inset-inline-end: 24px;')
+    // Text of several lines grows over the rows below it.
+    expect(block('.ssis-props-textarea:focus')).toContain('position: absolute;')
     const share = (column: string) => Number(/width: ([\d.]+)%/.exec(rule(`.ssis-col-var-${column}`))![1])
     expect(share('scope')).toBeGreaterThanOrEqual(18.5)
     expect(share('expr')).toBeGreaterThanOrEqual(18)

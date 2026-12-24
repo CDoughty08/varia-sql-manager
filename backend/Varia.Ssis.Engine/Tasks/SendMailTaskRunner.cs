@@ -15,7 +15,8 @@ public sealed record SendMailMessageRequest(
     string? Bcc,
     string Subject,
     string Body,
-    IReadOnlyList<string> Attachments);
+    IReadOnlyList<string> Attachments,
+    MailPriority Priority = MailPriority.Normal);
 
 /// <summary>
 /// Cross-platform managed implementation of <c>Microsoft.SendMailTask</c> resolving SMTP connection metadata
@@ -85,7 +86,21 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
             return SsisTaskExecutionOutcome.Failure($"Send Mail Task '{context.Executable.ObjectName}' requires both From and To addresses.");
         }
 
-        var request = new SendMailMessageRequest(server, port, enableSsl, useWinAuth, from, to, cc, bcc, subject, body, attachments);
+        // An expression gives the number of the priority, the package its name.
+        var rawPriority = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "Priority")?.Trim();
+        MailPriority? parsedPriority = rawPriority?.ToLowerInvariant() switch
+        {
+            null or "" or "3" or "normal" => MailPriority.Normal,
+            "1" or "high" => MailPriority.High,
+            "5" or "low" => MailPriority.Low,
+            _ => null,
+        };
+        if (parsedPriority is not { } priority)
+        {
+            return SsisTaskExecutionOutcome.Failure($"Send Mail Task '{context.Executable.ObjectName}' has unsupported priority '{rawPriority}'.");
+        }
+
+        var request = new SendMailMessageRequest(server, port, enableSsl, useWinAuth, from, to, cc, bcc, subject, body, attachments, priority);
 
         if (context.RuntimeState.Options.SendMailTransportOverride is not null)
         {
@@ -106,6 +121,7 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
         }
         message.Subject = request.Subject;
         message.Body = request.Body;
+        message.Priority = request.Priority;
         foreach (var path in request.Attachments)
         {
             message.Attachments.Add(new Attachment(path));

@@ -23,6 +23,7 @@ describe('SSIS Studio icons', () => {
       expect(new Set(buttonIcons(bar, 'Properties'))).toEqual(new Set([properties]))
       expect(new Set(buttonIcons(bar, 'Rename'))).toEqual(new Set(['']))
     }
+    expect(buttonIcons(bars[0]!, 'Edit…')).toEqual([edit])
     expect(buttonIcons(read('ConnectionManagersTray.tsx'), 'Properties')).toEqual([properties])
 
     // Select and Pan have icons of their own, the same on both canvases.
@@ -31,5 +32,6 @@ describe('SSIS Studio icons', () => {
 
     // The star means favorite.
     for (const [id, command] of Object.entries(commandCatalog)) if ((command as { icon?: string }).icon?.startsWith('star-')) expect((command as { title: string }).title, id).toMatch(/Favorite|\bStar|Unstar/)
+    expect(buttonIcons(read('SolutionOverviewTab.tsx'), 'Set as Startup')).toEqual(['target'])
   })
 })

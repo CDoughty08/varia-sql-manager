@@ -809,6 +809,32 @@ internal static class SsisEngineControlFlowChecks
                     },
                     new DtsxExecutable
                     {
+                        ObjectName = "Protect",
+                        CreationName = "Microsoft.FileSystemTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("FileSystemData",
+                                new XAttribute("TaskOperationType", "SetAttributes"),
+                                new XAttribute("TaskFileAttributes", "Archive, ReadOnly"),
+                                new XAttribute("TaskIsSourceVariable", "True"),
+                                new XAttribute("TaskSourcePath", "User::RenamedFile"))),
+                    },
+                    new DtsxExecutable
+                    {
+                        // Expressions give SSIS's numbers: operation 4 is SetAttributes, attribute 4 is ReadOnly.
+                        ObjectName = "ProtectSource",
+                        CreationName = "Microsoft.FileSystemTask",
+                        PropertyExpressions =
+                        {
+                            new SsisPropertyExpression("Operation", "4"),
+                            new SsisPropertyExpression("Attributes", "4"),
+                        },
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("FileSystemData",
+                                new XAttribute("TaskIsSourceVariable", "True"),
+                                new XAttribute("TaskSourcePath", "User::SrcFile"))),
+                    },
+                    new DtsxExecutable
+                    {
                         ObjectName = "RunDotnetVersion",
                         CreationName = "Microsoft.ExecuteProcess",
                         RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
@@ -824,13 +850,19 @@ internal static class SsisEngineControlFlowChecks
                     new DtsxPrecedenceConstraint { From = "MkDir", To = "CopySrc" },
                     new DtsxPrecedenceConstraint { From = "CopySrc", To = "RenameCopy" },
                     new DtsxPrecedenceConstraint { From = "RenameCopy", To = "CopyOver" },
-                    new DtsxPrecedenceConstraint { From = "CopyOver", To = "RunDotnetVersion" },
+                    new DtsxPrecedenceConstraint { From = "CopyOver", To = "Protect" },
+                    new DtsxPrecedenceConstraint { From = "Protect", To = "ProtectSource" },
+                    new DtsxPrecedenceConstraint { From = "ProtectSource", To = "RunDotnetVersion" },
                 },
             };
 
             var fsRes = await executor.ExecutePackageAsync(fsPkg, new SsisExecutionOptions { MaxConcurrentExecutablesOverride = 1, WorkspaceTrusted = true });
             check(fsRes.Succeeded && File.Exists(renamedFile) && File.ReadAllText(renamedFile) == "hello-ssis" && !File.Exists(copiedFile),
                 "FileSystemTaskRunner creates directory, copies file, renames file, and overwrites by expression accurately");
+            check(File.GetAttributes(renamedFile).HasFlag(FileAttributes.ReadOnly) && File.GetAttributes(srcFile).HasFlag(FileAttributes.ReadOnly)
+                && (!OperatingSystem.IsWindows() || (File.GetAttributes(renamedFile).HasFlag(FileAttributes.Archive) && !File.GetAttributes(srcFile).HasFlag(FileAttributes.System))),
+                "FileSystemTaskRunner sets the file attributes SetAttributes names, also by expression");
+            foreach (var file in new[] { renamedFile, srcFile }) File.SetAttributes(file, FileAttributes.Normal);
             var procOut = fsRes.FinalVariables["User::ProcOut"]?.ToString()?.Trim() ?? "";
             check(procOut.Length > 0 && char.IsDigit(procOut[0]),
                 "ExecuteProcessTaskRunner captures stdout into StandardOutputVariable");
@@ -949,6 +981,7 @@ internal static class SsisEngineControlFlowChecks
                             new XAttribute("From", "etl@example.test"),
                             new XAttribute("To", "ops@example.test"),
                             new XAttribute("MessageSource", "User::Tag"),
+                            new XAttribute("Priority", "High"),
                             new XAttribute("FileAttachments", "ignored.txt"),
                             new XElement("Attachments", new XAttribute("FileName", "a.txt|b.txt")))),
                 },
@@ -977,6 +1010,7 @@ internal static class SsisEngineControlFlowChecks
         check(capturedMail is { SmtpServer: "mail.example.test", Port: 587, EnableSsl: true, Subject: "ETL Complete (batch-42)" },
             "SendMailTaskRunner resolves SMTP connection and evaluates dynamic Subject PropertyExpression");
         check(capturedMail?.Body == "batch-42", "SendMailTaskRunner takes the message from a variable when the MessageSourceType expression says so");
+        check(capturedMail?.Priority == System.Net.Mail.MailPriority.High, "SendMailTaskRunner sends the message with the priority of the task");
         check(capturedMail?.Attachments.Select(Path.GetFileName).SequenceEqual(["a.txt", "b.txt"]) == true,
             "SendMailTaskRunner attaches the files of the Attachments element, where SSIS keeps them");
         check(capturedFtp is { ServerName: "ftp.example.test", ServerPort: 2121, Operation: "Send", OverwriteDestination: true },

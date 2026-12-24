@@ -3221,8 +3221,8 @@ export default function PackageDesignerTab({
           size={16}
         />
       </span>
-      <strong className="ssis-sel-title" title={selectedSingleExec.objectName}>{selectedSingleExec.objectName}</strong>
-      <span className="ssis-sel-kind" title={toolboxItemForKind(selectedSingleExec.kind).label}>{toolboxItemForKind(selectedSingleExec.kind).label}</span>
+      <strong className="ssis-sel-title" title={`${selectedSingleExec.objectName} (${toolboxItemForKind(selectedSingleExec.kind).label})`}>{selectedSingleExec.objectName}</strong>
+      <span className="ssis-sel-kind"><span>{toolboxItemForKind(selectedSingleExec.kind).label}</span></span>
       {selectedSingleExec.kind === 'ScriptTask' ? <>
         <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptTask(selectedSingleExec.id) }}>
           <Icon name="ssis-script" />

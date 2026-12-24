@@ -7419,7 +7419,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-sel-title { max-width: 160px; flex: none; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-selection-hud:not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-sel-title { flex: 0 1 auto; }
 .ssis-selection-hud > .ssis-sel-kind { flex-shrink: 10000; }
-.ssis-sel-kind { max-width: 112px; flex: 0 1 auto; min-width: 0; margin-right: var(--varia-space-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
+/* The kind wraps out of sight where less than a word of it would fit. */
+.ssis-sel-kind { max-width: 112px; height: var(--varia-line-xs); flex: 0 1 auto; min-width: 0; margin-right: var(--varia-space-0); display: flex; flex-wrap: wrap; overflow: hidden; line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
+.ssis-sel-kind::before { content: ''; width: 0; height: 100%; }
+.ssis-sel-kind > span { flex: 1 1 56px; min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-selection-hud button[aria-expanded="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); transition: none; }
 .ssis-selection-overflow { position: fixed; z-index: 13000; min-width: 220px; max-width: min(320px, calc(100vw - 16px)); padding: var(--varia-space-1); display: flex; flex-direction: column; gap: var(--varia-space-0); border-radius: var(--varia-radius-sm); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .ssis-selection-overflow-item { display: flex; align-items: center; gap: var(--varia-space-2); width: 100%; padding: 5px var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-menu-foreground); font-size: var(--varia-size-sm); text-align: left; }
@@ -7517,6 +7520,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-canvas-fallback.is-error { color: var(--varia-errorForeground); }
 .ssis-canvas-empty-hint { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-radius: var(--varia-radius-pill); background: var(--varia-menu-background); border: 1px dashed var(--varia-editorWidget-border); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); pointer-events: none; z-index: 2; }
 .ssis-canvas-hud-bl { position: absolute; left: 10px; bottom: 10px; z-index: 4; display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: var(--varia-radius-lg); background: var(--varia-menu-background); border: 1px solid var(--varia-editorWidget-border); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
+@container (max-width: 239px) { .ssis-canvas-hud-bl > .ssis-hud-zoom-pct { display: none; } }
 .ssis-hud-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); }
 .ssis-hud-btn:hover { background: var(--varia-list-hoverBackground); }
 .ssis-hud-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); }
@@ -8042,6 +8046,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .ssis-df-task-picker { min-width: 110px; }
 }
 @container ssis-df-view (max-width: 439px) { .ssis-df-bar > .ui-button > .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+@container ssis-df-view (max-width: 299px) {
+  .ssis-df-bar { padding: 0 var(--varia-space-1); }
+  .ssis-df-bar > .ssis-bar-sep { display: none; }
+  .ssis-df-task-picker { min-width: 64px; }
+}
 
 .ssis-df-refresh-drawer { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-df-refresh-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
@@ -8064,9 +8073,14 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-df-lineage-hud { position: relative; pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 4px 6px 4px 10px; border-radius: var(--varia-radius-lg); background: var(--varia-menu-background); border: 1px solid var(--varia-focusBorder); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-xs); color: var(--varia-menu-foreground); }
 .ssis-df-lineage-hud-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--varia-focusBorder); flex: none; }
 .ssis-df-lineage-hud-label { color: var(--varia-descriptionForeground); font-weight: 600; flex: none; }
+.ssis-df-lineage-hud-col, .ssis-df-lineage-hud-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-df-lineage-hud-col { font-family: var(--varia-font-mono); font-weight: 700; color: var(--varia-settings-headerForeground); }
-.ssis-df-lineage-hud-type { font-family: var(--varia-font-mono); color: var(--varia-descriptionForeground); }
-.ssis-df-lineage-hud-hops { display: inline-flex; align-items: center; gap: 4px; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-df-lineage-hud-type { flex-shrink: 4; font-family: var(--varia-font-mono); color: var(--varia-descriptionForeground); }
+.ssis-df-lineage-hud-hops { flex-shrink: 1000; min-width: 0; display: inline-flex; align-items: center; gap: 4px; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; }
+.ssis-df-lineage-hud > :is(.ssis-pill, .ssis-hud-btn) { flex: none; }
+/* On a small canvas the traced column and the button that ends the trace are what matters. */
+@container (max-width: 439px) { .ssis-df-lineage-hud > :is(.ssis-df-lineage-hud-label, .ssis-df-lineage-hud-type) { display: none; } }
+@container (max-width: 339px) { .ssis-df-lineage-hud > .ssis-df-lineage-hud-hops { display: none; } }
 
 /* Right-side Interactive Column Lineage & Diagnostics Inspector */
 .ssis-lineage-panel { flex: none; display: flex; flex-direction: column; background: var(--varia-sideBar-background); min-width: 0; min-height: 0; overflow: hidden; }

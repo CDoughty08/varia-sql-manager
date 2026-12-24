@@ -60,7 +60,7 @@ const component = (id: string, kind: SsisDataFlowComponentDto['kind']): SsisData
   id, refId: `${flowRef}\\${id}`, name: id, componentClassId: `Microsoft.${kind}`, kind, role: 'Transform', displayLabel: kind, inputs: [], outputs: [], columns: []
 })
 const loadTask = task(flowId, 'Load', 'DataFlow')
-const graph = {
+const nightly = {
   packageId, packageName: 'Nightly', relativePath: 'Nightly.dtsx', dtsId: `{${packageId}}`, refId: 'Package', protectionLevel: 'DontSaveSensitive',
   packageProperties: { objectName: 'Nightly', dtsId: `{${packageId}}`, protectionLevel: 'DontSaveSensitive', delayValidation: false, disableEventHandlers: false, propertyExpressions: [] },
   executables: [task('a', 'Child', 'ExecutePackage'), task('b', 'Prepare', 'ExecuteSql')], precedenceConstraints: [], eventHandlers: [],
@@ -68,12 +68,12 @@ const graph = {
 } as SsisPackageGraphDto
 const flow = {
   packageId, packageName: 'Nightly', taskId: flowId, taskRefId: flowRef, taskName: 'Load', protectionLevel: 'DontSaveSensitive', components: [component('a', 'Sort'), component('b', 'Aggregate')], paths: [],
-  tracesByLineageId: {}, diagnostics: [], hasCycles: false, cycleComponentIds: [], layout: graph.layout, taskLayout: { nodes: { [`${flowRef}\\a`]: saved(60, 80), [`${flowRef}\\b`]: saved(60, 260) }, annotations: [] },
+  tracesByLineageId: {}, diagnostics: [], hasCycles: false, cycleComponentIds: [], layout: nightly.layout, taskLayout: { nodes: { [`${flowRef}\\a`]: saved(60, 80), [`${flowRef}\\b`]: saved(60, 260) }, annotations: [] },
   fileSha256: 'a'.repeat(64)
 } as SsisDataFlowGraphDto
 const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
 
-async function mountDesigner(designer: 'Control Flow' | 'Data Flow') {
+async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2) {
   let width = 1000
   const height = 700, resized = new Set<() => void>()
   vi.stubGlobal('ResizeObserver', class {
@@ -117,7 +117,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow') {
   // The package designer keeps the canvas of its event handlers beside this one.
   const engine = await vi.waitFor(async () => {
     await act(async () => {})
-    return engines.findLast(item => item.items.length === 2) ?? expect.fail('No canvas shows the two items.')
+    return engines.findLast(item => item.items.length === items) ?? expect.fail('No canvas shows the two items.')
   })
   return {
     host, engine, properties, menus,
@@ -202,6 +202,28 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
 })
 
 describe('what the designers pass on', () => {
+  it('makes a task dropped into a container give way there', async () => {
+    const box = { ...task('box', 'Box', 'Sequence'), isContainer: true, executables: [{ ...task('c', 'Inside', 'ExecuteSql'), refId: 'Package\\Box\\Inside' }] }
+    const layout = { ...nightly.layout, controlFlow: { annotations: [], nodes: { 'Package\\Child': saved(60, 80), 'Package\\Box': { x: 500, y: 80, width: 340, height: 220 }, 'Package\\Box\\Inside': saved(540, 140) } } }
+    const { engine, at } = await mountDesigner('Control Flow', { ...nightly, executables: [task('a', 'Child', 'ExecutePackage'), box], layout } as SsisPackageGraphDto, 3)
+    const stood = at('c')
+    // A little above the task that is there, which would otherwise be the one pushed down.
+    await act(async () => { engine.options.onCommitDrag(490, 45, { reparent: true, targetContainerId: 'box' } as never, new Set(['a'])) })
+    const [a, c] = ['a', 'c'].map(id => engine.items.find(item => item.id === id)!)
+    expect(meets(a!, c!)).toBe(false)
+    expect(at('c')).toEqual(stood)
+  })
+
+  it('says in the Event Handlers tab too that a small canvas has no minimap', async () => {
+    const handler = { id: 'h', refId: 'Package.EventHandlers[OnError]', dtsId: '{h}', eventName: 'OnError', disabled: false, executables: [task('n', 'Notify', 'SendMail')], precedenceConstraints: [] }
+    const { host, button, resize } = await mountDesigner('Control Flow', { ...nightly, eventHandlers: [handler] })
+    const tab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(item => /Event Handlers/.test(item.getAttribute('aria-label') ?? item.textContent ?? ''))!
+    await act(async () => { tab.click() })
+    expect(button('Toggle Minimap').disabled).toBe(false)
+    resize(243)
+    expect(button('Toggle Minimap').disabled).toBe(true)
+  })
+
   it('offers the package\'s connections in Properties', async () => {
     const { properties } = await mountDesigner('Control Flow')
     const target = { kind: 'executable', packageId, executableId: 'a' } as Parameters<NonNullable<ReturnType<typeof properties.liveSource>>['describe']>[0]

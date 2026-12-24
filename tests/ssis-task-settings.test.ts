@@ -11,6 +11,8 @@ import { applyDataFlowComponentPropertyChange, applyExecutablePropertyChange, bu
 import { readTaskSettings } from '../src/shared/ssis-studio/task-settings'
 import { applyDataFlowPropertyEditToModel } from '../src/renderer/src/ssis-studio/canvas/dataflow-properties'
 import { unlistedSettingsNote } from '../src/renderer/src/ssis-studio/editors/editor-router'
+import { ControlFlowHistory, type PackageDesignerModel } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { DataFlowHistory, toComponentEdits, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import GenericPropertyGrid from '../src/renderer/src/ssis-studio/editors/GenericPropertyGrid'
 import { ForLoopEditor } from '../src/renderer/src/ssis-studio/editors/LoopEditors'
 
@@ -213,5 +215,113 @@ describe('the property grid editor', () => {
     expect(componentNote(component('DerivedColumn'))).toBeNull()
     const host = mount(createElement(GenericPropertyGrid, { mode: 'executable', packageId: 'p', executable: task('Ftp'), onApply: vi.fn(), onCancel: vi.fn() }))
     expect(host.querySelector('.ssis-ed-unlisted')?.textContent).toMatch(/common properties of this task/)
+    // The Properties Grid is the only editor these components have, so its dialog has to say it.
+    const said = (item: SsisDataFlowComponentDto) => mount(createElement(GenericPropertyGrid, { mode: 'component', component: item, onApply: vi.fn(), onCancel: vi.fn() })).querySelector('.ssis-ed-unlisted')?.textContent
+    expect(said(component('Sort'))).toMatch(/Sort keys.*Visual Studio/)
+    expect(said(component('MergeJoin'))).toMatch(/output columns.*Visual Studio/)
+    expect(said(component('DataConversion'))).toMatch(/data types.*Visual Studio/)
+    expect(said(component('DerivedColumn'))).toBeUndefined()
+  })
+
+  const type = (field: HTMLTextAreaElement | HTMLInputElement, value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const press = (field: HTMLElement, init: KeyboardEventInit) => {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    act(() => { field.dispatchEvent(event) })
+    return event
+  }
+  const mail = (message: string, attribute = 'MessageSource') => task('SendMail', `<DTS:ObjectData ${dts}><SendMailTask:SendMailTaskData SendMailTask:${attribute}="${message}" xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" /></DTS:ObjectData>`)
+  const editorOf = (executable: SsisExecutableDto, label: string) => {
+    const onApply = vi.fn()
+    const host = mount(createElement(GenericPropertyGrid, { mode: 'executable', packageId: 'p', executable, onApply, onCancel: vi.fn() }))
+    const field = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)
+    return { field, onApply, apply: () => { act(() => { button(host, 'Apply Changes').click() }); return onApply.mock.calls[0]![0] as SsisExecutableDto } }
+  }
+
+  // A one-line field drops line breaks as soon as it holds the value.
+  it.each([['&#xD;&#xA;', '&#xD;&#xA;'], ['&#xA;', '&#xA;']])('keeps the line breaks of a message (%s)', (saved, written) => {
+    const { field, apply } = editorOf(mail(`Dear team,${saved}done.`), 'MessageSource')
+    expect(field!.value).toBe('Dear team,\ndone.')
+    type(field!, 'Dear team,\nall done.\nRegards')
+    expect(press(field!, { key: 'Enter' }).defaultPrevented).toBe(false)
+    press(field!, { key: 'Enter', ctrlKey: true })
+    expect(apply().objectDataXml).toContain(`MessageSource="Dear team,${written}all done.${written}Regards"`)
+  })
+
+  it('takes a message of several lines for a task that has none, and leaves one only looked at', () => {
+    const fresh = editorOf(task('SendMail'), 'MessageSource')
+    type(fresh.field!, 'One\nTwo')
+    act(() => { fresh.field!.dispatchEvent(new FocusEvent('focusout', { bubbles: true })) })
+    expect(fresh.apply().objectDataXml).toContain('MessageSource="One&#xD;&#xA;Two"')
+
+    const seen = editorOf(mail('One&#xD;&#xA;Two'), 'MessageSource')
+    type(seen.field!, 'One\nTwo!')
+    press(seen.field!, { key: 'Escape' })
+    expect(seen.field!.value).toBe('One\nTwo')
+    type(seen.field!, 'One\nTwo')
+    press(seen.field!, { key: 'Enter', ctrlKey: true })
+    expect(seen.onApply).not.toHaveBeenCalled()
+    expect(seen.field!.value).toBe('One\nTwo')
+  })
+
+  it('keeps line breaks in a setting that usually has none, and in an expression', () => {
+    const subject = editorOf(mail('One&#xD;&#xA;Two', 'Subject'), 'Subject')
+    type(subject.field!, 'One\n2')
+    press(subject.field!, { key: 'Enter', ctrlKey: true })
+    expect(subject.apply().objectDataXml).toContain('Subject="One&#xD;&#xA;2"')
+    expect(editorOf(mail('One', 'Subject'), 'Subject').field).toBeNull()
+    const expression = editorOf(task('ExpressionTask', `<DTS:ObjectData ${dts}><ExpressionTask Expression="@[User::X]&#xD;&#xA;= 1" /></DTS:ObjectData>`), 'Expression')
+    type(expression.field!, '@[User::X]\n= 2')
+    press(expression.field!, { key: 'Enter', ctrlKey: true })
+    expect(expression.apply().objectDataXml).toContain('Expression="@[User::X]&#xD;&#xA;= 2"')
+  })
+})
+
+// Saving updates what a package has and removes nothing it is not told about.
+describe('undoing the first change of a setting after a save', () => {
+  it('goes back to the default of a component in the file too', () => {
+    const flow = (item: SsisDataFlowComponentDto) => ({ components: [item], paths: [], layout: { nodes: {}, annotations: [] } }) as DataFlowModelState
+    const history = new DataFlowHistory(flow(component('MergeJoin')))
+    history.pushLogical(flow({ ...component('MergeJoin'), name: 'Renamed' }))
+    history.pushLogical(flow(applyDataFlowComponentPropertyChange(history.current.components[0]!, 'dfProp:JoinType', '0')))
+    history.markLogicalSaved()
+    history.undo()
+    expect(history.isLogicalDirty).toBe(true)
+    const sent = () => toComponentEdits(history.current.components)[0]!.properties
+    expect(sent()).toEqual([expect.objectContaining({ name: 'JoinType', value: '2' })])
+    expect(history.current.components[0]!.name).toBe('Renamed')
+    history.undo()
+    expect(sent()).toEqual([expect.objectContaining({ name: 'JoinType', value: '2' })])
+    history.redo()
+    history.redo()
+    expect(sent()).toEqual([expect.objectContaining({ name: 'JoinType', value: '0' })])
+  })
+
+  it('leaves other components, and what the file already had, as they were', () => {
+    const other = component('Sort', { id: 'c2' }), join = component('MergeJoin', { properties: [{ name: 'JoinType', dataType: 'System.Int32', value: '1' }] })
+    const flow = (item: SsisDataFlowComponentDto) => ({ components: [item, other], paths: [], layout: { nodes: {}, annotations: [] } }) as DataFlowModelState
+    const history = new DataFlowHistory(flow(join))
+    history.pushLogical(flow(applyDataFlowComponentPropertyChange(join, 'dfProp:JoinType', '0')))
+    expect(history.undo()!.components).toEqual([join, other])
+  })
+
+  it('says that a task had no settings, at every level', () => {
+    const inner = task('SendMail', undefined, { id: 'mail' })
+    const nested = (item: SsisExecutableDto) => ({ executables: [task('Sequence', undefined, { id: 'box', isContainer: true, executables: [item] }), task('Ftp', undefined, { id: 'ftp' })], eventHandlers: [] }) as unknown as PackageDesignerModel
+    const handled = (item: SsisExecutableDto) => ({ executables: [], eventHandlers: [{ id: 'h', eventName: 'OnError', executables: [item] }] }) as unknown as PackageDesignerModel
+    for (const model of [nested, handled]) {
+      const history = new ControlFlowHistory(model(inner))
+      history.pushLogical(model(applyExecutablePropertyChange(inner, 'task:To', 'ops@example.test')))
+      history.markLogicalSaved()
+      const before = history.undo()!
+      const found = (before.executables[0]?.executables ?? before.eventHandlers[0]!.executables)[0]!
+      expect(found.objectDataXml).toBe('')
+      expect(rows(found)).toMatchObject({ To: '', MessageSource: '' })
+      expect(applyExecutablePropertyChange(found, 'task:To', 'b@example.test').objectDataXml).toContain('SendMailTask:To="b@example.test"')
+      expect(before.executables[1]?.objectDataXml).toBeUndefined()
+      expect((history.redo()!.executables[0]?.executables ?? history.current.eventHandlers[0]!.executables)[0]!.objectDataXml).toContain('ops@example.test')
+    }
   })
 })

@@ -1102,6 +1102,7 @@ export function buildExecutablePropertyDescriptors(
       defaultValue: spec.defaultValue,
       ...(spec.options ? { options: [...(spec.options.includes(value) ? [] : [value]), ...spec.options].map(v => ({ value: v, label: v })) } : {}),
       ...(spec.expressionName ? { supportsExpression: true, expressionName: spec.expressionName, expression: findExpression(exec.propertyExpressions, spec.expressionName) } : {}),
+      ...(spec.multiline ? { multiline: true } : {}),
       ...(spec.assignment ? { expressionEditor: true, expressionAssigns: true } : {}),
       ...(refersToConnection ? connectionValue(value, connections, spec.connection!.kinds) : {}),
       description: spec.description
@@ -1589,6 +1590,7 @@ interface KnownComponentProperty {
   readonly defaultValue: string
   readonly description: string
   readonly options?: readonly SsisPropertyOption[]
+  readonly multiline?: boolean
 }
 
 /**
@@ -1610,11 +1612,22 @@ const knownComponentProperties: Partial<Record<SsisDataFlowComponentKind, readon
   AdoNetSource: [
     { name: 'AccessMode', dataType: 'System.Int32', defaultValue: '2', options: [{ value: '0', label: 'Table or view' }, { value: '2', label: 'SQL command' }], description: 'Whether rows come from TableOrViewName or from SqlCommand.' },
     { name: 'TableOrViewName', dataType: 'System.String', defaultValue: '', description: 'Table or view to read.' },
-    { name: 'SqlCommand', dataType: 'System.String', defaultValue: '', description: 'Query to run.' }
+    { name: 'SqlCommand', dataType: 'System.String', defaultValue: '', multiline: true, description: 'Query to run.' }
   ],
   AdoNetDestination: [
     { name: 'TableOrViewName', dataType: 'System.String', defaultValue: '', description: 'Table or view to write to.' }
   ]
+}
+
+/**
+ * `earlier`, a component before a known property was first set, with the default it was shown with. Saving updates the
+ * properties it is given and removes none, so undoing past that point has to say what the value goes back to.
+ */
+export function withDefaultsSetLater(earlier: SsisDataFlowComponentDto, later: SsisDataFlowComponentDto): SsisDataFlowComponentDto {
+  const has = (comp: SsisDataFlowComponentDto, name: string) => comp.properties?.some(prop => prop.name === name) ?? false
+  const added = (knownComponentProperties[earlier.kind] ?? []).filter(item => has(later, item.name) && !has(earlier, item.name))
+  if (added.length === 0) return earlier
+  return { ...earlier, properties: [...(earlier.properties ?? []), ...added.map(({ name, dataType, defaultValue }) => ({ name, dataType, value: defaultValue }))] }
 }
 
 const columnPropertyOptions: Readonly<Record<string, readonly SsisPropertyOption[]>> = {
@@ -1632,7 +1645,7 @@ const matchesNoOption = (options: readonly SsisPropertyOption[], value: string) 
 function dataFlowPropertyDescriptor(
   prop: SsisDataFlowPropertyDto,
   place: Pick<SsisPropertyDescriptor, 'id' | 'xmlKey' | 'label' | 'category'>,
-  extra?: { readonly options?: readonly SsisPropertyOption[]; readonly defaultValue?: string; readonly description?: string }
+  extra?: { readonly options?: readonly SsisPropertyOption[]; readonly defaultValue?: string; readonly description?: string; readonly multiline?: boolean }
 ): SsisPropertyDescriptor {
   const sensitive = isSensitiveDataFlowProperty(prop)
   const type = inferDataFlowPropertyType(prop)
@@ -1643,6 +1656,7 @@ function dataFlowPropertyDescriptor(
     ...place,
     type: options ? 'enum' : type,
     value: sensitive ? '' : type === 'boolean' ? normalizeBooleanAttr(prop.value, 'False') : value,
+    ...(editable && extra?.multiline ? { multiline: true } : {}),
     ...(options ? { options: matchesNoOption(options, value) ? [{ value, label: value }, ...options] : options } : {}),
     ...(editable && extra?.defaultValue !== undefined ? { defaultValue: type === 'boolean' ? normalizeBooleanAttr(extra.defaultValue) : extra.defaultValue } : {}),
     readOnly: Boolean(prop.isReadOnly || sensitive),

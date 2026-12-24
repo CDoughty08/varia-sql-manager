@@ -18,6 +18,8 @@ export interface SsisTaskSettingSpec {
   readonly flags?: boolean
   /** The name of the runtime property it sets, which its property expression goes by; absent when it takes none. */
   readonly expressionName?: string
+  /** The value is text of several lines. */
+  readonly multiline?: boolean
   /** The value itself is an SSIS expression that assigns a variable. */
   readonly assignment?: boolean
   /** The value refers to a connection manager, always or only while another setting has the given value. */
@@ -44,7 +46,7 @@ const taskDataSpecs: Partial<Record<SsisExecutableKind, TaskDataSpec>> = {
     element: 'ExpressionTask',
     storage: 'attribute',
     settings: [
-      { key: 'Expression', label: 'Expression', type: 'string', defaultValue: '', assignment: true, description: 'SSIS expression this task evaluates, usually an assignment such as @[User::Counter] = @[User::Counter] + 1.' }
+      { key: 'Expression', label: 'Expression', type: 'string', multiline: true, defaultValue: '', assignment: true, description: 'SSIS expression this task evaluates, usually an assignment such as @[User::Counter] = @[User::Counter] + 1.' }
     ]
   },
   FileSystem: {
@@ -72,7 +74,7 @@ const taskDataSpecs: Partial<Record<SsisExecutableKind, TaskDataSpec>> = {
       { key: 'BCC', label: 'Bcc', type: 'string', defaultValue: '', expressionName: 'BCCLine', description: 'E-mail addresses that receive a blind copy, separated by semicolons.' },
       { key: 'Subject', label: 'Subject', type: 'string', defaultValue: '', expressionName: 'Subject', description: 'Subject line of the message.' },
       { key: 'MessageSourceType', label: 'MessageSourceType', type: 'enum', defaultValue: 'DirectInput', options: ['DirectInput', 'FileConnection', 'Variable'], expressionName: 'MessageSourceType', description: 'Whether MessageSource is the text itself, a file connection manager or a variable.' },
-      { key: 'MessageSource', label: 'MessageSource', type: 'string', defaultValue: '', connection: { kinds: ['file'], when: { key: 'MessageSourceType', value: 'FileConnection' } }, expressionName: 'MessageSource', description: 'Message text, or the file connection manager or variable that holds it.' },
+      { key: 'MessageSource', label: 'MessageSource', type: 'string', multiline: true, defaultValue: '', connection: { kinds: ['file'], when: { key: 'MessageSourceType', value: 'FileConnection' } }, expressionName: 'MessageSource', description: 'Message text, or the file connection manager or variable that holds it.' },
       { key: 'Priority', label: 'Priority', type: 'enum', defaultValue: 'Normal', options: ['Low', 'Normal', 'High'], expressionName: 'Priority', description: 'Priority of the message.' },
       { key: 'FileAttachments', child: { element: 'Attachments', attribute: 'FileName' }, label: 'Attachments', type: 'string', defaultValue: '', expressionName: 'FileAttachments', description: 'Files to attach, separated by vertical bars.' }
     ]
@@ -82,7 +84,7 @@ const taskDataSpecs: Partial<Record<SsisExecutableKind, TaskDataSpec>> = {
     storage: 'element',
     settings: [
       { key: 'UseProjectReference', label: 'UseProjectReference', type: 'boolean', defaultValue: 'False', expressionName: 'UseProjectReference', description: 'When True, PackageName is a package of this project; otherwise the package comes from Connection.' },
-      { key: 'ExecuteOutOfProcess', label: 'ExecuteOutOfProcess', type: 'boolean', defaultValue: 'False', expressionName: 'ExecuteOutOfProcess', description: 'Runs the child package in a process of its own.' },
+      { key: 'ExecuteOutOfProcess', label: 'ExecuteOutOfProcess', type: 'boolean', defaultValue: 'False', expressionName: 'ExecuteOutOfProcess', description: 'Runs the child package in a process of its own. Varia\'s own engine always runs it in the same process.' },
       { key: 'PackageName', label: 'PackageName', type: 'string', defaultValue: '', expressionName: 'PackageName', description: 'Package to run, such as LoadDimensions.dtsx.' },
       { key: 'Connection', label: 'Connection', type: 'string', defaultValue: '', connection: { kinds: ['file', 'oledb'] }, expressionName: 'Connection', description: 'Connection manager of the package when it is not a package of this project.' }
     ]
