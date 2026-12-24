@@ -553,7 +553,7 @@ try {
   await fromCatalog('server-a', 'All Executions')
   // The preview's place is kept from the start: the row pressed first is still under the pointer when a slow double-click's
   // second press comes, and it opens the run.
-  await expect(page.getByRole('region', { name: 'Execution preview', exact: true })).toContainText('No execution selected')
+  await expect(page.getByRole('region', { name: 'Execution preview', exact: true })).toContainText('No preview open')
   const pressed = grid().locator(gridPart.cell, { hasText: /^102$/ })
   // The list is the executions' own once its first read is in, and a cell is drawn again as rows come and go.
   await expect.poll(async () => { const shown = await rows(); return shown.length > 0 && shown.every(row => row.type === 'Create and start execution') }).toBe(true)
@@ -567,7 +567,10 @@ try {
   await page.mouse.down({ clickCount: 2 })
   await page.mouse.up({ clickCount: 2 })
   await expect(documentFrame(page, 'Execution 102')).toBeVisible()
-  await history().getByRole('button', { name: 'Back', exact: true }).click()
+  // The page led to has the focus on its rows, and so has the list on the way back.
+  await expect(documentFrame(page, 'Execution 102').getByRole('grid', { name: /^Messages/ })).toBeFocused()
+  await page.keyboard.press('Alt+ArrowLeft')
+  await expect(grid()).toBeFocused()
   await selectOperation('103')
   const preview = page.getByRole('region', { name: 'Preview of execution 103', exact: true })
   await expect(preview).toContainText('Failed at Load facts')

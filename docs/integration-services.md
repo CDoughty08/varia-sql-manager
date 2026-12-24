@@ -18,8 +18,9 @@ references, below), which adds and removes a project's environment references; a
 In **All Executions**, select a row to inspect its run alongside the list. The preview's side of the document is
 there from the start, so nothing moves when a run appears in it or you close it, and a double-click on its row opens the run. The preview keeps the execution ID
 when the list changes. Its header is the full page's, with the same buttons for this run (**Stop Operation** and **Pause**
-only while it runs) and **Close preview** at the top right. In a narrow group the preview takes the list's place, and
-**Choose another execution** returns to the list; the filters fold behind a **Filters** button, which counts those that
+only while it runs) and **Close preview** at the top right. With no preview open, its side says how to open one: click a
+run, or press Space on the selected one. In a narrow group the preview takes the list's place, and **Choose another
+execution** returns to the list; the filters fold behind a **Filters** button, which counts those that
 are on, so the rows keep most of the height. Press Enter or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
 grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
 continue working. When a run already has its own tab, **Focus run** returns there.
@@ -153,7 +154,8 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
   duration (with the package's usual time), error and warning counts, caller and environment, with arrows for Older run and Newer run. The run you step from stays, dimmed, until the next one is
-  read, and the arrow keeps the focus, so Enter steps on. Back and Forward (Alt+Left and Alt+Right) keep the focus on the same control of the page they lead to.
+  read, and the arrow keeps the focus, so Enter steps on. Back and Forward (Alt+Left and Alt+Right) keep it on the same control
+  between two runs. Any other page you go to takes the focus on its rows, or on its first button when it has none.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`
   (`ssis.execution.live`, configurable `1 s / 2 s / 5 s` interval, Pause/Resume, and **Stop Operation** right in the header),
   streaming live messages newest-first through `LiveGridPane`, updating live task bars and `%` progress from `PreExecute` /
@@ -284,7 +286,7 @@ navigation), and any run, failing callout, task timeline row, or comparison row 
   Palette (**Integration Services: Compare Executions…**). The comparison view displays:
   - **Summary:** Baseline and Target execution IDs, status pills, start times, durations and environments (and packages,
     when they differ), with what changed between them: the status first, then the total duration delta (e.g.,
-    `+00:00:14 / +38%`; durations under ten seconds show tenths). **Swap Sides**, **Copy Comparison Summary** (Markdown)
+    `+00:00:14 / +38%`; durations under ten seconds show tenths, and the delta is of the exact times). **Swap Sides**, **Copy Comparison Summary** (Markdown)
     and **Open in SSIS Studio** are here; the page's header has **Refresh**, which reads both runs again. The delta is
     coloured as slower or faster only between two runs that finished: a failed run's short time is no improvement.
   - **Parameters & Overrides Diff:** Compares parameter values and sources (`Default`, `Configured`, `Set for this run`,

@@ -50,7 +50,6 @@ export interface ExecutionSideSummary {
   readonly started?: string
   readonly ended?: string
   readonly durationMs?: number
-  readonly durationText: string
   readonly errors: number
   readonly warnings: number
   readonly totalRows: number
@@ -195,19 +194,20 @@ export function executionDurationMs(overview: SsisExecutionOverview): number | u
   return sec === undefined ? undefined : sec * 1000
 }
 
-/** A duration as the other execution pages write it ("00:03:08"), with tenths under ten seconds ("00:00:00.4"), where a
- *  whole second would hide what the comparison is about. */
+/** A duration as the other execution pages write it ("00:03:08": the whole seconds that passed), with the tenths that passed
+ *  under ten seconds ("00:00:00.4"), where a whole second would hide what the comparison is about. */
 export function formatCompareDuration(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms)) return '—'
-  const tenths = Math.max(0, Math.round(ms / 100))
-  return tenths < 100 && tenths % 10 ? `${durationText(Math.floor(tenths / 10))}.${tenths % 10}` : durationText(Math.round(tenths / 10))
+  const tenths = Math.max(0, Math.floor(ms / 100)), whole = durationText(Math.floor(tenths / 10))
+  return tenths < 100 && tenths % 10 ? `${whole}.${tenths % 10}` : whole
 }
 
-/** Signed duration delta string ("+00:00:14 / +38%", "−00:00:03.1 / −12%", "00:00:00"). */
+/** Signed duration delta string ("+00:00:14 / +38%", "−00:00:03.1 / −12%", "00:00:00"), of the exact times: two runs of
+ *  00:03:08 may differ by half a second. */
 export function formatSignedDurationDelta(deltaMs: number | undefined, deltaPercent: number | undefined): string {
   if (deltaMs === undefined || !Number.isFinite(deltaMs)) return '—'
   const text = formatCompareDuration(Math.abs(deltaMs))
-  if (Math.round(Math.abs(deltaMs) / 100) === 0) return text
+  if (Math.abs(deltaMs) < 100) return text
   const span = `${deltaMs > 0 ? '+' : '−'}${text}`
   if (deltaPercent === undefined || !Number.isFinite(deltaPercent)) return span
   const pct = Math.round(deltaPercent)
@@ -259,7 +259,6 @@ function summarizeSide(model: SsisExecutionModel): ExecutionSideSummary {
     ...(overview.started ? { started: overview.started } : {}),
     ...(overview.ended ? { ended: overview.ended } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
-    durationText: durationMs !== undefined ? durationText(Math.round(durationMs / 1000)) : '—',
     errors: countByTypes(model, runCountTypes.errors),
     warnings: countByTypes(model, runCountTypes.warnings),
     totalRows

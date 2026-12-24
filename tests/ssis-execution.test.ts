@@ -222,6 +222,8 @@ describe('SSIS run page helpers', () => {
     expect(rows[2]).toMatchObject({ delta: '−2 s', slower: false })
     expect(rows[3]).toMatchObject({ duration: '', delta: '' })
     expect(rows[3].left).toBeUndefined()
+    // The whole seconds that passed, as the run itself is counted: a task never reads longer than its run.
+    expect(timeline({ ...model(), tasks: model().tasks.map(task => ({ ...task, durationMs: 40_900 })) })[1]!.duration).toBe('00:00:40')
   })
   it('send main only known distinct types, a bounded task, and a package\'s names', () => {
     const ok = { connectionId: uuid, requestId: uuid, executionId: 48213 }

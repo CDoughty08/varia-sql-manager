@@ -98,6 +98,8 @@ interface StopTarget extends SelectedOperation {
   readonly generation: number
   readonly placeKey: string
 }
+/** The most a verb asked for on a row waits for the row to be read again, before it says nothing rather than act late. */
+const choiceReadMs = 2000
 const samePath = (left: SelectedOperation['expectedExecution'], right: SelectedOperation['expectedExecution']) =>
   left?.folder === right?.folder && left?.project === right?.project && left?.package === right?.package
 const sameOperation = (left: SelectedOperation | undefined, right: SelectedOperation) =>
@@ -477,14 +479,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   async openSelectedTab(id: string, beside = false): Promise<void> {
     if (!this.canOpenTab(id)) return
     const state = this.get(id)!, place = this.actionPlace(id)!
-    const target = place.kind === 'execution' ? place.executionId : state.selected?.id
-    if (!state.connectionId || !target) return
+    let target = place.kind === 'execution' ? place.executionId : undefined
+    if (!state.connectionId) return
     if (place.kind === 'list') {
       const selected = await this.selectedExecution(id)
-      if (!selected || selected.connectionId !== state.connectionId || selected.executionId !== target
+      if (!selected || selected.connectionId !== state.connectionId || (state.selected && selected.executionId !== state.selected.id)
         || this.actionPlace(id)?.key !== place.key || this.options.documents.getSnapshot().activeId !== id) return
+      target = selected.executionId
     }
-    this.openRunTab(state.connectionId, target, beside ? id : undefined)
+    if (target) this.openRunTab(state.connectionId, target, beside ? id : undefined)
   }
 
   /** One transient tab per execution on an authenticated connection. Never repurpose another run's tab. */
@@ -1526,27 +1529,60 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     return handle?.getSnapshot().pausedBy === 'user'
   }
 
+  /**
+   * Whether the row the user chose is one whose operation is not known for a moment: a refresh replaced the rows under it, or
+   * retired them, before it was read. Not one that left the list, nor one another row has taken the place of.
+   */
+  private choiceUnread(id: string): boolean {
+    const guard = this.intent.get(id), snapshot = this.grids.get(id)?.grid.getSnapshot()
+    const table = snapshot?.table, row = snapshot?.selection?.active.row, key = snapshot?.activeKey
+    if (!guard || this.get(id)?.selected || table?.mode !== 'snapshot' || row === undefined || table.departed?.includes(row)) return false
+    return key === undefined ? !!guard.table : key === guard.key
+  }
+  /** Waits for that row's operation: whether the same choice, and no later one, has it. */
+  private choiceRead(id: string): Promise<boolean> {
+    const entry = this.grids.get(id)!, serial = this.choices.get(id)
+    return new Promise(resolve => {
+      const check = () => {
+        const same = this.grids.get(id) === entry && this.choices.get(id) === serial
+        if (same && this.choiceUnread(id)) return
+        finish(same && !!this.get(id)?.selected)
+      }
+      const finish = (read: boolean) => { clearTimeout(timer); stopState(); stopGrid(); resolve(read) }
+      const timer = setTimeout(() => finish(false), choiceReadMs)
+      const stopState = this.subscribe(check), stopGrid = entry.grid.subscribe(check)
+    })
+  }
+
   /** Whether Open can act on the selected operation: an execution (or a row whose cells are still being read), on a live view. */
   executionSelected(id: string): boolean {
     const state = this.get(id), selected = state?.selected
-    return !!selected && !!state.connectionId && (selected.pending || selected.type === executionOperationType) && this.live(id) && this.actionPlace(id)?.kind === 'list'
+    return !!state?.connectionId && (selected ? selected.pending || selected.type === executionOperationType : this.choiceUnread(id)) && this.live(id) && this.actionPlace(id)?.kind === 'list'
   }
   /** The selected execution once its cells are read, with the connection to read it on; an operation of another type says why
-   *  in a toast instead, unless `quiet` (the preview that follows the selection, which nobody asked for). */
+   *  in a toast instead, unless `quiet` (the preview that follows the selection, which nobody asked for). A verb asked for
+   *  while a refresh has the row unread waits for it, so a double-click never falls between two samples. */
   async selectedExecution(id: string, quiet = false): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
     const grid = this.grids.get(id)
-    const before = this.get(id), place = this.actionPlace(id)
-    if (!before?.connectionId || !before.selected || place?.kind !== 'list' || !this.live(id)) return
+    let before = this.get(id)
+    const place = this.actionPlace(id), connectionId = before?.connectionId
+    if (!connectionId || place?.kind !== 'list' || !this.live(id)) return
     const generation = this.generations.get(id)
-    // The duration changes every tick. Wait for the newest cells, then compare the operation, not the table revision.
-    let reading
-    do { reading = grid?.reading; await reading } while (grid?.reading !== reading && this.get(id)?.selected?.id === before.selected.id)
+    for (;;) {
+      if (!quiet && this.choiceUnread(id) && !await this.choiceRead(id)) return
+      before = this.get(id)
+      if (!before?.selected) return
+      // The duration changes every tick. Wait for the newest cells, then compare the operation, not the table revision.
+      let reading
+      do { reading = grid?.reading; await reading } while (grid?.reading !== reading && this.get(id)?.selected?.id === before.selected.id)
+      if (quiet || !this.choiceUnread(id)) break
+    }
     const state = this.get(id), selected = state?.selected
     if (!selected || selected.pending || !state.connectionId || !this.live(id)
       || this.grids.get(id) !== grid || this.actionPlace(id)?.key !== place.key
       || selected.id !== before.selected.id || this.options.documents.getSnapshot().activeId !== id
       || (!before.selected.pending && !sameOperation(selected, before.selected))
-      || this.generations.get(id) !== generation || state.connectionId !== before.connectionId) return
+      || this.generations.get(id) !== generation || state.connectionId !== connectionId) return
     if (selected.type !== executionOperationType) { if (!quiet) this.tell(id, 'info', executionText.notExecution(selected.id)); return }
     return { connectionId: state.connectionId, executionId: selected.id, ...selected.expectedExecution }
   }

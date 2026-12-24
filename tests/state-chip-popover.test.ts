@@ -106,6 +106,22 @@ describe('StateChipPopover', () => {
     expect(open).toEqual({ transient: false, pinned: true })
   })
 
+  it('closes one drawn beside another control when that control goes out of sight, and stays through a resize that leaves it', () => {
+    let open = true
+    const control = document.body.appendChild(document.createElement('button'))
+    mountIn(document, createElement(function Harness() {
+      const [shown, setShown] = useState(true)
+      open = shown
+      return createElement(StateChipPopover, { open: shown, onOpenChange: setShown, tone: 'warning', anchor: () => control, children: 'question' })
+    }))
+    const rects = vi.spyOn(control, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 80, 24)] as unknown as DOMRectList)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(open).toBe(true)
+    rects.mockReturnValue([] as unknown as DOMRectList)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(open).toBe(false)
+  })
+
   it('portals directly into a secondary ownerDocument without flashing into main document.body and positions/handles clicks in that document', () => {
     const popoutDoc = document.implementation.createHTMLDocument('popout')
     let openState = true

@@ -41,6 +41,9 @@ it('writes nothing over the bars: This run, and the numbers of the runs picked t
   const css = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
   expect(css('.ssis-history-mark')).toMatchObject({ position: 'absolute', bottom: 'var(--ssis-history-plot)' })
   expect(css('.ssis-history-chart')['margin-top']).toBe('calc(var(--varia-line-xs) + var(--varia-space-1))')
+  // Over bars narrower than a digit the two numbers grow apart, with a gap: never 12.
+  expect(css('.ssis-history-bar[data-compare-selected] > .ssis-history-mark')).toEqual({ 'padding-inline': 'var(--varia-space-0)' })
+  expect(css('.ssis-history-bar[data-compare-selected="right"] > .ssis-history-mark')).toEqual({ right: 'auto', left: '0' })
   // A picked run is outlined inside its bar, the grid's run around it.
   // The outline is at most 2px and at most 15% of a bar, whose width is the plot's over their number: a thin bar still shows its colour.
   expect(css('.ssis-history-plot > .ssis-history-bar[data-compare-selected]')['box-shadow']).toBe('inset 0 0 0 min(2px, 15cqi / var(--ssis-history-bars)) var(--varia-foreground)')

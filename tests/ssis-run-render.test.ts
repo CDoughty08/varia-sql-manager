@@ -7,7 +7,6 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { registerGridTarget } from '../src/renderer/src/grid/anchor'
 import type { GridViewOptions } from '../src/renderer/src/grid/GridView'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
-import { messagesMost, messagesWidest } from '../src/renderer/src/ssis/run-page'
 import { liveProbes } from '../src/shared/live/catalog'
 import { stylesheetRules } from './fixtures/css-rules'
 import { SnapshotStore } from '../src/renderer/src/core/store'
@@ -135,8 +134,7 @@ it('gives the columns of Operations and of a run\'s messages room for words that
   await mount([operations.openExecution('source', 103)])
   await settle()
   expect(room('Messages')).toEqual({ Event: 'PostValidate' })
-  const messages = liveProbes['ssis.execution.live'].tables!.find(table => table.id === 'messages')!
-  expect(messages.columns.filter(column => Object.hasOwn(messagesWidest, column.id)).map(column => column.name)).toEqual(['Event'])
+  expect((await liveMessages({ operations, api, live, mount })).filter(([, widest]) => widest)).toEqual([['Event', 'PostValidate', undefined]])
 })
 
 const packageRuns = [105, 104, 103, 102, 101]
@@ -149,6 +147,20 @@ const run = (id: number, status = 7) => ({ ok: true as const, value: { elapsedMs
 } } })
 const button = (root: ParentNode, name: string) => [...root.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
 const settle = () => act(() => settled(6))
+/** The columns of a running execution's own messages grid: each one's name, the text it leaves room for and the most it takes. */
+const liveMessages = async ({ operations, api, live, mount }: Pick<ReturnType<typeof setup>, 'operations' | 'api' | 'live' | 'mount'>) => {
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, 2)) as never)
+  const before = grids.length
+  await mount([operations.openExecution('source', 105)])
+  await settle()
+  const handle = live.handles.at(-1) as FakeLiveHandle
+  expect(handle.source).toBe('ssis.execution')
+  handle.tables.set('ssis.execution.live:0', liveTable('ssis.execution.live', [{ id: '1', event: 'OnInformation', source: 'Load facts', message: 'Loading' }]))
+  await act(async () => { handle.set({ status: 'live' }); handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [] }) })
+  await settle()
+  const grid = grids.slice(before).filter(options => options.label === 'Messages').at(-1)!
+  return grid.descriptor.columns.map((column, index) => [column.name, grid.widest?.[index], grid.startMost?.[index]] as const)
+}
 
 it('keeps the run, its path and the focus on the page while the run stepped to is read, and steps again meanwhile', async () => {
   const { operations, api, host, mount } = setup()
@@ -254,6 +266,9 @@ it('keeps the focus in the page across Alt+Left and Alt+Right: on the same contr
   await act(async () => host.querySelector<HTMLElement>('.ssis-history-bar[aria-current]')!.focus())
   await step(-1)
   expect((document.activeElement as HTMLElement).dataset.run).toBe('105')
+  // Enter held on an arrow steps once.
+  const older = button(host, 'Older run'), enter = (repeat: boolean) => new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+  expect([false, true].map(repeat => older.dispatchEvent(enter(repeat)))).toEqual([true, false])
   // While the next run is read, the page it was in is inert: the document holds the focus, not the page's body.
   let answer = () => {}
   api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId)) })) as never)
@@ -264,6 +279,52 @@ it('keeps the focus in the page across Alt+Left and Alt+Right: on the same contr
   await settle()
   expect(title()).toBe('Execution 101')
   expect(document.activeElement).toBe(controls[1]![1]())
+})
+
+it('gives the focus of the page left to the rows of the list or package gone to, once they are there, and never takes it from elsewhere', async () => {
+  const { operations, api, live, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const rows = () => host.querySelector<HTMLElement>('.ssis-document [role="grid"]')
+  const show = async () => {
+    const handle = live.handles.at(-1) as FakeLiveHandle
+    handle.tables.set('ssis.operations.list:0', liveTable('ssis.operations.list', [{ operationId: '105', type: 'Create and start execution', status: 'Succeeded' }]))
+    await act(async () => { handle.set({ status: 'live' }); handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [] }) })
+    await settle()
+  }
+  const id = operations.open('source', 'operations')
+  await mount([id])
+  await show()
+  // Drawn first, a document leaves the focus to what opened it.
+  expect(document.activeElement).toBe(document.body)
+  rows()!.focus()
+  await act(async () => { operations.openExecution('source', 105) })
+  await settle()
+  expect(host.querySelector('.document-title')!.textContent).toBe('Execution 105')
+  expect(document.activeElement).toBe(host.querySelector('.ssis-run-messages [role="grid"]'))
+  // The package's runs take a while: the document has the focus until they are drawn.
+  let answer = () => {}
+  api.packageRunsSsis.mockImplementation((() => new Promise(resolve => { answer = () => resolve({ ok: true, value: { elapsedMs: 1, model: { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', runs: run(105).value.model.runs, truncated: false, now: '2026-05-01T10:00:05Z' } } }) })) as never)
+  await act(async () => { operations.openPackage('source', 'Finance', 'Loads', 'Daily.dtsx') })
+  await settle()
+  expect(document.activeElement).toBe(host.querySelector('.ssis-document'))
+  await act(async () => answer())
+  await settle()
+  expect(document.activeElement).toBe(host.querySelector('[data-ssis-page="package"] [role="grid"]'))
+  const step = async (delta: -1 | 1) => { await act(async () => operations.step(id, delta)); await settle() }
+  await step(-1)
+  expect(document.activeElement).toBe(host.querySelector('.ssis-run-messages [role="grid"]'))
+  await step(-1)
+  if (!rows()) { expect(document.activeElement).toBe(host.querySelector('.ssis-document')); await show() }
+  expect(operations.place(id)!.kind).toBe('list')
+  expect(document.activeElement).toBe(rows())
+  // A focus outside the document stays where it is.
+  const elsewhere = document.body.appendChild(document.createElement('button'))
+  cleanups.push(() => elsewhere.remove())
+  elsewhere.focus()
+  await step(1)
+  expect(document.activeElement).toBe(elsewhere)
 })
 
 it('reads the chosen message only for its own run: the next run stepped to starts with none', async () => {
@@ -441,7 +502,7 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   await mount([id])
   const monitor = () => host.querySelector<HTMLElement>('.ssis-monitor')!
   expect(monitor().dataset.preview).toBe('true')
-  expect(host.querySelector('.ssis-monitor-detail')!.textContent).toContain('No execution selected')
+  expect(host.querySelector('.ssis-monitor-detail')!.textContent).toContain('No preview open')
   await act(async () => operations.preview(id, 103))
   await settle()
   const refresh = () => button(host.querySelector('.ssis-monitor-detail')!, 'Refresh')
@@ -487,19 +548,27 @@ it('says in the preview\'s place why it shows no run: none chosen, a row that is
   const id = operations.open('source', 'executions')
   await mount([id])
   const said = () => host.querySelector('.ssis-monitor-detail .empty-state')!.textContent
-  expect(said()).toContain('Select an execution to preview')
+  expect(said()).toContain('Click an execution, or press Space on the selected one')
   const columns = liveProbes['ssis.operations.list'].tables![0]!.columns.map(column => column.id)
   const grid = new class extends SnapshotStore<LiveGridSnapshot> { show(next: unknown) { this.publish(next as LiveGridSnapshot) } }({ newRows: 0, following: true, lost: false })
   operations.attachGrid(id, grid as unknown as LiveGrid)
   const text = columns.map(column => ({ operationId: '44', type: 'Validate project', status: 'Succeeded', project: 'Loads' } as Record<string, string>)[column] ?? '')
-  await act(async () => grid.show({ activeKey: '44', selection: { active: { row: 0 } }, table: { mode: 'snapshot', handle: { getWindow: async () => ({ count: 1, text }) } } }))
-  await settle()
+  const select = async (key: string, row: string[]) => {
+    await act(async () => grid.show({ activeKey: key, selection: { active: { row: 0 } }, table: { mode: 'snapshot', handle: { getWindow: async () => ({ count: 1, text: row }) } } }))
+    operations.choosePreview(id, 'context')
+    await act(() => vi.waitFor(() => expect(operations.get(id)!.selected).toMatchObject({ id: Number(key), type: expect.any(Number) })))
+  }
+  // An execution selected with its preview closed, as Close and Back leave it: nothing says that none is.
+  await select('43', columns.map(column => ({ operationId: '43', type: 'Create and start execution', status: 'Succeeded', project: 'Loads' } as Record<string, string>)[column] ?? ''))
+  expect(operations.get(id)!.selected).toMatchObject({ id: 43 })
+  expect(said()).toContain('No preview open')
+  await select('44', text)
   expect(operations.get(id)!.selected).toMatchObject({ id: 44 })
   expect(said()).toContain('Nothing to preview')
   expect(said()).toContain('Operation 44')
   await act(async () => connections.remove('source'))
   expect(said()).toContain('again to preview its executions.')
-  expect(said()).not.toContain('Select an execution')
+  expect(said()).not.toContain('press Space')
 })
 
 it('heads a preview as the run\'s own page: its name once, the page\'s verbs on this run, and Close at the heading\'s end', async () => {
@@ -549,7 +618,7 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
 })
 
 it('gives a narrow tab\'s rows the room: filters fold behind a button, and the way back to the list shows only with a preview', async () => {
-  const { operations, api, host, mount } = setup()
+  const { operations, api, live, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
   let width = 1000
@@ -565,6 +634,15 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   expect(host.querySelector<HTMLElement>('.ssis-monitor')!.dataset.compact).toBe('true')
   expect(picker()).toBeNull()
   expect(host.querySelector('.ssis-filters')).toBeNull()
+  // The empty list's Choose window opens the filters at Window.
+  const handle = live.handles.at(-1) as FakeLiveHandle
+  handle.tables.set('ssis.operations.list:0', liveTable('ssis.operations.list', []))
+  await act(async () => { handle.set({ status: 'live' }); handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [] }) })
+  await act(async () => button(host, 'Choose window').click())
+  expect(document.activeElement!.tagName).toBe('SELECT')
+  expect(popover()!.contains(document.activeElement)).toBe(true)
+  await act(async () => button(host, 'Filters').click())
+  expect(popover()).toBeNull()
   // The button says how many filters are on, and what is typed in the popover applies when it closes.
   await act(async () => button(host, 'Filters').click())
   await act(async () => button(popover()!, 'Failed').click())
@@ -678,7 +756,7 @@ it('moves no chip when a task narrows the messages, and names a warning in its o
 })
 
 it('leaves the messages room beside a long source name, in the page\'s grid as in a live run\'s', async () => {
-  const { operations, api, host, mount } = setup()
+  const { operations, api, live, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
@@ -687,9 +765,7 @@ it('leaves the messages room beside a long source name, in the page\'s grid as i
   await settle()
   const messages = grids.filter(({ label }) => label === 'Messages').at(-1)!
   expect(messages.startMost!.map((most, index) => most === undefined ? undefined : [messages.descriptor.columns[index]!.name, most]).filter(Boolean)).toEqual([['Source', 200]])
-  // The live grid names its columns by the catalogue's ids.
-  const live = liveProbes['ssis.execution.live'].tables!.find(table => table.id === 'messages')
-  expect(live!.columns.filter(column => Object.hasOwn(messagesMost, column.id)).map(column => column.name)).toEqual(['Source'])
+  expect((await liveMessages({ operations, api, live, mount })).filter(([, , most]) => most)).toEqual([['Source', undefined, 200]])
 })
 
 it('marks a section heading under the pointer by its fill alone, not a line under its arrow and another under its name', async () => {

@@ -267,7 +267,7 @@ export function timeline(model: Pick<SsisExecutionModel, 'overview' | 'tasks'>):
       ...task.percentComplete !== undefined ? { percentComplete: task.percentComplete } : {},
       ...placed ? { left: at(start), width: Math.max(0, at(effectiveEnd ?? start) - at(start)) } : {},
       ...placed && task.usualMs !== undefined ? { usualEnd: at(start + task.usualMs) } : {},
-      duration: liveMs === undefined ? '' : durationText(Math.round(liveMs / 1000)),
+      duration: liveMs === undefined ? '' : durationText(Math.floor(liveMs / 1000)),
       delta: task.failed ? 'failed' : running ? (task.percentComplete !== undefined ? `${task.percentComplete} %` : 'running') : delta === undefined || delta === 0 ? '' : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} s`,
       slower: delta !== undefined && delta > 0
     }

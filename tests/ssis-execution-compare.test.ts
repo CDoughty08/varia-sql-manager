@@ -17,6 +17,7 @@ import {
   SENSITIVE_SOURCE_UNCHANGED_LABEL,
   sortTaskCompareRows
 } from '../src/shared/ssis/execution-compare'
+import { durationText, executionSeconds } from '../src/shared/ssis/execution'
 import type { SsisExecutionModel, SsisExecutionTask } from '../src/shared/ssis/schema'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -144,8 +145,14 @@ describe('SSISDB execution compare engine', () => {
 
   it('writes durations as the other execution pages do, with tenths only under ten seconds', () => {
     expect([undefined, 0, 40, 420, 3000, 3300, 9960, 14_200, 188_000, 3_840_000].map(formatCompareDuration))
-      .toEqual(['—', '00:00:00', '00:00:00', '00:00:00.4', '00:00:03', '00:00:03.3', '00:00:10', '00:00:14', '00:03:08', '01:04:00'])
+      .toEqual(['—', '00:00:00', '00:00:00', '00:00:00.4', '00:00:03', '00:00:03.3', '00:00:09.9', '00:00:14', '00:03:08', '01:04:00'])
     expect([[-153_000, -81.4], [1300, 65], [40, 0.1]].map(([ms, percent]) => formatSignedDurationDelta(ms, percent))).toEqual(['−00:02:33 / −81%', '+00:00:01.3 / +65%', '00:00:00'])
+    // The whole seconds that passed, as a run's page and a package's list count them, never the nearest one.
+    const started = '2026-12-10T02:00:00.000Z', start = Date.parse(started)
+    for (const ms of [10_460, 14_900, 59_960, 188_700, 3_599_999]) {
+      const ended = new Date(start + ms).toISOString()
+      expect(formatCompareDuration(ms)).toBe(durationText(executionSeconds({ ...makeExecution({ id: 1 }).overview, started, ended })))
+    }
   })
 
   it('STRICT SECURITY INVARIANT: never reads, exposes, or leaks sensitive = 1 parameter values anywhere', () => {
@@ -856,6 +863,9 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     expect(changed.textContent).toMatch(/^Status changedSucceeded to FailedDuration delta\+00:00:15 \/ \+50%/)
     expect(changed.getAttribute('data-direction')).toBe('unknown')
     expect([...container.querySelectorAll('label')].map(item => item.textContent)).toEqual(['Changed only', 'Changed only'])
+    // Neither is a task that failed called slower or faster, in its bar or beside it.
+    expect([...container.querySelectorAll('.ssis-cmp-delta')].map(delta => delta.getAttribute('data-direction'))).toEqual(['unknown'])
+    expect([...container.querySelectorAll('.ssis-cmp-bar.is-right')].map(bar => bar.className)).toEqual(['ssis-cmp-bar is-right is-unknown'])
     // A task's outcome is the pill it is everywhere else, and one of anything is not plural.
     expect(container.querySelector('.ssis-cmp-status-change')!.querySelectorAll('.status-pill')).toHaveLength(2)
     expect(text).toContain('0 errors · 1 warning')

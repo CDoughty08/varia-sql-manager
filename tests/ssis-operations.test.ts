@@ -470,6 +470,45 @@ describe('Integration Services Operations documents', () => {
       expect(previewed()).toBe(86)
     } finally { vi.useRealTimers() }
   })
+  it('opens the run a double-click chose when a refresh replaces the list between its presses, and never another row\'s', async () => {
+    const { operations: service, panes } = operations()
+    panes.set({ ...panes.getSnapshot(), editor: true })
+    const id = service.open('c1', 'operations')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    const open = () => { let answer: unknown = 'waiting'; void service.selectedExecution(id).then(value => { answer = value?.executionId }); return () => answer }
+    vi.useFakeTimers()
+    try {
+      // The first press chose 102; the next sample is in, its keys still to be read, when the second press asks to open it.
+      grid.snapshot('102')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(10)
+      grid.unread('102')
+      expect(service.get(id)?.selected).toBeUndefined()
+      expect(service.executionSelected(id)).toBe(true)
+      const opened = open()
+      await vi.advanceTimersByTimeAsync(30)
+      expect(opened()).toBe('waiting')
+      grid.setKey('102')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(opened()).toBe(102)
+      // Another row took the place of the one chosen.
+      grid.unread('103')
+      const displaced = open()
+      grid.setKey('103')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(displaced()).toBeUndefined()
+      expect(service.executionSelected(id)).toBe(false)
+      // One that is never read opens nothing late.
+      grid.snapshot('104')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(10)
+      grid.unread('104')
+      const late = open()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(late()).toBeUndefined()
+    } finally { vi.useRealTimers() }
+  })
   it('never promotes a displaced row to preview or Stop while the selected execution leaves the grid', async () => {
     const { operations: service, api, panes } = operations({ 'integrationServices.confirmStop': false })
     panes.set({ ...panes.getSnapshot(), editor: true })

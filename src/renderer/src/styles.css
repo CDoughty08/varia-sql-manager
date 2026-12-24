@@ -5541,7 +5541,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 @media (forced-colors: active) { .activity-details-fields .activity-job-link { color: LinkText; } }
 /* The Integration Services document: the history bar over the shown place's frame. */
 .ssis-document { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-/* It holds the focus only between two runs' pages, while no control of either can. */
+/* It holds the focus only between two of its pages, while no control of either can. */
 .ssis-document:focus-visible { outline: none; }
 .ssis-monitor { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container: ssis-monitor / inline-size; }
 .ssis-monitor-body { flex: 1; min-height: 0; display: flex; }
@@ -5747,8 +5747,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Focus wins over the outlines that mark this run and the grid's run, which would otherwise hide where the keyboard is. */
 .ssis-history-bar:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
 /* A run's mark, in the row over the plot: This run ends at its bar's right edge, so the newest bar keeps it inside the plot.
-   The numbers of two compared runs lie over their bars and grow away from each other where the bars are narrower. */
+   The numbers of two compared runs lie over their bars and grow away from each other where the bars are narrower, with a gap
+   of their own: 1 and 2 of two neighbours never read as 12. */
 .ssis-history-mark { position: absolute; right: 0; bottom: var(--ssis-history-plot); min-width: 100%; text-align: center; color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; pointer-events: none; }
+.ssis-history-bar[data-compare-selected] > .ssis-history-mark { padding-inline: var(--varia-space-0); }
 .ssis-history-bar[data-compare-selected="right"] > .ssis-history-mark { right: auto; left: 0; }
 .ssis-timeline { display: grid; grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content; column-gap: var(--varia-space-3); row-gap: 1px; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-timeline.has-studio-col { grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content max-content; }

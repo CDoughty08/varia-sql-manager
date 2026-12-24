@@ -144,7 +144,7 @@ function rowPressed(event: { readonly target: EventTarget; readonly clientX: num
 /** Whether `element` is drawn (not in a hidden list, tab or workspace). */
 const drawn = (element: Element | null | undefined): element is HTMLElement => !!element && element.getClientRects().length > 0
 /**
- * Stop Operation's question, over the page beside the button that asks it, so nothing under it moves: Escape, Keep running
+ * Stop Operation's question, over the page beside the button that asks it, so nothing under it moves: Escape, Keep running,
  * a press elsewhere or another tab over the document leaves the operation alone. `root` is the document, drawn.
  */
 function StopQuestion({ state, root }: { readonly state: SsisOperationsState; readonly root: HTMLDivElement }) {
@@ -239,7 +239,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
   const clearAll = () => { setDrafts({ folder: '', project: '', package: '', caller: '' }); setClearSeq(seq => seq + 1); service.clearFilters(documentId) }
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const [unfolded, setUnfolded] = useState<'filters' | 'window' | undefined>(undefined)
-  const focusWindow = useCallback(() => findInWindows(`#${CSS.escape(windowFieldId(documentId))}`)?.focus(), [documentId])
+  const focusWindow = useCallback(() => findInWindows(`[id="${windowFieldId(documentId)}"]`)?.focus(), [documentId])
   useLayoutEffect(() => { if (unfolded === 'window') focusWindow() }, [unfolded, focusWindow])
   const connected = service.connected(documentId), page = useRef<HTMLDivElement>(null)
   // The tiles and filters stop with the connection: focus on one goes to the list, not nowhere.
@@ -642,7 +642,7 @@ function findTwin(page: HTMLElement, twin: Twin): HTMLElement | null {
 }
 /** Focus with nowhere to go for a moment: on the document, not on the page's body, until what takes it is drawn. */
 function parkFocus(root: HTMLElement | null | undefined): void {
-  if (!root) return
+  if (!root || root.ownerDocument.activeElement === root) return
   root.tabIndex = -1
   root.addEventListener('blur', () => root.removeAttribute('tabindex'), { once: true })
   root.focus({ preventScroll: true })
@@ -662,6 +662,38 @@ function KeepFocus({ held, keep }: { readonly held: boolean; readonly keep: (twi
   }, [])
   useLayoutEffect(() => { if (held) take() }, [held, take])
   useLayoutEffect(() => take, [take])
+  return null
+}
+
+/** Whether what had the focus went with the last page: it is on the body, on the document or on a control now off. */
+function focusLost(root: HTMLElement): boolean {
+  const active = root.ownerDocument.activeElement
+  return !active || active === root.ownerDocument.body || active === root || (root.contains(active) && active.matches(':disabled'))
+}
+/**
+ * A page led to (Back, Forward, Open, a crumb, a bar of the run history) takes the focus the page before it had: on its rows,
+ * else on its first control, once it is read. It comes after the pages, so a run's page led to from another run's has taken
+ * the focus already, on the same control.
+ */
+function StepFocus({ root, documentId, place, shadowed }: { readonly root: HTMLElement; readonly documentId: string; readonly place: SsisPlace; readonly shadowed: boolean }) {
+  const { operations, ssisPlaces } = useWorkbench()
+  const handle = place.kind === 'list' ? operations.handle(documentId) : undefined
+  const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
+  // The document drawn anew (its tab shown again) leaves the focus to what showed it.
+  const step = useRef({ key: place.key, lost: false })
+  useLayoutEffect(() => {
+    if (step.current.key !== place.key) step.current = { key: place.key, lost: focusLost(root) }
+    if (!step.current.lost) return
+    if (!focusLost(root)) { step.current.lost = false; return }
+    const read = ssisPlaces.get(place.key), probe = live.probes[operationsProbe]?.state
+    const reading = operations.connected(documentId) && !shadowed && (handle
+      ? live.status !== 'ended' && probe !== 'unavailable' && probe !== 'failing' && !handle.table(operationsProbe, 0)
+      : !read || (read.loading && !read.model))
+    if (reading) { parkFocus(root); return }
+    const target = root.querySelector<HTMLElement>('[role="grid"]') ?? root.querySelector<HTMLElement>('.document-actions button:not(:disabled)')
+    step.current.lost = false
+    target?.focus({ preventScroll: true })
+  })
   return null
 }
 
@@ -1147,11 +1179,11 @@ function PreviewPicker({ documentId, executionId, picking, disabled, onToggle, b
   </button>
 }
 
-/** What the preview's place says while it shows no run. */
+/** What the preview's place says while it shows no run, whether or not the list has one selected (Close and Back leave it so). */
 function previewPlaceholder({ label, selected }: SsisOperationsState, connected: boolean): { readonly title: string; readonly detail: string } {
-  if (!connected) return { title: 'No execution selected', detail: `Connect to ${label} again to preview its executions.` }
+  if (!connected) return { title: 'No preview open', detail: `Connect to ${label} again to preview its executions.` }
   if (selected?.type !== undefined && selected.type !== executionOperationType) return { title: 'Nothing to preview', detail: executionText.notExecution(selected.id) }
-  return { title: 'No execution selected', detail: 'Select an execution to preview its messages, tasks and details here.' }
+  return { title: 'No preview open', detail: 'Click an execution, or press Space on the selected one, to preview its messages, tasks and details here.' }
 }
 
 /** One Operations list and one transient detail, never a history step for each arrow key. */
@@ -1346,6 +1378,7 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
         <button type="button" className="ssis-tool" onClick={() => service.go(documentId, place)}>Focus run</button>
       </DocumentFrame>
       : <RunPage key="run" documentId={documentId} state={state} place={place} steps={steps} />}
+    {root && <StepFocus root={root} documentId={documentId} place={place} shadowed={shadowed} />}
     {root && <StopQuestion state={state} root={root} />}
   </div>
 }
