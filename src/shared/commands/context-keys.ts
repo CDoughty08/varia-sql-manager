@@ -6,7 +6,6 @@ import { scriptAsTitleKeys, scriptVerbContextKey, scriptVerbs, scriptVerbSpecs, 
 import { ssisVerbContextKey, ssisVerbs, ssisVerbSpecs, type SsisVerbContextKey } from '../ssis/catalog.ts'
 import { providerIds } from '../providers.ts'
 import { workspaceIds } from '../workspace.ts'
-import { agentRoleValues } from '../agent/profile.ts'
 
 /**
  * `static` keys never change while the app runs, `state` keys come from service snapshots, `focus` keys from the
@@ -225,10 +224,6 @@ export const contextKeys = {
   explorerSelectionModifiable: { type: 'boolean', scope: 'state', description: 'The selected Object Explorer node offers Modify: a T-SQL stored procedure, function, or trigger.' },
   explorerSelectionPeekable: { type: 'boolean', scope: 'state', description: 'The selected Object Explorer node is of a kind Peek describes (`peekKinds` in `src/shared/explorer/peek.ts` or `bigQueryPropertyKinds` in `src/shared/bigquery/objects.ts`).' },
   explorerSelectionDependencies: { type: 'boolean', scope: 'state', description: 'The selected Object Explorer node offers View Dependencies (`dependencyKinds` in `src/shared/explorer/dependencies.ts`).' },
-  explorerSelectionAgentRole: {
-    type: 'enum', scope: 'state', values: ['', ...agentRoleValues],
-    description: "Always '' for now: Object Explorer does not read the login's SQL Server Agent role, so no `when` clause may depend on this key. The other values are the roles `agentRoleOf` (`src/shared/agent/profile.ts`) gives for the selected node's server."
-  },
   ...actionKeys,
   ...ssisVerbKeys,
   explorerLoading: { type: 'boolean', scope: 'state', description: 'Object Explorer is loading or waiting to load nodes.' },
@@ -275,10 +270,6 @@ export const contextKeys = {
   explorerNodePinned: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for an Object Explorer object that is currently pinned to Server Favorites.' },
   explorerPinnedFolder: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for the synthetic ★ Pinned (N) folder under a connected server.' },
   explorerConnectionFolder: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for a Connection Folder group header in Object Explorer.' },
-  agentRole: {
-    type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', ...agentRoleValues],
-    description: "Always '' for now, as `explorerSelectionAgentRole` is: no menu item may depend on it. The other values are the roles `agentRoleOf` (`src/shared/agent/profile.ts`) gives for the server of the node the menu is for."
-  },
   outputView: { type: 'enum', scope: 'target', menu: 'output.context', values: ['grid', 'messages', 'live', ''], description: "The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list)." },
   outputGridTransposable: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set." },
   outputGridBare: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a results grid drawn bare (Peek's rows): Pivot, Compare and the close commands are not offered for it." },

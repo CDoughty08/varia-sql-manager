@@ -39,6 +39,129 @@ describe('shared control styles', () => {
     expect(value(':is(.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible))', 'box-shadow')).toContain(red)
   })
 
+  it('frames a tab\'s rename box once, inside the strip that would cut a ring around it', () => {
+    expect([value('.tab-rename', 'border-color'), value('.tab-rename:focus-visible', 'outline'), value('.editor-groups .dv-tab:has(.tab-rename)::after', 'display')]).toEqual(['var(--varia-focusBorder)', 'none', 'none'])
+    const forced = rules.find(({ selector, at }) => selector === '.tab-rename:focus-visible' && at.some(rule => rule.includes('forced-colors')))
+    expect(forced?.declarations.map(({ property, value: set }) => `${property}: ${set}`)).toEqual(['outline: 1px solid Highlight', 'outline-offset: -1px'])
+  })
+
+  it('drops words, not letters, from Object Explorer\'s footer when the pane is narrow', () => {
+    expect(value('.explorer-footer', 'container-type')).toBe('inline-size')
+    const narrow = rules.filter(({ selector, at }) => selector.startsWith('.explorer-') && at.some(rule => rule.startsWith('@container (')))
+    expect(narrow.map(({ selector, at, declarations }) => [at.at(-1), selector, ...declarations.map(({ property, value: set }) => `${property}: ${set}`)])).toEqual([
+      ['@container (width < 270px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-noun', 'display: none'],
+      ['@container (width < 216px)', '.explorer-freshness-scope, .explorer-freshness-separator', 'display: none'],
+      ['@container (width < 216px)', '.explorer-freshness .stale-badge', 'max-width: 100%'],
+      // The count still says that it counts connected servers, by the dot their rows have.
+      ['@container (width < 216px)', '.explorer-freshness ~ .explorer-servers > .oe-dot', 'display: inline-block'],
+      ['@container (width < 216px)', '.explorer-freshness ~ .explorer-servers .explorer-servers-state', 'position: absolute', 'clip-path: inset(50%)'],
+      // Beside the longer live notice the name goes sooner.
+      ['@container (width < 300px)', '.explorer-freshness:has(~ .explorer-live[data-state="waiting"]) > :is(.explorer-freshness-scope, .explorer-freshness-separator)', 'display: none'],
+      ['@container (width < 300px)', '.explorer-freshness:has(~ .explorer-live[data-state="waiting"]) > .stale-badge', 'max-width: 100%']
+    ])
+    // Beside a long name only the name gives way: a badge that shrank with it would lose its last letters to an ellipsis.
+    expect(value('.explorer-freshness .stale-badge', 'flex')).toBe('none')
+  })
+
+  it('gives an empty editor group\'s message the whole group to center in', () => {
+    expect(['display', 'flex-direction', 'height'].map(property => value('.editor-empty', property))).toEqual(['flex', 'column', '100%'])
+    expect(value('.empty-state', 'flex')).toMatch(/^1\b/)
+  })
+
+  it('draws a document tab\'s ring over the tab, whose fill cannot cover it, and clear of the dividers beside its strip', () => {
+    const tab = '.editor-groups .dv-tab', ring = `${tab}:is(:focus-visible, [data-menu-target])::after`
+    expect([value(`${tab}:focus-visible::after`, 'outline'), value(`${tab}:focus-visible::after`, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder) !important', '-2px'])
+    expect([value(ring, 'position'), value(ring, 'z-index'), value(ring, 'inset')]).toEqual(['absolute', '5', 'var(--tab-ring-top, 0px) 0 0 var(--tab-ring-left, 0px)'])
+    expect(value(`${tab}:focus-visible, ${tab}[data-menu-target]`, 'outline')).toBe('none')
+    // A floating pill's ring follows the pill, and an inactive tab that is faded at rest has its ring and name in full.
+    const pill = '.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container', pillRing = `${pill} .dv-tab:is(:focus-visible, [data-menu-target])::after`
+    expect([value(pillRing, 'inset'), value(pillRing, 'border-radius')]).toEqual([value(`${pill} .dv-tab`, 'padding'), value(`${pill} .query-tab`, 'border-radius')])
+    expect([value(pillRing, 'inset'), value(pillRing, 'border-radius')]).toEqual(['2px', 'var(--varia-radius-sm)'])
+    expect(value('.editor-groups[data-tab-style] .dv-tabs-container .dv-tab:focus-visible .query-tab', 'opacity')).toBe('1')
+  })
+
+  it('gives the "… N more" cell the dividers of the tabs beside it: square, with a line on the right and below only', () => {
+    expect(['border', 'border-width', 'border-radius'].map(property => value('.query-shelf-more', property))).toEqual(['0 solid var(--varia-documentTabs-border)', '0 1px 1px 0', '0'])
+    // Pills have no divider between them.
+    expect([value('.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab', 'border-right'), value('.editor-groups[data-tab-style="floatingPill"] .query-shelf-more', 'border-right-width')]).toEqual(['0', '0'])
+    expect([value('.query-tab', 'border-right'), value('.editor-groups .query-shelves-header::before', 'border-bottom')]).toEqual(Array(2).fill('1px solid var(--varia-documentTabs-border)'))
+  })
+
+  it('lets the line under a shelf show along its tabs: no fill of Dockview\'s, and a tab\'s own ends above it', () => {
+    for (const group of ['activegroup', 'inactivegroup']) for (const panel of ['visiblepanel', 'hiddenpanel']) expect(value('.varia-dock.editor-groups', `--dv-${group}-${panel}-tab-background-color`)).toBe('transparent')
+    // Not while a server is dragged over the tab, whose border would lose its bottom edge; and the rule a drop draws above the tab stays in view.
+    const clips = rules.filter(({ selector, declarations }) => selector.includes('[data-shelf-foot]') && declarations.some(({ property }) => property === 'clip-path')).map(({ selector }) => selector)
+    const clipped = '.editor-groups .dv-tab[data-shelf-foot]:not([data-server-drop]) .query-tab:not(.active)'
+    expect(clips).toEqual([clipped, '.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab'])
+    expect(value('.editor-groups .dv-tab[data-server-landing] .query-tab::before', 'top')).toBe('-2px')
+    expect(value(clipped, 'clip-path')).toBe('inset(-2px 0 1px)')
+    // A pill ends above the line by itself, and a stripe at a tab's foot moves up instead of losing half of its height.
+    expect(value('.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab', 'clip-path')).toBe('none')
+    expect(value('.editor-groups[data-tab-style="contrastSplit"] .dv-tabs-container .dv-tab[data-shelf-foot] .query-tab:not(.active)::after', 'bottom')).toBe('1px')
+    expect(value('.dv-tab-ghost-drag:has(.query-tab)', 'background')).toBe('var(--varia-documentTabs-background) !important')
+  })
+
+  it('shows one highlight where a docked panel lands, and the whole ring of a check box at the edge of its cell', () => {
+    expect(value('[data-dock-landing] :is(.dv-drop-target-selection, .dv-drop-target-anchor)', 'visibility')).toBe('hidden !important')
+    expect(value('.recovery-grid td:first-child', 'overflow')).toBe('visible')
+  })
+
+  it('keeps the name in a narrow document tab: unpinned Pin gives up its place and the text keeps its distance from the edge', () => {
+    const narrow = (selector: string) => rules.filter(rule => rule.at.some(at => at.includes('width < 140px')) && rule.selector === selector).flatMap(rule => rule.declarations)
+    expect(narrow('.query-tab:not([data-pinned]) .tab-pin')).toEqual([expect.objectContaining({ property: 'display', value: 'none' })])
+    expect(narrow('.query-tab .tab-select')).toEqual([expect.objectContaining({ property: 'padding-inline', value: '6px var(--varia-space-0)' })])
+  })
+
+  it('gives a query in the list of hidden tabs the icon its tab has: the tint of its language, and what the icon options and forced colors make of it', () => {
+    const icon = (selector: string, property: string, from = base) => from.filter(rule => selectorAlternatives(rule.selector).includes(`${selector} .tab-icon`)).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    for (const [dialect, token] of [['tsql', 'tsql'], ['bigquery', 'bigquery'], ['cross', 'crossEngine']]) {
+      expect([`.query-tab[data-dialect="${dialect}"]`, `.query-shelf-overflow > [data-dialect="${dialect}"]`].map(selector => icon(selector, 'color')), dialect).toEqual(Array(2).fill(`var(--varia-documentTabs-${token}IconForeground)`))
+    }
+    const plain = '.editor-groups[data-icon-tint="monochrome"]', off = '.editor-groups[data-dialect-icons="false"]'
+    expect([`${plain} .query-tab[data-dialect]`, `${plain} .query-shelf-overflow > button[data-dialect]`].map(selector => icon(selector, 'color'))).toEqual(Array(2).fill('var(--varia-documentTabs-iconForeground)'))
+    expect([`${off} .query-tab[data-query]`, `${off} .query-shelf-overflow > [data-dialect]`].map(selector => icon(selector, 'display'))).toEqual(['none', 'none'])
+    const system = rules.filter(({ at }) => at.some(rule => rule.includes('forced-colors')))
+    expect(['.query-tab[data-dialect]', '.editor-groups .query-shelf-overflow > [data-dialect]'].map(selector => [icon(selector, 'color', system), icon(selector, 'forced-color-adjust', system)])).toEqual(Array(2).fill(['inherit', 'auto']))
+  })
+
+  it('never fades a document tab under the pointer more than at rest', () => {
+    expect(value('.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover', 'opacity')).toBe('max(0.94, var(--tab-inactive-opacity))')
+  })
+
+  it('fills a document tab under the pointer in every tab style', () => {
+    expect(value('.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover', 'background')).toBe('var(--varia-list-hoverBackground)')
+  })
+
+  it('lets the compass show through the dragged tab', () => {
+    const ghost = rules.filter(({ selector }) => selector.includes('.docking-compass:not([hidden])') && selector.endsWith('~ .dv-tab-ghost-drag')).flatMap(({ declarations }) => declarations)
+    expect(ghost).toEqual([expect.objectContaining({ property: 'opacity', value: expect.stringMatching(/^\.4\b/) })])
+  })
+
+  it('never cuts a preset environment on a document tab without a session, while a custom one keeps its widest size', () => {
+    expect(value('.query-tab .environment-tag[data-place="tab"]:not([data-custom], :has(~ .tab-sid))', 'flex-shrink')).toBe('0')
+    expect(value('.environment-tag[data-place="tab"]', 'max-width')).toBe('10em')
+  })
+
+  it('keeps the layout dialog\'s size while its notes come and go', () => {
+    expect(value('.layout-line', 'min-height')).toBeDefined()
+    expect(value('.layout-outcome', 'height')).toBeDefined()
+  })
+
+  it('dims the layout dialog\'s buttons while an action runs, and draws no outline around the dialog itself', () => {
+    const busy = '.layout-dialog .ui-button[aria-disabled="true"]'
+    expect([value(busy, 'opacity'), value(busy, 'cursor')]).toEqual(['.5', 'default'])
+    const forced = rules.find(({ selector, at }) => selector === busy && at.some(rule => rule.includes('forced-colors')))
+    expect(forced?.declarations.map(({ property, value: set }) => `${property}: ${set}`)).toEqual(['color: GrayText', 'opacity: 1'])
+    const dialog = base.filter(({ selector }) => selectorAlternatives(selector).includes('.connection-modal.layout-dialog:focus'))
+    expect(dialog.flatMap(({ declarations }) => declarations.map(({ property, value: set }) => `${property}: ${set}`))).toEqual(['outline: none'])
+  })
+
+  it('keeps a query tab\'s name on its first line before there is a second, and centers the names of tabs that never get one', () => {
+    const centered = base.filter(({ selector }) => selector.includes('.tab-title:only-child')).map(({ selector }) => selector)
+    expect(centered).toHaveLength(2)
+    for (const selector of centered) expect(selector).toMatch(/^\.query-tab:not\(\[data-query\]\) /)
+  })
+
   it('draws one focus ring in the accent, inside every control but those with no room for it or an accent fill', () => {
     const ring = '2px solid var(--varia-focusBorder)', controls = 'button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible'
     // The zero-weight rule replaces the browser's ring wherever no rule of ours applies, and hides none that is set.
@@ -267,7 +390,6 @@ describe('forced colors', () => {
     const marked = new Set(allRules.filter(({ at, declarations }) => at.includes('@media (forced-colors: active)') && declarations.some(({ value }) => /Highlight|CanvasText/.test(value)))
       .flatMap(({ selector }) => selectorAlternatives(selector)).flatMap(stateOf))
     const shownOtherwise = new Set([
-      '.plan-menu-item[aria-checked="true"]', // a check mark
       '.monaco-preview-indent.is-active', // a picture of the editor's indentation guide
       '.ssis-port-badge-btn.is-pressed', // also an .ssis-run-btn.is-pressed
       '.title-bar-menus *.active' // marked by its aria-expanded

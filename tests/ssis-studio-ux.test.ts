@@ -428,7 +428,7 @@ describe('SSIS Studio wide-screen and narrow-pane parameter and variable editor 
         protectionLevel: 'DontSaveSensitive' as const,
         requiresPassword: false,
         locked: false,
-        scopes: [{ id: 'pkg', name: 'Alpha', kind: 'package' as const, path: 'Package' }],
+        scopes: [{ id: 'pkg', name: 'Alpha', kind: 'package' as const, path: 'Package' }, { id: 'loop', name: 'Load Regions', kind: 'container' as const, path: 'Package\\Load Regions' }],
         variables: [{
           id: 'v1',
           dtsId: '{11111111-1111-4111-8111-111111111111}',
@@ -462,6 +462,12 @@ describe('SSIS Studio wide-screen and narrow-pane parameter and variable editor 
       expect(varsHost.querySelectorAll('table.ssis-vars-grid colgroup col').length).toBe(7)
       expect(varsHost.querySelector('input.ssis-val-input')).not.toBeNull()
     })
+    // The scope is said once, by its list, and the pane's main action never folds into More actions.
+    const scopeCell = varsHost.querySelector('.ssis-scope-cell')!
+    expect(scopeCell.querySelector('.ssis-pill')).toBeNull()
+    expect(scopeCell.querySelector('select')!.title).toBe('Package scope: Package')
+    const add = [...varsHost.querySelectorAll('button')].find(button => button.textContent === 'Add Variable')!
+    expect(add.hasAttribute('data-overflow-item')).toBe(false)
 
     const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(styles).toMatch(/\.ssis-grid-input\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;[^}]*flex:\s*1 1 0;/)

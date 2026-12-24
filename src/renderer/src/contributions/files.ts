@@ -3,7 +3,7 @@ import type { ApiResult, RecentFile, VariaApi } from '../../../shared/contracts'
 import { shortenPath } from '../../../shared/files/recent'
 import { browserTimers, type Timers } from '../core/timers'
 import { nextFrame } from '../core/frame'
-import { focusWhenDrawn } from '../core/modal'
+import { focusHeld, focusWhenDrawn } from '../core/modal'
 import type { CommandArgs, Disposable, ExternalStore } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import type { FileService } from '../services/files'
@@ -42,6 +42,8 @@ export function filesContribution({ files, commands, documents, context, explore
     const idx = list.findIndex(doc => doc.id === keepId)
     return idx < 0 ? [] : list.slice(idx + 1).filter(doc => !doc.pinned).map(doc => doc.id)
   }
+  // Pinned tabs stay, as in Close to the Right and SSIS Studio.
+  const sqlTabsBeside = (keepId: string): string[] => documents.getSnapshot().documents.filter(document => document.id !== keepId && !document.pinned).map(document => document.id)
   const ssisTabsToRight = (keepId: string): string[] => {
     if (!ssisDocuments || !keepId) return []
     const groupDocs = ssisEditorGroups?.groupOf?.(keepId)?.documents
@@ -117,9 +119,11 @@ export function filesContribution({ files, commands, documents, context, explore
     }
     const target = context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined
     if (refused(sqlServer, target?.connectionId ?? documents.active?.connectionId)) return
-    if (!target) { files.newFile(undefined, undefined, sql); return }
-    if (!files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql)) return
-    // Focus stays in the tree otherwise; SSMS puts it in the new query window.
+    if (!(target ? files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql) : files.newFile(undefined, undefined, sql))) return
+    // Focus stays in the tree, or on the tab last clicked, otherwise; SSMS puts it in the new query window. At once, so the
+    // next key is typed there; and again a frame later, when a palette or menu has closed and given focus back, or the
+    // closed Query Editor panel shows the new query.
+    if (!focusHeld()) documents.focusActive()
     focusWhenDrawn(nextFrame, () => documents.focusActive(), { preserveUserInput: true })
   }
   const listed = (id: string) => !!recentFiles?.getSnapshot().some(file => file.id === id)
@@ -179,7 +183,7 @@ export function filesContribution({ files, commands, documents, context, explore
           const keep = ssisTabOf(args)
           return !!keep && !!ssisDocuments.get(keep) && ssisDocuments.getSnapshot().documents.some(d => d.id !== keep && !d.pinned)
         }
-        return files.canRun() && !!documents.get(tabOf(args))
+        return files.canRun() && !!documents.get(tabOf(args)) && sqlTabsBeside(tabOf(args)).length > 0
       },
       run: async args => {
         if (inSsis(args)) {
@@ -187,8 +191,7 @@ export function filesContribution({ files, commands, documents, context, explore
           if (keep && ssisDocuments) await ssisDocuments.closeOthers(keep)
           return
         }
-        const keep = tabOf(args)
-        await files.closeMany(documents.getSnapshot().documents.flatMap(document => document.id === keep ? [] : [document.id]))
+        await files.closeMany(sqlTabsBeside(tabOf(args)))
       }
     }),
     commands.register('file.closeToRight', {

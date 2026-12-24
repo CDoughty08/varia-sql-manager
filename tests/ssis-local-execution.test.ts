@@ -382,7 +382,7 @@ describe('PR 5B — ssis.localRun LongRun scope isolation (close/reload guarded;
 })
 
 describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () => {
-  it('renders RunBar controls, Run Selected (N), Pause at Start toggle, status chip, and filterable Output dock', () => {
+  it('renders RunBar controls, Run Selected, Pause at Start toggle, status chip, and filterable Output dock', () => {
     const onStop = vi.fn()
     const runBarHost = mountUi(createElement(RunBar, {
       status: 'running',
@@ -400,7 +400,13 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     }))
 
     expect(runBarHost.textContent).toContain('Run Package')
-    expect(runBarHost.textContent).toContain('Run Selected (2)')
+    // The count is in the tooltip: in the label it moved every button after it as the selection changed.
+    const runSelected = Array.from(runBarHost.querySelectorAll('button')).find(btn => btn.textContent?.startsWith('Run Selected'))!
+    expect(runSelected.textContent).toBe('Run Selected')
+    expect(runSelected.title).toContain('2')
+    // In a narrow bar it folds into More actions, so that running the package and stopping it stay in view.
+    const folds = (label: string) => Array.from(runBarHost.querySelectorAll('button')).find(btn => btn.textContent === label)!.hasAttribute('data-overflow-item')
+    expect(['Run Package', 'Run Selected', 'Stop'].map(folds)).toEqual([false, true, false])
     expect(runBarHost.textContent).toContain('Pause at Start')
     expect(runBarHost.textContent).toContain('Running')
     expect(runBarHost.querySelector('[data-testid="ssis-run-elapsed"]')).toBeTruthy()

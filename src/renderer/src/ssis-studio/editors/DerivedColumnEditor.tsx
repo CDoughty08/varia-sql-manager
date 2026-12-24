@@ -191,6 +191,7 @@ export default function DerivedColumnEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: component.refId,
       targetLabel: config.name || component.name,
       propertyName: row.action === 'replace' ? `Replace ${row.replaceColumnName || row.name}` : row.name || 'Derived Column',
       initialExpression: row.expression,

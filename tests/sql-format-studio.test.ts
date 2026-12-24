@@ -58,6 +58,8 @@ import type { QueryDocument } from '../src/renderer/src/documents'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import type { editor } from 'monaco-editor'
 import * as monacoApi from 'monaco-editor/editor/editor.api.js'
+import { stylesheetRules } from './fixtures/css-rules'
+import { cpuNow } from './fixtures/cpu-clock'
 
 describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret Picker', () => {
   it('exposes exactly 12 Essentials rules and UI metadata + Before/After snippets for every rule', () => {
@@ -365,6 +367,30 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
     }
   })
 
+  it('FormatProfileWidget names the base profile, shows two lines of a description and one focus outline', () => {
+    const container = document.createElement('div')
+    const fakeEditor = { getPosition: () => null, getContainerDomNode: () => container, addContentWidget: vi.fn(), removeContentWidget: vi.fn(), focus: vi.fn() }
+    const custom = { ...BUILT_IN_FORMAT_PROFILES[0]!, id: 'own', name: 'Own', builtIn: false, extends: 'gone' }
+    const widget = new FormatProfileWidget(fakeEditor as unknown as editor.IStandaloneCodeEditor, {
+      resolution: { dialect: 'tsql', profileId: 'varia-calm', profileName: 'Varia Calm Pro', source: 'global', resolved: resolveProfile('varia-calm', BUILT_IN_FORMAT_PROFILES), connectionKey: null, folderResolution: null },
+      profiles: [...BUILT_IN_FORMAT_PROFILES, custom], hasSelection: false, onFormat: vi.fn(), onSetDefault: vi.fn(), onOpenStudio: vi.fn()
+    })
+    const row = (id: string) => widget.getDomNode().querySelector<HTMLElement>(`[data-profile-id="${id}"]`)!
+    const base = BUILT_IN_FORMAT_PROFILES.find(profile => profile.id === 'varia-calm')!
+    const child = BUILT_IN_FORMAT_PROFILES.find(profile => profile.extends === 'varia-calm' && profile.description)!
+    expect(row(child.id).querySelector('.format-profile-widget-badge')!.textContent).toBe(`extends ${base.name}`)
+    // A base that is no longer there has only its id.
+    expect(row('own').querySelector('.format-profile-widget-badge')!.textContent).toBe('extends gone')
+    expect(row(child.id).querySelector<HTMLElement>('.format-profile-widget-item-desc')!.title).toBe(child.description)
+    expect(widget.getDomNode().querySelector('.format-profile-widget-hint')!.textContent).toMatch(/ · Esc Close$/)
+    const styles = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).map(item => [item.property, item.value]))
+    expect(styles('.format-profile-widget-item-desc')).toMatchObject({ '-webkit-line-clamp': '2', display: '-webkit-box' })
+    expect(styles('.format-profile-widget-item-desc')).not.toHaveProperty('white-space')
+    // Monaco outlines focused tabindex elements with three classes' weight.
+    expect(styles('.monaco-editor .format-profile-widget .format-profile-widget-list:focus')).toEqual({ outline: 'none' })
+    widget.dispose()
+  })
+
   it('FormatProfileWidget disposes on model change, editor dispose, widget blur, and S Studio shortcut (M4)', async () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -437,6 +463,24 @@ describe('SQL Formatter Studio catalog, enablement, split cache, reset & Caret P
     w4.getDomNode().dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true }))
     expect(onOpenStudio).toHaveBeenCalledTimes(1)
     expect(m4.removeContentWidget).toHaveBeenCalledWith(w4)
+
+    // 5. A press outside closes it, and gives the keyboard it held back to the editor, as Escape does
+    const elsewhere = document.body.appendChild(document.createElement('button'))
+    for (const held of [true, false]) {
+      const m5 = createEditorMock()
+      const w5 = new FormatProfileWidget(m5.fakeEditor, {
+        resolution, profiles: BUILT_IN_FORMAT_PROFILES, hasSelection: false,
+        onFormat: vi.fn(), onSetDefault: vi.fn(), onOpenStudio: vi.fn()
+      })
+      container.append(w5.getDomNode())
+      w5.afterRender(2)
+      if (!held) elsewhere.focus()
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      expect(m5.removeContentWidget).toHaveBeenCalledWith(w5)
+      expect(m5.fakeEditor.focus).toHaveBeenCalledTimes(held ? 1 : 0)
+      w5.getDomNode().remove()
+    }
+    elsewhere.remove()
     container.remove()
   })
 
@@ -3359,13 +3403,13 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     const largeTimes: number[] = []
     let lastLargeDiff: ReturnType<typeof buildAttributedDiff> = []
     for (let i = 0; i < 5; i++) {
-      const tSmall = performance.now()
+      const tSmall = cpuNow()
       buildAttributedDiff(small.source, small.formatted, opts, 'tsql', undefined, allClasses)
-      smallTimes.push(performance.now() - tSmall)
+      smallTimes.push(cpuNow() - tSmall)
 
-      const tLarge = performance.now()
+      const tLarge = cpuNow()
       lastLargeDiff = buildAttributedDiff(large.source, large.formatted, opts, 'tsql', undefined, allClasses)
-      largeTimes.push(performance.now() - tLarge)
+      largeTimes.push(cpuNow() - tLarge)
     }
     smallTimes.sort((a, b) => a - b)
     largeTimes.sort((a, b) => a - b)

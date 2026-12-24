@@ -29,10 +29,13 @@ import {
 } from '../../core/pixi-canvas'
 import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
-import { fit, intersects, viewport, zoomAt, type Camera, type Rect } from '../../plans/geometry'
+import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
+import { computeFitCamera, computeResetCamera, needsRefit, type CanvasCamera } from './canvas-overlays'
 import {
   CONTAINER_HEADER_HEIGHT,
+  CONTAINER_ICON_LEFT,
+  CONTAINER_TITLE_LEFT,
   PORT_RADIUS,
   collectDescendantIds,
   hitTestScene,
@@ -50,6 +53,7 @@ import {
   DF_CARD_HEADER_HEIGHT,
   DF_PORT_RADIUS,
   buildLineageHighlightSets,
+  lineageDims,
   componentsInMarquee,
   hitTestDataFlowScene,
   type DataFlowHitTarget,
@@ -116,7 +120,9 @@ export interface SsisCanvasOptions {
   resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   renamingNodeId?: string | null
   fitTopInset?: number
-  camera?: Camera
+  /** What the minimap takes of the bottom-right corner now (nothing while hidden), so zoom-to-fit keeps clear of it. */
+  minimapSize?(): { readonly width: number; readonly height: number } | undefined
+  camera?: CanvasCamera
   interactionMode: 'select' | 'pan'
   readonly platform?: Platform
   /** Whether the hosting sub-tab starts active (default `true`). When `false`, WebGL allocation is deferred until `setActive(true)`. */
@@ -129,7 +135,7 @@ export interface SsisCanvasOptions {
   onConnect(fromNodeId: string, toNodeId: string): void
   onDoubleClickNode(nodeId: string): void
   onDoubleClickConstraint(constraintId: string): void
-  onCameraChanged(camera: Camera, viewportWidth: number, viewportHeight: number, userInitiated: boolean): void
+  onCameraChanged(camera: CanvasCamera, viewportWidth: number, viewportHeight: number, userInitiated: boolean): void
   onInitialized?(): void
   onFailed(): void
 }
@@ -139,6 +145,8 @@ const gridPitch = 18
 const gridDotRadius = 1.15
 const gridTileSize = 36
 const zoomSettleMs = 140
+/** The height of capitals in a UI font, as a share of its size. */
+const CAP_HEIGHT = 0.7
 const minCardTitleWidth = 64
 const dashLen = 6
 const dashGap = 4
@@ -155,18 +163,6 @@ function scaleBandOf(scale: number): number {
   if (scale < 0.3) return 1
   if (scale < 0.35) return 2
   return 3
-}
-
-/** Computes the zoom-to-fit camera with an optional top inset (applied only on viewports taller than 180px). */
-export function computeFitCamera(bounds: Rect, width: number, height: number, fitTopInset = 0): Camera {
-  const topInset = height > 180 ? fitTopInset : 0
-  const fitted = fit(bounds, Math.max(120, width), Math.max(120, height - topInset))
-  const clampedScale = Math.max(0.2, Math.min(1.0, fitted.scale))
-  return {
-    scale: clampedScale,
-    x: Math.round((width - bounds.width * clampedScale) / 2 - bounds.x * clampedScale),
-    y: Math.round(topInset + (height - topInset - bounds.height * clampedScale) / 2 - bounds.y * clampedScale)
-  }
 }
 
 export class SsisCanvasEngine {
@@ -192,6 +188,7 @@ export class SsisCanvasEngine {
   private readonly toned = new Map<string, TextStyle>()
   private readonly fitted = new Map<string, string>()
   private readonly measured = new Map<string, number>()
+  private readonly ascents = new Map<string, number>()
   private pool?: LabelPool<Text>
   private readonly iconTextures = new ComponentIconTextureCache({
     onTextureReady: () => {
@@ -212,7 +209,7 @@ export class SsisCanvasEngine {
   })
   private iconPool?: LabelPool<Sprite>
 
-  private camera: Camera
+  private camera: CanvasCamera
   private cameraRequested: boolean
   private placed = false
   private disposed = false
@@ -322,8 +319,10 @@ export class SsisCanvasEngine {
           this.placed = true
           if (this.cameraRequested) this.moveCamera(this.camera, true, false)
           else this.zoomToFit(false)
+          this.refit()
           return false
         }
+        if (this.refit()) return false
         this.options.onCameraChanged({ ...this.camera }, width, height, false)
       },
       onInitialized: () => {
@@ -419,6 +418,7 @@ export class SsisCanvasEngine {
     this.overlayDirty = true
     this.syncLiveTelemetry()
     this.invalidate()
+    this.refit()
   }
 
   updateDataFlow(
@@ -454,6 +454,7 @@ export class SsisCanvasEngine {
     this.overlayDirty = true
     this.syncLiveTelemetry()
     this.invalidate()
+    this.refit()
   }
 
   colors(colors: SsisCanvasColors): void {
@@ -463,7 +464,7 @@ export class SsisCanvasEngine {
     this.invalidate()
   }
 
-  getCamera(): Camera {
+  getCamera(): CanvasCamera {
     return { ...this.camera }
   }
 
@@ -471,9 +472,10 @@ export class SsisCanvasEngine {
     return { width: this.width, height: this.height }
   }
 
-  setCamera(camera: Camera, notify = true): void {
+  setCamera(camera: CanvasCamera, notify = true): void {
     this.cameraRequested = true
     this.moveCamera(camera, notify, true)
+    this.refit()
     this.host.requestRehydrate()
   }
 
@@ -483,15 +485,22 @@ export class SsisCanvasEngine {
   }
 
   resetZoom(): void {
-    this.zoomAbout(this.width / 2, this.height / 2, 1 / this.camera.scale)
+    const nodes = this.options.dataFlow ? this.options.dataFlow.scene.components : this.options.scene.nodes
+    this.moveCamera(computeResetCamera(this.camera, { width: this.width, height: this.height }, nodes, this.contentBounds(), this.options.fitTopInset ?? 0, this.options.minimapSize?.()), true, true)
     this.host.requestRehydrate()
+  }
+
+  /** Ends a connector drag. Nothing tracks the hovered port during one, so the port it started on would stay lit. */
+  private endConnectDrag(): void {
+    this.connectDrag = undefined
+    this.hoveredPort = null
   }
 
   /** Cancels any active pan, node drag, connector drag, or marquee drag (e.g., on Escape). Returns true if an interaction was cancelled. */
   cancelInteraction(): boolean {
     let hadActiveDrag = false
     if (this.panDrag) { this.panDrag = undefined; hadActiveDrag = true }
-    if (this.connectDrag) { this.connectDrag = undefined; hadActiveDrag = true }
+    if (this.connectDrag) { this.endConnectDrag(); hadActiveDrag = true }
     if (this.nodeDrag) { this.nodeDrag = undefined; hadActiveDrag = true }
     if (this.marqueeDrag) { this.marqueeDrag = undefined; hadActiveDrag = true }
     if (!hadActiveDrag) return false
@@ -502,9 +511,29 @@ export class SsisCanvasEngine {
   }
 
   zoomToFit(userInitiated = true): void {
-    const b = this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
-    this.moveCamera(computeFitCamera(b, this.width, this.height, this.options.fitTopInset ?? 0), true, userInitiated)
+    const bounds = this.contentBounds(), width = this.width, height = this.height
+    if (this.isEmpty()) this.moveCamera({ x: 0, y: 0, scale: 1 }, true, userInitiated)
+    else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.options.fitTopInset ?? 0, this.options.minimapSize?.()), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
     if (userInitiated) this.host.requestRehydrate()
+  }
+
+  private contentBounds(): Rect {
+    return this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
+  }
+
+  /** An empty scene still has bounds, which are no content to fit: its first item is to appear at 100%. */
+  private isEmpty(): boolean {
+    const { dataFlow, scene } = this.options
+    const items = dataFlow ? dataFlow.scene.components : scene.nodes, annotations = dataFlow ? dataFlow.scene.annotations : scene.annotations
+    return items.length === 0 && !annotations?.length
+  }
+
+  /** Keeps a fitted diagram fitted when its canvas changes size (a split, a pane, another window). */
+  private refit(): boolean {
+    if (!this.placed || this.panDrag || this.nodeDrag || this.marqueeDrag || this.connectDrag) return false
+    if (!needsRefit(this.camera.fit, this.contentBounds(), this.width, this.height)) return false
+    this.zoomToFit(false)
+    return true
   }
 
   clientToWorld(clientX: number, clientY: number): Point {
@@ -531,12 +560,14 @@ export class SsisCanvasEngine {
     this.moveCamera(zoomAt(this.camera, screenX, screenY, nextScale / this.camera.scale), true, true)
   }
 
-  private moveCamera(camera: Camera, notify: boolean, userInitiated = true): void {
+  /** Moves the camera; one without `fit` is a pan or a zoom, which ends refitting. */
+  private moveCamera(camera: CanvasCamera, notify: boolean, userInitiated = true): void {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return
     this.camera = {
       x: camera.x,
       y: camera.y,
-      scale: Math.max(0.15, Math.min(2.5, camera.scale))
+      scale: Math.max(0.15, Math.min(2.5, camera.scale)),
+      ...(camera.fit ? { fit: camera.fit } : {})
     }
     if (notify) this.options.onCameraChanged({ ...this.camera }, this.width, this.height, userInitiated)
     this.invalidate()
@@ -556,7 +587,7 @@ export class SsisCanvasEngine {
       const horizontal = gestures.matches('grid.extendSelection', event)
       const dx = (horizontal && !event.deltaX ? event.deltaY : event.deltaX) * mult
       const dy = (horizontal ? 0 : event.deltaY) * mult
-      this.moveCamera({ ...this.camera, x: this.camera.x - dx, y: this.camera.y - dy }, true, true)
+      this.moveCamera({ x: this.camera.x - dx, y: this.camera.y - dy, scale: this.camera.scale }, true, true)
     }
   }
 
@@ -580,6 +611,10 @@ export class SsisCanvasEngine {
         }
       } else if (hit.kind === 'constraint') {
         this.options.onSelectConstraint(hit.constraintId)
+      } else {
+        // The background's menu acts on the canvas, so nothing stays selected behind it.
+        this.options.onSelectNodes(new Set())
+        this.options.onSelectConstraint(null)
       }
       return
     }
@@ -672,6 +707,9 @@ export class SsisCanvasEngine {
         }
       } else if (hit.kind === 'path') {
         df.onSelectPath(hit.pathId)
+      } else {
+        df.onSelectComponents(new Set())
+        df.onSelectPath(null)
       }
       return
     }
@@ -752,7 +790,7 @@ export class SsisCanvasEngine {
       const dy = event.clientY - this.panDrag.y
       if (Math.abs(dx) + Math.abs(dy) > 2) this.panDrag.moved = true
       if (this.panDrag.moved) {
-        this.moveCamera({ ...this.camera, x: this.camera.x + dx, y: this.camera.y + dy }, true)
+        this.moveCamera({ x: this.camera.x + dx, y: this.camera.y + dy, scale: this.camera.scale }, true)
         this.panDrag.x = event.clientX
         this.panDrag.y = event.clientY
       }
@@ -909,7 +947,7 @@ export class SsisCanvasEngine {
 
     if (this.connectDrag?.id === event.pointerId) {
       const { fromNodeId, isErrorOutput, overNodeId } = this.connectDrag
-      this.connectDrag = undefined
+      this.endConnectDrag()
       this.overlayDirty = true
       this.invalidate()
       if (overNodeId) {
@@ -973,7 +1011,7 @@ export class SsisCanvasEngine {
   private onPointerCancel = (event: PointerEvent) => {
     let hadActiveDrag = false
     if (this.panDrag?.id === event.pointerId) { this.panDrag = undefined; hadActiveDrag = true }
-    if (this.connectDrag?.id === event.pointerId) { this.connectDrag = undefined; hadActiveDrag = true }
+    if (this.connectDrag?.id === event.pointerId) { this.endConnectDrag(); hadActiveDrag = true }
     if (this.nodeDrag?.id === event.pointerId) { this.nodeDrag = undefined; hadActiveDrag = true }
     if (this.marqueeDrag?.id === event.pointerId) { this.marqueeDrag = undefined; hadActiveDrag = true }
     if (!hadActiveDrag) return
@@ -1041,6 +1079,17 @@ export class SsisCanvasEngine {
     if (this.measured.size >= 4096) this.measured.delete(this.measured.keys().next().value!)
     this.measured.set(key, width)
     return width
+  }
+
+  /** Where a label starts so that its capitals are centred on `middle`: a line box has more room above them than below. */
+  private labelTop(middle: number, style: TextStyle): number {
+    const key = `${style.fontSize}:${style.fontWeight}`
+    let ascent = this.ascents.get(key)
+    if (ascent === undefined) {
+      ascent = CanvasTextMetrics.measureText('H', style).fontProperties.ascent
+      this.ascents.set(key, ascent)
+    }
+    return middle + style.fontSize * CAP_HEIGHT / 2 - ascent
   }
 
   private fitText(text: string, maxWidth: number, style: TextStyle): string {
@@ -1577,7 +1626,7 @@ export class SsisCanvasEngine {
       if (!intersects(edge.bounds, cullRect)) continue
       const selected = df.selectedPaths.has(edge.id)
       const lit = lineageSets ? lineageSets.paths.has(edge.id) : false
-      const dimmed = lineageSets !== null && !lit
+      const dimmed = lineageDims(lineageSets, lit, selected)
       this.drawDataFlowPath(edge, selected, lit, dimmed, putLabel)
     }
 
@@ -1586,7 +1635,7 @@ export class SsisCanvasEngine {
       if (!intersects(comp, cullRect)) continue
       const selected = df.selectedComponents.has(comp.id)
       const lit = lineageSets ? lineageSets.components.has(comp.id) : false
-      const dimmed = lineageSets !== null && !lit
+      const dimmed = lineageDims(lineageSets, lit, selected)
       this.drawDataFlowCard(comp, selected, lit, dimmed, lineageSets?.lineageIds ?? null, df.selectedLineageId, putLabel, putIconSprite)
     }
   }
@@ -1780,7 +1829,7 @@ export class SsisCanvasEngine {
       g.circle(ix, iy, 5.2).stroke({ color: c.accent, width: 1, alpha: 0.45 })
     }
 
-    putLabel(key, label, bx + iconSpace + (bw - iconSpace) / 2, by + 2.5, style, 0.5, 1)
+    putLabel(key, label, bx + iconSpace + (bw - iconSpace) / 2, this.labelTop(centerY, style), style, 0.5, 1)
     return bx - 6
   }
 
@@ -1825,7 +1874,7 @@ export class SsisCanvasEngine {
       .fill({ color: tone, alpha: (this.options.colors.isDark ? 0.2 : 0.14) * Math.max(0.75, alpha) })
       .stroke({ color: tone, width: 1.25, alpha: 0.92 })
 
-    putLabel(key, label, bx + bw / 2, by + 2.5, style, 0.5, 1)
+    putLabel(key, label, bx + bw / 2, this.labelTop(centerY, style), style, 0.5, 1)
     return bx - 6
   }
 
@@ -1877,7 +1926,7 @@ export class SsisCanvasEngine {
     g.roundRect(bx, by, bw, bh, 4)
       .fill({ color: tone, alpha: (c.isDark ? 0.2 : 0.14) * Math.max(0.75, alpha) })
       .stroke({ color: tone, width: 1, alpha: 0.78 * alpha })
-    putLabel(key, label, bx + bw / 2, by + 1.5, style, 0.5, alpha)
+    putLabel(key, label, bx + bw / 2, this.labelTop(centerY, style), style, 0.5, alpha)
     return bx - 5
   }
 
@@ -1944,7 +1993,7 @@ export class SsisCanvasEngine {
       g.circle(bx + 7, centerY, 2.6).fill({ color: tone, alpha: 1 })
     }
 
-    putLabel(key, label, bx + critDotSpace + (bw - critDotSpace) / 2, by + 1.5, style, 0.5, 1)
+    putLabel(key, label, bx + critDotSpace + (bw - critDotSpace) / 2, this.labelTop(centerY, style), style, 0.5, 1)
     return bx - 6
   }
 
@@ -2220,6 +2269,8 @@ export class SsisCanvasEngine {
 
     // Header band
     const hdrH = node.collapsed ? node.height : CONTAINER_HEADER_HEIGHT
+    // The toggle, the icon, the title and the badges share this line.
+    const middle = node.y + Math.round(hdrH / 2)
     g.roundRect(node.x + 1, node.y + 1, node.width - 2, hdrH - 1, r - 1)
       .fill({ color: c.cardHeader, alpha: 0.92 * alpha })
 
@@ -2264,7 +2315,7 @@ export class SsisCanvasEngine {
     const iconPath = iconPaths.get(spec.icon)
     if (iconPath) {
       g.context.save()
-        .setTransform(0.95, 0, 0, 0.95, node.x + 10, node.y + Math.round((hdrH - 15) / 2) + 1)
+        .setTransform(0.95, 0, 0, 0.95, node.x + CONTAINER_ICON_LEFT, middle - 0.95 * 8)
         .path(iconPath)
         .stroke({ color: accent, width: iconStroke / 0.95, alpha })
         .restore()
@@ -2290,29 +2341,30 @@ export class SsisCanvasEngine {
     }
 
     // P2-11 & M-23: Prioritize & budget right-side header badges using exact measured widths.
-    const titleLeft = node.x + 32
+    const titleLeft = node.x + CONTAINER_TITLE_LEFT
     const minRightCursor = titleLeft + minCardTitleWidth
-    let rightCursor = (node.collapseButtonRect?.x ?? (node.x + node.width - 10)) - 6
+    let rightCursor = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
     if (diffOverlay) {
-      rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+      rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, minRightCursor, middle, alpha, putLabel)
     }
     if (execStatus) {
-      rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+      rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, minRightCursor, middle, alpha, putLabel)
     }
     if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
-      rightCursor = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+      rightCursor = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightCursor, minRightCursor, middle, alpha, putLabel)
     }
     if (heatMetric && this.camera.scale >= 0.35) {
-      rightCursor = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, false, putLabel)
+      rightCursor = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightCursor, minRightCursor, middle, alpha, false, putLabel)
     }
     if (node.executable.propertyExpressions.length > 0 && rightCursor - 22 >= minRightCursor) {
       const fxW = 22
       rightCursor -= fxW
-      g.roundRect(rightCursor, node.y + Math.round((hdrH - 16) / 2), fxW, 16, 4)
+      g.roundRect(rightCursor, middle - 8, fxW, 16, 4)
         .fill(c.accentSurface)
         .stroke({ color: c.accent, width: 1, alpha: 0.45 })
-      putLabel(`fx:${node.id}`, 'fx', rightCursor + fxW / 2, node.y + Math.round((hdrH - 13) / 2), this.styled(this.styles.badge, c.textAccent), 0.5, alpha)
+      const fxStyle = this.styled(this.styles.badge, c.textAccent)
+      putLabel(`fx:${node.id}`, 'fx', rightCursor + fxW / 2, this.labelTop(middle, fxStyle), fxStyle, 0.5, alpha)
       rightCursor -= 6
     }
 
@@ -2322,10 +2374,10 @@ export class SsisCanvasEngine {
       const countW = Math.ceil(this.measure(countText, badgeStyle)) + 10
       if (rightCursor - countW >= minRightCursor) {
         rightCursor -= countW
-        g.roundRect(rightCursor, node.y + Math.round((hdrH - 16) / 2), countW, 16, 8)
+        g.roundRect(rightCursor, middle - 8, countW, 16, 8)
           .fill(c.overlay)
           .stroke({ color: c.border, width: 1 })
-        putLabel(`cnt:${node.id}`, countText, rightCursor + countW / 2, node.y + Math.round((hdrH - 13) / 2), badgeStyle, 0.5, alpha)
+        putLabel(`cnt:${node.id}`, countText, rightCursor + countW / 2, this.labelTop(middle, badgeStyle), badgeStyle, 0.5, alpha)
         rightCursor -= 6
       }
     }
@@ -2338,7 +2390,7 @@ export class SsisCanvasEngine {
         `ct:${node.id}`,
         this.fitText(node.executable.objectName, titleMaxW, titleStyle),
         titleLeft,
-        node.y + Math.round((hdrH - 16) / 2),
+        this.labelTop(middle, titleStyle),
         titleStyle,
         0,
         alpha

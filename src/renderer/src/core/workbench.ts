@@ -21,6 +21,7 @@ import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
+import { focusDrawnIn, keepFocusOnChrome } from './keep-focus'
 import { documentProvider, isQueryDocument, queryDisplayName } from '../documents'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { bigQueryTabTempTables, QueryService } from '../services/queries'
@@ -38,12 +39,13 @@ import { DisconnectPromptService } from '../disconnect/DisconnectPromptService'
 import { FileService } from '../services/files'
 import { RecentFilesService } from '../services/recent-files'
 import { RecoveryService } from '../services/recovery'
+import { UnsavedReviewService } from '../services/unsaved-review'
 import { keptSession, reloadSession, restoreSession } from '../services/session'
 import { restoreSsisSession } from '../ssis-studio/services/session-restore'
 import { TabRenameService } from '../services/tab-rename'
 import { EditorOptionsService } from '../services/editor-options'
 import { ShellOptionsService } from '../services/shell-options'
-import { EditorStatusService } from '../services/editor-status'
+import { EditorSelectionService, EditorStatusService } from '../services/editor-status'
 import { TargetService } from '../services/targets'
 import { BackendStateService } from '../services/backend'
 import { ResultClient } from '../results/ResultClient'
@@ -114,7 +116,7 @@ import { menusContribution } from '../contributions/menus'
 import { explorerContribution } from '../contributions/explorer'
 import { QueryOutputService } from '../services/query-output'
 import { outputContribution, revealFinishedOutput, revealRunGrid } from '../contributions/output'
-import { queryOwnsFocus } from '../contributions/output-focus'
+import { followUser } from '../contributions/output-focus'
 import { outputHeld } from '../contributions/output-target'
 import { messagesContribution } from '../contributions/messages'
 import { highlightsContribution } from '../contributions/highlights'
@@ -201,7 +203,7 @@ import { listenIndexChanged } from '../search/index-changed'
 import { MenuService } from '../menus/MenuService'
 import { trackWindowFocus } from '../menus/menubar'
 import { followReducedMotion, reducedMotionQuery } from '../services/reduced-motion'
-import { MenuTargetService } from '../menus/targets'
+import { handlesSelectAll, MenuTargetService, selectsOwnText } from '../menus/targets'
 import { QuickInputService } from '../quickinput/QuickInputService'
 import { CommandService } from './commands'
 import { NotificationService } from './notifications'
@@ -306,6 +308,7 @@ export interface Workbench extends Disposable {
   readonly recentFiles: RecentFilesService
   /** AutoRecover: copies of unsaved queries, and the Recover dialog for those an earlier run or page left. */
   readonly recovery: RecoveryService
+  readonly unsavedReview: UnsavedReviewService
   readonly reloadPins: () => ReloadPins | undefined
   readonly targets: TargetService
   readonly editorOptions: EditorOptionsService
@@ -323,6 +326,7 @@ export interface Workbench extends Disposable {
   readonly sampleDialog: SampleDialogService
   /** The editor caret's Ln, Col and Ch and the line ending, for the IDE status bar. */
   readonly editorStatus: EditorStatusService
+  readonly editorSelections: EditorSelectionService
   /** Insert or overtype (the Insert key). */
   readonly inputMode: InputModeService
   /** Rename Tab's inline edit in the document strip. */
@@ -589,7 +593,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       setLanguage: (model, language) => switchModelLanguage(monaco, model, language),
       providerChanged: document => notifications.notify(providerSwitchToast(document)),
       readOnly: id => { const conn = connections.get(id); return !!(conn?.readOnly ?? conn?.options?.readOnly) } })
-  const editorStatus = new EditorStatusService(callback => frame(callback)), inputMode = new InputModeService()
+  const editorStatus = new EditorStatusService(callback => frame(callback)), editorSelections = new EditorSelectionService(callback => frame(callback)), inputMode = new InputModeService()
   const sqlLanguage = new SqlLanguageService(monaco, api, documents, connections, backend)
   const sqlDiagnostics = new SqlDiagnosticsService(monaco, sqlLanguage, documents, connections,
     { enabled: () => settings.get('textEditor.sql.errorChecking'), subscribe: listener => settings.subscribe(listener) }, backend)
@@ -663,8 +667,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const gridStats = api.testMode ? new GridStats() : undefined
   const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values, retainedPlans,
     (tabId, requestId) => panes.planOnScreen(tabId, 'estimate', requestId))
+  queries.followUser = id => followUser(documents, id)
   // A BigQuery close's note shows in the query's Messages while it stays, else as a notification (docs/bigquery.md, Sessions).
-  queries.ownsFocus = id => queryOwnsFocus(documents, id)
   queries.notify = text => { notifications.notify({ severity: 'warning', message: text }) }
   const txnWarningSettingsSub = settings.subscribe(() => { queries.reconcileTransactionWarnings() })
   // A BigQuery job left running is no tab's any more: its id can be copied to find it in BigQuery's job history.
@@ -762,7 +766,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }
     if (event.type === 'query.started') planPreparation.forgetScope(event.tabId)
   })
+  const unsavedReview = new UnsavedReviewService()
   const files = new FileService(documents, queries, api, {
+    reviewUnsaved: unsavedReview.ask,
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     ssisDirty: ssisStudio.dirtyCloseGuard,
     onSsisLaunchFiles: launched => ssisStudio.openLaunchFiles(launched),
@@ -1378,6 +1384,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
         || !!documents.boundEditor?.getContainerDomNode().contains(target)
         || ssisDocuments.scripts.containsTarget(target)
     },
+    browserSelectsAll: () => selectsOwnText(windows.activeElement()),
+    surfaceSelectsAll: () => handlesSelectAll(windows.activeElement()),
     keyDown: event => {
       peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat)
       statementPreview.handleKeyDown(event)
@@ -1491,8 +1499,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     queryHints,
     sqlFormatting,
     editorDialogs,
+    unsavedReview,
     sampleDialog,
     editorStatus,
+    editorSelections,
     inputMode,
     tabRename,
     serverDrop,
@@ -1587,7 +1597,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       void recovery.flush()
     },
     attachWindow: (target, scope = 'sql', popoutKind) => {
-      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), watchExternalChanges(target, ssisDocuments, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), keepFocusOnChrome(target, () => focusDrawnIn(target, documents, editorGroups)), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), watchExternalChanges(target, ssisDocuments, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
@@ -1600,6 +1610,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       disconnectPrompts.dispose()
       // Before the documents close: a page that unloads leaves its AutoRecover copies to be offered.
       recovery.dispose()
+      unsavedReview.dispose()
       reattachSubscriptions.forEach(unsubscribe => unsubscribe())
       failedAbortsSubscription?.()
       txnWarningSettingsSub()
@@ -1732,6 +1743,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       editorDialogs.dispose()
       sampleDialog.dispose()
       editorStatus.dispose()
+      editorSelections.dispose()
       inputMode.dispose()
       panes.dispose()
       ssisPanes.dispose()
@@ -1836,6 +1848,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     // On Linux a middle-click would paste the PRIMARY selection outside the gated Paste role.
     blockPrimaryPaste(window, platform),
     guardNumberWheel(window),
+    keepFocusOnChrome(window, () => focusDrawnIn(window, documents, editorGroups)),
     trackWindowFocus(window, document.documentElement),
     reducedMotion,
     watchExternalChanges(window, files, () => settings.getSnapshot().values['environment.documents.detectExternalChanges']),

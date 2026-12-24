@@ -4,7 +4,7 @@ using Microsoft.Data.SqlClient;
 
 namespace Varia.Backend.Agent
 {
-    /// <summary>agent.profile's one constant batch (docs/agent-plan.md › Permissions and how the UI degrades): the login's Agent
+    /// <summary>agent.profile's one constant batch (docs/sql-server-agent.md › Permissions): the login's Agent
     /// roles and the permissions and server options the Agent surfaces branch on. It runs in msdb through Object Explorer's
     /// scope wrapper (<c>msdb.sys.sp_executesql</c>, so <c>IS_ROLEMEMBER</c> resolves msdb's roles), passes
     /// <see cref="Explorer.CatalogSql.Lint"/> with its own exact literals, and reads <c>Agent XPs</c> as <c>value_in_use</c> by

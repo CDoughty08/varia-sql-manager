@@ -11,7 +11,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import EditorStatus from '../src/renderer/src/EditorStatus'
-import { displayColumn, EditorStatusService } from '../src/renderer/src/services/editor-status'
+import { displayColumn, EditorSelectionService, EditorStatusService } from '../src/renderer/src/services/editor-status'
 import type { EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
 import { querySizeWarning, saveLimitWarningRatio } from '../src/renderer/src/editor/size-warning'
 import { documentMaxChars, maxScriptCharacters } from '../src/shared/files/session'
@@ -41,7 +41,7 @@ describe('display columns', () => {
 
 describe('the editor status service', () => {
   /** An editor stand-in: a caret on a line, a model's tab size and line ending, and Monaco's events. */
-  function editor() {
+  function editor(uri = 'varia-sql://query/a') {
     const listeners = new Map<string, Set<() => void>>()
     const on = (name: string) => (listener: () => void) => {
       const set = listeners.get(name) ?? new Set(); set.add(listener); listeners.set(name, set)
@@ -50,7 +50,7 @@ describe('the editor status service', () => {
     const state = { line: 'SELECT\t1', lineNumber: 3, column: 8, tabSize: 4, eol: '\r\n', model: true,
       selection: null as null | { startLineNumber: number; endLineNumber: number; endColumn: number; isEmpty(): boolean } }
     const instance = {
-      getModel: () => state.model ? { uri: { toString: () => 'varia-sql://query/a' }, getLineContent: () => state.line, getOptions: () => ({ tabSize: state.tabSize }), getEOL: () => state.eol } : null,
+      getModel: () => state.model ? { uri: { toString: () => uri }, getLineContent: () => state.line, getOptions: () => ({ tabSize: state.tabSize }), getEOL: () => state.eol } : null,
       getPosition: () => ({ lineNumber: state.lineNumber, column: state.column }),
       getSelection: () => state.selection, onDidChangeCursorSelection: on('selection'),
       onDidChangeCursorPosition: on('cursor'), onDidChangeModel: on('model'), onDidChangeModelContent: on('content'), onDidChangeModelOptions: on('options')
@@ -105,6 +105,31 @@ describe('the editor status service', () => {
     fire('selection')
     expect(service.getSnapshot()?.selection).toBeUndefined()
     binding.dispose(); service.dispose()
+  })
+  it('keeps the selected lines of every editor on screen by document, once a frame and only when a range changed', () => {
+    const frames: (() => void)[] = [], frame = () => frames.splice(0).forEach(callback => callback())
+    const service = new EditorSelectionService(callback => { frames.push(callback) }), left = editor(), right = editor('varia-sql://query/b')
+    let published = 0
+    service.subscribe(() => published++)
+    const lines = (startLineNumber: number, endLineNumber: number, endColumn = 4) => ({ startLineNumber, endLineNumber, endColumn, isEmpty: () => false })
+    const bindings = [left, right].map(item => service.bindEditor(item.instance))
+    frame()
+    expect([service.getSnapshot().size, published]).toEqual([0, 0])
+    left.state.selection = lines(2, 5, 1); left.fire('selection'); left.fire('selection')
+    expect(frames).toHaveLength(1)
+    frame()
+    // The other editor's selection joins it; neither depends on which one has the focus.
+    right.state.selection = lines(7, 7); right.fire('selection'); frame()
+    expect([...service.getSnapshot().values()]).toEqual([{ uri: 'varia-sql://query/a', startLine: 2, endLine: 4 }, { uri: 'varia-sql://query/b', startLine: 7, endLine: 7 }])
+    expect(published).toBe(2)
+    right.state.selection = lines(7, 7, 9); right.fire('selection'); frame()
+    expect(published).toBe(2)
+    left.state.selection = null; left.fire('selection'); frame()
+    bindings[1].dispose(); frame()
+    expect([service.getSnapshot().size, published]).toEqual([0, 4])
+    bindings[0].dispose()
+    expect([left, right].every(item => [...item.listeners.values()].every(set => set.size === 0))).toBe(true)
+    service.dispose()
   })
 })
 

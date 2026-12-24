@@ -8,7 +8,7 @@ using Varia.Backend.Explorer;
 
 namespace Varia.Backend.Actions;
 
-/// <summary>The SQL Server Agent job document (AG-6a, docs/agent-plan.md › Jobs). Its describe reads the job (sp_help_job's JOB aspect), its
+/// <summary>The SQL Server Agent job document (docs/sql-server-agent.md › Job document). Its describe reads the job (sp_help_job's JOB aspect), its
 /// steps, the categories, the operators, Database Mail's readiness and, where the login and platform have them, the alerts that run it and the
 /// logins the owner picker lists, all through <see cref="AgentReader"/>; a part the login may not read is left out, never an error. Its Save is the
 /// action <c>agentJob</c>: one batch in one transaction (<see cref="AgentSql.JobSave"/>) that an existing job's identity and STALE guards open,

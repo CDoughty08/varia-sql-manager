@@ -1782,37 +1782,68 @@ try {
   await select('server-a', 'Databases', 'AppData')
   await press('ArrowLeft', 'AppData')
   await expect(await explorerRow(page, 'server-a', 'Databases', 'AppData')).toHaveAttribute('aria-expanded', 'false')
-  // The footer never shows a fragment: the server count shows whole beside a long listing name, or not at all, at the
-  // default width and in a 200 px pane, where only the listing's name may give way.
+  // The footer never shows a fragment: the server count and the listing's age show whole beside a long listing name, or not
+  // at all, at the default width and in a 200 px pane, which drops whole words and cuts none. The tree lists disconnected servers
+  // too, so the count always says it counts connected ones: in words, or by the dot their rows have.
   const serverObjects = await explorerRow(page, 'server-a', 'Server Objects'), wasExpanded = await serverObjects.getAttribute('aria-expanded')
   await expandExplorerPath(page, 'server-a', 'Server Objects')
   await select('server-a', 'Server Objects')
   await expect(explorerFreshnessScope(page)).toHaveText('Server Objects')
   // The focused tree's outline is on its last pixels, which the pane's splitter, drawn over the pane's edge, leaves uncovered.
   expect(await edgesShow(tree())).toEqual([true, true])
-  const footerFit = () => page.evaluate(part => {
+  // The default width fits a short server name whole. A long one gives way, and nothing else does. scrollWidth is whole
+  // pixels, but a fraction of one is enough to end the age in an ellipsis, so its text is measured.
+  const footerFit = name => page.evaluate(({ part, name }) => {
     const footer = document.querySelector(part.explorerFooter), box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom)
     const count = footer.querySelector(part.explorerServers), servers = count.getBoundingClientRect(), clipped = element => element.scrollWidth > element.clientWidth
-    const badge = footer.querySelector(part.staleBadge).getBoundingClientRect()
-    return {
+    const scope = footer.querySelector(part.explorerFreshnessScope), badge = footer.querySelector(part.staleBadge), text = badge.firstChild
+    const before = [scope.firstChild.nodeValue, text.nodeValue]
+    scope.firstChild.nodeValue = name; text.nodeValue = 'Updated 23 min ago'
+    const range = document.createRange()
+    range.selectNodeContents(badge)
+    const fit = {
       servers: servers.top >= bottom ? 'hidden' : servers.bottom <= bottom && servers.right <= box.right && !clipped(count) ? 'whole' : 'fragment',
-      // How old the listing is shows whole, whatever else goes.
-      fresh: badge.bottom <= bottom && badge.right <= box.right,
-      // Its text is on the line of the other parts, whichever of them show.
-      offset: badge.top + badge.height / 2 - (box.top + (box.height + 1) / 2),
-      clipped: [...footer.querySelectorAll(`${part.explorerFreshnessScope}, ${part.staleBadge}`)].filter(clipped).map(element => element.className)
+      says: count.querySelector(part.explorerDot).checkVisibility() ? 'dot' : count.innerText,
+      clipped: [...clipped(scope) ? ['name'] : [], ...range.getBoundingClientRect().width > badge.getBoundingClientRect().width + 0.01 ? ['age'] : []]
     }
-  }, part)
+    scope.firstChild.nodeValue = before[0]; text.nodeValue = before[1]
+    return fit
+  }, { part, name })
+  // A live status notice takes the count's place (the stub has none, so it is drawn with its own markup): whole at every
+  // width, with the listing's age beside it whole or not at all.
+  const liveFit = (state, words) => page.evaluate(({ part, state, words }) => {
+    const footer = document.querySelector(part.explorerFooter), count = footer.querySelector(part.explorerServers), badge = footer.querySelector(part.staleBadge), text = badge.firstChild, before = text.nodeValue
+    const notice = document.createElement('span'), label = document.createElement('span'), dot = document.createElement('span')
+    notice.className = `${part.explorerLive.slice(1)} live-pill`; notice.dataset.state = state
+    dot.className = 'live-dot'; label.textContent = words
+    notice.append(dot, label); count.replaceWith(notice); text.nodeValue = 'Updated 23 min ago'
+    const box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom), range = document.createRange()
+    const shows = element => {
+      range.selectNodeContents(element)
+      const own = element.getBoundingClientRect(), words = range.getBoundingClientRect()
+      return own.top >= bottom || own.bottom <= box.top ? 'hidden' : own.top >= box.top && own.bottom <= bottom + 0.01 && own.right <= box.right && words.width <= own.width + 0.01 ? 'whole' : 'fragment'
+    }
+    const fit = { notice: shows(notice), age: shows(badge) }
+    text.nodeValue = before; notice.replaceWith(count)
+    return fit
+  }, { part, state, words })
   const pane = explorerFooter(page).locator('..')
   for (const width of [undefined, 232, 200]) {
     if (width) await pane.evaluate((element, value) => { element.style.width = value }, `${width}px`)
-    const fit = await footerFit()
-    expect(fit.servers).not.toBe('fragment')
-    expect(fit.fresh, JSON.stringify(fit)).toBe(true)
-    expect(Math.abs(fit.offset), JSON.stringify(fit)).toBeLessThan(0.75)
-    expect(fit.clipped).not.toContain(part.staleBadge.slice(1))
-    if (!width) expect(fit.clipped).toEqual([])
+    const says = width ? 'dot' : '2 connected'
+    expect(await footerFit('server-a')).toEqual({ servers: 'whole', says, clipped: [] })
+    // The narrow pane shows no name at all.
+    expect(await footerFit('sql-reporting-production-01.warehouse.example.com')).toEqual({ servers: 'whole', says, clipped: width ? [] : ['name'] })
+    for (const [state, words] of [['waiting', 'Live status waiting'], ['slowed', 'Slowed to 6 s']]) {
+      const fit = await liveFit(state, words)
+      expect(fit, `${state} at ${width}`).toEqual({ notice: 'whole', age: expect.stringMatching(/^(whole|hidden)$/) })
+      if (!width) expect(fit.age, state).toBe('whole')
+    }
   }
+  // What the narrow pane leaves out is in the tooltips.
+  await expect(explorerFreshnessScope(page)).toBeHidden()
+  await expect(explorerFreshness(page)).toHaveAttribute('title', 'Server Objects')
+  await expect(explorerServerCount(page)).toHaveAttribute('title', '2 connected servers')
   await pane.evaluate(element => { element.style.width = '' })
   // RowEnd's slot holds E2's environment tag and E3's live chips (none here: the stub's connections have no live status):
   // with the tag's own markup and rules, a custom label shows whole within its cap, and in a 200 px pane gives way

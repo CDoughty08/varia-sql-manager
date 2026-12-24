@@ -22,6 +22,7 @@ export const part = {
   documentTabs: '[role="tablist"][aria-label="Query documents"]',
   statusBar: 'footer[aria-label="Status bar"]',
   queryStatus: '[role="status"][aria-label="Query status"]',
+  statusOnlineDot: '.status-dot.online',
   explorerToolbar: '[role="toolbar"][aria-label="Object Explorer toolbar"]',
   explorerFilterToolbar: '[role="toolbar"][aria-label="Object Explorer filter and view toolbar"]',
   /** The tree by role and name: it waits for nothing, so page code can look for a tree that is not there yet. */
@@ -176,11 +177,13 @@ export const part = {
   explorerSearchFilters: '.object-search-pane .object-search-pane-filters',
   /** The pane's footer: the selection's listing and its freshness, then the connected servers. */
   explorerFooter: `${sqlScope} .explorer-footer`,
-  ssisExplorerHeader: `${ssisScope} .explorer-header`,
+  ssisExplorerHeader: `${ssisScope} .ssis-explorer > .explorer-header`,
   ssisExplorerFooter: `${ssisScope} .explorer-footer`,
   explorerFreshness: '.explorer-freshness',
-  explorerFreshnessScope: '.explorer-freshness-scope > bdi',
+  explorerFreshnessScope: '.explorer-freshness-scope',
   explorerServers: '.explorer-servers',
+  /** The live status notice in the servers' place. */
+  explorerLive: '.explorer-live',
   /** The states kit's "Updated …" or, with data-stale, "Stale since …" (src/renderer/src/kit/LivePill.tsx). */
   staleBadge: '.stale-badge',
   // Menus and the quick input
@@ -285,6 +288,10 @@ export const part = {
   dockingGuideCell: '.docking-guide-cell',
   activeDockingGuideCell: '.docking-guide-cell.active',
   dockingPreview: '.docking-preview:not([hidden])',
+  /** Dockview's own highlight of where a drop lands. */
+  dropHighlight: '.dv-drop-target-selection',
+  /** The faded tab Dockview draws under the pointer during a drag. */
+  tabGhost: '.dv-tab-ghost-drag',
   editorGroupsRoot: `${sqlScope} .editor-groups-root`,
   sqlEditorGroups: '[data-editor-workspace="sql"] .editor-groups',
   sqlActiveTab: '[data-editor-workspace="sql"] .editor-groups .query-tab.active',
@@ -323,6 +330,8 @@ export const part = {
   explorerRow: '.explorer-row',
   explorerServerRow: '.explorer-row.server',
   activeDocumentTab: '.query-tab.active',
+  /** The document tabs at the left end of their strip, one a row. */
+  tabByDivider: '.dv-tab[style*="--tab-ring-left: 2px"]',
   dialogPages: '.object-dialog-pages',
   titleBarMenus: '.title-bar-menus'
 }
@@ -458,6 +467,58 @@ export async function clickQueryPlanOption(scope, name, page = 'mainFrame' in sc
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await queryPlanOption(page, name).click()
 }
+/** The bar's width, the box of its Execute or Cancel button, where its other controls lie, and how far its two lists reach past the end of their box (0 or less: they fit). */
+export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
+  const box = element => element.getBoundingClientRect(), connection = bar.querySelector('[role="group"][aria-label="Connection"]')
+  const control = name => bar.querySelector(`button[aria-label="${name}"]`)
+  const run = ['Execute', 'Run Selection', 'Cancel'].map(control).find(Boolean)
+  // The Plan button is named for the plans it includes.
+  const plan = ['Plan', 'Actual Plan', 'Live Plan', 'Actual + Live'].map(control).find(Boolean)
+  return {
+    width: Math.round(box(bar).width),
+    run: [box(run).left, box(run).right].map(edge => Math.round(edge * 10) / 10),
+    lefts: [control('Parse'), plan, control('Include Client Statistics'), bar.querySelector('button[aria-label^="Read-Only Lock"]')].map(button => Math.round(box(button).left * 10) / 10),
+    past: Math.round(Math.max(...[...connection.querySelectorAll('select')].map(list => box(list).right)) - box(connection).right)
+  }
+})
+/** The chip that says the query's session has a transaction open. */
+export const queryTransactionChip = scope => queryBar(scope).getByRole('button', { name: /^Open transaction/ })
+/** The same chip in a window's status bar. */
+export const statusTransactionChip = page => statusBar(page).getByRole('button', { name: /^Open transaction/ })
+/** Whether the BigQuery estimate beside the active query's scope label shows its whole text. */
+export const queryEstimateWhole = page => queryBar(page).getByRole('status', { name: /^Estimate: / }).evaluate(chip =>
+  [chip, ...chip.querySelectorAll('*')].every(item => item.scrollWidth <= item.clientWidth || getComputedStyle(item).display === 'inline'))
+/** The bar widths from `from` to `to`, every 5px, at which `label` is cut as the BigQuery estimate. The bar is as it was afterwards. */
+export const queryEstimateCutWidths = (page, label, [from, to]) => queryBar(page).evaluate((bar, [label, from, to]) => {
+  const chip = bar.querySelector('[role="status"][aria-label^="Estimate: "]'), texts = document.createTreeWalker(chip, NodeFilter.SHOW_TEXT)
+  let text = texts.nextNode()
+  while (text && !text.data.trim()) text = texts.nextNode()
+  const { data } = text, style = bar.getAttribute('style'), cut = []
+  text.data = label
+  bar.style.flex = 'none'
+  for (let width = from; width <= to; width += 5) {
+    bar.style.width = `${width}px`
+    if ([chip, ...chip.querySelectorAll('*')].some(item => item.scrollWidth > item.clientWidth && getComputedStyle(item).display !== 'inline')) cut.push(width)
+  }
+  text.data = data
+  if (style === null) bar.removeAttribute('style')
+  else bar.setAttribute('style', style)
+  return cut
+}, [label, from, to])
+/** How the scope label shows in its room: `whole`, `cut`, or `gone` where the transaction chip has the room. */
+export const queryScopeFit = scope => queryScope(scope).evaluate(label => {
+  const box = label.getBoundingClientRect(), room = label.parentElement.getBoundingClientRect(), text = label.firstElementChild
+  return !box.width || box.bottom <= room.top + 1 ? 'gone' : text.scrollWidth > text.clientWidth || box.right > room.right + 1 ? 'cut' : 'whole'
+})
+/** Where the bar's buttons other than the transaction chip start, in whole pixels, in the order they are written. */
+export const queryBarButtonStarts = scope => queryBar(scope).evaluate(bar => [...bar.querySelectorAll('button:not([aria-label^="Open transaction"])')]
+  .filter(button => !button.closest('[aria-label="Connection"]')).map(button => Math.round(button.getBoundingClientRect().left)))
+/** The free pixels between the transaction chip and what follows it in the bar: under 0, the chip lies under it. */
+export const queryTransactionChipGap = scope => queryBar(scope).evaluate(bar => {
+  const chip = bar.querySelector('button[aria-label^="Open transaction"]').getBoundingClientRect()
+  const next = [...bar.querySelectorAll('button, [role="status"], select')].map(item => item.getBoundingClientRect()).filter(box => box.width > 1 && box.right > chip.right + 1)
+  return Math.round((Math.min(...next.map(box => box.left)) - chip.right) * 10) / 10
+})
 export const queryScope = scope => queryBar(scope).locator(part.queryScope)
 export const queryConnection = scope => queryBar(scope).getByRole('group', { name: 'Connection', exact: true })
 /** The active query's server and database lists in its query bar. */
@@ -479,6 +540,15 @@ export const blankIcons = page => page.evaluate(() => {
   return icons.length ? icons.filter(icon => ['none', 'normal', '""'].includes(getComputedStyle(icon, '::before').content)).length : -1
 })
 export const statusBar = page => page.getByRole('contentinfo', { name: 'Status bar', exact: true })
+/** A point of the status bar with no control under it. */
+export const blankStatusPoint = page => statusBar(page).evaluate(bar => {
+  const box = bar.getBoundingClientRect(), y = box.top + box.height / 2
+  for (let x = box.left + box.width / 2; x < box.right; x += 8) {
+    const hit = bar.ownerDocument.elementFromPoint(x, y)
+    if (hit && bar.contains(hit) && !hit.closest('button, a, input, select, [tabindex]')) return { x, y }
+  }
+  return null
+})
 /**
  * The status bar's backend segment once the backend is ready: Ready, with the runtime in its tooltip ('fake' for the
  * fake backend; by default the real one's .NET).
@@ -582,6 +652,8 @@ export const editorGroupForDocument = (page, document) => typeof document === 's
   ? page.getByRole('region', { name: `Editor group: ${document}`, exact: true })
   : editorGroups(page).filter({ has: documentTabs(page).getByRole('tab', { selected: true }).locator(tabIdSelector(document.id)) })
 export const editorGroupTabs = group => group.getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab')
+/** The divider beside Object Explorer in the workbench's dock, whose own dividers come before an editor group's. */
+export const dockPanelSash = page => page.locator('.dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:not(.dv-disabled)').first()
 export const editorGroupSash = (page, orientation = 'horizontal') =>
   page.locator(part.editorArea).locator(`.dv-split-view-container.dv-${orientation} > .dv-sash-container > .dv-sash:not(.dv-disabled)`)
 export const documentTabFullyShown = tab => tab.evaluate(tab => {
@@ -606,9 +678,24 @@ export const emptyQueryStripPoint = group => group.getByRole('tablist', { name: 
   }
   return null
 })
+/** The place beside a strip for its count of tabs out of view, blank while every tab shows. */
+export const tabCountPlace = group => group.locator('.tab-strip-more')
+/** The count of tabs a strip has scrolled out of view, and the list it opens. */
+export const tabsOutOfViewButton = group => group.getByRole('button', { name: /^Show [1-9]\d* tabs? out of view$/ })
+export const tabsOutOfViewList = group => group.getByRole('group', { name: 'Tabs out of view', exact: true })
+/** The line in a strip that shows where a dragged tab would land. */
+export const tabDropCaret = group => group.locator('.dv-tab--reorder-before, .dv-tab--reorder-after')
 /** One editor group's independent pinned or unpinned shelf and its row count. */
 export const tabShelf = (scope, pinned = false) => scope.locator(`[data-shelf-controls="${pinned ? 'pinned' : 'unpinned'}"]`)
 export const tabShelfRows = (scope, pinned = false) => tabShelf(scope, pinned).getAttribute('data-rows')
+/** Points on the line under a shelf: at the foot of its inactive tabs in view, of its list of hidden tabs, and beside the strip. */
+export const shelfLinePoints = (group, pinned = false) => group.evaluate((group, key) => {
+  const strip = group.querySelector('.query-shelves').getBoundingClientRect(), shelf = group.querySelector(`[data-shelf-controls="${key}"]`).getBoundingClientRect()
+  const y = Math.round(shelf.bottom) - 1, beside = group.querySelector('.tab-strip-more').getBoundingClientRect()
+  const feet = [...group.querySelectorAll(`.dv-tab.dv-inactive-tab[data-tab-shelf="${key}"], [data-shelf-controls="${key}"] .query-shelf-more`)].map(node => node.getBoundingClientRect())
+    .filter(box => Math.abs(box.bottom - shelf.bottom) < 1 && box.left >= strip.left && box.right <= strip.right + 1)
+  return { beside: { x: Math.round(beside.x + 4), y }, feet: feet.map(box => ({ x: Math.round(box.x + box.width / 2), y })) }
+}, pinned ? 'pinned' : 'unpinned')
 export const tabStackFeedback = scope => scope.getByRole('status', { name: 'Tab stack height', exact: true })
 /** The visible native tab strip viewport, including its vertical scroll offset for stacks taller than the group. */
 export const tabStackScrollTop = scope => documentTabs(scope).evaluate(strip => parseFloat(strip.style.getPropertyValue('--tab-stack-scroll-top')) || 0)
@@ -722,6 +809,12 @@ export function queryHintOptions(window) {
   }
 }
 export const editorFindWidget = scope => editorSurface(scope).locator('.find-widget')
+/** The sizes of the open Find box's buttons after its match count, and whether their centers differ by more than half a pixel. */
+export const editorFindButtons = scope => editorFindWidget(scope).evaluate(box => {
+  const buttons = ['find-previous-match', 'find-next-match', 'find-selection', 'widget-close'].map(name => box.querySelector(`.codicon-${name}`).getBoundingClientRect())
+  const centers = buttons.map(button => button.top + button.height / 2)
+  return { sizes: [...new Set(buttons.map(button => `${Math.round(button.width)}x${Math.round(button.height)}`))], uneven: Math.max(...centers) - Math.min(...centers) > 0.6 }
+})
 // Read rendered SQL even when Monaco has added inline decorations since the previous assertion.
 // Remove only hint nodes in a detached copy. Brackets and spaces in the source are significant.
 const sourceText = lines => lines.evaluate(view => {
@@ -831,6 +924,25 @@ const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
 const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
 export const pane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="sql"]`)
 export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="sql"]`)
+/** The docked group a panel's tab is in: its header and the panel. */
+export const paneGroup = tab => tab.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " dv-groupview ")][1]')
+/** Drags a panel by its tab onto a cell of the compass over another, and holds it there. Gives the box the compass shows. */
+export async function aimGuide(source, target, position, scope = 'panel') {
+  const page = source.page(), shown = selector => page.locator(selector).filter({ visible: true })
+  // Dockview finishes laying out a moved or redocked panel over the next frames; the drag starts where its tab ends up.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  const tab = await source.boundingBox(), over = await target.boundingBox()
+  await page.mouse.move(tab.x + 20, tab.y + tab.height / 2); await page.mouse.down()
+  await page.mouse.move(over.x + over.width / 2 + 95, over.y + over.height / 2, { steps: 5 })
+  // Either workspace's.
+  await expect(shown('.docking-guides:not([hidden])')).toBeVisible()
+  await expect(shown(part.dockingGuideCell)).toHaveCount(9)
+  const cell = await shown(`[data-guide-position="${position}"][data-guide-scope="${scope}"]`).boundingBox()
+  await page.mouse.move(cell.x + cell.width / 2, cell.y + cell.height / 2, { steps: 3 })
+  await expect(shown(part.dockingPreview)).toBeVisible()
+  await expect(shown(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', position)
+  return shown(part.dockingPreview).boundingBox()
+}
 /** The close button on a panel's dock tab, which shows only while the tab does (a group of several panels, or Window › Panel Tabs). */
 export const closePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="sql"]').getByRole('button', { name: 'Close ' + paneTitles[id], exact: true })
 /** The ⋯ button in a panel's own header, which opens the panel's menu. */
@@ -867,14 +979,39 @@ export const ssisTreeFit = (tree, width) => tree.evaluate((el, limit) => {
   if (limit) for (const property of ['flex', 'height', 'width']) pane.style.removeProperty(property)
   return fit
 }, width)
-/** What keeps a toolbar's visible buttons from being clicked at their centre, by name, and the pixels it scrolls sideways. */
+/** What keeps a toolbar's visible buttons from being clicked at their centre, by name, and the pixels it scrolls sideways or takes of its end padding. */
 export const toolbarReach = toolbar => toolbar.evaluate(bar => ({
-  overflow: bar.scrollWidth - bar.clientWidth,
+  overflow: Math.max(bar.scrollWidth - bar.clientWidth, (() => {
+    const style = getComputedStyle(bar)
+    const ends = parent => [...parent.children].flatMap(child => {
+      const { display, position } = getComputedStyle(child)
+      return display === 'contents' ? ends(child) : display === 'none' || position === 'absolute' || position === 'fixed' ? [] : child.getBoundingClientRect().right
+    })
+    return Math.ceil(Math.max(...ends(bar)) - bar.getBoundingClientRect().right + parseFloat(style.borderRightWidth) + parseFloat(style.paddingRight) - 0.5)
+  })()),
   covered: [...bar.querySelectorAll('button')].filter(button => button.checkVisibility()).filter(button => {
     const box = button.getBoundingClientRect()
     return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
   }).map(button => button.getAttribute('aria-label') ?? button.textContent)
 }))
+/** The rows of an SSIS Toolbox that reach past it or into the row below, by their text. */
+export const toolboxRowFaults = toolbox => toolbox.evaluate(pane => {
+  const { right } = pane.getBoundingClientRect()
+  const rows = [...pane.querySelectorAll('.ssis-toolbox-header, .ssis-toolbox-cat, .ssis-toolbox-subhead, .ssis-toolbox-item, .ssis-toolbox-ext-note')].filter(row => row.checkVisibility())
+  const bottom = row => Math.max(...[row, ...row.querySelectorAll('*')].map(inner => inner.getBoundingClientRect().bottom))
+  const isPast = row => [row, ...row.querySelectorAll('*')].some(inner => { const box = inner.getBoundingClientRect(); return box.width > 1 && box.right > right + 0.5 && !inner.closest('.ssis-toolbox-name, .ssis-toolbox-desc') })
+  return rows.filter((row, index) => isPast(row) || (rows[index + 1] && bottom(row) > rows[index + 1].getBoundingClientRect().top + 0.5)).map(row => row.textContent)
+})
+/** Where a toolbar's visible controls start and end, and which those are. */
+export const toolbarEdges = toolbar => toolbar.evaluate(bar => [...bar.querySelectorAll('button, select')].filter(control => control.checkVisibility()).map(control => {
+  const box = control.getBoundingClientRect()
+  return [control.getAttribute('aria-label') ?? control.textContent, Math.round(box.left), Math.round(box.right)]
+}))
+/** The widest gap between two things shown side by side in a toolbar. */
+export const widestGap = toolbar => toolbar.evaluate(bar => {
+  const boxes = [...bar.children].map(item => item.getBoundingClientRect()).filter(box => box.width)
+  return Math.max(0, ...boxes.slice(1).map((box, index) => Math.round(box.left - boxes[index].right)))
+})
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))
@@ -913,6 +1050,9 @@ export async function dockPopoutBack(page) {
   await closed
 }
 export const queryPopoutDockButton = page => page.getByRole('button', { name: 'Move window back into main window', exact: true })
+/** Save Changes: the one question about the unsaved documents a command closes, when there are several. */
+export const unsavedDocuments = page => page.getByRole('dialog', { name: 'Save Changes', exact: true })
+export const closeWithoutSaving = page => unsavedDocuments(page).getByRole('button', { name: "Don't Save Any", exact: true }).click()
 export const queryPopoutDragHandle = page => page.locator(part.queryPopoutDragHandle)
 export const editorAreaRoot = page => page.locator(part.editorGroupsRoot)
 /** Native input stays with the previous Electron window after a DOM-only focus change. */
@@ -1434,6 +1574,11 @@ export const queryPrompt = (target, title) =>
 export const queryCostPrompt = (target, title = 'Run this query?') => queryPrompt(target, title)
 /** A query's safety confirmation (`queryPrompt`). */
 export const querySafetyPrompt = (target, title = 'Confirm Production Execution') => queryPrompt(target, title)
+/** Whether the browser's own page-wide selection, which highlights labels, is there. Its text can be empty: the labels are `user-select: none`. */
+export const pageSelected = target => target.evaluate(() => {
+  const selection = getSelection(), around = selection.rangeCount ? selection.getRangeAt(0).commonAncestorContainer : undefined
+  return selection.type === 'Range' && !(around.nodeType === 1 ? around : around.parentElement)?.closest('.monaco-editor')
+})
 /** The accessible name of a query's BigQuery cost prompt (`queryCostPrompt`). */
 export const queryCostPromptName = prompt => prompt.evaluate(form => (form.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => form.ownerDocument.getElementById(id)?.textContent ?? '').join(' ').trim())
 /** A sheet over the page (Reset All, Import, a conflict): a dialog, or an alert dialog when it refuses. */

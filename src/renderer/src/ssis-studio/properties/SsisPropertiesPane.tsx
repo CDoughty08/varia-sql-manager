@@ -42,7 +42,7 @@ import SsisPropertyGrid from './SsisPropertyGrid'
 import './ssis-properties.css'
 
 function targetMeta(target: SsisPropertyTarget | null): { readonly kindLabel: string; readonly icon: IconId; readonly fallbackLabel: string } {
-  if (!target) return { kindLabel: '', icon: 'settings-gear', fallbackLabel: 'Nothing selected' }
+  if (!target) return { kindLabel: '', icon: 'list-flat', fallbackLabel: 'Nothing selected' }
   switch (target.kind) {
     case 'project': return { kindLabel: 'Project', icon: 'ssis-solution', fallbackLabel: target.projectName }
     case 'package': return { kindLabel: 'Package', icon: 'ssis-package', fallbackLabel: target.packageName }
@@ -400,8 +400,10 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     }
   }, [target, targetKey, liveSource, draft, store])
 
-  const handleEditExpression = useCallback((descriptor: SsisPropertyDescriptor) => {
-    if (!target || (!descriptor.supportsExpression && !descriptor.expressionEditor)) return
+  const checkValue = useCallback((descriptorId: string, nextValue: string | undefined) => (target && liveSource?.valueProblem?.(target, descriptorId, nextValue)) ?? null, [target, liveSource])
+
+  const handleEditExpression = useCallback(async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
+    if (!target || (!descriptor.supportsExpression && !descriptor.expressionEditor)) return null
     const isDirectValueExpression = Boolean(descriptor.expressionEditor && !descriptor.supportsExpression)
     const expressionName = descriptor.expressionName ?? descriptor.label
     const projectId = ('projectId' in target && target.projectId)
@@ -411,42 +413,44 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     const scopeId = liveSource?.expressionScopeId?.(target)
     const targetLabel = liveSource ? liveSource.labelOf(target) : targetMeta(target).fallbackLabel
 
-    void openExpressionEditor({
+    const res = await openExpressionEditor({
       projectId,
       ...(packageId ? { packageId } : {}),
       ...(scopeId ? { scopeId } : {}),
       targetLabel,
       propertyName: expressionName,
-      initialExpression: isDirectValueExpression ? descriptor.value : (descriptor.expression ?? '')
-    }).then(res => {
-      if (!res.accepted) return
-      const trimmed = res.expression.trim()
-      const nextExpr = trimmed ? res.expression : undefined
-      if (isDirectValueExpression) {
-        if (liveSource) liveSource.apply(target, descriptor.id, nextExpr)
-        return
-      }
-      if (liveSource) {
-        liveSource.applyExpression(target, expressionName, nextExpr)
-        return
-      }
-      const curDraft = store.draft(targetKey)
-      if (!curDraft) return
-      if (target.kind === 'package') {
-        const cur = curDraft as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
-        const nextProps = applyPackageExpressionChange(cur.value.properties, expressionName, nextExpr)
-        if (nextProps !== cur.value.properties) {
-          store.setDraft({ ...cur, value: { ...cur.value, properties: nextProps }, dirty: true, error: undefined })
-        }
-      } else if (target.kind === 'connection') {
-        const cur = curDraft as SsisPropertyDraft<SsisConnectionManagerView>
-        const nextView = applyConnectionExpressionChange(cur.value, expressionName, nextExpr)
-        if (nextView !== cur.value) {
-          store.setDraft({ ...cur, value: nextView, dirty: true, error: undefined })
-        }
-      }
+      initialExpression: isDirectValueExpression ? descriptor.value : (descriptor.expression ?? ''),
+      ...(isDirectValueExpression && descriptor.expressionAssigns ? { allowAssignment: true } : {})
     })
-  }, [target, targetKey, liveSource, store])
+    if (!res.accepted) return null
+    const trimmed = res.expression.trim()
+    const nextExpr = trimmed ? res.expression : undefined
+    if (isDirectValueExpression) {
+      const problem = checkValue(descriptor.id, nextExpr)
+      if (problem === null) liveSource?.apply(target, descriptor.id, nextExpr)
+      return problem
+    }
+    if (liveSource) {
+      liveSource.applyExpression(target, expressionName, nextExpr)
+      return null
+    }
+    const curDraft = store.draft(targetKey)
+    if (!curDraft) return null
+    if (target.kind === 'package') {
+      const cur = curDraft as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
+      const nextProps = applyPackageExpressionChange(cur.value.properties, expressionName, nextExpr)
+      if (nextProps !== cur.value.properties) {
+        store.setDraft({ ...cur, value: { ...cur.value, properties: nextProps }, dirty: true, error: undefined })
+      }
+    } else if (target.kind === 'connection') {
+      const cur = curDraft as SsisPropertyDraft<SsisConnectionManagerView>
+      const nextView = applyConnectionExpressionChange(cur.value, expressionName, nextExpr)
+      if (nextView !== cur.value) {
+        store.setDraft({ ...cur, value: nextView, dirty: true, error: undefined })
+      }
+    }
+    return null
+  }, [target, targetKey, liveSource, store, checkValue])
 
   const handleAddCustom = useCallback((key: string, value: string): string | null => {
     if (!target) return 'No target selected.'
@@ -542,7 +546,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       const conn = draft.value as SsisConnectionManagerView
       return {
         label: 'Edit…',
-        icon: 'settings-gear' as IconId,
+        icon: 'edit' as IconId,
         title: `Open full Connection Manager Editor for ${conn.name}`,
         onAction: () => ssisStudio.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })
       }
@@ -550,7 +554,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     if (liveSource?.editRich && (target.kind === 'executable' || target.kind === 'constraint' || target.kind === 'dfComponent')) {
       return {
         label: 'Edit…',
-        icon: 'settings-gear' as IconId,
+        icon: 'edit' as IconId,
         title: `Open rich editor for ${targetLabel}`,
         onAction: () => liveSource.editRich?.(target)
       }
@@ -582,16 +586,11 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     onFocusCapture={handleFocusCapture}
     onBlurCapture={handleBlurCapture}
   >
-    {/* 40px Flush Header */}
-    <div className="ssis-props-header" role="toolbar" aria-label="Properties toolbar">
-      <div className="ssis-props-header-title">
-        <Icon name="list-tree" />
-        <span className="ssis-props-header-lines">
-          <strong>Properties</strong>
-          {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
-        </span>
-      </div>
-      <div className="ssis-toolbar-grow" />
+    <div className="explorer-header pane-header" role="toolbar" aria-label="Properties toolbar">
+      <span className="ssis-props-header-lines">
+        <span className="pane-title">Properties</span>
+        {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
+      </span>
       <button
         type="button"
         className={`ui-button icon-button${pinned ? ' is-active' : ''}`}
@@ -632,7 +631,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     <div className="ssis-props-body">
       {!target ? <EmptyState
         className="ssis-properties-empty"
-        icon="list-tree"
+        icon="list-flat"
         title="No object selected"
         detail="Click a project, package, canvas background, task, constraint, or connection manager to inspect its properties."
       /> : loadingKey === targetKey ? <EmptyState
@@ -655,6 +654,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         ariaLabel={`${targetLabel} properties`}
         readOnly={gridReadOnly}
         onChange={handleChange}
+        checkValue={checkValue}
         onEditExpression={handleEditExpression}
         {...(supportsCustom && !isLockedProject ? {
           onAddCustom: handleAddCustom,

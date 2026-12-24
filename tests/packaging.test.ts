@@ -124,7 +124,7 @@ describe('Packaging (issue #163)', () => {
     // those assemblies are ReadyToRun (tests/bench/backend.bench.ts).
     const ci = await readFile('.github/workflows/ci.yml', 'utf8')
     const bench = ci.slice(ci.indexOf('\n  bench-linux:'), ci.indexOf('\n  regressions:'))
-    expect(bench).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r linux-x64 --self-contained true -p:RestoreLockedMode=true -o artifacts/bench-backend\n')
+    expect(bench).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r linux-x64 --self-contained true -p:RestoreLockedMode=true -o "$GITHUB_WORKSPACE/artifacts/bench-backend")')
     expect(bench).toMatch(/env:\n {10}VARIA_BENCH_BACKEND: artifacts\/bench-backend\/Varia\.Backend\n {8}run: \|\n {10}npm run bench\n/)
     const nodeBench = await readFile('tests/bench/backend.bench.ts', 'utf8')
     expect(nodeBench).toContain("readyToRunAssemblies.filter(name => !isReadyToRun(join(dirname(published), name)))")

@@ -6,13 +6,31 @@ import CanvasSelectionOverflow, { type SelectionOverflowItem } from './canvas/Ca
 
 /** Marks a toolbar button that may fold into the toolbar's More actions menu when the toolbar is too narrow. */
 export const overflowItem = { 'data-overflow-item': '' } as const
+/** Marks a toolbar text that may be cut short, and goes entirely where less than a word of it would fit. */
+export const overflowText = { 'data-overflow-text': '' } as const
+const shortestText = 56
 const overflowedAttribute = 'data-overflowed'
 // The More actions button's width (an icon button is --varia-control square), held by a probe while folding when the
 // button is not shown yet.
 const triggerWidth = (bar: HTMLElement) => Number.parseFloat(bar.ownerDocument.defaultView?.getComputedStyle(bar).getPropertyValue('--varia-control') ?? '') || 26
 
+/** Where the last thing in the toolbar's row ends. A display: contents wrapper counts by its children; what is hidden or out of the row does not count. */
+function contentEnd(parent: HTMLElement, view: Window): number {
+  return Math.max(-Infinity, ...[...parent.children].map(child => {
+    const style = view.getComputedStyle(child)
+    if (style.display === 'contents') return contentEnd(child as HTMLElement, view)
+    if (style.display === 'none' || style.position === 'absolute' || style.position === 'fixed') return -Infinity
+    return child.getBoundingClientRect().right + (Number.parseFloat(style.marginRight) || 0)
+  }))
+}
+
 function overflows(bar: HTMLElement): boolean {
-  return bar.scrollWidth > bar.clientWidth + 0.5
+  if (bar.scrollWidth > bar.clientWidth + 0.5) return true
+  // scrollWidth is silent about content that has only used up the toolbar's end padding.
+  const view = bar.ownerDocument.defaultView
+  if (!view) return false
+  const style = view.getComputedStyle(bar), px = (value: string) => Number.parseFloat(value) || 0
+  return contentEnd(bar, view) > bar.getBoundingClientRect().right - px(style.borderRightWidth) - px(style.paddingRight) + 0.5
 }
 
 /**
@@ -20,15 +38,20 @@ function overflows(bar: HTMLElement): boolean {
  * actions button fit its width; unmarked content (selects, search boxes, status chips) never folds. A folded button
  * stays mounted but not displayed, and its menu item clicks it, so its label, icon, toggle state and disabled state are
  * read from the button. It measures real layout, so a flexible spacer in the toolbar never counts as overflow.
+ * Marked text (`overflowText`) with room for less than a word goes first, leaving no gap where it was.
+ * `keepTrigger`: the menu has actions of its own, so its button is there whether or not anything folds.
  */
-export function fitToolbar(bar: HTMLElement): HTMLElement[] {
+export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[] {
   const items = [...bar.querySelectorAll<HTMLElement>('[data-overflow-item]')].filter(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar)
   // Every folded element, marked or not: React may reuse a folded button's node for an unmarked one, which would keep
   // the attribute and stay hidden.
   for (const item of bar.querySelectorAll('[data-overflowed]')) if (item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar) item.removeAttribute(overflowedAttribute)
   const slot = [...bar.querySelectorAll<HTMLElement>('[data-overflow-trigger]')].find(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar) ?? bar
   const trigger = slot === bar ? null : slot.querySelector<HTMLElement>(':scope > button')
-  if (trigger) trigger.style.display = 'none'
+  if (trigger && !keepTrigger) trigger.style.display = 'none'
+  for (const text of bar.querySelectorAll<HTMLElement>('[data-overflow-text]')) {
+    if (text.closest('[role="toolbar"], [data-overflow-toolbar]') === bar && text.clientWidth < Math.min(text.scrollWidth, shortestText)) text.setAttribute(overflowedAttribute, '')
+  }
   const fits = !overflows(bar)
   if (trigger) trigger.style.display = ''
   const folded: HTMLElement[] = []
@@ -76,6 +99,7 @@ export function overflowMenuItem(element: HTMLElement, index: number): Selection
 }
 
 interface Folded { readonly elements: readonly HTMLElement[]; readonly items: readonly SelectionOverflowItem[]; readonly signature: string; readonly generation: number }
+const noItems: readonly SelectionOverflowItem[] = []
 const signatureOf = (items: readonly SelectionOverflowItem[]) => JSON.stringify(items.map(({ onSelect: _, ...rest }) => rest))
 // What a toolbar's render can change that moves its width or a folded item's menu entry. Not data-overflowed or style,
 // which the fit itself writes.
@@ -86,8 +110,10 @@ const watchedAttributes = ['aria-pressed', 'aria-label', 'aria-disabled', 'disab
  * marked buttons fold when it is too narrow. Place it last in the toolbar.
  * It refits when the toolbar or a marked button resizes and when the toolbar's content changes, and reads the folded
  * buttons' menu entries after they commit, so an entry shows the button's current state.
+ * `items` are actions that are only ever in the menu, after the folded ones; `selectionKey` closes the menu when what
+ * they act on changes.
  */
-export default function ToolbarOverflow() {
+export default function ToolbarOverflow({ items: own = noItems, selectionKey = '' }: { readonly items?: readonly SelectionOverflowItem[]; readonly selectionKey?: string }) {
   const [folded, setFolded] = useState<Folded>({ elements: [], items: [], signature: '[]', generation: 0 })
   // What to focus once the folded set commits: the trigger when a focused button folds, or the last button to unfold
   // when the trigger holding focus goes away because everything fits again.
@@ -96,6 +122,8 @@ export default function ToolbarOverflow() {
   const chosen = useRef<HTMLElement | undefined>(undefined)
   // The toolbar is found from the slot: a parent's ref is attached only after this layout effect runs.
   const slot = useRef<HTMLSpanElement | null>(null)
+  const keepTrigger = useRef(false)
+  keepTrigger.current = own.length > 0
   const bar = () => slot.current?.parentElement?.closest<HTMLElement>('[role="toolbar"], [data-overflow-toolbar]') ?? null
   useLayoutEffect(() => {
     const element = bar()
@@ -107,10 +135,10 @@ export default function ToolbarOverflow() {
       // Focus in the open menu (a portal, outside the slot) belongs to the trigger too.
       const menuFocused = !!active && trigger?.getAttribute('aria-expanded') === 'true' && !!active.closest('[role="menu"]')
       const triggerFocused = !!active && (!!slot.current?.contains(active) || menuFocused)
-      const elements = fitToolbar(element)
+      const elements = fitToolbar(element, keepTrigger.current)
       const sameSet = elements.length === previous.length && elements.every((item, index) => item === previous[index])
       if (active && elements.some(item => item.contains(active))) refocus.current = 'trigger'
-      else if (triggerFocused && elements.length === 0 && previous.length) refocus.current = previous
+      else if (triggerFocused && !keepTrigger.current && elements.length === 0 && previous.length) refocus.current = previous
       // A new folded set closes the menu; keep the keyboard on More actions rather than the page.
       else if (menuFocused && !sameSet) refocus.current = 'trigger'
       previous = elements
@@ -125,7 +153,8 @@ export default function ToolbarOverflow() {
         // A change of which buttons fold closes an open menu; a change of state only refreshes its entries.
         return { elements, items, signature, generation: same ? last.generation : last.generation + 1 }
       })
-      const marked = [element, ...[...element.querySelectorAll('[data-overflow-item]')].filter(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === element)]
+      // A bar as wide as its content does not resize when it gets room to unfold; what holds it does.
+      const marked = [element, ...(element.parentElement ? [element.parentElement] : []), ...[...element.querySelectorAll('[data-overflow-item]')].filter(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === element)]
       if (marked.length !== observed.length || marked.some((item, index) => item !== observed[index])) {
         observed = marked
         resize?.dispose()
@@ -178,6 +207,6 @@ export default function ToolbarOverflow() {
     ;(picked.find(focusable) ?? controls.findLast(focusable) ?? fallback.findLast(focusable))?.focus({ preventScroll: true })
   }, [folded])
   return <span ref={slot} className="ssis-toolbar-overflow" data-overflow-trigger="">
-    <CanvasSelectionOverflow selectionKey={`overflow:${folded.generation}`} items={folded.items} />
+    <CanvasSelectionOverflow selectionKey={`overflow:${selectionKey}:${folded.generation}`} items={own.length ? [...folded.items, ...own] : folded.items} />
   </span>
 }

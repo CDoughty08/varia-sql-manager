@@ -90,6 +90,13 @@ internal static class SsisLineageChecks
         check(DataFlowComponentCatalog.Classify(df.Components.Single(c => c.Name == "OLE DB Destination")).Role == DataFlowComponentRole.Destination, "OLE DB Destination role is Destination");
         check(DataFlowComponentCatalog.Classify(df.Components.Single(c => c.Name == "Error File Destination")).Role == DataFlowComponentRole.Destination, "Error File Destination role is Destination");
 
+        // As the scan of installed components names them, whatever their version.
+        foreach (var (classId, kind) in new[] { ("DTSTransform.RowCount.9", "RowCount"), ("DTSTransform.RowCount", "RowCount"), ("DTSTransform.CopyMap.8", "CopyColumn"), ("DTSTransform.Pivot.9", "Other") })
+        {
+            check(DataFlowComponentCatalog.Classify(new DtsxPipelineComponent { Name = "Rows", ComponentClassId = classId, Inputs = { new DtsxComponentInput() }, Outputs = { new DtsxComponentOutput() } }).Kind == kind, $"{classId} is classified as {kind}");
+        }
+        check(DataFlowPipelineEditor.CreateDefaultComponent("Rows", "Rows", "Rows", "DTSTransform.CopyMap.9", null).Outputs.All(output => !output.IsErrorOut), "A Copy Column added from the installed components has no error output");
+
         var srcKey = DataFlowComponentCatalog.ResolveComponentKey(df.Components.Single(c => c.Name == "OLE DB Source"));
         var lkpKey = DataFlowComponentCatalog.ResolveComponentKey(df.Components.Single(c => c.Name == "Lookup Region"));
         var drvKey = DataFlowComponentCatalog.ResolveComponentKey(df.Components.Single(c => c.Name == "Derived Column"));

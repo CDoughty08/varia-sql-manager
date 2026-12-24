@@ -15,7 +15,7 @@ internal sealed record AgentObjectCall(string Procedure, IReadOnlyList<(string A
 /// <summary>An alert or operator batch: its text, the parameters it binds and the calls each THROW state names (index 1 is the first call).</summary>
 internal sealed record AgentObjectBatch(string Text, IReadOnlyList<(AgentParameter Parameter, object? Value)> Parameters, IReadOnlyList<AgentObjectCall> Calls, AgentObjectHead Head);
 
-/// <summary>Alerts and operators (AG-7, docs/agent-plan.md › Alerts and Operators): the documents' and the grid's reads (each in <see cref="All"/>
+/// <summary>Alerts and operators (docs/sql-server-agent.md › Alerts and operators): the documents' and the grid's reads (each in <see cref="All"/>
 /// and so under <see cref="LintRead"/>) and every write, which is one batch of this shape: <see cref="ObjectHead"/> (for an existing alert or operator
 /// it resolves the object by its name and the id its describe or the tree read, holding the row to the end of the transaction: 50010, NOT_FOUND),
 /// then <c>EXEC @rc = msdb.dbo.&lt;procedure&gt; @arg = @c&lt;index&gt;_&lt;arg&gt;, …;</c> calls of the AG-7 procedures and arguments the catalogue lists,

@@ -219,7 +219,7 @@ const kindData: { readonly [K in NodeKind]?: Data | typeof later } = {
   trigger: { ...trigger('trigger', 'Trigger', 'child'), parents: ['table', 'view'] },
   index: { ...plain('index', 'Index', 'child'), parents: ['table', 'view'] },
   statistic: { ...plain('statistic', 'Statistic', 'child'), parents: ['table', 'view'] },
-  // SQL Server Agent (docs/agent-plan.md › Script As): SSMS's CREATE, DROP and DROP And CREATE, scripted by SMO. Their nodes
+  // SQL Server Agent (docs/sql-server-agent.md › Script As): SSMS's CREATE, DROP and DROP And CREATE, scripted by SMO. Their nodes
   // are SQL Server only.
   agentJob: plain('agentJob', 'Job', 'agentObject'),
   agentAlert: plain('agentAlert', 'Alert', 'agentObject'),

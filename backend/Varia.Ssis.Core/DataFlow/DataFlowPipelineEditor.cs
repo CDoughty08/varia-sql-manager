@@ -641,7 +641,7 @@ public static class DataFlowPipelineEditor
         }
 
         // Standard Error Output for sources, destinations, and error-capable transforms
-        if (kind is not ("Multicast" or "UnionAll" or "RowCount" or "Sort" or "Aggregate" or "MergeJoin"))
+        if (kind is not ("Multicast" or "UnionAll" or "RowCount" or "CopyColumn" or "Sort" or "Aggregate" or "MergeJoin"))
         {
             var errName = $"{displayLabel} Error Output";
             var errRef = $"{refId}.Outputs[{errName}]";

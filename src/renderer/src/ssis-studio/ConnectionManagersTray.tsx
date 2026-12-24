@@ -131,12 +131,12 @@ export default function ConnectionManagersTray({
           <Icon name={isCollapsed ? 'chevron-right' : 'chevron-down'} />
         </button>
         <Icon name="plug" />
-        <span>Connection Managers</span>
-        {projectName && <span className="ssis-pill info" title={`Active project: ${projectName}`}>{projectName}</span>}
+        <span className="ssis-conn-tray-name">Connection Managers</span>
+        {projectName && <span className="ssis-pill info ssis-conn-tray-project" title={`Active project: ${projectName}`}>{projectName}</span>}
         <span className="ssis-pill neutral ssis-conn-count" title={loading ? 'Loading connection managers' : undefined}>{loading ? '…' : connections.length}</span>
       </div>
       <div className="ssis-conn-tray-actions">
-        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" disabled={unavailable !== undefined} title={unavailable} onClick={onNewConnection}>
+        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" disabled={unavailable !== undefined} title={unavailable ?? 'New connection manager'} onClick={onNewConnection}>
           <Icon name="add" />
           <span>New</span>
         </button>
@@ -151,7 +151,7 @@ export default function ConnectionManagersTray({
           <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
           <span>Test All</span>
         </button>
-        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" onClick={onOpenStudioTab}>
+        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" title="Open the Connection Managers tab" onClick={onOpenStudioTab}>
           <Icon name="layout" />
           <span>Manage All</span>
         </button>
@@ -242,7 +242,7 @@ export default function ConnectionManagersTray({
                   onInspectConnection(conn)
                 }}
               >
-                <Icon name="settings-gear" />
+                <Icon name="list-flat" />
                 <span>Properties</span>
               </button>}
 

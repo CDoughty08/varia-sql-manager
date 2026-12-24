@@ -9,6 +9,8 @@ import { focusWindowOf, isElement } from '../core/focus'
 import type { Disposable } from '../core/types'
 import { isBigQueryConnection } from '../services/connection-availability'
 import Icon from '../Icon'
+import { useUnsentRunWaiting } from '../query-prompts'
+import { checkingRun } from '../results/query-status'
 import EnvironmentTag from '../EnvironmentTag'
 import { dragMembers, explorerTargetDragType, listNames, type DropHover, type DropLanding, type DropPlace, type DropRect, type DropVerdict, type ServerDrag, type ServerDropService } from './server-drop'
 
@@ -129,6 +131,7 @@ function useTabMarks(root: HTMLElement | null, dragging: boolean, hover: DropHov
 function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; mode: 'card' | 'plate' }) {
   const { documents, connections, gestures, serverDrop } = useWorkbench()
   const all = useServiceSnapshot(connections)
+  const waiting = useUnsentRunWaiting(hover.tabId ?? '')
   const document = hover.tabId ? documents.get(hover.tabId) : undefined
   const from = all.find(connection => connection.id === document?.connectionId), to = all.find(connection => connection.id === drag.connectionId)
   const toName = drag.server, fromName = from ? from.displayName ?? from.server : 'Disconnected'
@@ -162,7 +165,9 @@ function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; m
         title = 'Only a query can move to another server; this document keeps the server it was opened for.'
         break
       case 'running':
-        title = `${document?.name ?? 'This query'} is executing. Stop the query to change its servers.`
+        title = waiting === checkingRun ? `${document?.name ?? 'This query'} is being checked. Cancel the run to change its servers.`
+          : waiting ? `${document?.name ?? 'This query'} is waiting for your answer. Answer or cancel its prompt to change its servers.`
+            : `${document?.name ?? 'This query'} is executing. Stop the query to change its servers.`
         break
       case 'same':
         title = several

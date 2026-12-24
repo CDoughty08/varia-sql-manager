@@ -219,7 +219,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
             <div className="bq-truncate-prod-confirm">
               <label htmlFor={prodTypeId}>Type the qualified destination <code>{displayDest}</code> to confirm:</label>
               <input id={prodTypeId} className="ui-field" type="text" spellCheck={false} autoComplete="off" disabled={submitting}
-                placeholder={displayDest} value={prodTypedDestination} onChange={e => setProdTypedDestination(e.target.value)} />
+                value={prodTypedDestination} onChange={e => setProdTypedDestination(e.target.value)} />
             </div>
           )}
         </div>

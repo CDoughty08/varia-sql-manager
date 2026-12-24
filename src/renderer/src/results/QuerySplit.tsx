@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useDeferredValue, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { queryDisplayName } from '../documents'
 import { observeResize, windowOf } from '../core/windows'
@@ -59,12 +59,15 @@ interface SplitProps {
 }
 
 export default function QuerySplit({ tabId, visible, cross, activate, place, children }: SplitProps) {
-  const { output } = useWorkbench()
+  const { documents, output } = useWorkbench()
   const shown = useServiceSelector(output, () => output.get(tabId).shown)
   const outputVisible = useServiceSelector(output, () => output.get(tabId).visible)
   const preferred = useServiceSelector(output, () => cross ? 'below' : output.get(tabId).position)
   // This query's own prompt (safety, Run Mode or BigQuery cost) covers its editor and output, which wait behind it.
   const asking = !!useQueryPromptWaiting(tabId)
+  // A tab shown again draws its editor first and its output (grids, drawers) in a task of its own: closing or switching a
+  // tab already spends one on the editors. The slot keeps its size meanwhile, and `focusOutput` waits for the pane.
+  const outputReady = useDeferredValue(visible)
   const name = useOutputName(tabId)
   const host = useRef<HTMLDivElement>(null), sash = useRef<HTMLDivElement>(null)
   // Its window's query prompt live region, there before any prompt speaks into it.
@@ -142,7 +145,10 @@ export default function QuerySplit({ tabId, visible, cross, activate, place, chi
         }}
         onPointerDown={event => {
           if (event.button || !event.isPrimary) return
+          // The press leaves focus where it is (keepFocusOnChrome): in another group's query, unless it moves here with the active query.
+          const elsewhere = documents.getSnapshot().activeId !== tabId
           activate()
+          if (elsewhere) documents.focusActive()
           const info = outputGeometry(event.currentTarget)
           if (!info || info.min >= info.max) return
           const { axis, size } = info
@@ -151,7 +157,7 @@ export default function QuerySplit({ tabId, visible, cross, activate, place, chi
         }} onPointerMove={event => move(event, false)} onPointerUp={event => move(event, true)}
         onLostPointerCapture={() => { drag.current = undefined; setPreview(undefined) }} />}
       {shown && <div className="query-output-slot">
-        {visible && <OutputPane tabId={tabId} name={name} cross={cross} axis={axis} activate={activate} />}
+        {visible && outputReady && <OutputPane tabId={tabId} name={name} cross={cross} axis={axis} activate={activate} />}
       </div>}
     </div>
     {visible && outputVisible && <OutputAnnouncer tabId={tabId} name={name} />}

@@ -348,7 +348,9 @@ public static class DataFlowComponentCatalog
             ["{EC139FBC-694E-490B-8EA7-35690FB0F445}"] = ("Multicast", DataFlowComponentRole.Transform, "Multicast"),
             ["Microsoft.RowCount"] = ("RowCount", DataFlowComponentRole.Transform, "Row Count"),
             ["{E2697D8C-70DA-42B2-8208-A19CE3A9FE41}"] = ("RowCount", DataFlowComponentRole.Transform, "Row Count"),
+            ["DTSTransform.RowCount"] = ("RowCount", DataFlowComponentRole.Transform, "Row Count"),
             ["Microsoft.CopyMap"] = ("CopyColumn", DataFlowComponentRole.Transform, "Copy Column"),
+            ["DTSTransform.CopyMap"] = ("CopyColumn", DataFlowComponentRole.Transform, "Copy Column"),
             ["Microsoft.ScriptComponent"] = ("ScriptComponent", DataFlowComponentRole.Transform, "Script Component"),
             ["Microsoft.SCD"] = ("SlowlyChangingDimension", DataFlowComponentRole.Transform, "Slowly Changing Dimension"),
 
@@ -427,7 +429,8 @@ public static class DataFlowComponentCatalog
             }
         }
 
-        if (KnownClassIds.TryGetValue(classId, out var known))
+        // A component added from the installed ones has its COM class with a version, such as DTSTransform.RowCount.9.
+        if (KnownClassIds.TryGetValue(classId, out var known) || KnownClassIds.TryGetValue(WithoutVersion(classId), out known))
         {
             if (known.Kind == "ScriptComponent")
             {
@@ -448,6 +451,12 @@ public static class DataFlowComponentCatalog
         if (!hasInputs && hasNonErrorOutputs) return ("CustomSource", DataFlowComponentRole.Source, "Source");
         if (hasInputs && !hasNonErrorOutputs) return ("CustomDestination", DataFlowComponentRole.Destination, "Destination");
         return ("Other", DataFlowComponentRole.Transform, "Transform");
+    }
+
+    private static string WithoutVersion(string classId)
+    {
+        var dot = classId.LastIndexOf('.');
+        return dot > 0 && int.TryParse(classId.AsSpan(dot + 1), NumberStyles.None, CultureInfo.InvariantCulture, out _) ? classId[..dot] : classId;
     }
 
     private static string DeriveFriendlyTypeLabel(string assemblyQualifiedTypeName, string fallback)

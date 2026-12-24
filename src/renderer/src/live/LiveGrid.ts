@@ -326,19 +326,27 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
    * The active row's stored texts (NULL as null) for these catalogue column ids, read from the revision the grid shows:
    * what an owner's row actions (the Activity Monitor's Details and Kill Process) act on. Undefined without a row, when a
    * cell could not be read whole, or when the row at the active index is not the row whose key the grid follows (a swap
-   * the backend has not placed yet), so an action never names a row the user did not choose.
+   * the backend has not placed yet), so an action never names a row the user did not choose. A revision that swaps in
+   * during the read changes nothing: what was read is the row as it was chosen, and when the swap released the revision
+   * being read, the row is read again from the new one, only while the grid still follows the same key there.
    */
   async activeRow(columns: readonly string[]): Promise<Readonly<Record<string, string | null>> | undefined> {
+    return this.readActiveRow(columns, undefined, 3)
+  }
+  private async readActiveRow(columns: readonly string[], chosen: string | undefined, tries: number): Promise<Readonly<Record<string, string | null>> | undefined> {
     const table = this.table, selection = this.selection ?? this.view?.currentSelection()
     if (!table || !selection || this.disposed) return undefined
     const row = selection.active.row, key = this.keyAt(row)
+    if (chosen !== undefined && key !== chosen) return undefined
     const indexes = columns.map(id => this.spec.columns.findIndex(column => column.id === id))
     if (row < 0 || row >= table.descriptor.rowsAvailable || indexes.some(index => index < 0)) return undefined
     const wanted = [...new Set([...indexes, ...this.keyColumns])]
     const colStart = Math.min(...wanted), colEnd = Math.max(...wanted) + 1
     let window: RowWindow
-    try { window = await table.handle.getWindow(row, 1, { colStart, colEnd, display: false, maxCellChars: limits.live.keyCharacters + 1 }) } catch { return undefined }
-    if (window.count < 1 || this.table !== table) return undefined
+    try { window = await table.handle.getWindow(row, 1, { colStart, colEnd, display: false, maxCellChars: limits.live.keyCharacters + 1 }) } catch {
+      return key !== undefined && this.table !== table && tries > 1 ? this.readActiveRow(columns, key, tries - 1) : undefined
+    }
+    if (window.count < 1 || this.disposed) return undefined
     if (this.keyColumns.length && key !== undefined && keyOfRow(window, row, this.keyColumns) !== key) return undefined
     const width = window.colEnd - window.colStart, values: Record<string, string | null> = {}
     for (const [at, id] of columns.entries()) {

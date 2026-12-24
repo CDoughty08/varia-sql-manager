@@ -409,7 +409,7 @@ describe('Object Explorer row styles', () => {
   })
   it('put a live status notice before the listing\'s name and age in the footer, which wrap away from it', () => {
     const footer = '.explorer-footer:has(> .explorer-live)'
-    expect([declared('.explorer-footer', 'flex-wrap'), declared(footer, 'flex-wrap'), declared(footer, 'align-content')]).toEqual([['wrap'], ['wrap-reverse'], ['flex-end']])
+    expect([declared('.explorer-footer', 'flex-wrap'), declared(footer, 'flex-wrap'), declared(footer, 'align-content')]).toEqual([['nowrap'], ['wrap-reverse'], ['flex-end']])
     // Beside it the listing's age asks for its least, so it wraps away whole rather than pushing the notice.
     expect(declared(footer + ' .explorer-freshness', 'flex-basis')).toEqual(['min-content'])
   })

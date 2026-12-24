@@ -361,7 +361,7 @@ const folderData: { readonly [F in FolderId]: Omit<FolderSpec, 'id'> } = {
   ssisEnvironments: { label: 'Environments', owner: 'object', order: 2, list: 'ssisEnvironments', rows: ['ssisEnvironment'], filter: named },
   ssisPackages: { label: 'Packages', owner: 'object', order: 1, list: 'ssisPackages', rows: ['ssisPackage'], filter: named },
 
-  // SQL Server Agent (docs/agent-plan.md › Object Explorer): below the server's Agent node, in SSMS order with Job Activity
+  // SQL Server Agent (docs/sql-server-agent.md › Object Explorer): below the server's Agent node, in SSMS order with Job Activity
   // Monitor (a singleton, order 2) between Jobs and Alerts. Which of them a login sees is decided per listing by its Agent role.
   agentJobs: { label: 'Jobs', owner: 'object', order: 1, list: 'agentJobs', rows: ['agentJob'], filter: ['name', 'owner', 'created', 'category'] },
   agentAlerts: { label: 'Alerts', owner: 'object', order: 3, list: 'agentAlerts', rows: ['agentAlert'], filter: named, platforms: agentPlatformGates.alerts.platforms },

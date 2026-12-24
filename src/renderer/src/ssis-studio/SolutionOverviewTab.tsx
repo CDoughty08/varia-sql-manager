@@ -150,7 +150,7 @@ function ProjectCard({
         title={unavailable ?? (project.startup ? 'This is the startup project.' : undefined)}
         onClick={event => { onFocusLost(event.currentTarget); onSetStartupProject(project.id) }}
       >
-        <Icon name="star-full" />
+        <Icon name="target" />
         <span>Set as Startup</span>
       </button>
       {project.isExternal && !project.trusted && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onTrustWorkspace(project.id)}>

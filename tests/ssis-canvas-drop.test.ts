@@ -1,0 +1,524 @@
+// Dropping cards on the SSIS canvases: the dropped card gives way, what was already arranged stays where it was drawn.
+import { describe, expect, it, vi } from 'vitest'
+import type { Rect } from '../src/renderer/src/plans/geometry'
+import { classifyExecutableKind, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisNodeGeometryDto } from '../src/shared/ssis-studio/graph'
+import {
+  addExecutableFromToolbox, addExtensionTaskFromToolbox, addLibraryScriptTaskToScope, buildControlFlowScene, mergeBlueprintIntoControlFlowScope, moveNodesLayoutOnly, nudgeNodesLayoutOnly,
+  reparentExecutables, settleDroppedNodes, toggleContainerCollapsedLayoutOnly, type GraphScopeState
+} from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import {
+  addDataFlowComponentFromToolbox, addDataFlowExtensionFromToolbox, addLibraryScriptComponentToDataFlow, applyPropagationSnapshotToModel, buildDataFlowScene, moveComponentsLayoutOnly,
+  settleDroppedComponents, type DataFlowModelState
+} from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { makeRoomFor, nearestFreeOffset } from '../src/renderer/src/ssis-studio/canvas/free-spot'
+
+const spacing = { minX: 20, minY: 20, gapX: 26, gapY: 26 }
+const card = (x: number, y: number): Rect => ({ x, y, width: 228, height: 64 })
+const saved = (x: number, y: number, more: Partial<SsisNodeGeometryDto> = {}): SsisNodeGeometryDto => ({ ...card(x, y), ...more })
+const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+
+function exec(name: string, children?: readonly SsisExecutableDto[], parent = 'Package'): SsisExecutableDto {
+  const creationName = children ? 'STOCK:SEQUENCE' : 'Microsoft.ExecuteSQLTask'
+  return {
+    id: name, refId: `${parent}\\${name}`, dtsId: name, objectName: name, creationName, kind: classifyExecutableKind(creationName, creationName), isContainer: !!children, disabled: false,
+    delayValidation: false, hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables: children ?? [], precedenceConstraints: [], eventHandlers: []
+  }
+}
+const scope = (executables: readonly SsisExecutableDto[], nodes: SsisCanvasLayoutDto['nodes']): GraphScopeState => ({ executables, precedenceConstraints: [], layout: { nodes, annotations: [] } })
+const drawn = (state: GraphScopeState) => buildControlFlowScene(state.executables, state.precedenceConstraints, state.layout)
+const places = (state: GraphScopeState, except: readonly string[] = []) => Object.fromEntries(drawn(state).nodes.filter(node => !except.includes(node.id)).map(({ id, x, y }) => [id, [x, y]]))
+
+describe('the nearest free spot', () => {
+  it('leaves a card that is clear of the others, and moves one that is not the shortest way', () => {
+    expect(nearestFreeOffset([card(0, 100)], [card(0, 0)], spacing)).toEqual({ x: 0, y: 0 })
+    expect(nearestFreeOffset([card(0, 40)], [card(0, 0)], spacing)).toEqual({ x: 0, y: 50 })
+    expect(nearestFreeOffset([card(0, -40)], [card(0, 0)], spacing)).toEqual({ x: 0, y: -50 })
+    expect(nearestFreeOffset([card(210, 0)], [card(0, 0)], spacing)).toEqual({ x: 44, y: 0 })
+    expect(nearestFreeOffset([card(0, 0)], [card(0, 0)], spacing)).toEqual({ x: 0, y: 90 })
+  })
+
+  it('keeps several cards in formation, and inside the container they were dropped in', () => {
+    const column = [0, 90, 180, 270].map(y => card(0, y))
+    const offset = nearestFreeOffset([card(20, 100), card(20, 190)], column, spacing)
+    expect(offset).toEqual({ x: 234, y: 0 })
+    expect(nearestFreeOffset([card(0, 10)], [card(0, 0)], spacing, { x: 0, y: 0 })).toEqual({ x: 0, y: 80 })
+    expect(nearestFreeOffset([card(-10, -20)], [card(0, 0)], spacing, { x: -10, y: -20 })).toEqual({ x: 0, y: 110 })
+  })
+
+  it('looks at each card of a large canvas only a few times, also for a large drop', () => {
+    let reads = 0
+    const counted = (x: number, y: number): Rect => ({ ...card(x, y), get x() { reads++; return x } })
+    const grid = Array.from({ length: 900 }, (_, index) => counted((index % 30) * 254, Math.floor(index / 30) * 90))
+    for (const count of [3, 300]) {
+      const dropped = Array.from({ length: count }, (_, index) => counted(3_810 + Math.floor(index / 20) * 254, 1_350 + (index % 20) * 90))
+      reads = 0
+      const { x, y } = nearestFreeOffset(dropped, grid, spacing)
+      expect(reads, `${count} cards`).toBeLessThan(20 * (grid.length + count))
+      for (const rect of dropped) expect(grid.some(other => meets({ ...rect, x: rect.x + x, y: rect.y + y }, other))).toBe(false)
+    }
+  })
+
+  it('weighs only the spots nearby where one of them is free', () => {
+    const scattered = Array.from({ length: 900 }, (_, index) => card((index * 7_919) % 20_011, (index * 6_101) % 20_021))
+    const abs = vi.spyOn(Math, 'abs')
+    try {
+      const { x, y } = nearestFreeOffset([scattered[450]!], scattered, spacing)
+      expect(Math.hypot(x, y)).toBeLessThan(300)
+      // Putting the spots in order compares their distances.
+      expect(abs.mock.calls.length).toBeLessThan(scattered.length)
+    } finally { abs.mockRestore() }
+  })
+})
+
+describe('making room for a container that grew', () => {
+  const spots = (grown: readonly string[], cards: Record<string, Rect>) => Object.fromEntries(makeRoomFor(new Set(grown), new Map(Object.entries(cards)), spacing))
+  const box = { x: 0, y: 0, width: 280, height: 200 }
+
+  it('moves only the cards it meets, round the others where that is near', () => {
+    expect(spots(['Box'], { Box: box, Clear: card(0, 226), Right: card(306, 0) })).toEqual({})
+    expect(spots(['Box'], { Box: box, Met: card(0, 150), Near: card(-212, 240) })).toEqual({ Met: { x: 42, y: 76 } })
+  })
+
+  it('pushes a column along in its order', () => {
+    expect(spots(['Box'], { Box: box, First: card(0, 150), Second: card(0, 240), Third: card(0, 330), Last: card(0, 600) })).toEqual({ First: { x: 0, y: 76 }, Second: { x: 0, y: 76 }, Third: { x: 0, y: 76 } })
+  })
+
+  it('looks at each pair of cards only a few times in a very long column', () => {
+    let reads = 0
+    const count = 1_500, cards = new Map<string, Rect>([['Box', box]])
+    for (let index = 0; index < count; index++) cards.set(`T${index}`, { ...card(0, 0), get y() { reads++; return 150 + index * 90 } })
+    expect(makeRoomFor(new Set(['Box']), cards, spacing).size).toBe(count)
+    expect(reads).toBeLessThan(20 * count * count)
+  })
+})
+
+describe('dropping on the Control Flow canvas', () => {
+  const pair = scope([exec('Prepare'), exec('Load')], { 'Package\\Prepare': saved(200, 100), 'Package\\Load': saved(200, 220) })
+
+  it.each([
+    ['a Toolbox task', (at: { x: number; y: number }) => addExecutableFromToolbox(pair, 'ScriptTask', at, null).state],
+    ['an installed task', (at: { x: number; y: number }) => addExtensionTaskFromToolbox(pair, { name: 'Custom', creationName: 'Contoso.Task' } as Parameters<typeof addExtensionTaskFromToolbox>[1], at, null).state],
+    ['a shared script', (at: { x: number; y: number }) => addLibraryScriptTaskToScope(pair, { dtsId: 'new', displayName: 'Shared' }, at, null).state],
+    ['a blueprint', (at: { x: number; y: number }) => mergeBlueprintIntoControlFlowScope(pair, [exec('One'), exec('Two')], [], { 'Package\\One': saved(at.x, at.y), 'Package\\Two': saved(at.x, at.y + 90) }, null)]
+  ])('gives %s the nearest free spot and leaves the arranged tasks alone', (_name, drop) => {
+    const next = drop({ x: 160, y: 205 }), scene = drawn(next)
+    const added = scene.nodes.filter(node => node.id !== 'Prepare' && node.id !== 'Load')
+    expect(places(next, added.map(node => node.id))).toEqual({ Prepare: [200, 100], Load: [200, 220] })
+    for (const node of added) for (const other of scene.nodes) if (node !== other) expect(meets(node, other)).toBe(false)
+    // What is saved is what is drawn, so it opens the same way.
+    for (const node of added) expect(next.layout.nodes[node.refId]).toMatchObject({ x: node.x, y: node.y })
+    if (added.length === 2) expect(added[1]!.y - added[0]!.y).toBe(90)
+  })
+
+  it('leaves a task dropped on free canvas where it was let go', () => {
+    const { state, created } = addExecutableFromToolbox(pair, 'ScriptTask', { x: 600, y: 111 }, null)
+    expect(drawn(state).nodeById.get(created.id)).toMatchObject({ x: 600, y: 111 })
+    expect(Object.keys(state.layout.nodes)).toHaveLength(3)
+  })
+
+  it('keeps an automatic layout in place', () => {
+    const auto = scope([exec('Prepare'), exec('Load')], {})
+    const { state, created } = addExecutableFromToolbox(auto, 'ScriptTask', { x: 80, y: 300 }, null)
+    expect(places(state, [created.id])).toEqual(places(auto))
+  })
+
+  it('makes a dragged task give way as well, also into a container', () => {
+    const ids = new Set(['Prepare'])
+    const dropped = settleDroppedNodes(pair, { ...pair, layout: moveNodesLayoutOnly(pair.executables, [], pair.layout, ids, 10, 100) }, ids)
+    expect(places(dropped)).toMatchObject({ Load: [200, 220] })
+    expect(places(dropped)['Prepare']).toEqual([210, 130])
+
+    const nested = scope([exec('Task'), exec('Box', [exec('Inside', undefined, 'Package\\Box')])], {
+      'Package\\Task': saved(700, 100), 'Package\\Box': { x: 100, y: 100, width: 300, height: 300 }, 'Package\\Box\\Inside': saved(130, 160)
+    })
+    const moved = settleDroppedNodes(nested, reparentExecutables(nested, new Set(['Task']), 'Box', -560, 70).state, new Set(['Task']))
+    const scene = drawn(moved)
+    expect(scene.nodeById.get('Inside')).toMatchObject({ x: 130, y: 160 })
+    expect(scene.nodeById.get('Task')).toMatchObject({ parentId: 'Box', y: 250 })
+    expect(scene.nodeById.get('Box')).toMatchObject({ x: 100, y: 100 })
+  })
+
+  it('grows a container without throwing the tasks around it about', () => {
+    const inBox = (more: Record<string, SsisNodeGeometryDto>, names: readonly string[]) =>
+      scope([exec('Box', []), ...names.map(name => exec(name))], { 'Package\\Box': { x: 254, y: -36, width: 282, height: 130 }, ...more })
+    const drop = (state: GraphScopeState) => addExecutableFromToolbox(state, 'ForLoop', { x: 278, y: 10 }, 'Box')
+    // Expression is right below the container, Sql only near it.
+    const loose = inBox({ 'Package\\Expression': saved(254, 120), 'Package\\Sql': saved(42, 210) }, ['Expression', 'Sql'])
+    const { state, created } = drop(loose), scene = drawn(state)
+    expect(places(state, [created.id, 'Expression'])).toEqual(places(loose, ['Expression']))
+    const box = scene.nodeById.get('Box')!, moved = scene.nodeById.get('Expression')!
+    expect(box.height).toBeGreaterThan(190)
+    expect(moved).toMatchObject({ y: box.y + box.height + 26 })
+    expect(Math.abs(moved.x - 254)).toBeLessThan(60)
+    expect(meets(moved, scene.nodeById.get('Sql')!)).toBe(false)
+
+    // A column under it moves down together and keeps its order.
+    const column = inBox({ 'Package\\One': saved(254, 120), 'Package\\Two': saved(254, 210) }, ['One', 'Two'])
+    const pushed = drawn(drop(column).state), one = pushed.nodeById.get('One')!, two = pushed.nodeById.get('Two')!
+    expect([one.x, two.x, two.y - one.y]).toEqual([254, 254, 90])
+  })
+
+  it('makes room at every level, and leaves what a grown container does not meet, whatever the arrangement', () => {
+    let seed = 11
+    const random = (limit: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % limit }
+    for (let round = 0; round < 60; round++) {
+      const compact = () => round % 2 ? { width: 150, height: 42 } : { width: 228, height: 64 }
+      const at = (x: number, y: number) => ({ x, y, ...compact() })
+      const before = scope([exec('Out', [exec('In', [exec('Leaf', undefined, 'Package\\Out\\In')], 'Package\\Out'), exec('Side', undefined, 'Package\\Out')]), ...Array.from({ length: 6 }, (_, index) => exec(`T${index}`))], {
+        'Package\\Out': { x: 300, y: 200, width: 500, height: 330 }, 'Package\\Out\\In': { x: 330, y: 250, width: 300, height: 140 }, 'Package\\Out\\In\\Leaf': at(360, 300), 'Package\\Out\\Side': at(330, 420),
+        ...Object.fromEntries(Array.from({ length: 6 }, (_, index) => [`Package\\T${index}`, at(random(1_000), random(900))]))
+      })
+      const was = drawn(before), inner = was.nodeById.get('In')!
+      const { state, created } = addExecutableFromToolbox(before, round % 3 ? 'ScriptTask' : 'Sequence', { x: inner.x + random(250), y: inner.y + 40 + random(90) }, 'In')
+      const scene = drawn(state), label = `round ${round}`
+      const tops = scene.nodes.filter(node => node.parentId === null)
+      for (const a of tops) for (const b of tops) if (a !== b) expect(meets(a, b), label).toBe(false)
+      expect(scene.nodeById.get(created.id)!.parentId).toBe('In')
+      // Nothing on this canvas is far from the containers, so no card has to go far either.
+      for (const node of was.nodes) {
+        const next = scene.nodeById.get(node.id)!
+        if (node.id === 'Leaf' || node.id === 'In' || node.id === 'Out') expect(Math.max(node.x - next.x, node.y - next.y, next.x - node.x, next.y - node.y), label).toBeLessThan(250)
+        // Only a card that the container, or one pushed along by it, came too close to has moved.
+        const near = (other: Rect) => meets({ x: node.x - 20, y: node.y - 20, width: node.width + 40, height: node.height + 40 }, other)
+        if (node.parentId === null && node.id !== 'Out' && (next.x !== node.x || next.y !== node.y)) expect(tops.some(other => other.id !== node.id && near(other)), `${label} ${node.id}`).toBe(true)
+      }
+    }
+  })
+
+  it('draws a very large package only a few times to make room', () => {
+    const tasks = Array.from({ length: 1_500 }, (_, index) => exec(`T${index}`))
+    // Drawing goes through the constraints of the package twice, to count and to route them.
+    let passes = 0
+    const precedenceConstraints: GraphScopeState['precedenceConstraints'] = Object.assign([], { *[Symbol.iterator]() { passes++ } })
+    const before = { ...scope([exec('Box', [exec('Inside', undefined, 'Package\\Box')]), ...tasks], {
+      'Package\\Box': { x: 0, y: 0, width: 280, height: 150 }, 'Package\\Box\\Inside': saved(26, 52), ...Object.fromEntries(tasks.map((task, index) => [task.refId, saved(0, 180 + index * 90)]))
+    }), precedenceConstraints }
+    const ids = new Set(['Inside']), after = { ...before, layout: moveNodesLayoutOnly(before.executables, [], before.layout, ids, 0, 100) }
+    passes = 0
+    const settled = settleDroppedNodes(before, after, ids)
+    expect(passes / 2).toBeLessThanOrEqual(4)
+    expect(places(settled)['T1499']![1]).toBeGreaterThan(180 + 1_499 * 90)
+  })
+
+  it('keeps a container without a saved layout as wide as its tasks', () => {
+    const auto = scope([exec('Box', [exec('One', undefined, 'Package\\Box'), exec('Two', undefined, 'Package\\Box')]), exec('Task')], {})
+    const was = drawn(auto), one = was.nodeById.get('One')!, task = was.nodeById.get('Task')!
+    const ids = new Set(['Task'])
+    for (const state of [
+      settleDroppedNodes(auto, reparentExecutables(auto, ids, 'Box', one.x + 10 - task.x, one.y + 20 - task.y).state, ids),
+      addExecutableFromToolbox(auto, 'ScriptTask', { x: one.x + 10, y: one.y + 20 }, 'Box').state
+    ]) {
+      const scene = drawn(state), box = scene.nodeById.get('Box')!
+      expect(box).toMatchObject({ x: was.nodeById.get('Box')!.x, width: was.nodeById.get('Box')!.width })
+      expect(scene.nodeById.get('Two')).toMatchObject({ x: was.nodeById.get('Two')!.x, y: was.nodeById.get('Two')!.y })
+      expect(box.height).toBeGreaterThan(was.nodeById.get('Box')!.height)
+    }
+  })
+
+  it('lands under the pointer in a container that is drawn away from its saved position', () => {
+    const compact = scope([exec('First'), exec('Box', [exec('Inside', undefined, 'Package\\Box')])], {
+      'Package\\First': saved(100, 80), 'Package\\Box': { x: 100, y: 140, width: 600, height: 300 }, 'Package\\Box\\Inside': saved(130, 200)
+    })
+    const box = drawn(compact).nodeById.get('Box')!
+    expect(box.y).toBeGreaterThan(140)
+    const at = { x: box.x + 300, y: box.y + 160 }
+    const { state, created } = addExecutableFromToolbox(compact, 'ScriptTask', at, 'Box')
+    expect(drawn(state).nodeById.get(created.id)).toMatchObject(at)
+    expect(places(state, [created.id])).toEqual(places(compact))
+  })
+
+  it('never moves a sibling, whatever the arrangement', () => {
+    let seed = 7
+    const random = (limit: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % limit }
+    for (let round = 0; round < 60; round++) {
+      const tasks = Array.from({ length: 8 }, (_, index) => exec(`T${index}`))
+      const before = scope(tasks, Object.fromEntries(tasks.map(task => [task.refId, { x: random(700), y: random(500), width: 150, height: 42 }])))
+      const { state, created } = addExecutableFromToolbox(before, round % 3 ? 'ScriptTask' : 'Sequence', { x: random(700), y: random(500) }, null)
+      expect(places(state, [created.id]), `round ${round}`).toEqual(places(before))
+
+      const ids = new Set([`T${random(8)}`]), except = [...ids]
+      const dragged = settleDroppedNodes(before, { ...before, layout: moveNodesLayoutOnly(tasks, [], before.layout, ids, random(600) - 300, random(400) - 200) }, ids)
+      expect(places(dragged, except), `drag in round ${round}`).toEqual(places(before, except))
+    }
+  })
+
+  // A package from Visual Studio has 42 px tasks at a 66 px pitch, so every task is drawn below its saved place.
+  const compactTask = (y: number) => ({ x: 100, y, width: 150, height: 42 })
+
+  it('leaves a compact column alone when a task leaves it for a container', () => {
+    const column = scope([exec('A'), exec('B'), exec('C'), exec('D'), exec('Box', [exec('Inside', undefined, 'Package\\Box')])], {
+      'Package\\A': compactTask(60), 'Package\\B': compactTask(126), 'Package\\C': compactTask(192), 'Package\\D': compactTask(258),
+      'Package\\Box': { x: 700, y: 60, width: 600, height: 500 }, 'Package\\Box\\Inside': saved(740, 130)
+    })
+    expect(places(column)['D']![1]).toBeGreaterThan(258)
+    const b = drawn(column).nodeById.get('B')!
+    const moved = settleDroppedNodes(column, reparentExecutables(column, new Set(['B']), 'Box', 740 - b.x, 400 - b.y).state, new Set(['B']))
+    expect(drawn(moved).nodeById.get('B')).toMatchObject({ parentId: 'Box', x: 740, y: 400 })
+    expect(places(moved, ['B'])).toEqual(places(column, ['B']))
+  })
+
+  it('leaves a container and its tasks where they are when the task above is dropped into it', () => {
+    const nested = scope([exec('Top'), exec('Box', [exec('Inside', undefined, 'Package\\Box')]), exec('Below')], {
+      'Package\\Top': compactTask(60), 'Package\\Box': { x: 100, y: 126, width: 600, height: 400 }, 'Package\\Box\\Inside': compactTask(190), 'Package\\Below': compactTask(560)
+    })
+    const top = drawn(nested).nodeById.get('Top')!, box = drawn(nested).nodeById.get('Box')!
+    expect(box.y).toBeGreaterThan(126)
+    const moved = settleDroppedNodes(nested, reparentExecutables(nested, new Set(['Top']), 'Box', 400 - top.x, box.y + 250 - top.y).state, new Set(['Top']))
+    expect(drawn(moved).nodeById.get('Top')!.parentId).toBe('Box')
+    expect(places(moved, ['Top'])).toEqual(places(nested, ['Top']))
+  })
+
+  it('keeps the tasks after a container below it when a task was added while it was collapsed', () => {
+    const after = (from: string, to: string) => ({ id: `${from}-${to}`, fromRefId: `Package\\${from}`, toRefId: `Package\\${to}`, value: 'Success', evalOp: 'Constraint', logicalAnd: true }) as unknown as GraphScopeState['precedenceConstraints'][number]
+    const inside = (count: number) => Array.from({ length: count }, (_, index) => exec(`In${index}`, undefined, 'Package\\Box'))
+    for (const size of [1, 2, 4]) for (const at of [{ x: 70, y: 60 }, { x: 300, y: 900 }, { x: 900, y: 40 }]) {
+      // One task after the container, and two in a row with a last one below them.
+      for (const [names, links] of [[['Next'], [after('Box', 'Next')]], [['One', 'Two', 'Last'], [after('Box', 'One'), after('Box', 'Two'), after('One', 'Last'), after('Two', 'Last')]]] as const) {
+        let state: GraphScopeState = { ...scope([exec('Box', inside(size)), ...names.map(name => exec(name))], {}), precedenceConstraints: links }
+        const toggle = () => { state = { ...state, layout: toggleContainerCollapsedLayoutOnly(state.executables, links, state.layout, 'Box') } }
+        toggle()
+        const collapsed = places(state), added = addExecutableFromToolbox(state, 'ScriptTask', at, null)
+        state = added.state
+        expect(places(state, [added.created.id])).toEqual(collapsed)
+        toggle()
+        const scene = drawn(state), box = scene.nodeById.get('Box')!, label = `${names.join()} after ${size}, added at ${at.x},${at.y}`
+        expect(box, label).toMatchObject({ x: collapsed['Box']![0], y: collapsed['Box']![1] })
+        for (const name of names) expect(scene.nodeById.get(name)!.y, `${name}: ${label}`).toBeGreaterThanOrEqual(box.y + box.height + 26)
+        if (names.length > 1) {
+          expect(scene.nodeById.get('One')!.y, label).toBe(scene.nodeById.get('Two')!.y)
+          expect(scene.nodeById.get('Last')!.y, label).toBeGreaterThan(scene.nodeById.get('Two')!.y + 64)
+        }
+        toggle()
+        expect(places(state, [added.created.id]), label).toEqual(collapsed)
+      }
+    }
+  })
+
+  it('moves a task to the side of an expanded container that it was on', () => {
+    const beside = scope([exec('Box', [exec('Inside', undefined, 'Package\\Box')]), exec('Right'), exec('Edge')], {
+      'Package\\Box': { x: 0, y: 0, width: 500, height: 700 }, 'Package\\Box\\Inside': saved(24, 46), 'Package\\Right': saved(260, 10), 'Package\\Edge': saved(480, 400)
+    })
+    expect(places(beside, ['Box', 'Inside'])).toEqual({ Right: [526, 10], Edge: [526, 400] })
+  })
+
+  it('returns every task to its place when a container in a compact package collapses and expands, however often', () => {
+    const above = scope([exec('Top'), exec('Box', [exec('Inside', undefined, 'Package\\Box')]), exec('Below')], {
+      'Package\\Top': compactTask(60), 'Package\\Box': { x: 100, y: 126, width: 300, height: 200 }, 'Package\\Box\\Inside': compactTask(190), 'Package\\Below': compactTask(350)
+    })
+    const inner = scope([exec('Top'), exec('Out', [exec('Box', [exec('Leaf', undefined, 'Package\\Out\\Box')], 'Package\\Out'), exec('Side', undefined, 'Package\\Out')])], {
+      'Package\\Top': compactTask(60), 'Package\\Out': { x: 100, y: 126, width: 500, height: 400 }, 'Package\\Out\\Box': { x: 120, y: 180, width: 300, height: 200 },
+      'Package\\Out\\Box\\Leaf': { ...compactTask(240), x: 140 }, 'Package\\Out\\Side': { ...compactTask(410), x: 120 }
+    })
+    for (const start of [above, inner]) {
+      const boxes = (state: GraphScopeState) => drawn(state).nodes.map(({ id, x, y, width, height }) => ({ id, x, y, width, height }))
+      const toggle = drawn(start).nodeById.get('Box')!.collapseButtonRect
+      let state = start
+      for (let round = 0; round < 6; round++) {
+        state = { ...state, layout: toggleContainerCollapsedLayoutOnly(state.executables, [], state.layout, 'Box') }
+        expect(drawn(state).nodeById.get('Box')!.collapseButtonRect, `toggle ${round}`).toEqual(toggle)
+        if (round % 2) expect(boxes(state), `toggle ${round}`).toEqual(boxes(start))
+      }
+    }
+  })
+
+  it('expands a collapsed container where it was dragged to, with its tasks at the same place in it', () => {
+    const inside = [exec('One', undefined, 'Package\\Box'), exec('Two', undefined, 'Package\\Box')]
+    for (const above of [3, 5, 10]) {
+      const top = 60 + above * 66, tasks = Array.from({ length: above }, (_, index) => exec(`T${index}`))
+      const column = scope([...tasks, exec('Box', inside), exec('Other', [])], {
+        ...Object.fromEntries(tasks.map((task, index) => [task.refId, compactTask(60 + index * 66)])),
+        'Package\\Box': { x: 100, y: top, width: 300, height: 200 }, 'Package\\Box\\One': { ...compactTask(top + 46), x: 124 }, 'Package\\Box\\Two': { ...compactTask(top + 112), x: 124 },
+        'Package\\Other': { x: 1_000, y: 60, width: 900, height: 900 }
+      })
+      const toggle = (state: GraphScopeState): GraphScopeState => ({ ...state, layout: toggleContainerCollapsedLayoutOnly(state.executables, [], state.layout, 'Box') })
+      const shape = (state: GraphScopeState) => {
+        const { nodeById } = drawn(state), box = nodeById.get('Box')!
+        return [box.width, box.height, ...['One', 'Two'].map(id => [nodeById.get(id)!.x - box.x, nodeById.get(id)!.y - box.y])]
+      }
+      expect(drawn(column).nodeById.get('Box')!.y).toBeGreaterThan(top)
+      const collapsed = toggle(column), ids = new Set(['Box'])
+      const move = (dx: number, dy: number, by = moveNodesLayoutOnly) => ({ ...collapsed, layout: by(collapsed.executables, [], collapsed.layout, ids, dx, dy) })
+      const box = drawn(collapsed).nodeById.get('Box')!
+      for (const [name, moved] of [
+        ['to the side', settleDroppedNodes(collapsed, move(400, 0), ids)],
+        ['down', settleDroppedNodes(collapsed, move(0, 40), ids)],
+        ['by a key', move(0, 8, nudgeNodesLayoutOnly)],
+        ['into a container', settleDroppedNodes(collapsed, reparentExecutables(collapsed, ids, 'Other', 1_100 - box.x, 200 - box.y).state, ids)]
+      ] as const) {
+        const expanded = toggle(moved)
+        expect(drawn(expanded).nodeById.get('Box')!.collapseButtonRect, `${name}, below ${above}`).toEqual(drawn(moved).nodeById.get('Box')!.collapseButtonRect)
+        expect(shape(expanded), `${name}, below ${above}`).toEqual(shape(column))
+      }
+    }
+  })
+
+  it('moves a task by a key only as far as asked, also in a container that is drawn away from its saved position', () => {
+    const nested = scope([exec('Top'), exec('Box', [exec('One', undefined, 'Package\\Box'), exec('Two', undefined, 'Package\\Box')])], {
+      'Package\\Top': compactTask(60), 'Package\\Box': { x: 100, y: 126, width: 300, height: 200 }, 'Package\\Box\\One': { ...compactTask(180), x: 124 }, 'Package\\Box\\Two': { ...compactTask(246), x: 124 }
+    })
+    const { One: [x, y] } = places(nested) as { One: number[] }
+    expect(drawn(nested).nodeById.get('Box')!.y).toBeGreaterThan(126)
+    for (const ids of [['One'], ['Box'], ['Box', 'One']]) {
+      const nudged = { ...nested, layout: nudgeNodesLayoutOnly(nested.executables, [], nested.layout, new Set(ids), 0, 8) }
+      expect(places(nudged)['One'], ids.join()).toEqual([x, y! + 8])
+    }
+  })
+
+  /** Containers named C and tasks named T, `[name, x, y, tasks inside, collapsed]`, all with 42 px tasks at a 66 px pitch. */
+  const crowded = (items: readonly (readonly [name: string, x: number, y: number, inside?: number, collapsed?: boolean])[], outer = '') => {
+    const nodes: Record<string, SsisNodeGeometryDto> = {}, parent = outer ? `Package\\${outer}` : 'Package'
+    const list = items.map(([name, x, y, inside, collapsed]) => {
+      const ref = `${parent}\\${name}`
+      if (inside === undefined) { nodes[ref] = { ...compactTask(y), x }; return exec(name, undefined, parent) }
+      nodes[ref] = { x, y, width: 300, height: 70 + inside * 66, collapsed: !!collapsed }
+      return exec(name, Array.from({ length: inside }, (_, index) => {
+        nodes[`${ref}\\${name}${index}`] = { ...compactTask(y + 46 + index * 66), x: x + 24 }
+        return exec(`${name}${index}`, undefined, ref)
+      }), parent)
+    })
+    if (!outer) return scope(list, nodes)
+    return scope([exec('Above'), exec(outer, list), exec('Below')], { ...nodes, [parent]: { x: 10, y: -10, width: 400, height: 300 }, 'Package\\Above': compactTask(-66), 'Package\\Below': compactTask(500) })
+  }
+  const picture = (state: GraphScopeState) => drawn(state).nodes.map(({ id, x, y, width, height }) => ({ id, x, y, width, height }))
+  const toggled = (state: GraphScopeState, id: string): GraphScopeState => ({ ...state, layout: toggleContainerCollapsedLayoutOnly(state.executables, [], state.layout, id) })
+
+  const pressed = (state: GraphScopeState, id: string, dx: number, dy: number): GraphScopeState => ({ ...state, layout: nudgeNodesLayoutOnly(state.executables, [], state.layout, new Set([id]), dx, dy) })
+
+  it('stops a task moved by keys where its container meets another card, and moves it back at once', () => {
+    for (const [name, neighbour, dx, dy] of [['above', [330, -60], 0, -8], ['on the left', [64, 60], -8, 0]] as const) {
+      const positions = { 'Package\\Box': { x: 330, y: 60, width: 276, height: 220 }, 'Package\\Box\\One': saved(354, 106), 'Package\\Next': saved(neighbour[0], neighbour[1]) }
+      for (const nodes of [positions, { 'Package\\Next': positions['Package\\Next'], 'Package\\Box\\One': positions['Package\\Box\\One'] }]) {
+        let state = scope([exec('Next'), exec('Box', [exec('One', undefined, 'Package\\Box')])], nodes)
+        const start = places(state)
+        for (let press = 0; press < 30; press++) state = pressed(state, 'One', dx, dy)
+        const stopped = places(state)
+        expect(stopped['Next'], name).toEqual(neighbour)
+        const box = drawn(state).nodeById.get('Box')!
+        expect(dy ? box.y - (neighbour[1] + 64) : box.x - (neighbour[0] + 228), name).toBeGreaterThanOrEqual(20)
+        expect(dy ? box.y - (neighbour[1] + 64) : box.x - (neighbour[0] + 228), name).toBeLessThan(28)
+        // A press without room leaves nothing to save or undo.
+        expect(pressed(state, 'One', dx, dy).layout, name).toBe(state.layout)
+        expect(places(pressed(state, 'One', -dx, -dy))['One'], name).toEqual([stopped['One']![0]! - dx, stopped['One']![1]! - dy])
+        // A large step goes as far as there is room.
+        const large = places(pressed(scope(state.executables, nodes), 'One', dx * 5, dy * 5))
+        expect(large['Next'], name).toEqual(neighbour)
+        expect((large['One']![0]! - start['One']![0]!) * dx + (large['One']![1]! - start['One']![1]!) * dy, name).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('moves a task by a key in a container that another one without a saved position pushes aside', () => {
+    const state = scope([exec('Left', [exec('One', undefined, 'Package\\Left')]), exec('Right', [exec('Two', undefined, 'Package\\Right')])], {
+      'Package\\Left\\One': saved(524, 98), 'Package\\Right\\Two': saved(24, 166)
+    })
+    const { One: [x, y] } = places(state) as { One: number[] }
+    expect(x).toBeGreaterThan(524)
+    expect(places(pressed(state, 'One', 0, -8))).toEqual({ ...places(state), One: [x, y! - 8], Left: [places(state)['Left']![0], places(state)['Left']![1]! - 8] })
+  })
+
+  it('moves a task by keys one step or not at all, whatever its container meets', () => {
+    let seed = 7
+    const random = (limit: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % limit }
+    for (let round = 0; round < 300; round++) {
+      const items = Array.from({ length: 3 + random(5) }, (_, index) => {
+        const x = 40 + random(4) * 180, y = 40 + random(8) * 66
+        return index === 0 || random(3) === 0 ? [`C${index}`, x, y, 1] as const : [`T${index}`, x, y] as const
+      })
+      const start = crowded(items, round % 2 ? 'Out' : '')
+      // Some cards have no saved position, so an automatic layout places them.
+      let state = scope(start.executables, Object.fromEntries(Object.entries(start.layout.nodes).filter(([key]) => key.endsWith('C00') || random(4) > 0)))
+      const [dx, dy] = ([[8, 0], [-8, 0], [0, 8], [0, -8]] as const)[random(4)]!
+      let [x, y] = places(state)['C00']!
+      for (let press = 0; press < 24; press++) {
+        const back = press >= 16 ? -1 : 1
+        state = pressed(state, 'C00', dx * back, dy * back)
+        const [nextX, nextY] = places(state)['C00']!
+        const step = [nextX! - x!, nextY! - y!]
+        if (press === 16 || step[0] || step[1]) expect(step.map(value => value + 0), `round ${round}, press ${press}`).toEqual([dx * back + 0, dy * back + 0])
+        ;[x, y] = [nextX, nextY]
+      }
+    }
+  })
+
+  it('expands a container among others in place, and gives the picture back when it collapses', () => {
+    // C5 is saved above C0 and drawn below its header, because C8 is in the way.
+    const start = crowded([['C0', 580, 436, 2, true], ['C5', 400, 370, 3, true], ['C8', 220, 172, 3]])
+    expect(places(start)).toMatchObject({ C0: [580, 436], C5: [400, 512] })
+    const expanded = toggled(start, 'C0')
+    expect(places(expanded)).toMatchObject({ C0: [580, 436], C5: [400, 686], C8: [220, 172] })
+    expect(picture(toggled(expanded, 'C0'))).toEqual(picture(start))
+    expect(picture(toggled(toggled(expanded, 'C0'), 'C0'))).toEqual(picture(expanded))
+  })
+
+  it('makes room beside a container that expands next to a higher expanded one', () => {
+    const start = crowded([['C7', 32, 260, 1, true], ['C4', 337, 110, 2]]), expanded = toggled(start, 'C7')
+    expect(places(expanded)).toMatchObject({ C7: [32, 260], C4: [358, 110] })
+    expect(places(toggled(expanded, 'C7'))).toMatchObject({ C7: [32, 260] })
+  })
+
+  it('never moves the container that collapses or expands, whatever the arrangement', () => {
+    let seed = 5
+    const random = (limit: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % limit }
+    for (let round = 0; round < 400; round++) {
+      const grid = round % 2 === 0
+      const items = Array.from({ length: 3 + random(8) }, (_, index) => {
+        const x = grid ? 40 + random(6) * 180 : random(1_000), y = grid ? 40 + random(8) * 66 : random(900)
+        return index === 0 || random(3) === 0 ? [`C${index}`, x, y, 1 + random(4), random(2) === 0] as const : [`T${index}`, x, y] as const
+      })
+      const start = crowded(items, round % 4 < 2 ? '' : 'Out'), before = drawn(start).nodeById.get('C0')!, pictures = [picture(start)]
+      let state = start
+      for (let click = 1; click <= 3; click++) {
+        state = toggled(state, 'C0')
+        expect(drawn(state).nodeById.get('C0')!.collapseButtonRect, `round ${round}, click ${click}`).toEqual(before.collapseButtonRect)
+        pictures.push(picture(state))
+      }
+      if (!before.collapsed) expect(pictures[2], `round ${round}`).toEqual(pictures[0])
+      expect(pictures[3], `round ${round}`).toEqual(pictures[1])
+    }
+  })
+})
+
+describe('dropping on the Data Flow canvas', () => {
+  const task = 'Package\\DFT'
+  const empty = { components: [], paths: [], layout: { nodes: {}, annotations: [] }, tracesByLineageId: {}, diagnostics: [] } satisfies DataFlowModelState
+  const source = addDataFlowComponentFromToolbox(empty, 'OleDbSource', { x: 40, y: 80 }, task).state
+  const flow = addDataFlowComponentFromToolbox(source, 'OleDbDestination', { x: 460, y: 80 }, task).state
+  const scene = (state: DataFlowModelState) => buildDataFlowScene(state.components, state.paths, state.layout)
+  const at = (state: DataFlowModelState, count = 2) => scene(state).components.slice(0, count).map(({ x, y }) => [x, y])
+
+  it.each([
+    ['a Toolbox component', () => addDataFlowComponentFromToolbox(flow, 'Sort', { x: 420, y: 60 }, task).state],
+    ['an installed component', () => addDataFlowExtensionFromToolbox(flow, { name: 'Custom', creationName: 'Contoso.Sort', role: 'transform' } as Parameters<typeof addDataFlowExtensionFromToolbox>[1], { x: 420, y: 60 }, task).state],
+    ['a shared script', () => addLibraryScriptComponentToDataFlow(flow, { displayName: 'Shared', vstaProjectName: 'SC_1' }, { x: 420, y: 60 }, task).state],
+    ['a blueprint', () => {
+      const { components } = addDataFlowComponentFromToolbox(flow, 'Sort', { x: 0, y: 900 }, task).state
+      return applyPropagationSnapshotToModel(flow, { ...empty, components }, { [components[2]!.refId]: { x: 420, y: 60, width: 246, height: 56 } })
+    }]
+  ])('gives %s a free spot and leaves the others alone', (_name, drop) => {
+    const next = drop(), [first, second, added] = scene(next).components
+    expect(at(next)).toEqual([[40, 80], [460, 80]])
+    expect(meets(added!, first!) || meets(added!, second!)).toBe(false)
+    expect(next.layout.nodes[added!.refId]).toMatchObject({ x: added!.x, y: added!.y })
+  })
+
+  it('makes a dragged component give way, and keeps an automatic layout in place', () => {
+    const ids = new Set([flow.components[0]!.id])
+    const dragged = settleDroppedComponents(flow, { ...flow, layout: moveComponentsLayoutOnly(flow.components, flow.paths, flow.layout, ids, 400, 20) }, ids)
+    expect(at(dragged)[1]).toEqual([460, 80])
+    const auto = { ...flow, layout: empty.layout }
+    expect(at(addDataFlowComponentFromToolbox(auto, 'Sort', { x: 64, y: 400 }, task).state)).toEqual(at(auto))
+  })
+
+  it('never moves the components a dragged one leaves behind, whatever the arrangement', () => {
+    let seed = 7, crowded: DataFlowModelState = empty
+    const random = (limit: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % limit }
+    for (let index = 0; index < 8; index++) crowded = addDataFlowComponentFromToolbox(crowded, 'Sort', { x: 0, y: 0 }, task).state
+    for (let round = 0; round < 60; round++) {
+      const nodes = Object.fromEntries(crowded.components.map(component => [component.refId, { x: random(800), y: random(600), width: 150, height: 42 }]))
+      const before = { ...crowded, layout: { nodes, annotations: [] } }, dragged = crowded.components[random(8)]!.id, ids = new Set([dragged])
+      const after = settleDroppedComponents(before, { ...before, layout: moveComponentsLayoutOnly(before.components, [], before.layout, ids, random(600) - 300, random(600) - 300) }, ids)
+      const rest = (state: DataFlowModelState) => scene(state).components.flatMap(({ id, x, y }) => id === dragged ? [] : [[id, x, y]])
+      expect(rest(after), `round ${round}`).toEqual(rest(before))
+    }
+  })
+})

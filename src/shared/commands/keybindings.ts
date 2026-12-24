@@ -164,7 +164,8 @@ export function toAccelerator(chords: readonly string[], platform: Platform): st
   return [...order.filter(([modifier]) => pressed.has(modifier)).map(([, label]) => label), name].join('+')
 }
 
-/** A keybinding resolved for one platform. Native rules are never dispatched by the workbench. */
+/** A keybinding resolved for one platform. The workbench dispatches no native rule but Select All's, where the browser would
+ *  select the whole window (`KeybindingService.claimSelectAll`). */
 export interface ResolvedRule {
   readonly command: CommandId
   readonly chords: readonly string[]

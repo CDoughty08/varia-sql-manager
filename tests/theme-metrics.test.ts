@@ -100,6 +100,8 @@ describe('metric tokens', () => {
       const sized = all.filter(({ property, value }) => property === 'font-size' && value === `var(--varia-glyph-${name})`).map(({ selector }) => selector)
       expect([...new Set(sized)].sort(), name).toEqual([...glyphUse[name]].sort())
     }
+    // theme-smoke draws an element for each from its class names.
+    expect(Object.values(glyphUse).flat().filter(selector => /[:[]/.test(selector))).toEqual([])
     for (const [selector, condition] of Object.entries(glyphConditions)) {
       expect(Object.values(glyphUse).flat()).toContain(selector)
       expect(all.filter(entry => entry.selector === selector && entry.property === 'font-size').map(entry => entry.at)).toEqual([[`@container (max-width: ${condition.maxWidth}px)`]])

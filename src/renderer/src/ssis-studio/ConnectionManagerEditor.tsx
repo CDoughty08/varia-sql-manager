@@ -497,6 +497,7 @@ export default function ConnectionManagerEditor({
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-name">Name</label>
             <input
+              className="ui-field"
               ref={setNameInput}
               id="ssis-cm-name"
               type="text"
@@ -510,6 +511,7 @@ export default function ConnectionManagerEditor({
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-kind">Provider Type</label>
             <select
+              className="ui-field"
               id="ssis-cm-kind"
               value={kind}
               disabled={saving}
@@ -524,6 +526,7 @@ export default function ConnectionManagerEditor({
           <div className={`ssis-form-field${scope === 'project' ? ' ssis-form-span' : ''}`}>
             <label htmlFor="ssis-cm-scope">Scope</label>
             <select
+              className="ui-field"
               id="ssis-cm-scope"
               value={scope}
               disabled={saving || mode === 'edit' || isStandalone}
@@ -537,6 +540,7 @@ export default function ConnectionManagerEditor({
           {scope === 'package' && <div className="ssis-form-field">
             <label htmlFor="ssis-cm-package">Target Package</label>
             <select
+              className="ui-field"
               id="ssis-cm-package"
               value={packageId}
               disabled={saving || mode === 'edit' || packages.length <= 1}
@@ -557,6 +561,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-server">Server / Data Source</label>
               <input
+                className="ui-field"
                 id="ssis-cm-server"
                 type="text"
                 value={server}
@@ -568,6 +573,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-db">Initial Catalog / Database</label>
               <input
+                className="ui-field"
                 id="ssis-cm-db"
                 type="text"
                 value={database}
@@ -579,6 +585,7 @@ export default function ConnectionManagerEditor({
             {kind === 'oledb' && <div className="ssis-form-field">
               <label htmlFor="ssis-cm-provider">OLE DB Provider</label>
               <input
+                className="ui-field"
                 id="ssis-cm-provider"
                 type="text"
                 value={provider}
@@ -590,6 +597,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-auth">Authentication</label>
               <select
+                className="ui-field"
                 id="ssis-cm-auth"
                 value={integratedSecurity ? 'windows' : 'sql'}
                 disabled={saving}
@@ -602,6 +610,7 @@ export default function ConnectionManagerEditor({
             {!integratedSecurity && <div className="ssis-form-field">
               <label htmlFor="ssis-cm-user">User ID</label>
               <input
+                className="ui-field"
                 id="ssis-cm-user"
                 type="text"
                 value={userId}
@@ -613,6 +622,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-timeout">Connect Timeout (seconds)</label>
               <input
+                className="ui-field"
                 id="ssis-cm-timeout"
                 type="number"
                 min={1}
@@ -626,6 +636,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-encrypt">Encrypt connection (TLS)</label>
               <select
+                className="ui-field"
                 id="ssis-cm-encrypt"
                 value={encrypt === undefined ? '' : encrypt ? 'true' : 'false'}
                 disabled={saving}
@@ -642,6 +653,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-trust-cert">Trust Server Certificate</label>
               <select
+                className="ui-field"
                 id="ssis-cm-trust-cert"
                 value={trustServerCertificate === undefined ? '' : trustServerCertificate ? 'true' : 'false'}
                 disabled={saving}
@@ -665,6 +677,7 @@ export default function ConnectionManagerEditor({
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-filepath">Path</label>
             <input
+              className="ui-field"
               id="ssis-cm-filepath"
               type="text"
               value={filePath}
@@ -684,6 +697,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-excel-path">Workbook File Path</label>
               <input
+                className="ui-field"
                 id="ssis-cm-excel-path"
                 type="text"
                 value={filePath}
@@ -695,6 +709,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-excel-provider">ACE OLE DB Provider</label>
               <input
+                className="ui-field"
                 id="ssis-cm-excel-provider"
                 type="text"
                 value={provider}
@@ -714,6 +729,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-url">Server URL</label>
               <input
+                className="ui-field"
                 id="ssis-cm-url"
                 type="url"
                 value={url}
@@ -725,6 +741,7 @@ export default function ConnectionManagerEditor({
             <div className="ssis-form-field">
               <label htmlFor="ssis-cm-http-user">Server User Name (optional)</label>
               <input
+                className="ui-field"
                 id="ssis-cm-http-user"
                 type="text"
                 value={userId}
@@ -743,6 +760,7 @@ export default function ConnectionManagerEditor({
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-smtp">SMTP Server (host[:port])</label>
             <input
+              className="ui-field"
               id="ssis-cm-smtp"
               type="text"
               value={smtpServer}
@@ -770,6 +788,7 @@ export default function ConnectionManagerEditor({
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-creation">CreationName</label>
             <input
+              className="ui-field"
               id="ssis-cm-creation"
               type="text"
               value={customCreationName}
@@ -781,6 +800,7 @@ export default function ConnectionManagerEditor({
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-raw">Non-Secret Connection String</label>
             <input
+              className="ui-field"
               id="ssis-cm-raw"
               type="text"
               value={rawOverride}
@@ -805,6 +825,7 @@ export default function ConnectionManagerEditor({
             </label>
             <div className="ssis-password-row">
               <input
+                className="ui-field"
                 id="ssis-cm-password"
                 type={showPassword ? 'text' : 'password'}
                 value={passwordInput}
@@ -895,6 +916,7 @@ export default function ConnectionManagerEditor({
 
           {addingExpr && <div className="ssis-cm-fx-inline">
             <select
+              className="ui-field"
               aria-label="Expression property"
               value={newExprProp}
               onChange={event => setNewExprProp(event.target.value)}
@@ -902,6 +924,7 @@ export default function ConnectionManagerEditor({
               {suggestedProps.map(prop => <option key={prop} value={prop}>{prop}</option>)}
             </select>
             <input
+              className="ui-field"
               type="text"
               aria-label="SSIS expression"
               value={newExprText}
@@ -927,6 +950,7 @@ export default function ConnectionManagerEditor({
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-desc">Description</label>
             <input
+              className="ui-field"
               id="ssis-cm-desc"
               type="text"
               value={description}

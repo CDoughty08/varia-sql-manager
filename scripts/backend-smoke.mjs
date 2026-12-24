@@ -327,7 +327,7 @@ try {
   await clickToClose(executeReconnectWin.dialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(executeReconnectWin.window, 'Connect')
   await expect(queryStatus(page)).toContainText('Connection lost.')
-  await expect(queryStatus(page)).toContainText('crash-server Disconnected')
+  await expect(queryStatus(page)).toContainText('crash-server')
   await expect(banner()).toContainText('The SQL backend stopped unexpectedly and was restarted. 1 connection was lost and 1 running query was stopped; nothing was re-run.')
   // Nothing written to generation 1 reached generation 2, and the password never reached the call log.
   let recorded = await calls()

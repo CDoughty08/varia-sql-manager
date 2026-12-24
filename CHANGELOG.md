@@ -58,7 +58,21 @@
   Describe Output Schema keeps its question about sending the document in view while you type. Insert Snippet shows
   each category beside the snippet, without a line above every row.
 
-<!-- ui-fixes:tabs -->
+- **New queries are ready to type in:** New Query puts the keyboard in the new query even when a tab, not the editor, had it, or when the Query Editor panel was closed. Before, what you typed next went nowhere.
+- **Panels keep their size:** Closing and reopening a side panel, docking it elsewhere from its menu or with the docking guides, or moving it to its own window and back keeps its width or height and leaves the other panels as they were: the editor gives or takes the room. A panel's tab dropped back on its own header changes nothing. While you drag a panel, the highlight shows exactly where it will land. Before, all of them were made equally wide.
+- **Close All But This keeps pinned tabs:** Pinned queries stay open, as they do with Close to the Right and in SSIS Studio.
+- **Hidden tabs are counted:** When a tab strip has more tabs than it can show, a count beside the New Query button says how many are out of view and lists them. The list, like the one behind **… more**, shows each tab's icon, environment, running, read-only and unsaved marks, and the arrow keys move through it.
+- **Drop a tab anywhere on a strip:** A tab dropped on the empty part of a tab strip or on the buttons beside it, its own or another group's, now lands last, among the pinned tabs if it is pinned, and the line shows where. Escape cancels a drag completely: before, a faded tab and highlight stayed until you let go, and the tab could still move. The docking guides show through the tab you drag.
+- **Clearer, steadier tabs:** The tab with the keyboard has a visible outline in every tab style, and a query's name no longer jumps up when the query first runs. The names of inactive tabs are easier to read: Inactive tab opacity now starts at 90 %, and a value you chose stays. The tab under the pointer is filled in every tab style. SSIS Studio's tabs follow the tab style in **Options** too, also in its separate windows. The line under a tab strip runs along its whole width.
+- **PROD stays whole when disconnected:** A disconnected query's tab shows its environment, the connection's name as the query bar and status bar give it, and an unplugged icon. Before, the tab showed the server's address instead, and the word Disconnected cut the rest short.
+- **Narrow splits keep the tab's name:** Editor groups no longer shrink until their tabs show no name, a very narrow tab hides its pin button to make room, and the dividers between groups still move in a small window.
+- **One question for many unsaved queries:** Close All, Close All But This and Close to the Right list the unsaved queries once. Check the ones to save; the others close without saving. Select all shows a dash while only some are checked, here and in Recover Unsaved Queries. Cancel keeps everything open, also when only one query is unsaved. When the last query closes, the keyboard moves to New query; in SSIS Studio, to Solution Overview or Open Solution / Project.
+- **Query windows have one row less:** A query's own window no longer repeats its name above the tabs. The button that moves the window back is at the right end of the tabs, with an icon that shows a window going back in; drag it onto another window to dock there.
+- **Close a tab and keep typing:** Closing a tab with its X leaves the keyboard in your query, or moves it to the next one when you close the query you are in.
+- **Middle-click closes a tab:** In SQL Workbench, SSIS Studio and query windows, a middle-click on a tab closes it, asking first when it has unsaved changes. To avoid closing one by accident, choose a modifier key for it under **Options › Environment › Shortcuts**, in the Mouse view.
+- **Query windows show the connection as the main window does:** A green dot and the server's name replace the plug and the word Connected at the left of the status bar, and the name stays readable in the smallest window, where the line endings and encoding give way to it.
+- **Quicker layout dialog:** Save Window Layout starts in the name and Load Window Layout in the list of saved layouts, and Enter saves or loads. The dialog no longer changes size, the button you pressed keeps the keyboard, and it says how to move panels. The command palette now finds every menu bar command by the name its menu shows, such as these two, Reset Window Layout, Close All Documents, Quick Find and Quick Replace, and Split Editor Down has an icon as Split Editor Right does. The View menu uses the same names as the Window menu: Save, Load and Reset Window Layout, and they no longer share Toggle Output Position's icon.
+- **Tidier edges around tabs and panels:** Renaming a tab shows one complete frame, the message in an empty editor sits in the middle, and the foot of a narrow Object Explorer shortens to whole words such as **1 connected**, and in the narrowest pane to a green dot and the number of connected servers. The query editor panel's menu says **Close Query Editor Panel**, so it is not mistaken for closing one query.
 
 <!-- ui-fixes:shell -->
 
@@ -68,7 +82,43 @@
 
 #### Query editor
 
-<!-- ui-fixes:editor -->
+- **The query keeps the keyboard:** Dragging a divider, clicking a blank part of the status bar or query bar, choosing
+  from the **Plan** menu, unlocking a read-only tab, and committing or rolling back an open transaction all leave you in
+  the query, so typing and Execute carry on. With queries side by side, using the other one's buttons or output divider
+  takes you to it. If a commit or rollback you started from the keyboard fails, focus returns to its button, or to the
+  query when its session is gone.
+- **Select All selects the query:** With the focus on a bar around the query, or on nothing, Ctrl+A (⌘A on macOS) and
+  **Edit › Select All** now select the active query, not line numbers, placeholders and other labels across the window.
+  In release notes, a message and other text you can only read, they select that text alone.
+- **A steady query bar that fits narrow windows:** Selecting text, starting a query, its growing time and an
+  open transaction no longer push the other buttons sideways, also in a split, and Execute and Cancel swap without fading
+  through an unreadable color. As the window or a split gets narrower, the least important labels go first, so
+  server and database names stay in their box, buttons stay easy to click, Execute keeps its word for longer and a
+  BigQuery estimate keeps its price beside **Parameters**.
+- **See what will run:** The execution scope is plain text for the whole query and a filled label when only a part of
+  it, or both engines, will run. Where the bar has no room for it, an amber ring around Execute says that only the
+  selection runs. With queries side by side, each bar shows its own query's selection, also the one you are not in.
+- **Checks and prompts no longer look like running queries:** While Varia checks a query's safety or estimates its
+  cost, or a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a
+  timer, the status bar keeps its usual color, the tab says what the query waits for, and Query Targets and a server
+  dragged onto the query say why its servers cannot change. Closing or disconnecting such a query no longer says that it
+  is executing. The time starts when the query is sent. A typed confirmation starts with an empty field that no longer
+  shows the name to type in gray.
+- **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement
+  unless you have moved on to something else, and **Next blocked statement** describes the one it moves to, with its line
+  and its place among them, such as `Line 3, 2 of 2`. Queries for several servers do the same.
+- **Buttons that hold still:** Commit, Roll Back and Copy ROLLBACK stay in place while a commit or rollback runs and
+  after it fails, and the **Read-Only** button keeps its size when it turns red. In the **Plan** menu, an option that is
+  on shows its check mark, and only the row you are on is filled.
+- **Help that stays out of the way:** Function help opens below the line near the top of the editor instead of covering
+  the query bar, and holding Ctrl (⌘ on macOS) over a name shows only the definition card. In `SUBSTRING(name, 1, 3)`,
+  the label for `1` now comes before the comma, beside its own value.
+- **A clearer status bar:** It says **Disconnected** once, and its dot is no longer green while the active query has no
+  connection. The open transaction indicator follows the server and database instead of pushing them aside. An error in
+  your query no longer turns the status in the IntelliSense panel's title red; only the error count has the color.
+- **Tidier popups in the editor:** **Format With Profile** wraps its descriptions, shows a profile's base by name and
+  has one outline. The panel of **Next SQL Issue** (Alt+F8) shows no internal ID, error tooltips have an even footer
+  with links in Varia's accent color, and the buttons in the Find box and the problem panel are full size and in line.
 
 #### Results and output
 
@@ -76,7 +126,7 @@
 
 <!-- ui-fixes:output -->
 
-- **Long values load without shifting:** The text in Cell Preview and in tabs opened from a cell no longer moves sideways or wraps again as the line numbers get longer while the value loads.
+- **Smoother work with large values:** Cell Preview, and tabs opened from a cell, fill a value of many thousands of lines without pausing, moving sideways or wrapping again each time its line numbers gain a digit. Closing or switching to a tab with results takes less time before the editor responds.
 
 #### Execution plans
 
@@ -93,7 +143,7 @@
 - **Object Explorer rows that respond everywhere:** Right-clicking a row's arrow opens that row's own menu, not the menu of the row selected before, and clicking the empty space before a row without an arrow selects the row.
 - **Search results you can tell apart:** In Object Explorer's search, a column shows its own name, with its table in the line below. A match inside a definition always stays in view, even in a narrow pane.
 - **Search Objects from the keyboard:** The first Down arrow from the search box selects the first result and shows its details.
-- **Tidier narrow panes:** In a narrow Object Explorer, tags such as PROD and status badges show whole or not at all, instead of being cut. A badge without room for its word shows its symbol and number, and the name takes the space that is left. In the footer, the name of the listing shortens first, then the server count goes, so how old the listing is stays whole.
+- **Tidier narrow panes:** In a narrow Object Explorer, tags such as PROD and status badges show whole or not at all, instead of being cut. A badge without room for its word shows its symbol and number, and the name takes the space that is left. In the footer, how old the listing is stays whole, and a notice about slowed or waiting live status shows whole before it.
 - **Details in the right place:** The list of more servers above or below opens next to the row you clicked, the Peek card no longer covers the status bar, and the outline around a focused tree is complete.
 - **Group by Schema keeps your place:** Turning **Group by Schema** on and off again brings back the folders you had open and the row you had selected.
 - **Filter Settings that stays put:** When a date is missing, **Filter Settings** no longer grows and moves its buttons. It says once what is missing, outlines that date in red and goes to it.
@@ -112,6 +162,9 @@
 
 #### Monitoring
 
+- **See the latest queries in Query Store:** The dashboard's time windows now follow the server's clock. Queries that had just run no longer go missing when the server's clock differs from your computer's.
+- **Session actions work while Activity Monitor refreshes:** **Details**, **Kill Process** and the plan commands no longer sometimes answer "Select a session first" when a new sample arrives just as you choose them.
+
 <!-- ui-fixes:monitor -->
 
 #### SQL Server Agent
@@ -128,9 +181,10 @@
 - **Job Activity Monitor stays put when Agent stops:** a chip in its header says that SQL Server Agent stopped, with **Start Agent…** in its popover, or that the jobs could not be read again, with **Retry**. The buttons and the job list no longer move down for it.
 - **View History says how many jobs it takes:** with more than 64 jobs picked, both job monitors gray it out and say why instead of showing an error afterwards.
 - **A steadier Log File Viewer:** **Recycle** is now one menu that names the Agent and SQL Server logs, and its result and Delete History's no longer push the list down. **Delete History** speaks of one job when only one is checked. Buttons stay put as you choose logs, the title stays readable in small windows, the **Step #** box is no longer cut off, and messages use the free width of the list. While SQL Server Agent is stopped or the history cannot be read again, a chip in its header says so instead of a line that pushes the lists down.
-- **Agent menus and wording that agree:** **New** on SQL Server Agent also offers **Operator…** and, for SQL Server on Windows, **Alert…**; the Alerts folder offers **Add Recommended Alerts…**, written the same in Agent Overview and Operators and Notifications; jobs have a single **Compare Job…**; everything under **New** has the same icon; **Send test e-mail** has an envelope icon; **Enable** has the same icon in the job monitors' toolbars as in the menus; and dates and button order are consistent. **Delete** now has a bin icon throughout Object Explorer.
+- **Agent menus and wording that agree:** **Add Recommended Alerts…** is written the same everywhere; jobs have a single **Compare Job…**; everything under **New** has the same icon; **Send test e-mail** has an envelope icon; **Enable** has the same icon in the job monitors' toolbars as in the menus; and dates and button order are consistent. **Delete** now has a bin icon throughout Object Explorer.
 - **A tidier Schedules list:** every row has the same height and lines up its text, so switching a schedule on or off moves nothing. The header counts schedules instead of calling them all shared, and the timeline hides its scroll slider when everything fits.
 - **Icons after a restart:** Varia no longer starts without icons when it reopens straight into a job or another tab without an editor.
+- **Create SQL Server Agent alerts and operators from the Agent node:** Right-click SQL Server Agent in Object Explorer and choose **New › Alert…** (SQL Server on Windows) or **New › Operator…**. The Alerts folder now offers **Add Recommended Alerts…**. These items never appeared before. Logins below sysadmin see the same items, and what they open is read-only with the reason.
 
 <!-- ui-fixes:agentjob -->
 
@@ -181,7 +235,16 @@
 - **Plain words in the SSIS connection editor:** The password note and hints say what happens to a saved password, and badges in section headings are no longer in capitals.
 - **Honest SSIS start page:** The start page no longer shows the .NET SDK and the SSIS runtime as ready without having looked for them.
 
-<!-- ui-fixes:ssisdesign -->
+- **SSIS designers fit half a window:** In a small window or after Split Right, Save, the Toolbox button and **More actions** stay in view in every designer toolbar instead of being cut off. The bar over a selected item moves its actions into **More actions** instead of wrapping over the diagram. The Toolbox starts closed where it would take most of the canvas, and its rows no longer overlap. The minimap hides on a canvas too small for it instead of covering the zoom buttons, and the buttons of both say why. A list too narrow for its choice ends in an ellipsis, with the full text in its tooltip. The card that offers a new event handler fits its pane instead of being cut off. **Add Variable** is always in view, also in a **Variables** pane docked at the side, where the filters get a row of their own, and the whole variables table fits at the default window size, with each scope shown once. In a narrower pane it scrolls sideways instead of cutting dates and buttons. The pane names its package whenever another tab is in front.
+- **Diagrams stay as you arranged them:** An item you drop onto another takes the nearest free spot instead of pushing the others away, also quickly in very large packages. When a container grows, only the items it would cover move. A container collapses and expands in place, also after you drag it while it is collapsed, with its button at the start of the header, and expanding it again gives back the same picture. An arrow key moves a task in a container by one step instead of making it jump, and stops where the container meets an item that cannot make room. Tasks you add or arrange below a collapsed container stay below it when you expand it.
+- **Find your place on the canvas:** Tasks, components, shared scripts and blueprints you insert are brought into view. A new event handler or another empty canvas opens at 100%, also in a narrow pane. A fitted diagram stays fitted when its pane changes size, clear of the minimap, and **Reset Zoom** brings back a diagram you moved out of view. A selected component is no longer faded by a column trace, and a connector you cancel with Escape no longer leaves its port lit.
+- **More tasks and components can be edited:** The properties of Expression, File System, Send Mail and Execute Package tasks, and of components such as Aggregate, Sort, Merge Join and Row Count, now include their own settings, right after the general ones, and a Send Mail message can have several lines. A text too long for its task is refused with a message, and the earlier one stays. When something an item needs cannot be set here, such as the sort keys of a new Sort, the editor says so and where to do it. The first character you type into an editor window is no longer lost.
+- **Send Mail and File System tasks run as designed:** Varia's own engine now sends the attachments and the priority of a Send Mail task, sets file attributes in a File System task, and follows expressions on whether a file is overwritten, where the message comes from and which paths are variables.
+- **Variables and assignments in the Expression Editor:** The variables and parameters an expression can use are listed wherever you open the editor, not only from the **Variables** pane, and an expression of a task is evaluated with the variables of its own container, also right after you rename or move that container. A Data Flow you first open after such a change, before saving it, keeps its arrangement. The expression of an Expression Task and the initial and assign expressions of a For Loop are checked as assignments instead of being marked as errors. The lists below the preview no longer jump while you type, and an error is shown once.
+- **Properties that are easier to read:** The connection of a task is chosen from the names of the connection managers it can use instead of an id. Property names have more room, all values line up, and rows have one height. **Properties** has the same header as Solution Explorer, and it comes back when you leave a Data Flow, unless you chose another tab yourself.
+- **Toolbox filters that match what you see:** Filtering no longer lists items for a type or vendor name they do not show, the box has one clear button, and clearing it keeps the keyboard in the box. In the Data Flow Toolbox a double-click now inserts an item, as in the SSIS Toolbox, so a single click no longer adds a component by accident.
+- **Right-click the canvas background:** It opens the menu of the canvas and clears the selection, instead of the menu of whatever was selected.
+- **Calmer, clearer SSIS toolbars and windows:** Moving around a canvas no longer flashes "Saving", and the first edit no longer moves or hides toolbar buttons. **Run Selected** keeps its width, with the number of selected tasks in its tooltip. Each action has one icon in the menus and the toolbars, and the star is only for favorites. Fields and search boxes show one focus outline, **Maximize** and **Close** fill the title bar of the editors, the saved password count no longer covers the key, and the start page cards have no gap under their titles.
 
 <!-- ui-fixes:ssisrun -->
 

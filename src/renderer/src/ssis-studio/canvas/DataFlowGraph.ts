@@ -3,6 +3,7 @@
 
 import {
   dataFlowToolboxItemForKind,
+  installedComponentKind,
   type SsisColumnTraceDto,
   type SsisDataFlowColumnDto,
   type SsisDataFlowComponentDto,
@@ -15,12 +16,15 @@ import {
   type SsisDataFlowOutputDetailDto,
   type SsisDataFlowPathDto,
   type SsisDataFlowPathEditDto,
+  type SsisDataFlowPropertyDto,
   type SsisDataFlowRole
 } from '../../../../shared/ssis-studio/dataflow'
+import { withDefaultsSetLater } from '../../../../shared/ssis-studio/properties'
 import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
-import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
+import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
 import type { Rect } from '../../plans/geometry'
 import { isValidSsisObjectName, placeCanvasAnnotations, rekeySidecarLayoutsOnRename, type PlacedCanvasAnnotation, type Point } from './ControlFlowGraph'
+import { cardsTooClose, nearestFreeOffset, type CardSpacing } from './free-spot'
 
 export const DF_CARD_WIDTH = 246
 export const DF_CARD_HEADER_HEIGHT = 56
@@ -34,6 +38,7 @@ export const DF_PORT_RADIUS = 5.5
 export const DF_HIT_EDGE_DISTANCE = 9
 export const DF_LAYER_GAP_X = 310
 export const DF_ROW_GAP_Y = 166
+const CARD_SPACING: CardSpacing = { minX: 56, minY: 36, gapX: 136, gapY: 44 }
 
 export interface PlacedColumnPill {
   readonly componentId: string
@@ -415,10 +420,6 @@ export function buildDataFlowScene(
   // and side-branch error destinations expanded to Varia's 246px column-pill cards) without disturbing already
   // well-spaced layouts.
   if (placedComponents.length >= 2) {
-    const MIN_H_CLEARANCE = 56
-    const TARGET_H_GAP = 136
-    const MIN_V_CLEARANCE = 36
-    const TARGET_V_GAP = 44
     const indices = placedComponents.map((_, idx) => idx).sort((ia, ib) => {
       const a = placedComponents[ia]!
       const b = placedComponents[ib]!
@@ -453,22 +454,19 @@ export function buildDataFlowScene(
         for (let j = i + 1; j < indices.length; j++) {
           const a = placedComponents[indices[i]!]!
           const b = placedComponents[indices[j]!]!
-          const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
-          const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
-          const tooCloseVertically = overlapX > 0 && overlapY > -MIN_V_CLEARANCE
-          const tooCloseHorizontally = overlapY > 0 && overlapX > -MIN_H_CLEARANCE
+          const { vertically: tooCloseVertically, horizontally: tooCloseHorizontally } = cardsTooClose(a, b, CARD_SPACING)
           if (!tooCloseVertically && !tooCloseHorizontally) continue
 
           const dxCenter = (b.x + b.width / 2) - (a.x + a.width / 2)
           const dyCenter = (b.y + b.height / 2) - (a.y + a.height / 2)
           if (tooCloseVertically && (!tooCloseHorizontally || Math.abs(dyCenter) >= Math.abs(dxCenter) * 0.6)) {
-            const ny = Math.round(a.y + a.height + TARGET_V_GAP)
+            const ny = Math.round(a.y + a.height + CARD_SPACING.gapY)
             if (ny > b.y) {
               repositionAt(indices[j]!, b.x, ny)
               moved = true
             }
           } else {
-            const nx = Math.round(a.x + a.width + TARGET_H_GAP)
+            const nx = Math.round(a.x + a.width + CARD_SPACING.gapX)
             if (nx > b.x) {
               repositionAt(indices[j]!, nx, b.y)
               moved = true
@@ -862,6 +860,46 @@ export function moveComponentsLayoutOnly(
   return { ...layout, nodes: nextNodes }
 }
 
+/**
+ * Finishes a drop: the dropped components move to the nearest free spot, and the ones already there stay where `before`
+ * drew them. `after` is the change with the dropped components saved where they were let go.
+ */
+export function settleDroppedComponents(before: DataFlowModelState, after: DataFlowModelState, droppedIds: ReadonlySet<string>): DataFlowModelState {
+  const was = buildDataFlowScene(before.components, before.paths, before.layout)
+  const now = buildDataFlowScene(after.components, after.paths, after.layout)
+  const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
+  const save = (comp: PlacedDataFlowComponent, x: number, y: number) => {
+    nodes[comp.refId || comp.id] = { x: Math.round(x), y: Math.round(y), width: comp.width, height: comp.height }
+  }
+  const dropped = now.components.filter(comp => droppedIds.has(comp.id)).map(comp => {
+    const saved = findDataFlowGeometry(comp, after.layout.nodes, new Map())
+    return { comp, rect: { x: saved?.x ?? comp.x, y: saved?.y ?? comp.y, width: comp.width, height: comp.height } }
+  })
+  if (dropped.length === 0) return after
+  const others = now.components.filter(comp => !droppedIds.has(comp.id)).map(comp => was.componentById.get(comp.id) ?? comp)
+  const offset = nearestFreeOffset(dropped.map(card => card.rect), others, CARD_SPACING)
+  let changed = offset.x !== 0 || offset.y !== 0
+  if (changed) for (const { comp, rect } of dropped) save(comp, rect.x + offset.x, rect.y + offset.y)
+  // An automatic layout makes room for a new component, and separating compact cards starts from their saved positions.
+  // Either would still move a component, so one that would move is saved where it stood. That can change what separates the
+  // others, so look again until all of them stay.
+  const held = new Set<string>()
+  for (let round = 0; round < 12; round++) {
+    const next = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })
+    const strayed = others.filter(stood => {
+      const comp = next.componentById.get(stood.id)
+      return comp && !held.has(stood.id) && (comp.x !== stood.x || comp.y !== stood.y)
+    })
+    if (strayed.length === 0) break
+    changed = true
+    for (const stood of strayed) {
+      held.add(stood.id)
+      save(stood, stood.x, stood.y)
+    }
+  }
+  return changed ? { ...after, layout: { ...after.layout, nodes } } : after
+}
+
 export function autoLayoutDataFlowOnly(
   components: readonly SsisDataFlowComponentDto[],
   paths: readonly SsisDataFlowPathDto[],
@@ -1177,15 +1215,8 @@ export function addDataFlowComponentFromToolbox(
     }
   }
 
-  return {
-    created,
-    state: {
-      ...state,
-      components: [...state.components, created],
-      paths: state.paths,
-      layout: nextLayout
-    }
-  }
+  const next: DataFlowModelState = { ...state, components: [...state.components, created], layout: nextLayout }
+  return { created, state: settleDroppedComponents(state, next, new Set([created.id])) }
 }
 
 /** Inserts a dynamically discovered 3rd-party / Feature Pack Data Flow component onto the canvas (PR 3C-5). */
@@ -1200,11 +1231,12 @@ export function addDataFlowExtensionFromToolbox(
     : extension.role === 'destination'
       ? 'Destination'
       : 'Transform'
-  const kind: SsisDataFlowComponentKind = role === 'Source'
+  const knownKind = installedComponentKind(extension.creationName)
+  const kind: SsisDataFlowComponentKind = knownKind ?? (role === 'Source'
     ? 'CustomSource'
     : role === 'Destination'
       ? 'CustomDestination'
-      : 'Other'
+      : 'Other')
   const baseName = extension.name.trim() || 'Custom Component'
 
   const { name, refId } = allocateUniqueComponentIdentity(state.components, baseName, taskRefId, 1)
@@ -1229,15 +1261,18 @@ export function addDataFlowExtensionFromToolbox(
       columnCount: 0
     })
   }
-  const errName = `${baseName} Error Output`
-  outputs.push({
-    id: `${refId}.Outputs[${errName}]`,
-    refId: `${refId}.Outputs[${errName}]`,
-    name: errName,
-    isErrorOut: true,
-    ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
-    columnCount: 2
-  })
+  // Row Count and Copy Column have no error output.
+  if (!knownKind) {
+    const errName = `${baseName} Error Output`
+    outputs.push({
+      id: `${refId}.Outputs[${errName}]`,
+      refId: `${refId}.Outputs[${errName}]`,
+      name: errName,
+      isErrorOut: true,
+      ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
+      columnCount: 2
+    })
+  }
 
   // Managed .NET Data Flow components (assembly-qualified type names containing ',') wrap inside Microsoft.ManagedComponentHost
   // with UserComponentTypeName so DTExec / ManagedDTS loads them natively!
@@ -1282,15 +1317,8 @@ export function addDataFlowExtensionFromToolbox(
     }
   }
 
-  return {
-    created,
-    state: {
-      ...state,
-      components: [...state.components, created],
-      paths: state.paths,
-      layout: nextLayout
-    }
-  }
+  const next: DataFlowModelState = { ...state, components: [...state.components, created], layout: nextLayout }
+  return { created, state: settleDroppedComponents(state, next, new Set([created.id])) }
 }
 
 export function addDataFlowPath(
@@ -1683,6 +1711,13 @@ export function replaceDataFlowComponent(
   return mergedState
 }
 
+/** This RefId, or what it becomes when it is of the Data Flow Task or in it and the task gets another. */
+export function remapTaskRefId(value: string, oldTaskRefId: string, newTaskRefId: string): string {
+  if (!value || !oldTaskRefId || !newTaskRefId || !value.toLowerCase().startsWith(oldTaskRefId.toLowerCase())) return value
+  const next = value[oldTaskRefId.length]
+  return next === undefined || next === '\\' || next === '.' ? newTaskRefId + value.slice(oldTaskRefId.length) : value
+}
+
 /**
  * H-10 / H-11: Rekeys every component, endpoint, column detail, path, layout node, trace, and diagnostic
  * in a Data Flow model when its owning Data Flow Task (or an enclosing container) is renamed or reparented.
@@ -1693,26 +1728,19 @@ export function rekeyDataFlowModelForTaskRename(
   newTaskRefId: string
 ): DataFlowModelState {
   if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return state
-  const oldLower = oldTaskRefId.toLowerCase()
-  const cascade = (value: string): string => {
-    if (!value) return value
-    const lower = value.toLowerCase()
-    if (lower === oldLower) return newTaskRefId
-    if (lower.startsWith(oldLower)) {
-      const nextCh = value[oldTaskRefId.length]
-      if (nextCh === '\\' || nextCh === '.') {
-        return newTaskRefId + value.slice(oldTaskRefId.length)
-      }
-    }
-    return value
-  }
+  const cascade = (value: string): string => remapTaskRefId(value, oldTaskRefId, newTaskRefId)
+  // An expression names its columns as #{RefId}, other properties are a RefId.
+  const cascadeProperties = <T extends { readonly properties?: readonly SsisDataFlowPropertyDto[] }>(item: T): T => item.properties
+    ? { ...item, properties: item.properties.map(property => property.value ? { ...property, value: cascade(property.value.replace(/#\{([^}]*)\}/g, (_, id: string) => `#{${cascade(id)}}`)) } : property) }
+    : item
   const cascadeColDetail = <T extends {
     readonly id?: string
     readonly refId?: string
     readonly lineageId?: string
     readonly externalMetadataColumnId?: string
+    readonly properties?: readonly SsisDataFlowPropertyDto[]
   }>(col: T): T => ({
-    ...col,
+    ...cascadeProperties(col),
     ...(col.id ? { id: cascade(col.id) } : {}),
     ...(col.refId ? { refId: cascade(col.refId) } : {}),
     ...(col.lineageId ? { lineageId: cascade(col.lineageId) } : {}),
@@ -1758,7 +1786,7 @@ export function rekeyDataFlowModelForTaskRename(
     } : {}),
     ...(c.outputDetails ? {
       outputDetails: c.outputDetails.map(d => ({
-        ...d,
+        ...cascadeProperties(d),
         id: cascade(d.id),
         ...(d.refId ? { refId: cascade(d.refId) } : {}),
         ...(d.synchronousInputId ? { synchronousInputId: cascade(d.synchronousInputId) } : {}),
@@ -1833,6 +1861,25 @@ export function rekeyDataFlowModelForTaskRename(
   }
 }
 
+/** A Data Flow read from the saved package, under the name and RefId its task has in the open one: a rename or a move that is not saved gives it others. */
+export function dataFlowOfOpenTask(graph: SsisDataFlowGraphDto, task: Pick<SsisExecutableDto, 'objectName' | 'refId'> | undefined): SsisDataFlowGraphDto {
+  if (!task?.refId || !graph.taskRefId || task.refId === graph.taskRefId) return graph
+  const model = rekeyDataFlowModelForTaskRename({
+    components: graph.components, paths: graph.paths, layout: graph.taskLayout, tracesByLineageId: graph.tracesByLineageId, diagnostics: graph.diagnostics
+  }, graph.taskRefId, task.refId)
+  return {
+    ...graph,
+    taskName: task.objectName,
+    taskRefId: task.refId,
+    components: model.components,
+    paths: model.paths,
+    taskLayout: model.layout,
+    tracesByLineageId: model.tracesByLineageId ?? {},
+    diagnostics: model.diagnostics ?? [],
+    cycleComponentIds: graph.cycleComponentIds.map(id => remapTaskRefId(id, graph.taskRefId, task.refId))
+  }
+}
+
 /**
  * Builds the next in-memory `DataFlowModelState` after applying downstream schema propagation (PR 7A),
  * preserving current canvas geometry (`layout`) while updating components, paths, traces, and diagnostics
@@ -1852,13 +1899,16 @@ export function applyPropagationSnapshotToModel(
         }
       }
     : state.layout
-  return {
+  const next: DataFlowModelState = {
     components: propagated.components,
     paths: propagated.paths,
     layout: nextLayout,
     tracesByLineageId: propagated.tracesByLineageId,
     diagnostics: propagated.diagnostics
   }
+  if (nextLayout === state.layout) return next
+  const existing = new Set(state.components.map(comp => comp.id))
+  return settleDroppedComponents(state, next, new Set(propagated.components.filter(comp => !existing.has(comp.id)).map(comp => comp.id)))
 }
 
 /** Collects upstream columns flowing into `targetComponentId` via incoming Data Flow paths. */
@@ -1957,8 +2007,19 @@ export class DataFlowHistory {
   get isLayoutDirty(): boolean { return this.layoutRevision !== this.savedLayoutVersion }
 
   pushLogical(model: DataFlowModelState): void {
-    const cur = this.entries[this.index]!
+    const before = new Map(this.current.components.map(comp => [comp.id, comp]))
+    const gained = new Map(model.components.filter(comp => {
+      const earlier = before.get(comp.id)
+      return earlier && earlier.properties !== comp.properties && withDefaultsSetLater(earlier, comp) !== earlier
+    }).map(comp => [comp.id, comp]))
     this.entries = this.entries.slice(0, this.index + 1)
+    if (gained.size > 0) {
+      this.entries = this.entries.map(entry => ({
+        ...entry,
+        model: { ...entry.model, components: entry.model.components.map(comp => gained.has(comp.id) ? withDefaultsSetLater(comp, gained.get(comp.id)!) : comp) }
+      }))
+    }
+    const cur = this.entries[this.index]!
     this.entries.push({
       model,
       logicalVersion: ++this.nextLogical,
@@ -2047,6 +2108,11 @@ export function buildLineageHighlightSets(trace: SsisColumnTraceDto | null): {
   }
 }
 
+/** Whether a trace fades an item: everything off the traced path, except what is selected (a new component, say). */
+export function lineageDims(sets: ReturnType<typeof buildLineageHighlightSets>, lit: boolean, selected: boolean): boolean {
+  return sets !== null && !lit && !selected
+}
+
 /**
  * Pure helper creating a Data Flow Script Component backed by a Solution Library shared script
  * (Insert Linked or Insert as Copy) as a single undoable canvas operation (PR 6B).
@@ -2102,23 +2168,21 @@ export function addLibraryScriptComponentToDataFlow(
     ]
   }
 
-  return {
-    created,
-    state: {
-      ...state,
-      components: [...state.components, created],
-      layout: {
-        ...state.layout,
-        nodes: {
-          ...state.layout.nodes,
-          [refId]: {
-            x: Math.round(position.x),
-            y: Math.round(position.y),
-            width: DF_CARD_WIDTH,
-            height: DF_CARD_HEADER_HEIGHT
-          }
+  const next: DataFlowModelState = {
+    ...state,
+    components: [...state.components, created],
+    layout: {
+      ...state.layout,
+      nodes: {
+        ...state.layout.nodes,
+        [refId]: {
+          x: Math.round(position.x),
+          y: Math.round(position.y),
+          width: DF_CARD_WIDTH,
+          height: DF_CARD_HEADER_HEIGHT
         }
       }
     }
   }
+  return { created, state: settleDroppedComponents(state, next, new Set([created.id])) }
 }

@@ -15,6 +15,8 @@ import { isBigQueryConnection, isLiveConnection } from './services/connection-av
 import type { LiveConnection } from './services/connections'
 import type { DatabaseLists } from './services/database-list'
 import { trapFocus } from './trap-focus'
+import { useUnsentRunWaiting } from './query-prompts'
+import { checkingRun } from './results/query-status'
 
 // Chromium handles Escape through close requests, independently of the menu's visual layer.
 declare const CloseWatcher: (new () => EventTarget & { destroy(): void }) | undefined
@@ -309,6 +311,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
   const tab = docSnapshot.documents.find(doc => doc.id === tabId)
   const busy = docSnapshot.busy
   const running = !!queryState[tabId]?.running
+  const waiting = useUnsentRunWaiting(tabId)
   const locked = running || busy
 
   const popoverId = useId()
@@ -875,7 +878,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
           <SearchField inputRef={filterInput} label="Filter target servers" placeholder="Filter servers…" value={filter} onChange={setFilter} />
         </div>}
         <div className="multi-target-popover-body">
-          {locked && <div className="multi-target-notice" role="status">Targets are locked while this query is executing.</div>}
+          {locked && <div className="multi-target-notice" role="status">{waiting === checkingRun ? 'Targets are locked while this query is being checked.' : waiting ? 'Targets are locked until you answer the prompt.' : 'Targets are locked while this query is executing.'}</div>}
           {isCross ? <>
             {renderSection('sqlserver', 'SQL Server (Transact-SQL)', sqlRows, allSqlRows)}
             {renderSection('bigquery', 'BigQuery (GoogleSQL)', bqRows, allBqRows)}
