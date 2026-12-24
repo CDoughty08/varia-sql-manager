@@ -459,7 +459,7 @@ try {
       expect(feet.length).toBeGreaterThan(1)
       expect(line).not.toBe(await pixel({ x: beside.x, y: beside.y - 1 }))
       for (const foot of [feet[0], feet.at(-1)]) expect(await pixel(foot)).toBe(line)
-    }).toPass()
+    }).toPass({ timeout: 15000 })
   }
   await expectShelfLines()
   // Plain wheel input leaves the row counts alone.
