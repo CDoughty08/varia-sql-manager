@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, seeToast, toolbarOverlaps, liveGridView, gridColumnPlace } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, chooseJamSuspend, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, seeToast, toolbarOverlaps, liveGridView, gridColumnPlace } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -658,7 +658,7 @@ try {
   await page.keyboard.press('Shift+ArrowDown')
   await page.keyboard.press('Shift+ArrowDown')
   await expect(bulkBar()).toContainText('3 jobs selected')
-  await bulkBar().getByRole('button', { name: 'Suspend Jobs…', exact: true }).click()
+  await chooseJamSuspend(page, frame())
   const suspendDialog = jamSuspendDialog(page)
   await expect(suspendDialog).toBeVisible()
   // The live grid must not show through the dialog or run into its actions.

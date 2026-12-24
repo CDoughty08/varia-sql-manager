@@ -1625,6 +1625,12 @@ export async function chooseJamMoreAction(page, frame, name) {
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await jamMenu(page, 'More actions').getByRole('menuitem', named(name)).click()
 }
+/** Asks for Suspend Jobs…, which a narrow toolbar (a 1024x768 display) keeps in More actions. */
+export async function chooseJamSuspend(page, frame) {
+  const verb = jamToolbar(frame).getByRole('button', { name: 'Suspend Jobs…', exact: true })
+  if (await verb.count()) await verb.click()
+  else await chooseJamMoreAction(page, frame, 'Suspend Jobs…')
+}
 /** Picks a log in the Log File Viewer's Recycle menu. */
 export async function chooseRecycle(page, frame, name) {
   await documentHeader(frame).getByRole('button', { name: 'Recycle', exact: true }).click()
