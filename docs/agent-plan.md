@@ -1243,8 +1243,8 @@ credentials), AG-5b (error logs).
   free status-only slot.
 - **Smoke**: `scripts/agent-smoke.mjs` on the fake backend (tree, Job Activity Monitor grid with multi-select Start Jobs,
   the status-bar running job with Stop, its normal end with View History, and Dismiss, job dialog round trip, Log File Viewer, the Start/Stop/Restart confirmations and progress,
-  Ctrl+Q revealing a job, and the keyboard contract: Job Activity Monitor's Shift/Ctrl selection and Ctrl+A,
-  the Log File Viewer's F6 / Shift+F6 pane cycle, Space on a source and the parent's `aria-checked="mixed"`), surfaces found by ARIA role and name through `scripts/fixtures/ui.mjs`, added to `test:smoke`,
+  Ctrl+Q revealing a job, and Job Activity Monitor's keys: Shift+Down picking jobs, F5 and
+  Alt+Down; Ctrl+click, Ctrl+A and Ctrl+Space are covered by the grid's own vitest files), surfaces found by ARIA role and name through `scripts/fixtures/ui.mjs`, added to `test:smoke`,
   `smoke-shards.mjs`'s times and docs/ci.md's table. Shards with a SQL Server gain the Agent node in their trees; AG-1
   updates the explorer smoke's expectations.
 
@@ -1255,8 +1255,8 @@ Smoke suites find surfaces by ARIA role and name, so these are part of the desig
 - **Tree**: Agent rows are `treeitem`s whose accessible name includes the state chip text ("SQL Server Agent, Stopped",
   "Index maintenance, Running, step 2 of 4"); chips are not separate tab stops. Context menus as every tree kind.
 - **Job Activity Monitor**: the grid is a `grid` with `aria-multiselectable="true"`; Up/Down move, Shift+Up/Down and
-  Shift+click extend, Ctrl+click toggles, Ctrl+A selects all visible rows, Ctrl+Space (elsewhere a whole column)
-  leaves the picked jobs as they are; Enter opens Properties, Delete is not bound (jobs are deleted from Object Explorer, as SSMS), F5 refreshes now. View chips are a `radiogroup`; tiles are
+  Shift+click extend, Ctrl+click adds a job (a second one does not remove it), Ctrl+A selects all visible rows, Ctrl+Space (elsewhere a whole column)
+  leaves the picked jobs as they are; Enter opens the job's document, Delete is not bound (jobs are deleted from Object Explorer, as SSMS), F5 refreshes now. View chips are a `radiogroup`; tiles are
   buttons: Running, Last run failed and Disabled apply their chip, Between retries applies a Status column filter (it has no
   chip). The live indicator is a `status` region announcing errors only, never each sample.
 - **Log File Viewer**: the sources pane is a `tree` of checkbox `treeitem`s with `aria-checked` `true | false | mixed`
