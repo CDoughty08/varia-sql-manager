@@ -174,7 +174,7 @@ import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
-import { createAgentJobStarts, type AgentJobStarts } from '../agent/AgentJobStarts'
+import { createAgentJobStarts, followMergedTargets, type AgentJobStarts } from '../agent/AgentJobStarts'
 import { JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
@@ -856,7 +856,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const launchCapacity = new LaunchCapacity()
   const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
-  const stopTargetMigration = targets.onCoalesced((from, to) => { starts.coalesceTarget(from, to); fleetJobActivity.coalesceScope(from, to) })
+  const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const dialogs = new ObjectDialogService({
     api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
     // Database Properties documents of a database a dialog took offline or brought online follow it.

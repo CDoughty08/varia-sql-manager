@@ -12,8 +12,10 @@ import type { ExternalStore } from '../core/types'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import type { DocumentService } from '../services/documents'
+import type { TargetService } from '../services/targets'
 import type { WorkspaceService } from '../services/workspace'
 import { stampOf, type AgentJobStatusService } from './AgentJobStatusService'
+import type { FleetJobActivityService } from './FleetJobActivityService'
 import type { JobActivityService } from './JobActivityService'
 
 type Connections = ExternalStore<readonly LiveConnection[]>
@@ -120,6 +122,16 @@ export function createAgentJobStarts(options: Omit<Options, 'view'>, documents: 
   return new AgentJobStarts({
     ...options,
     view: (connectionId, job) => activity().viewRunActivity(connectionId, job.id, job.name) === documents.active?.id
+  })
+}
+
+/** What Agent keeps by target outside its documents follows a target merged into another: unanswered starts and Fleet's
+ *  chosen servers. The workbench creates Fleet after the starts, so it is read when a merge happens. */
+export function followMergedTargets(targets: Pick<TargetService, 'onCoalesced'>, starts: Pick<AgentJobStarts, 'coalesceTarget'>,
+  fleet: () => Pick<FleetJobActivityService, 'coalesceScope'>): () => void {
+  return targets.onCoalesced((from, to) => {
+    starts.coalesceTarget(from, to)
+    fleet().coalesceScope(from, to)
   })
 }
 

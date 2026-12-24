@@ -10,7 +10,7 @@ import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-it('offers Reconnect for a disconnected server, instead of asking to open the page again', async () => {
+it('offers Reconnect for a disconnected server, and keeps the keyboard on the page', async () => {
   const fixture = workbenchFixture(), host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
   try {
     fixture.connect(connectionInfo('c1'))
@@ -23,7 +23,7 @@ it('offers Reconnect for a disconnected server, instead of asking to open the pa
     expect(banner.textContent).toContain('Reconnect to it to continue monitoring.')
     const execute = vi.spyOn(fixture.commands, 'execute').mockResolvedValue(undefined as never)
     await act(async () => { [...banner.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Reconnect…')!.click() })
-    expect(execute).toHaveBeenCalledExactlyOnceWith('connection.reconnect', undefined, 'toolbar')
+    expect(execute).toHaveBeenCalledExactlyOnceWith('connection.reconnect', { keepFocus: true }, 'toolbar')
   } finally {
     act(() => root.unmount()); host.remove(); fixture.dispose()
   }

@@ -133,7 +133,7 @@ import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } fro
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../../src/renderer/src/agent/job-categories'
 import { AgentJobStatusService } from '../../src/renderer/src/agent/AgentJobStatusService'
-import { createAgentJobStarts } from '../../src/renderer/src/agent/AgentJobStarts'
+import { createAgentJobStarts, followMergedTargets } from '../../src/renderer/src/agent/AgentJobStarts'
 import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentService'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
 import { agentContribution } from '../../src/renderer/src/contributions/agent'
@@ -610,7 +610,7 @@ export function workbenchFixture(options: { ssisHost?: SsisShellHost; launchCapa
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
-  const stopTargetMigration = targets.onCoalesced((from, to) => { starts.coalesceTarget(from, to); fleetJobActivity.coalesceScope(from, to) })
+  const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const ssisCandidates = new SsisCandidateService({

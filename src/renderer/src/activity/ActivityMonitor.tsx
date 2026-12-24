@@ -130,7 +130,8 @@ function Banner({ snapshot, documentId, login, version, edition }: { readonly sn
   const { activity, commands } = useWorkbench()
   const [copied, setCopied] = useState<boolean>()
   const retry: ErrorAction = { label: 'Retry', run: () => activity.retry(documentId) }
-  const reconnect: ErrorAction = { label: 'Reconnect…', run: () => void commands.execute('connection.reconnect', undefined, 'toolbar') }
+  // The banner goes away once the server is back: the focus stays with this page.
+  const reconnect: ErrorAction = { label: 'Reconnect…', run: () => void commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }
   const notice = monitorNotice(snapshot)
   // Every banner is the kit's InlineError with the same class, so all of them have the same inset in the same box.
   switch (notice?.kind) {

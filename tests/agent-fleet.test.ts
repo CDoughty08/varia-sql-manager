@@ -363,6 +363,26 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     } finally { service.dispose() }
   })
 
+  it('shows the surviving connection once the workbench merges a chosen server into another target', () => {
+    const f = workbenchFixture(), uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const from = uuid(1), to = uuid(2), shown = () => f.fleetJobActivity.getSnapshot().servers.map(item => item.connectionId)
+    const accept = (targetId: string, id: string, generation: number) => {
+      const attempt = f.connections.beginConnect(connectionOptions, generation, targetId)!
+      const authentication = { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } } as const
+      expect(f.connections.accept({ ...connectionInfo(id, generation), engineEdition: 3 }, connectionOptions, targetId, authentication, attempt).status).toBe('accepted')
+    }
+    try {
+      accept(from, uuid(50), 1)
+      f.fleetJobActivity.open({ connectionIds: [uuid(50)] })
+      expect(shown()).toEqual([uuid(50)])
+      f.connections.markLostBefore(2)
+      accept(to, uuid(51), 2)
+      expect(shown()).toEqual([])
+      f.targets.coalesceTarget(from, to, uuid(51))
+      expect(shown()).toEqual([uuid(51)])
+    } finally { f.dispose() }
+  })
+
   it('allows all five jobs to start again after a fresh Fleet list and server clock, including displaced jobs', async () => {
     const { documents } = documentFixture()
     const connection = makeLiveConnection({ id: 'conn-1', targetId: 'target', server: 'SQL01' })

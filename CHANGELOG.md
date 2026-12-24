@@ -95,7 +95,8 @@
 - **Reconnect All brings your pages back:** Activity Monitor, Query Store, Properties and the other open pages of a server
   work again after Reconnect All or connecting a folder, as they do after Reconnect. Query Store, Recent Deadlocks and
   BigQuery's Properties and Query Plan tabs now come back after Reconnect too, a Fleet Job Activity Monitor opened for
-  selected servers picks them up again, and Activity Monitor offers Reconnect… while its server is disconnected.
+  selected servers picks them up again, and Activity Monitor offers Reconnect… while its server is disconnected,
+  which leaves the keyboard on its page.
   Comparisons of two objects or two jobs, and SSIS candidate tabs opened from a job step, still need opening again.
 - **Honest connection dots:** a server that is still connecting or disconnecting shows a gray ring in Object Explorer, not
   the green dot of a connected one.
