@@ -86,9 +86,9 @@
   or a safety, Run Mode or cost question waits for your answer, the query bar shows a neutral Cancel without a timer, the
   status bar keeps its usual color, and Query Targets says why the targets are locked. The time starts when the query is
   sent. A typed confirmation starts with an empty field that no longer shows the name to type in gray.
-- **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement,
-  and **Next blocked statement** describes the one it moves to, with its line and its place among them, such as
-  `Line 3, 2 of 2`. Queries for several servers do the same.
+- **Each blocked statement explained:** In a read-only tab, a refused run puts the caret on the first blocked statement
+  unless you have moved on to another query, and **Next blocked statement** describes the one it moves to, with its line
+  and its place among them, such as `Line 3, 2 of 2`. Queries for several servers do the same.
 - **Buttons that hold still:** Commit, Roll Back and Copy ROLLBACK stay in place while a commit or rollback runs and
   after it fails, and the **Read-Only** button keeps its size when it turns red. In the **Plan** menu, an option that is
   on shows its check mark, and only the row you are on is filled.

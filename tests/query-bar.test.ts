@@ -11,7 +11,7 @@ import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { densities, densityUse } from '../src/shared/theme/metrics'
 import { connectionAccent, connectionColorNames } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
-import { computed } from './fixtures/css-cascade'
+import { compare, computed, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { documentUri } from '../src/renderer/src/services/documents'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
@@ -422,7 +422,22 @@ describe('query bar', () => {
       .toEqual(['inline-grid', '1 / 1', 'hidden', 'attr(data-text)'])
     // The label's room keeps its width whatever it holds and shrinks long before the connection's names do, or a BigQuery estimate.
     expect([value('.query-scope-room', 'grid-template-columns'), value('.query-scope-room', 'min-width'), value('.query-scope-face', 'container-type'), value('.query-bar-actions', 'flex')]).toEqual(['minmax(0, 18em)', '7em', 'inline-size', '0 1000000 auto'])
-    expect([value('.query-bar[data-bigquery] .query-scope-room', 'flex-shrink'), value('.query-bar[data-bigquery] .query-scope-room', 'min-width'), value('.bigquery-cost-chip', 'flex')]).toEqual(['1000000', '5em', '0 1 auto'])
+    const wide = ['@container query-bar (width > 700px)'], shared = ['@container query-scope (max-width: 15.5em)']
+    expect([value('.query-bar[data-bigquery] .query-scope-room', 'flex-shrink', wide), value('.bigquery-cost-chip', 'flex')]).toEqual(['1000000', '0 1 auto'])
+    // Never over an open transaction's chip, which keeps 7em, or its own width where the bar has no room: no BigQuery rule reaches there.
+    expect(rules.filter(rule => rule.selector.startsWith('.query-bar[data-bigquery] .query-scope-room')).map(rule => [rule.at.join(' '), rule.selector.slice('.query-bar[data-bigquery] '.length)]))
+      .toEqual([[wide[0], '.query-scope-room'], [wide[0], '.query-scope-room:not(:has(.query-txn-chip))']])
+    expect(value('.query-bar[data-bigquery] .query-scope-room:not(:has(.query-txn-chip))', 'min-width', wide)).toBe('5em')
+    expect([value('.query-scope-room', 'flex', ['@container query-bar (max-width: 700px)']), value('.query-scope-room', 'min-width', ['@container query-bar (max-width: 700px)'])]).toEqual(['none', '0'])
+    // The slimmer chip of a short room wins over the chip's own padding.
+    const slim = '.query-bar .state-chip-trigger.query-txn-chip'
+    expect(value(slim, 'padding', shared)).toBe('0 var(--varia-space-1)')
+    expect(compare(specificity(slim), specificity('.state-chip-trigger.query-txn-chip'))).toBeGreaterThan(0)
+    // Beside the chip the label is whole or gone: what does not fit wraps onto a row that is clipped, and the chip stays at the end.
+    expect([value('.query-scope-face', 'flex-wrap'), value('.query-scope-face', 'align-content'), value('.query-scope-face', 'height'), value('.query-scope-face', 'overflow-y'), value('.query-bar .query-scope', 'flex'), value('.query-bar .query-txn-chip', 'margin-inline-start')])
+      .toEqual(['wrap', 'flex-end', 'var(--varia-control)', 'clip', '1 1 auto', 'auto'])
+    // A previewed statement's lines outlast its other words.
+    expect([value('.query-bar .query-scope:has(+ .query-txn-chip) .query-scope-more', 'display'), value('.query-bar .query-txn-chip-elapsed, .query-bar .query-scope-more', 'display', shared)]).toEqual(['none', 'none'])
     // Only a narrower run draws a pill; at rest it is plain text, not a disabled button.
     expect(value('.query-bar .query-scope', 'background')).toBeUndefined()
     // Not even a transparent border at rest: high contrast would paint it, and "All" would look like a text field.
@@ -448,7 +463,6 @@ describe('query bar', () => {
     const narrow = '@container query-bar (max-width: 700px)'
     expect(shows('.query-scope', 'none').map(([at, bar]) => [at, bar.trim()])).toEqual([[narrow, '.query-bar']])
     // With an open transaction the label may give its room to the chip at any width.
-    expect(shows('.query-scope:has(+ .query-txn-chip)', 'none').map(([at]) => at)).toEqual(['@container query-scope (max-width: 12.5em)'])
     expect(shows('.query-run[data-selection]::after', 'block').map(([at, bar]) => [at, bar.trim()])).toEqual([['', '.query-bar:has(.query-txn-chip)'], [narrow, '']])
     expect([value('.query-run[data-selection]::after', 'display'), value('.query-run[data-selection]::after', 'position'), value('.query-run[data-selection]::after', 'border')])
       .toEqual(['none', 'absolute', '2px solid var(--varia-warningForeground)'])

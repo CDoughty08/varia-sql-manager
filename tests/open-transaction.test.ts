@@ -394,6 +394,18 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     expect(document.activeElement).toBe(button('Commit'))
     expect(onReturnFocus).not.toHaveBeenCalled()
 
+    // Another action clicked while a key press had left the focus on Commit: it goes back there, or, where Commit is no longer
+    // offered, to the first action that is.
+    for (const [after, target] of [[{}, 'Commit'], [{ tranState: 'uncommittable' }, 'Roll Back']] as const) {
+      button('Commit').focus()
+      await act(async () => { button('Commit All (2)').click(); root.render(chip({ actionInFlight: 'commitAll' })) })
+      loseFocus()
+      await act(async () => { settle('Timed out'); root.render(chip({ actionError: 'Timed out', ...after })) })
+      expect(document.activeElement).toBe(button(target))
+    }
+    act(() => { root.render(chip()) })
+    loseFocus()
+
     // Done: the popover goes, and the query has focus again.
     await act(async () => { button('Commit').click() })
     await act(async () => { settle(undefined) })
@@ -459,6 +471,10 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(css).toMatch(/^\.query-txn-copy::after \{ content: attr\(data-room\);/m)
     expect(css).toMatch(/^\.query-txn-error \{ width: 0; min-width: 100%;/m)
+    // The spinner lies over the label, which is unseen but keeps its room.
+    expect(css).toMatch(/^\.query-txn-actions \[data-busy\] \{ position: relative; \}/m)
+    expect(css).toMatch(/^\.query-txn-actions \[data-busy\] \.codicon \{ position: absolute; inset: 0;/m)
+    expect(css).toMatch(/^\.query-txn-actions \[data-busy\] \.query-txn-action-label \{ opacity: 0; \}/m)
     // At 360px Copy ROLLBACK goes to a second row beside Commit All.
     expect(css).toMatch(/^\.state-chip-popover\.query-txn-popover \{ min-width: 260px; max-width: min\(400px, calc\(100vw - 16px\)\);/m)
   })

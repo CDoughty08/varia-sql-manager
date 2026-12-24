@@ -10,6 +10,7 @@ import type { MemoryUsage } from '../src/renderer/src/results/memory'
 import type { IndexEntry, ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { LanguageLookupAnswer } from '../src/shared/language-lookup'
+import { computed } from './fixtures/css-cascade'
 import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -241,6 +242,7 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
       expect(line()).toEqual([label, tone])
       act(() => { found.trigger.click() })
     }
+    for (const tone of ['error', 'warning']) expect(computed(['.intellisense-popover-issue', `[data-tone="${tone}"]`]).get('color')).toBe(`var(--varia-${tone}Foreground)`)
     const bigQuery = mountEditorStatus({
       isBigQuery: true,
       issues: { label: 'SQL: 1 error', detail: 'Unrecognized name.' },

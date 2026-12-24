@@ -12,9 +12,9 @@ import { gunzipSync } from 'node:zlib'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
-  columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryEstimateWhole, resultGrid,
-  resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
+  columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, explorerSash, gridCell, gridPart,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryEstimateWhole,
+  queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
 } from './fixtures/ui.mjs'
 
 const project = 'varia-emulator'
@@ -101,6 +101,11 @@ const querySchema = {
 const queryRows = Array.from({ length: 200 }, (_, i) => ({
   f: [{ v: String(i + 1) }, { v: i % 2 === 0 ? 'APAC' : 'US' }]
 }))
+/** What a job says of a transaction statement: its type, and the session it runs in. */
+const transactionOf = sql => {
+  const type = /^(BEGIN|ROLLBACK) TRANSACTION/.exec(sql)?.[1]
+  return type && { statistics: { creationTime: String(Date.now()), startTime: String(Date.now()), endTime: String(Date.now() + 1), sessionInfo: { sessionId: 'smoke_session_1' }, query: { statementType: `${type}_TRANSACTION`, totalBytesProcessed: '0', totalBytesBilled: '0' } } }
+}
 const futureExpiry = String(Date.now() + 12 * 60 * 60 * 1000)
 
 const server = createServer((request, response) => {
@@ -166,7 +171,8 @@ const server = createServer((request, response) => {
           creationTime: String(Date.now()), startTime: String(Date.now()), endTime: String(Date.now() + 1),
           totalBytesProcessed: '8192',
           query: { statementType: 'SELECT', totalBytesProcessed: '8192', totalBytesBilled: '10485760', totalSlotMs: '640', cacheHit: false, queryPlan: queryPlanStages, timeline: queryTimeline }
-        }
+        },
+        ...transactionOf(sql)
       })
     }
     if (request.method === 'GET' && url.pathname === `${base}/jobs`) {
@@ -250,7 +256,8 @@ const server = createServer((request, response) => {
             statistics: {
               totalBytesProcessed: '8192',
               query: { statementType: 'SELECT', totalBytesProcessed: '8192', totalBytesBilled: '10485760', totalSlotMs: '640', cacheHit: false, queryPlan: queryPlanStages, timeline: queryTimeline }
-            }
+            },
+            ...transactionOf(dyn.sql)
           })
         }
       }
@@ -487,6 +494,31 @@ try {
   const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
   await resizeContent(app, page, 1024, 700)
   await expect.poll(() => queryEstimateWhole(page)).toBe(true)
+  // An open transaction's chip keeps its width there, and in the narrower bar beside a wider Object Explorer: the estimate gives way.
+  const setQuery = async sql => {
+    await editorTextbox(page).focus()
+    await page.keyboard.press('Control+A')
+    await page.keyboard.insertText(sql)
+  }
+  await setQuery('BEGIN TRANSACTION')
+  await page.keyboard.press('F5')
+  await expect(queryTransactionChip(page)).toBeVisible({ timeout: 20000 })
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await expect(queryBar(page).getByRole('status', { name: /^Estimate: \d/ })).toBeVisible({ timeout: 20000 })
+  expect(await queryTransactionChipGap(page)).toBeGreaterThan(0)
+  for (const wider of [20, 60]) {
+    const divider = await explorerSash(page).boundingBox(), y = divider.y + divider.height / 2
+    await page.mouse.move(divider.x + divider.width / 2, y)
+    await page.mouse.down()
+    await page.mouse.move(divider.x + wider, y, { steps: 4 })
+    await page.mouse.up()
+    await expect.poll(async () => (await explorerSash(page).boundingBox()).x).toBeGreaterThan(divider.x + wider / 2)
+    await expect.poll(() => queryTransactionChipGap(page), { message: `chip beside the estimate, Object Explorer ${wider}px wider` }).toBeGreaterThan(0)
+  }
+  await setQuery('ROLLBACK TRANSACTION')
+  await page.keyboard.press('F5')
+  await expect(queryTransactionChip(page)).toHaveCount(0, { timeout: 20000 })
+  await setQuery('SELECT order_id, region FROM sales.orders')
   await resizeContent(app, page, ...initialSize)
   await editorTextbox(page).focus()
   await page.keyboard.press('F5')

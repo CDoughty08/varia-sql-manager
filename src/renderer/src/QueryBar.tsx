@@ -75,6 +75,12 @@ export function useExecutionScope(tabId?: string): { readonly selected: boolean;
   return { selected: true, statementPreview: false, title: 'Execute selection', label: 'Run Selection', detail: range, pill: range }
 }
 
+/** A previewed statement's label: its lines, and around them the words a short room leaves out. */
+function StatementScope({ pill, lines }: { readonly pill: string; readonly lines: string }) {
+  const setup = lines.indexOf(' ('), end = setup < 0 ? lines.length : setup
+  return <><span className="query-scope-more">{pill.slice(0, pill.length - lines.length)}</span>{lines.slice(0, end)}{setup >= 0 && <span className="query-scope-more">{lines.slice(end)}</span>}</>
+}
+
 /** A query document's server and database lists, scoped to `tabId` (or the active document when omitted). */
 export function useQueryContext(tabId?: string): { readonly tab: QueryTab | undefined; readonly model: QueryContextModel; readonly running: boolean; readonly startedAt: number | undefined; readonly busy: boolean } {
   const workbench = useWorkbench()
@@ -546,7 +552,7 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
         <RunButtonRoom executeKey={keys.execute?.text} />
       </button>
       {/* The label's room is there whatever it says, so an open transaction's chip appears in it and moves no button. */}
-      <span className="query-scope-room"><span className="query-scope-face"><span className="query-scope" data-selection={scope.selected ? '' : undefined} data-statement-preview={scope.statementPreview ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}><span className="query-scope-text">{scope.pill}</span></span>
+      <span className="query-scope-room"><span className="query-scope-face"><span className="query-scope" data-selection={scope.selected ? '' : undefined} data-statement-preview={scope.statementPreview ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}><span className="query-scope-text">{scope.statementPreview ? <StatementScope pill={scope.pill} lines={scope.detail} /> : scope.pill}</span></span>
         {!isMulti && tab && <ConnectedOpenTransactionChip tabId={tab.id} placement="below" variant="toolbar" />}
       </span></span>
       {isCross && <span className="query-readonly-pill" title="Cross-Engine queries are read-only (SELECT / WITH only).">

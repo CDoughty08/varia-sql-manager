@@ -415,6 +415,19 @@ describe('executeMultiTab: Cross-Engine orchestration, read-only guard, and mult
     reveal.mockReturnValue(false)
     await executeMultiTab(doc.id, deps)
     expect(setReadOnlyBlocked.mock.lastCall![3]).toBe(false)
+    // A user who went on to another query during the check, or to another pane of this one, is not pulled back.
+    reveal.mockReset().mockReturnValue(true)
+    let elsewhere: string | undefined
+    const checked = { ...deps, api: { ...deps.api, classifySafety: async () => {
+      elsewhere ??= h.docs.documents.create('other.sql', 'SELECT 1', 'master').id
+      return { ok: true, value: { statements, hasSyntaxErrors: false } as never } as const
+    } } }
+    expect(await executeMultiTab(doc.id, checked)).toEqual({ status: 'refused', reason: 'readOnlyViolation' })
+    expect(h.docs.documents.active?.id).toBe(elsewhere)
+    h.docs.documents.activate(doc.id)
+    await executeMultiTab(doc.id, { ...deps, queries: { ...deps.queries, ownsFocus: () => false } })
+    expect(reveal).not.toHaveBeenCalled()
+    expect(setReadOnlyBlocked.mock.calls.slice(-2).map(call => call[3])).toEqual([false, false])
   })
 
   it('maps File-mode read-only violation line numbers using parsed dialect startLines and refuses malformed File mode', async () => {

@@ -83,16 +83,17 @@ export function OpenTransactionChip({
     if (open && ((!active && prev.active) || (running && !prev.running) || (toolbarBusy && !prev.toolbarBusy))) setOpen(false)
   }, [active, running, toolbarBusy, open])
 
-  // The action disabled its own button, which gave its focus up. Once it failed and the button is back, so is the focus. An
-  // action that failed because the session is gone took the popover along, and the query has the focus instead.
+  // An action disables the popover's actions, and the one with the focus gives it up. Once it failed and that button is back,
+  // so is the focus, or on the first action still offered. An action that failed because the session is gone took the popover
+  // along, and the query has the focus instead.
   const retry = useRef<HTMLButtonElement>(undefined)
   const actionInFlight = transaction?.actionInFlight
   useEffect(() => {
     const button = retry.current
-    if (!button || button.isConnected && (actionInFlight || button.disabled)) return
+    if (!button || button.isConnected && (actionInFlight || running || busy)) return
     retry.current = undefined
     if (!button.isConnected) returnFocus(button, () => onReturnFocus?.())
-    else if (focusLost(button)) button.focus({ preventScroll: true })
+    else if (focusLost(button)) (button.disabled ? button.parentElement?.querySelector<HTMLButtonElement>('button:not(:disabled)') : button)?.focus({ preventScroll: true })
   })
 
   if (!active) return null
@@ -118,8 +119,9 @@ export function OpenTransactionChip({
   }
 
   const runAction = async (action: TransactionActionKind, button: HTMLButtonElement) => {
-    // A pointer press leaves focus in the query (keepFocus); a key press had it on the button.
-    if (button.ownerDocument.activeElement === button) retry.current = button
+    // A pointer press leaves focus where it is (keepFocus): in the query, or on another action after a key opened the popover.
+    const focused = button.ownerDocument.activeElement
+    if (focused && button.parentElement?.contains(focused)) retry.current = focused as HTMLButtonElement
     const err = await onAction(action)
     if (err) return
     retry.current = undefined

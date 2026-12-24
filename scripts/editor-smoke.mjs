@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryServer, queryTransactionChip, quickInput, quickInputActive, quickInputBox, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, blankStatusPoint, caretStatus, clickQueryPlanOption, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorFindButtons, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, explorerSash, explorerTree, inputModeStatus, menubar, newQueryInGroupButton, outputPane, outputSash, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryBarLayout, queryPlanButton, queryScope, queryScopeFit, queryServer, queryTransactionChip, quickInput, quickInputActive, quickInputBox, quickInputRows, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectDialogSpacing, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -1235,9 +1235,30 @@ try {
     await expect.poll(async () => (await queryBarLayout(page)).past, { message: 'lists beside an open transaction and the actual plan' }).toBeLessThanOrEqual(0)
     await clickQueryPlanOption(page, 'Include Actual Plan')
     await expect(queryPlanButton(page)).toHaveAccessibleName('Plan')
+    // Beside the chip the selected lines are whole or not there at all, whatever the font: never cut before the last line.
+    await setText(Array(130).fill('SELECT 1').join('\n'))
+    for (let line = 0; line < 30; line++) await page.keyboard.press('Shift+ArrowUp')
+    await expect(queryScope(page)).toHaveText('Lines 100–130')
+    for (const width of [1100, 1200, 1280, 1320]) {
+      await resizeContent(application, page, width, 700)
+      await expect.poll(() => queryScopeFit(page), { message: `selected lines beside an open transaction at ${width}px` }).not.toBe('cut')
+    }
+    await resizeContent(application, page, 1440, 700)
+    await expect.poll(() => queryScopeFit(page)).toBe('whole')
+    await resizeContent(application, page, 1024, 700)
     await setText('ROLLBACK')
     await page.keyboard.press('F5')
     await expect(queryTransactionChip(page)).toHaveCount(0)
+    // Without the chip, a previewed statement keeps its line number at the smallest window.
+    await page.keyboard.down('Control')
+    await page.keyboard.down('Shift')
+    try {
+      await expect(queryScope(page)).toHaveText('Line 1', { useInnerText: true })
+      expect(await queryScopeFit(page)).toBe('whole')
+    } finally {
+      await page.keyboard.up('Shift')
+      await page.keyboard.up('Control')
+    }
   } finally { await rm(join(control, 'report-transactions'), { force: true }) }
   await textbox().focus()
   await page.keyboard.press('Control+A')
@@ -1262,7 +1283,7 @@ try {
   expect(await page.evaluate(() => getSelection().toString())).toBe('')
   await textbox().focus()
   await resizeContent(application, page, ...windowSize)
-  console.log('Editor checks: selecting and running leave the query bar in place with its lists in their box at 1024 px, with a transaction open and the actual plan on too, typing and F5 go on after dragging the Explorer divider and pressing the status bar, which closes the command palette and a rename box, and Select All takes the query or nothing.')
+  console.log('Editor checks: selecting and running leave the query bar in place with its lists in their box at 1024 px, with a transaction open and the actual plan on too, the selected or previewed lines are never cut, typing and F5 go on after dragging the Explorer divider and pressing the status bar, which closes the command palette and a rename box, and Select All takes the query or nothing.')
   const narrowTabFit = () => narrowTab.evaluate((tab, part) => {
     const box = element => element.getBoundingClientRect(), outer = box(tab), select = box(tab.querySelector(part.tabSelect))
     const sidElement = tab.querySelector(part.tabSid), sid = box(sidElement)

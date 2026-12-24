@@ -465,6 +465,17 @@ export const statusTransactionChip = page => statusBar(page).getByRole('button',
 /** Whether the BigQuery estimate beside the active query's scope label shows its whole text. */
 export const queryEstimateWhole = page => queryBar(page).getByRole('status', { name: /^Estimate: / }).evaluate(chip =>
   [chip, ...chip.querySelectorAll('*')].every(item => item.scrollWidth <= item.clientWidth || getComputedStyle(item).display === 'inline'))
+/** How the scope label shows in its room: `whole`, `cut`, or `gone` where the transaction chip has the room. */
+export const queryScopeFit = scope => queryScope(scope).evaluate(label => {
+  const box = label.getBoundingClientRect(), room = label.parentElement.getBoundingClientRect(), text = label.firstElementChild
+  return !box.width || box.bottom <= room.top + 1 ? 'gone' : text.scrollWidth > text.clientWidth || box.right > room.right + 1 ? 'cut' : 'whole'
+})
+/** The free pixels between the transaction chip and what follows it in the bar: under 0, the chip lies under it. */
+export const queryTransactionChipGap = scope => queryBar(scope).evaluate(bar => {
+  const chip = bar.querySelector('button[aria-label^="Open transaction"]').getBoundingClientRect()
+  const next = [...bar.querySelectorAll('button, [role="status"], select')].map(item => item.getBoundingClientRect()).filter(box => box.width > 1 && box.right > chip.right + 1)
+  return Math.round((Math.min(...next.map(box => box.left)) - chip.right) * 10) / 10
+})
 export const queryScope = scope => queryBar(scope).locator(part.queryScope)
 export const queryConnection = scope => queryBar(scope).getByRole('group', { name: 'Connection', exact: true })
 /** The active query's server and database lists in its query bar. */

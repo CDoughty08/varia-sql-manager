@@ -356,6 +356,9 @@ describe('Workspace-scoped ContextKeyService, CommandService, MenuService, and M
     host.checkVisibility = () => true
     document.body.insertAdjacentHTML('beforeend', '<div aria-modal="true"></div>')
     expect(await from('')).toEqual([[], 0])
+    // The failure screen is all text the user may want to copy, so the whole page is what Select All means there.
+    document.body.innerHTML = '<main class="shell-failure"><button class="primary"></button></main>'
+    expect(await from('.shell-failure button')).toEqual([[], 1])
   })
 
   it('notifies CommandService when Main switches sql -> ssis and then a sql popout gains focus', () => {

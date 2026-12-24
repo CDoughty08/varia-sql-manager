@@ -92,6 +92,12 @@ describe('query orchestration', () => {
     expect(reveal).toHaveBeenCalledOnce()
     expect(reveal.mock.calls[0].slice(0, 2)).toEqual([f.tab.id, 2])
     expect(f.queries.nextReadOnlyBlockedStatement(f.tab.id)).toBe(blocked[next === 'second' ? 1 : 0])
+    // A user who went on to something else during the check is not pulled back.
+    reveal.mockClear().mockReturnValue(true)
+    f.queries.ownsFocus = () => false
+    await f.queries.execute()
+    expect(reveal).not.toHaveBeenCalled()
+    expect(f.queries.nextReadOnlyBlockedStatement(f.tab.id)).toBe(blocked[0])
     f.queries.dispose()
   })
 

@@ -1353,12 +1353,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-elapsed { display: inline-flex; align-items: center; padding: 0 var(--varia-space-1); border: 1px solid currentColor; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; opacity: 0.9; }
 .query-scope { flex-shrink: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 /* One room whatever it holds: up to 18em, which a short bar takes back before anything else. An open transaction's chip
-   appears at its end and the label keeps the rest, so the buttons after it never move. The whole query is the resting state,
+   appears at its end and the label keeps the rest, so the buttons after it never move. A label that does not fit beside the
+   chip wraps onto a row above it, which is clipped, so it is whole or gone in any font. The whole query is the resting state,
    so only a selection, a statement or both panes draw a box. The resting label has no border at all, only its room:
    forced colors paint a transparent one. */
 .query-scope-room { display: inline-grid; grid-template-columns: minmax(0, 18em); flex: 0 1 auto; min-width: 7em; font-size: var(--varia-size-xs); }
-.query-scope-face { container-type: inline-size; container-name: query-scope; display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; }
-.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-grid; grid-template-columns: minmax(0, 1fr); align-items: center; flex: 1 1 0; min-width: 0; height: var(--ui-control-height); padding: 1px; border-radius: var(--varia-radius-sm); line-height: var(--varia-line-xs); }
+.query-scope-face { container-type: inline-size; container-name: query-scope; display: flex; flex-wrap: wrap; align-items: center; align-content: flex-end; gap: var(--varia-space-1); min-width: 0; height: var(--varia-control); overflow-y: clip; }
+.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-grid; grid-template-columns: minmax(0, 1fr); align-items: center; flex: 1 1 auto; min-width: 0; height: var(--ui-control-height); padding: 1px; border-radius: var(--varia-radius-sm); line-height: var(--varia-line-xs); }
 .query-bar .query-scope:is([data-selection], [data-statement-preview], [data-cross-scope]) { padding: 0; border: 1px solid transparent; text-align: center; }
 .query-scope-text { min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .query-bar .query-scope[data-selection] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border-color: var(--varia-warningForeground); font-weight: 600; }
@@ -1398,16 +1399,19 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .object-search-database-scope { display: flex; align-items: center; gap: var(--varia-space-1); margin: var(--varia-space-1) 0; min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .object-search-database-scope > .chip { min-width: 0; max-width: 100%; gap: var(--varia-space-1); }
 .object-search-database-scope > .chip > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The chip gives up its time beside a label that says more than All, and in a short room; then it takes the label's place.
-   Execute's ring says that only the selection runs, whether the label still fits beside the chip or not. */
+/* The chip gives up its time beside a label that says more than All, and in a short room. Execute's ring says that only the
+   selection runs, whether the label still fits beside the chip or not. The chip's margin makes its row as tall as the room. */
+.query-bar .query-txn-chip { margin-block: calc((var(--varia-control) - 20px) / 2); margin-inline-start: auto; }
 .query-bar .query-scope:is([data-selection], [data-statement-preview]) + .query-txn-chip .query-txn-chip-elapsed { display: none; }
-@container query-scope (max-width: 15.5em) { .query-bar .query-txn-chip-elapsed { display: none; } }
-/* A short room spends its width on the range's last line, not on space around it. */
-@container query-scope (max-width: 10em) { .query-bar .query-scope-text { padding: 0 var(--varia-space-1); } }
-@container query-scope (max-width: 12.5em) {
-  .query-bar .query-scope:has(+ .query-txn-chip) { display: none; }
-  .query-bar .query-txn-chip { padding: 0 var(--varia-space-1); }
+/* A short room, or one shared with the chip, spends its width on the range's last line: not on the space around it, nor on a
+   previewed statement's other words, which the label's tooltip has. */
+.query-bar .query-scope:is([data-selection], [data-statement-preview]):has(+ .query-txn-chip) .query-scope-text { padding: 0 var(--varia-space-1); }
+.query-bar .query-scope:has(+ .query-txn-chip) .query-scope-more { display: none; }
+@container query-scope (max-width: 15.5em) {
+  .query-bar .query-txn-chip-elapsed, .query-bar .query-scope-more { display: none; }
+  .query-bar .state-chip-trigger.query-txn-chip { padding: 0 var(--varia-space-1); }
 }
+@container query-scope (max-width: 10em) { .query-bar .query-scope-text { padding: 0 var(--varia-space-1); } }
 .query-bar:has(.query-txn-chip) .query-run[data-selection]::after { display: block; }
 /* Without that room the chip has only its own width. */
 @container query-bar (max-width: 700px) {
@@ -1420,7 +1424,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @container (max-width: 450px) { .query-bar .multi-swatch-stack { display: none; } }
 /* Reserve the target before sizing the optional estimate and execution scope, including in split groups. */
 .query-bar[data-bigquery] .query-bar-actions { flex-shrink: 1; min-width: 0; }
-.query-bar[data-bigquery] .query-scope-room { flex-shrink: 1000000; min-width: 5em; }
+/* The estimate gives way to an open transaction's chip, never the chip to the estimate. */
+@container query-bar (width > 700px) {
+  .query-bar[data-bigquery] .query-scope-room { flex-shrink: 1000000; }
+  .query-bar[data-bigquery] .query-scope-room:not(:has(.query-txn-chip)) { min-width: 5em; }
+}
 .query-bar[data-bigquery] .query-scope-text { padding: 0 var(--varia-space-1); }
 .query-bar[data-bigquery] .query-connection { flex-shrink: 0; max-width: 40%; }
 .bigquery-cost-chip { display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 18em; }
