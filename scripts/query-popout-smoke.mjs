@@ -613,6 +613,7 @@ try {
   await editorTextbox(b).focus()
   await page.keyboard.press('Home')
   await page.keyboard.press('ArrowRight')
+  await focusQueryWindow(application, queryPop)
   await editorTextbox(child).focus()
   await queryPop.keyboard.press(`${mod}+Home`)
   // Each status bar gives its own window's query and caret.

@@ -35,6 +35,7 @@ import {
   ssisPaneMenuButton,
   ssisPaneTab,
   ssisTreeFit,
+  titleBar,
   toolbarReach,
   toolbarAction
 } from './fixtures/ui.mjs'
@@ -598,7 +599,7 @@ try {
   const switcher = page.getByRole('tablist', { name: 'Workspace Switcher' })
   const ssisTab = switcher.getByRole('tab', { name: 'SSIS Studio' }), sqlTab = switcher.getByRole('tab', { name: /SQL Workbench/ })
   const places = async () => {
-    const connect = page.getByRole('button', { name: 'Connect', exact: true }).first()
+    const connect = titleBar(page).getByRole('button', { name: /^Connect/ })
     return Promise.all([sqlTab, ssisTab, searchBox(page), connect].map(async item => { const { x, width } = await item.boundingBox(); return [Math.round(x), Math.round(width)] }))
   }
   // The first switch by keyboard puts the focus in SSIS Studio, and what the title bar holds stays where it was.

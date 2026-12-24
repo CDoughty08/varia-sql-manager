@@ -409,11 +409,11 @@ try {
   await expect(textbox()).toBeFocused()
   await choose('Edit', 'Paste')
   await expect.poll(editorText).toBe('abc')
-  await rezoom('View', 'Zoom In')
-  await expect.poll(zoomLevel).toBe(0.5)
-  // At the least window size, zoomed in, the bars fold to fit instead of widening the page.
   const [wide, high] = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
   await resizeContent(application, page, 1024, 700)
+  await rezoom('View', 'Zoom In')
+  await expect.poll(zoomLevel).toBe(0.5)
+  // At the least window size the bars fold to fit instead of widening the page.
   for (const level of [1, 1.5, 2]) {
     await rezoom('View', 'Zoom In')
     await expect.poll(zoomLevel).toBe(level)
