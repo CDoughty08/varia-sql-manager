@@ -149,6 +149,24 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(frame().hasAttribute('data-mod-held')).toBe(true)
   })
 
+  it('gives the Vitals rail a close button of its own only where no other Close is beside it, in a full tab', () => {
+    const frame = (surface: 'full' | 'peek') => createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Orders', surface, tabs: makeTabs(2), activeTab: 'sec-1', onSelectTab: () => {}, vitals: 'Facts', vitalsOpen: true, onVitalsOpenChange: () => {}
+    })
+    const el = mount(frame('peek')), hides = () => [...el.querySelectorAll('[aria-label="Hide Vitals panel"]')].map(button => button.classList.contains('inspector-vitals-toggle') ? 'header' : 'rail')
+    expect([el.querySelector('.inspector-vitals-rail') !== null, hides()]).toEqual([true, ['header']])
+    act(() => { root!.render(frame('full')) })
+    expect(hides()).toEqual(['header', 'rail'])
+  })
+
+  it('centers a full tab\'s label without its hidden number, and lines up a fact with its label', () => {
+    const declared = (selector: string, property: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    // Peek always shows the numbers, so there they keep their place beside the labels.
+    expect([declared('.inspector-frame[data-inspector-surface="full"] .inspector-tab-idx', 'position'), declared('.inspector-tab-idx', 'position')]).toEqual(['absolute', undefined])
+    expect(declared('.inspector-frame[data-inspector-surface="full"] .inspector-tab', 'position')).toBe('relative')
+    expect(declared('.fact-grid-row', 'align-items')).toBe('baseline')
+  })
+
   it('hides the Vitals rail, sash, and toggle below 680 px container width without mutating open state', () => {
     const observers: (() => void)[] = []
     class StubResizeObserver {

@@ -150,6 +150,8 @@ select, input, textarea.property-input { background: var(--varia-input-backgroun
 /* A .ui-field colors its own outline below: a border color here would also show its list's transparent side borders. */
 select:hover:not(.ui-field, :disabled, :focus-visible), input:hover:not(.ui-field, :disabled, :focus-visible), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
+/* Selected text in a box looks as it does in the editor. High contrast keeps the system's own selection colors. */
+@media (forced-colors: none) { input::selection, textarea::selection { background: var(--varia-editor-selectionBackground); } }
 /* Shared control styles. The containing layout owns the width and chooses the density. */
 .ui-field, .ui-button, .dialog-footer > :where(button) { --ui-control-height: var(--varia-control); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); border-radius: var(--varia-radius-sm); }
 :is(.ui-field, .ui-button)[data-control-size="dense"] { --ui-control-height: calc(var(--varia-control) - var(--varia-space-1)); }
@@ -405,17 +407,23 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .dv-render-overlay:not([style*="left: 0px"]) :is(.explorer-tree-frame, .object-search-pane .object-search-hits) { margin-left: 2px; }
 .explorer-tree-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 /* Windowed rows over a spacer as tall as every row: only the rows in view (and the selected one) are in the DOM. */
-.explorer-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; contain: strict; outline: none; padding: 0; }
+/* The scrollbar's room is kept while nothing scrolls, so the ends of the rows hold still when it appears. */
+.explorer-tree { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; contain: strict; outline: none; padding: 0; }
 .explorer-spacer { position: relative; width: 100%; }
 .explorer-row { position: absolute; top: 0; left: 0; right: 0; container-type: inline-size; height: var(--varia-row); display: flex; align-items: center; gap: 4px; padding-right: 6px; font-size: var(--varia-size-md); line-height: var(--varia-line-md); white-space: nowrap; cursor: default; }
 /* A server leads its tree as a flush 44 px 2-line band (explorerLimits.serverRowHeight) for 1:1 jump-free sticky handoff. */
-.explorer-row.server { height: 44px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 3px var(--varia-space-2) 3px var(--varia-space-1); border-radius: 0; box-shadow: inset 0 -1px 0 var(--varia-sideBarSectionHeader-border); isolation: isolate; }
+.explorer-row.server { height: 44px; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 3px var(--varia-space-2) 3px var(--varia-space-1); border-radius: 0; isolation: isolate; }
+/* Its hairlines, one between two servers: tree-model.ts (serverLines) says which edges are the band's. A `pane` edge already
+   has a line of the pane's own, which only a connection color adds to. */
+.explorer-row.server::after { content: ''; position: absolute; inset: 0; z-index: 0; border: 0 solid var(--varia-sideBarSectionHeader-border); pointer-events: none; }
+.explorer-row.server:is([data-lines~="above"], [data-accent][data-lines~="pane"])::after { border-top-width: 1px; }
+.explorer-row.server[data-lines~="below"]::after { border-bottom-width: 1px; }
 /* Unified connection-color hairline and soft directional wash: driven strictly by --server-accent, neutral when unset. */
 .explorer-row.server[data-accent]::before { content: ''; position: absolute; inset: 0; z-index: 0; background: linear-gradient(90deg, var(--server-accent) 0%, transparent 72%); opacity: 0.1; pointer-events: none; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]::before { opacity: 0.08; }
 .explorer-row.server[data-accent]:hover::before { opacity: 0.14; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]:hover::before { opacity: 0.11; }
-.explorer-row.server[data-accent]::after { content: ''; position: absolute; inset: 0; z-index: 0; border-top: 1px solid var(--server-accent); border-bottom: 1px solid var(--server-accent); opacity: 0.36; pointer-events: none; }
+.explorer-row.server[data-accent]::after { border-color: var(--server-accent); opacity: 0.36; }
 :root[data-theme-type="light"] .explorer-row.server[data-accent]::after { opacity: 0.32; }
 .oe-server-top { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-line-md); min-width: 0; }
 .oe-server-sub { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-line-xs); padding-left: 44px; min-width: 0; }
@@ -447,10 +455,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-pin-band[data-edge="top"] > .explorer-pin-overflow { top: 0; }
 .explorer-pin-band[data-edge="bottom"] > .explorer-pin-overflow { bottom: 0; }
 .explorer-pin-band[data-edge="bottom"] > .explorer-pin-overflow > .explorer-pin-more { position: absolute; bottom: 0; }
-.explorer-pin-band > .explorer-pinned-server, .explorer-pin-more { box-shadow: inset 0 -1px var(--varia-sideBarSectionHeader-border); }
-.explorer-pin-band[data-edge="bottom"] > .explorer-pinned-server, .explorer-pin-band[data-edge="bottom"] .explorer-pin-more { box-shadow: inset 0 1px var(--varia-sideBarSectionHeader-border); }
-/* The server whose rows are in view: ruled above and below. A fill would say it is the selected one. */
-.explorer-pin-band > .explorer-pinned-server[data-current-section] { box-shadow: inset 0 1px 0 var(--varia-sideBarSectionHeader-border), inset 0 -1px 0 var(--varia-sideBarSectionHeader-border); transition: none; }
+.explorer-pin-more { box-shadow: inset 0 -1px var(--varia-sideBarSectionHeader-border); }
+.explorer-pin-band[data-edge="bottom"] .explorer-pin-more { box-shadow: inset 0 1px var(--varia-sideBarSectionHeader-border); }
 .explorer-pin-more { display: flex; align-items: center; justify-content: space-between; height: var(--varia-row); padding-inline-start: var(--varia-space-2); color: var(--varia-descriptionForeground); }
 .explorer-pinned-server.explorer-row:hover, .explorer-pin-more:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: inherit; }
 .explorer-pin-band > .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected], .explorer-pinned-server.explorer-row[data-selected]:hover { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
@@ -495,7 +501,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Column rows prioritize column names ahead of SQL type sublabels so names stay legible before types truncate. */
 .explorer-row.column .oe-label { flex: 0 1 auto; width: auto; max-width: max-content; min-width: 0; }
 .explorer-row.column .oe-sublabel { flex: 1 1000 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.oe-pk-badge { display: inline-flex; align-items: center; flex: none; height: 15px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); line-height: 1; font-weight: 600; }
+.oe-pk-badge { display: inline-flex; align-items: center; flex: none; height: 15px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-size: var(--varia-size-xs); line-height: 1; font-weight: 600; }
 /* A login's static chips (M5): its name stays whole up to 65 % of the row, and the chips give way first (the end's shrink
    factor dwarfs the label's), each ending in an ellipsis; only a name longer than the room left after them shrinks. */
 .explorer-row.static-chips .oe-label { flex: 0 1 auto; width: auto; max-width: 65cqw; min-width: 0; }
@@ -1153,8 +1159,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .explorer-tree:focus .explorer-row[data-focused][aria-selected="true"] { outline: 2px solid HighlightText; outline-offset: -2px; }
   .oe-indent { background-image: none; }
   .explorer-row.server[data-accent]::before { display: none; }
-  .explorer-row.server[data-accent]::after { border-color: CanvasText; opacity: 1; }
+  .explorer-row.server::after, :root[data-theme-type] .explorer-row.server[data-accent]::after { border-color: CanvasText; opacity: 1; }
   .oe-pk-badge { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  /* The box is not part of the selected fill around it, whose colors opt out of the system's. */
+  .explorer-rename { forced-color-adjust: auto; }
   .explorer-row[aria-selected="true"] .oe-pk-badge { border-color: HighlightText; background: Highlight; color: HighlightText; }
 }
 .workspace { flex: 1; height: 100%; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -3238,8 +3246,13 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .quick-input-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Object dialogs (Delete Object) and Object Explorer's inline Rename box. */
-.explorer-rename { min-width: 120px; flex: 1 1 auto; height: 20px; padding: 0 4px; font-size: var(--varia-size-sm); line-height: 16px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
-.explorer-rename:focus-visible { outline: none; }
+/* The box starts its border and padding before the label's place, so the name keeps its spot and size; the schema, which
+   stays, is muted in front of what can be edited. An input ignores the line height, so its text shares the baseline of a
+   line like the label's (::before, which is there without a schema too). */
+.explorer-rename { min-width: 120px; flex: 1 1 auto; display: flex; align-items: baseline; height: 20px; margin-inline-start: -5px; padding: 0 4px; overflow: hidden; line-height: 18px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
+.explorer-rename::before { content: '\200b'; width: 0; }
+.explorer-rename > bdi { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--varia-descriptionForeground); }
+.explorer-rename > input { flex: 1 0 80px; width: 80px; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: inherit; font: inherit; }
 .connection-modal.object-dialog { width: min(820px, calc(100vw - 48px)); height: min(560px, calc(100vh - 48px)); max-height: none; }
 .connection-modal.object-dialog:focus, .connection-modal.connect-dialog:focus { outline: none; }
 .object-dialog-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); }
@@ -5454,6 +5467,10 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .inspector-tab-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--varia-panelTitle-activeBorder); }
 .inspector-tab-idx { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 var(--varia-space-0); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); font-size: var(--varia-size-xs); line-height: 1; font-variant-numeric: tabular-nums; opacity: 0; }
 .inspector-frame[data-mod-held] .inspector-tab-idx { opacity: 1; }
+/* Shown only while the modifier is held, so it lies in the tab's own padding and the label is centred without it. Peek always
+   shows its numbers and keeps them beside the labels. */
+.inspector-frame[data-inspector-surface="full"] .inspector-tab-idx { position: absolute; left: calc(-1 * var(--varia-space-0)); min-width: var(--varia-space-3); padding: 0; }
+.inspector-frame[data-inspector-surface="full"] .inspector-tab { position: relative; }
 .inspector-tab[aria-selected="true"] .inspector-tab-idx { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); }
 .inspector-tab-overflow { flex: none; display: flex; align-items: center; gap: var(--varia-space-0); padding: 0 var(--varia-space-2) 0 var(--varia-space-1); border-left: 1px solid var(--varia-sideBarSectionHeader-border); background: var(--varia-panelTitle-background); }
 .inspector-tab-nav { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); }

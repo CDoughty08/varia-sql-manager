@@ -124,10 +124,17 @@ try {
 
   // 3. F2: the box holds the name without its schema, all selected; Escape sends nothing; Enter renames and reselects.
   await select(...ordersPath)
+  const textStart = element => { const range = document.createRange(), style = getComputedStyle(element); range.selectNodeContents(element); return [range.getBoundingClientRect().left, style.fontSize] }
+  const labelStart = await (await explorerRow(page, ...ordersPath)).locator(part.explorerLabel).evaluate(textStart)
   await page.keyboard.press('F2')
   const box = page.getByRole('textbox', { name: 'Rename Table', exact: true })
   await expect(box).toBeFocused()
   await expect(box).toHaveValue('Orders')
+  // The text stays where the label was: the schema, then the name.
+  const schema = box.locator('xpath=preceding-sibling::*[1]')
+  await expect(schema).toHaveText('dbo.')
+  expect(await schema.evaluate(textStart)).toEqual(labelStart)
+  expect(await box.evaluate(input => Math.abs(input.getBoundingClientRect().left - input.previousElementSibling.getBoundingClientRect().right))).toBeLessThan(0.1)
   expect(await box.evaluate(input => [input.selectionStart, input.selectionEnd])).toEqual([0, 6])
   await page.keyboard.press('Escape')
   await expect(box).toHaveCount(0)

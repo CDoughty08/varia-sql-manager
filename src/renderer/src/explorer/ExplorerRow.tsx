@@ -116,6 +116,8 @@ export interface RowProps {
   readonly drop?: 'before' | 'after' | 'into'
   /** Where the drop line starts, in px from the row's start: the indent of the level the dragged row lands at. */
   readonly dropIndent?: number
+  /** A server row's hairlines (tree-model.ts, serverLines). */
+  readonly lines?: string
   /** Row currently holds `aria-activedescendant` focus in the tree. */
   readonly focused?: boolean
   /** Top-level server row is a member of `multiSelected`. */
@@ -260,13 +262,16 @@ export const columnDisplaySublabel = (sublabel: string | undefined, primaryKey: 
 const accentStyle = (accent: string | undefined, base?: CSSProperties): CSSProperties | undefined =>
   accent ? { ...base, '--server-accent': accent } as CSSProperties : base
 
+/** What a row's label shows before the object's own name: its schema and the dot, or nothing where the label is the name. */
+export const schemaPrefix = (label: string, name: string | undefined): string => name && label.endsWith('.' + name) ? label.slice(0, -name.length) : ''
+
 const stop = (event: SyntheticEvent) => event.stopPropagation()
 /**
- * SSMS's inline Rename: the object's name without its schema, all selected. Enter commits, Escape cancels, and leaving
+ * SSMS's inline Rename: the object's name, all selected, after the schema its row shows (`schema`, with its dot), which stays. Enter commits, Escape cancels, and leaving
  * the box commits. Its keys, presses and clipboard events stay in the box, so the tree neither navigates nor copies the
  * node's name; a box whose row goes away (scrolled out, refreshed, removed) cancels without a request.
  */
-function RenameBox({ rowId, name, title, actions }: { rowId: number; name: string; title: string; actions: RowActions }) {
+function RenameBox({ rowId, name, schema, title, actions }: { rowId: number; name: string; schema: string; title: string; actions: RowActions }) {
   const input = useRef<HTMLInputElement>(null), settled = useRef(false)
   useEffect(() => {
     const element = input.current
@@ -287,8 +292,13 @@ function RenameBox({ rowId, name, title, actions }: { rowId: number; name: strin
     if (event.key === 'Enter') { event.preventDefault(); void commit(true) }
     else if (event.key === 'Escape') { event.preventDefault(); settled.current = true; actions.cancelRename(true) }
   }
-  return <input ref={input} className="explorer-rename" maxLength={128} aria-label={'Rename ' + title} defaultValue={name} spellCheck={false} autoComplete="off"
-    onKeyDown={keyDown} onBlur={blur} onMouseDown={stop} onDoubleClick={stop} onCopy={stop} onCut={stop} onPaste={stop} onDragStart={stop} />
+  // A press on the schema or the box's edge is still in the box: it neither takes the focus, which would commit, nor selects the row.
+  const press = (event: MouseEvent) => { event.stopPropagation(); if (event.target !== input.current) { event.preventDefault(); input.current?.focus() } }
+  return <span className="explorer-rename" onMouseDown={press} onClick={stop} onDoubleClick={stop}>
+    {schema && <bdi>{displayText(schema)}</bdi>}
+    <input ref={input} maxLength={128} aria-label={'Rename ' + title} defaultValue={name} spellCheck={false} autoComplete="off"
+      onKeyDown={keyDown} onBlur={blur} onCopy={stop} onCut={stop} onPaste={stop} onDragStart={stop} />
+  </span>
 }
 
 /** The label, with hidden characters shown as displayText marks them. */
@@ -369,8 +379,8 @@ function ServerBandContent({ node, twistie, sublabel, active, environment, tag, 
 }
 
 /** A shortcut to the server's real tree row, with the same 44 px 2-line band and connection indicators. */
-export function PinnedServerRow({ node, edge, current, active, color, environment, status, menu, top, jump, selected, multiSelected, inMultiSelect, incompatible, lockedProvider, onServerMouseDown }: {
-  node: TreeNode; edge: 'top' | 'bottom'; current: boolean; /** The tree's selected row, or one of the picked servers. */ selected: boolean; active: boolean; color: string | undefined; environment?: string; status?: RowStatus; menu: boolean; top?: number; jump(): void
+export function PinnedServerRow({ node, edge, current, active, color, environment, status, menu, lines, top, jump, selected, multiSelected, inMultiSelect, incompatible, lockedProvider, onServerMouseDown }: {
+  node: TreeNode; edge: 'top' | 'bottom'; current: boolean; /** The tree's selected row, or one of the picked servers. */ selected: boolean; active: boolean; color: string | undefined; environment?: string; status?: RowStatus; menu: boolean; /** Its hairlines (tree-model.ts, pinnedServerLines). */ lines?: string; top?: number; jump(): void
   multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId; onServerMouseDown?: (event: RowMouseEvent) => void
 }) {
   const { explorer, gestures, notifications } = useWorkbench()
@@ -453,7 +463,7 @@ export function PinnedServerRow({ node, edge, current, active, color, environmen
   const name = [`Jump to ${rowName(node)}`, ...nameFacts, active && 'server of the active query', current && 'current section'].filter(Boolean).join(', ')
   return <button ref={menuTarget} type="button"
     className={`explorer-row server explorer-pinned-server${active ? ' active-connection' : ''}${node.lost ? ' lost dimmed' : ''}${incompatible ? ' dimmed engine-incompatible' : ''}`}
-    style={accentStyle(accent, top === undefined ? undefined : { top })} data-accent={accent ? '' : undefined} data-current-section={current || undefined}
+    style={accentStyle(accent, top === undefined ? undefined : { top })} data-accent={accent ? '' : undefined} data-lines={lines} data-current-section={current || undefined}
     data-selected={selected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     role={menu ? 'menuitem' : undefined} tabIndex={menu ? -1 : undefined}
     aria-label={name} title={clip([rowTooltip(node), ...tooltipFacts].filter(Boolean).join('\n'))} onMouseDown={handleMouseDown} onClick={handleClick} onKeyDown={handleKeyDown}>
@@ -471,8 +481,8 @@ function lockDescriptionOf(incompatible: boolean | undefined, lockedProvider: Pr
 }
 
 /** Root server treeitem: subscribes to the theme accent only on server rows so non-server rows avoid extra subscriptions. */
-function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, status, drop, dropIndent, expandable, dimmed, sublabel, tag, chips, name, tooltip, note, peekable, select, toggle, edgeOf }: {
-  rowId: number; top: number; level: number; posinset: number; setsize: number; node: TreeNode; selected: boolean; focused?: boolean; multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId
+function ServerTreeRow({ rowId, top, level, posinset, setsize, lines, node, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, status, drop, dropIndent, expandable, dimmed, sublabel, tag, chips, name, tooltip, note, peekable, select, toggle, edgeOf }: {
+  rowId: number; top: number; level: number; posinset: number; setsize: number; lines?: string; node: TreeNode; selected: boolean; focused?: boolean; multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId
   draggable: boolean; active: boolean; color: string | undefined; environment?: string
   actions: RowActions; menuTarget: RefCallback<HTMLDivElement>; status?: RowStatus; drop?: RowProps['drop']; dropIndent?: number; expandable: boolean; dimmed: boolean; sublabel: string | undefined
   tag: ReturnType<typeof environmentTag>; chips?: readonly StatusChip[]; name: string; tooltip: string; note?: string; peekable: boolean
@@ -489,7 +499,7 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, f
     className={`explorer-row server${level > 1 ? ' oe-grouped-server' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed || incompatible ? ' dimmed' : ''}${multiSelected ? ' multi-selected' : ''}${incompatible ? ' engine-incompatible' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
     aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={description} title={clip(fullTooltip)} style={style} draggable={draggable || undefined}
-    data-accent={accent ? '' : undefined} data-peekable={peekable || undefined} data-drop={drop}
+    data-accent={accent ? '' : undefined} data-lines={lines} data-peekable={peekable || undefined} data-drop={drop}
     data-focused={focused ? '' : undefined} data-multi-selected={multiSelected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     onMouseDown={event => {
       const target = event.target as Element | null
@@ -528,7 +538,7 @@ function DropLine({ drop, indent }: { drop: RowProps['drop']; indent: number | u
 }
 
 /** One windowed row of the tree: a node, or a loading, error, progress, stopped, capped, or paused row. */
-function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed, text, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, renaming, status, recovery, drop, dropIndent }: RowProps) {
+function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: listed, text, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, renaming, status, recovery, drop, dropIndent }: RowProps) {
   const style = { transform: `translateY(${top}px)` }
   const indent = level > 1 ? <span className="oe-indent" style={{ width: (level - 1) * explorerLimits.indent }} aria-hidden="true" /> : null
   const gestures = useOptionalWorkbench()?.gestures
@@ -588,7 +598,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     return (isServer || isConnectionFolder) && expandable && node.expanded ? 'before' : half(event)
   }
   if (isServer) {
-    return <ServerTreeRow rowId={rowId} top={top} level={level} posinset={posinset} setsize={setsize} node={node} selected={selected} focused={focused}
+    return <ServerTreeRow rowId={rowId} top={top} level={level} posinset={posinset} setsize={setsize} lines={lines} node={node} selected={selected} focused={focused}
       multiSelected={multiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider} draggable={draggable && !renaming}
       active={active} color={color} environment={environment} actions={actions} menuTarget={menuTarget} status={status} drop={drop} dropIndent={dropIndent} expandable={expandable}
       dimmed={dimmed} sublabel={sublabel} tag={tag} chips={chips} name={name} tooltip={tooltip} note={note} peekable={peekable} select={serverMouseDown} toggle={toggle} edgeOf={edgeOf} />
@@ -624,7 +634,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     <span className={`oe-twistie${expandable ? ' ' + codiconClass(node.expanded ? 'chevron-down' : 'chevron-right') : ''}`} aria-hidden="true" onClick={toggle} />
     <ExplorerIcon name={rowIcon} folder={folder && !isPinnedFolder} badge={badgeOf(node)} />
     {renaming && node.ref.type === 'object' && node.kind !== 'folder'
-      ? <RenameBox rowId={rowId} name={node.ref.object.name ?? ''} title={kindSpecs[node.kind].title} actions={actions} />
+      ? <RenameBox rowId={rowId} name={node.ref.object.name ?? ''} schema={schemaPrefix(node.label, node.ref.object.name)} title={kindSpecs[node.kind].title} actions={actions} />
       : <Label text={node.label} />}
     {primaryKey && !renaming && <span className="oe-pk-badge" aria-hidden="true">PK</span>}
     {node.filtered && <span className="oe-filtered">(filtered)</span>}

@@ -98,6 +98,9 @@
 - **Group by Schema keeps your place:** Turning **Group by Schema** on and off again brings back the folders you had open and the row you had selected.
 - **Filter Settings that stays put:** When a date is missing, **Filter Settings** no longer grows and moves its buttons. It says once what is missing, outlines that date in red and goes to it.
 - **One name for one thing:** Peek and Properties use the same date format, such as 2026-01-31 14:05, and the same names: **Created**, **Last modified**, **Preview Rows** and **Space allocation**. Properties has the same icon for BigQuery objects as for SQL Server, and **Restore / Clone at Time…** no longer shares its icon with **Copy Name**. With no connections, Object Explorer now mentions BigQuery as well as SQL Server.
+- **Cleaner lines and calmer colors:** One line, in the connection's color if it has one, now lies between two servers in Object Explorer and above every server. The dots, tags and counts at the end of its rows hold still when the scrollbar appears, and the **PK** badge of a primary key is gray, as amber means that something needs attention.
+- **Rename in place:** Pressing F2 on an object leaves its name exactly where it was, with its schema in gray in front. Selected text in every text box now uses the theme's color.
+- **Neater Peek and Properties:** The tab names in Properties are centered and line up with the content below. The Peek card has one **X**, which closes it; the button in its header shows and hides **Vitals**.
 
 #### Object dialogs and designers
 

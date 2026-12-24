@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExplorerNodeRef } from '../src/shared/explorer/refs'
-import ExplorerRow, { rowClick, changedSentence, connectionState, itemCount, Label, liveDatabase, liveJob, recoveryLabel, RowEnd, rowDescription, rowName, rowTooltip, shownSublabel, waitingNote, type RowActions, type RowProps } from '../src/renderer/src/explorer/ExplorerRow'
+import ExplorerRow, { rowClick, changedSentence, connectionState, itemCount, Label, liveDatabase, liveJob, recoveryLabel, RowEnd, rowDescription, rowName, rowTooltip, schemaPrefix, shownSublabel, waitingNote, type RowActions, type RowProps } from '../src/renderer/src/explorer/ExplorerRow'
 import { onlineStatus, type RowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { agentChips, agentJobChips, databaseChips, serverChips } from '../src/shared/explorer/status'
 import { RowKind } from '../src/renderer/src/explorer/tree-model'
@@ -118,17 +118,20 @@ describe('Object Explorer rows', () => {
     }))
     expect(html).toContain('<span class="oe-sublabel">(not updating)</span>')
   })
-  it('render the inline Rename box in place of the label: the name without its schema, at most 128 units, named for the kind', () => {
+  it('render the inline Rename box in place of the label: the name after its schema, at most 128 units, named for the kind', () => {
     const actions: RowActions = { select: vi.fn(), toggle: vi.fn(), activate: vi.fn(), reconnect: vi.fn(), remove: vi.fn(), dragStart: vi.fn(() => true), commitRename: vi.fn(async () => true), cancelRename: vi.fn(), peekHover: vi.fn(), click: vi.fn(), dragOver: vi.fn(), dragEnd: vi.fn() }
-    const render = (renaming: boolean) => renderToStaticMarkup(createElement(ExplorerRow, {
-      rowId: 7, kind: RowKind.Node, top: 0, level: 5, posinset: 1, setsize: 1, node: node(), rev: 0, text: '', selected: true, draggable: true, active: false, color: undefined, actions, menuTarget: () => {}, renaming
+    const render = (renaming: boolean, fields: Partial<TreeNode> = {}) => renderToStaticMarkup(createElement(ExplorerRow, {
+      rowId: 7, kind: RowKind.Node, top: 0, level: 5, posinset: 1, setsize: 1, node: node(fields), rev: 0, text: '', selected: true, draggable: true, active: false, color: undefined, actions, menuTarget: () => {}, renaming
     }))
     const editing = render(true)
-    expect(editing).toContain('<input class="explorer-rename" maxLength="128" aria-label="Rename Table"')
+    expect(editing).toContain('<span class="explorer-rename"><bdi>dbo.</bdi><input maxLength="128" aria-label="Rename Table"')
     expect(editing).toContain('value="Orders"')
     expect(editing).not.toContain('oe-label')
     // While editing, the row cannot be dragged into a query, so selecting text in the box never starts a drag.
     expect(editing).not.toContain('draggable')
+    // Under a schema's own folder the label is the name alone.
+    expect(render(true, { label: 'Orders' })).toContain('<span class="explorer-rename"><input')
+    expect([schemaPrefix('Sales.dbo.Orders', 'Orders'), schemaPrefix('corp.ann', 'corp.ann'), schemaPrefix('Orders', undefined)]).toEqual(['Sales.dbo.', '', ''])
     const plain = render(false)
     expect(plain).toContain('<bdi class="oe-label">dbo.Orders</bdi>')
     expect(plain).not.toContain('explorer-rename')
@@ -398,9 +401,34 @@ describe('Object Explorer row styles', () => {
     expect([...declared('.oe-server-check', 'width'), ...declared('.oe-server-check', 'margin'), ...declared('.oe-icon', 'width')]).toEqual(['14px', '0 1px', '16px'])
     expect(rules.filter(rule => rule.selector.includes('data-has-check'))).toEqual([])
   })
-  it('fill a pinned server only when it is selected: the section above the rows is marked by its lines alone', () => {
-    const current = '.explorer-pin-band > .explorer-pinned-server[data-current-section]'
-    expect([declared(current, 'background'), declared(current, 'color'), declared(current, 'box-shadow').length]).toEqual([[], [], 1])
+  it('draw a server\'s hairlines from the edges its row names, in the connection\'s color when it has one', () => {
+    const line = '.explorer-row.server::after', first = '.explorer-row.server:is([data-lines~="above"], [data-accent][data-lines~="pane"])::after'
+    expect([declared(line, 'border'), declared(first, 'border-top-width'), declared('.explorer-row.server[data-lines~="below"]::after', 'border-bottom-width')])
+      .toEqual([['0 solid var(--varia-sideBarSectionHeader-border)'], ['1px'], ['1px']])
+    expect(declared('.explorer-row.server[data-accent]::after', 'border-color')).toEqual(['var(--server-accent)'])
+    // No rule beside these draws another line on a server's band.
+    const others = rules.filter(rule => /\.explorer-pinned-server|\.explorer-row\.server(?!::after)/.test(rule.selector) && !rule.selector.includes('::after') && rule.declarations.some(({ property, value }) => property === 'box-shadow' && value !== 'none' || /^border-(top|bottom)/.test(property)))
+    expect(others.map(rule => rule.selector)).toEqual([])
+    const html = renderToStaticMarkup(createElement(ExplorerRow, { rowId: 1, kind: RowKind.Node, top: 0, level: 1, posinset: 1, setsize: 1, lines: 'above below', node: node({ id: 1, kind: 'server', ref: { type: 'object', object: { kind: 'server' } }, label: 'server-a', level: 1 }), rev: 0, text: '',
+      selected: false, draggable: false, active: false, color: undefined, actions: {} as RowActions, menuTarget: () => {} }))
+    expect(html).toContain('data-lines="above below"')
+  })
+  it('hold the ends of the rows still when the scrollbar appears', () => {
+    expect(declared('.explorer-tree', 'scrollbar-gutter')).toEqual(['stable'])
+  })
+  it('show a primary key as a fact, not in the amber of a state that needs attention', () => {
+    expect([declared('.oe-pk-badge', 'background'), declared('.oe-pk-badge', 'color')]).toEqual([['var(--varia-statusPill-neutralBackground)'], ['var(--varia-statusPill-neutralForeground)']])
+  })
+  it('start the Rename box its border and padding before the label, so the name stays where it was', () => {
+    const [padding, border, margin] = ['padding', 'border', 'margin-inline-start'].map(property => declared('.explorer-rename', property)[0])
+    expect(parseInt(margin)).toBe(-(parseInt(padding.split(' ')[1]) + parseInt(border)))
+    // The row's own font size, and a selection in the theme's colors.
+    expect([declared('.explorer-rename', 'font-size'), declared('.explorer-rename > input', 'font')]).toEqual([[], ['inherit']])
+    const selection = stylesheetRules().find(rule => selectorParts(rule.selector).includes('input::selection'))
+    expect([selection?.at, selection?.declarations]).toEqual([['@media (forced-colors: none)'], [{ property: 'background', value: 'var(--varia-editor-selectionBackground)' }]])
+  })
+  it('fill a pinned server only when it is selected, not when it is the section above the rows', () => {
+    expect(rules.filter(rule => rule.selector.includes('data-current-section'))).toEqual([])
     expect(declared('.explorer-pinned-server.explorer-row[data-selected]', 'background')).toEqual(['var(--varia-list-inactiveSelectionBackground)'])
     expect(declared('.explorer-tree-frame:focus-within .explorer-pinned-server.explorer-row[data-selected]', 'background')).toEqual(['var(--varia-list-activeSelectionBackground)'])
   })
