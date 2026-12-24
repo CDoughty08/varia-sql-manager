@@ -41,7 +41,8 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   clear() { this.publish({ newRows: 0, following: true, lost: false } as LiveGridSnapshot) }
   /** The active row's key is not read yet, as just after a click or a swap. */
   forgetKey() { this.publish({ ...this.getSnapshot(), activeKey: undefined }) }
-  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }], failure?: 'error' | 'missing' | 'busy') {
+  /** `again`: a pick in the revision shown, whose reads fail as asked from here on; otherwise a new revision's. */
+  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }], failure?: 'error' | 'missing' | 'busy', again = false) {
     const columns = 13
     let refusals = failure === 'busy' ? 2 : 0
     const handle = {
@@ -53,10 +54,11 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
         return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flatMap(row => row.slice(0, columns)), flags: new Uint8Array(slice.length * columns) }
       }
     }
+    const descriptor = { rowsAvailable: rows.length, columns: Array.from({ length: 15 }, () => ({})) }, shown = again ? this.getSnapshot().table : undefined
     this.publish({
       newRows: 0, following: true, lost: false, activeKey: rows[0]?.[12],
       selection: { entry: 'live', active: { row: blocks[0]?.top ?? 0, column: 0 }, blocks: blocks.map(block => ({ kind: 'rows', anchor: { row: block.top, column: 0 }, focus: { row: block.bottom, column: 14 } })) },
-      table: { handle, descriptor: { rowsAvailable: rows.length, columns: Array.from({ length: 15 }, () => ({})) } }
+      table: shown ? Object.assign(shown, { handle }) : { handle, descriptor }
     } as unknown as LiveGridSnapshot)
   }
 }
@@ -938,6 +940,42 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     await act(async () => { openJobBtn.click(); logViewerBtn.click() })
     expect(openJobSpy).toHaveBeenCalledWith('c1', { id: nightly, name: 'Nightly' }, false)
     expect(logViewerSpy).toHaveBeenCalledWith('c1', { jobs: [nightly] })
+  })
+
+  it('counts and offers the picked jobs at once while the results port is too busy to read them, and acts on none but those', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.jobActivity.open('c1'), grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(JobActivityMonitor, { documentId: id }) })) })
+    fixture.jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    const bar = host.querySelector<HTMLElement>('[role="toolbar"][aria-label="Job actions"]')!
+    const button = (name: string) => [...bar.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
+    const shown = () => ({ count: /Select a job|\d+ jobs? selected/.exec(bar.textContent!)?.[0], off: ['Start', 'More actions', 'Last run'].filter(name => button(name).disabled) })
+    const state = () => fixture.jobActivity.get(id)!
+    expect(shown()).toEqual({ count: 'Select a job', off: ['Start', 'More actions', 'Last run'] })
+    const jobs = [row(nightly, 'Nightly'), row(backup, 'Backup')]
+    const pick = (top: number, bottom: number, again = true) => act(async () => { grid.select(jobs, [{ top, bottom }], 'busy', again); await settled() })
+    await pick(0, 0, false)
+    expect(state().selected).toEqual([])
+    expect(shown()).toEqual({ count: '1 job selected', off: [] })
+    await act(async () => { await vi.waitFor(() => expect(state().selected.map(job => job.name)).toEqual(['Nightly']), { timeout: 10_000 }) })
+    // Another job picked: Last run and Suspend Jobs… wait for it rather than take the job read before.
+    await pick(1, 1)
+    expect(shown()).toEqual({ count: '1 job selected', off: [] })
+    expect(state().selected).toEqual([])
+    await act(async () => { button('Last run').click(); void fixture.commands.execute('agent.suspendJobs', { tabId: id }, 'toolbar'); await settled() })
+    expect([state().expanded, state().suspendOpen]).toEqual([undefined, undefined])
+    await act(async () => { await vi.waitFor(() => expect(state().suspendOpen).toBe(true), { timeout: 10_000 }) })
+    expect(state().expanded?.name).toBe('Backup')
+    expect(state().selected.map(job => job.name)).toEqual(['Backup'])
+    await act(async () => fixture.jobActivity.setSuspendOpen(id, false))
+    await pick(0, 1)
+    expect(shown()).toEqual({ count: '2 jobs selected', off: ['Last run'] })
   })
 
   const iconOf = (button: Element) => [button.textContent, button.querySelector('[data-icon]')?.getAttribute('data-icon')] as const

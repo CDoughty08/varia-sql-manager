@@ -120,19 +120,21 @@ export function rebaseKeptDraft<D>(base: D, current: D, draft: D): { readonly dr
   return { draft: next as D, conflicts }
 }
 
-/** Jobs and schedules may be saved on last session's read: their version guard refuses a save over someone else's change. */
-const guardedNotReread: Readonly<Record<string, string>> = {
+/** Jobs and schedules may be saved on last session's read: their version guard refuses a save over someone else's change. The operators'
+ *  notifications wait as an alert does, but are several. */
+const notRereadOf: Readonly<Record<string, string>> = {
   job: 'Your unsaved changes are still on the job as it was last session, since it could not be read again. A save is refused if the job was changed on the server since. Connect again to read it now.',
-  schedules: 'The schedules are shown as they were last session, since they could not be read again. A save is refused if the schedule was changed on the server since. Refresh reads them now and keeps your changes.'
+  schedules: 'The schedules are shown as they were last session, since they could not be read again. A save is refused if the schedule was changed on the server since. Refresh reads them now and keeps your changes.',
+  notifications: 'Your unsaved changes are still on the notifications as they were last session. Connect again to read them now before saving.'
 }
 
 /** The words a restored Agent document shows. */
 export const keptAgentText = {
   restored: (noun: string, server: string) => `Your unsaved changes were kept from the last session. Connect to ${server} to read the ${noun} again and save them.`,
   reread: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now.`,
-  conflicts: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now. It was also changed on the server since, and where you both changed a value yours is kept: check it before saving.`,
+  conflicts: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now. ${noun.endsWith('s') ? 'They were' : 'It was'} also changed on the server since, and where you both changed a value yours is kept: check it before saving.`,
   jobChanged: 'Your unsaved changes were kept from the last session, and the job was changed on the server since. Compare them, then reload keeping your changes or discard them.',
-  notReread: (noun: string) => guardedNotReread[noun] ?? `Your unsaved changes are still on the ${noun} as it was last session. Connect again to read it now before saving.`,
+  notReread: (noun: string) => notRereadOf[noun] ?? `Your unsaved changes are still on the ${noun} as it was last session. Connect again to read it now before saving.`,
   /** Before the server's own words, in the notification. */
   rereadFailed: (noun: string) => `The ${noun} could not be read again since last session:`,
   /** After whichever read found them gone, so it speaks only of the loss: the others may be restored, or saved already. */

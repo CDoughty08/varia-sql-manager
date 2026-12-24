@@ -4,6 +4,7 @@ import SsisExecutionLink from './SsisExecutionLink'
 // More actions ▾, then at its right end the selection count, the Suspended chip and Last run), the live grid of jobs, the split Last Run drawer with inline
 // step message preview, and bulk forms / result lines. JobActivityService keeps every state; this only draws it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { agentLimits } from '../../../shared/agent/catalog'
 import { isHistoryMessageCut, parseHistoryRunDate } from '../../../shared/agent/history'
 import {
   agentBanner, agentBulkCommands, agentBulkTitles, agentJobFilterColumns, agentJobFilterLimits, agentJobTiles, agentJobsProbe, agentServiceProbe,
@@ -405,9 +406,10 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const bulkWhy = service.bulkUnavailable(documentId)
   const categoryWhy = service.bulkUnavailable(documentId, 'changeCategory')
   const historyWhy = workbench.commands.unavailableReason('agent.viewHistory', { tabId: documentId })
-  // Past the kept jobs the count comes from the grid's selection (to one over Change category's cap), not from the jobs read.
-  const selection = state.overCap ? overCapText(state.selectionCount ?? selected.length) : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'
-  const one = selected.length === 1 ? selected[0] : undefined
+  // The count and what is enabled come from the grid's selection, as the verbs' own state does; the jobs read a moment later only name it.
+  const count = state.selectionCount ?? 0
+  const selection = count > agentLimits.startJobs ? overCapText(count) : count ? `${formatCount(count)} ${plural(count, 'job')} selected` : 'Select a job'
+  const one = count === 1 && selected.length === 1 ? selected[0] : undefined
   const expandedHere = !!one && state.expanded?.id === one.id
   const filters: LiveFilters = {
     columns: agentJobFilterColumns,
@@ -461,18 +463,18 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
       onSelect: () => void workbench.commands.execute('agent.viewHistory', { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'createJobLike', label: 'Create Job Like This…', icon: 'copy', disabled: !one,
-      title: one ? `Create a job like ${one.name}` : 'Select one job to create a job like it',
+      id: 'createJobLike', label: 'Create Job Like This…', icon: 'copy', disabled: count !== 1,
+      title: count === 1 ? `Create a job like ${one?.name ?? 'the selected one'}` : 'Select one job to create a job like it',
       onSelect: () => void workbench.commands.execute('agent.createJobLike', { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'compareJob', label: 'Compare Job…', icon: 'git-compare', disabled: !one,
-      title: one ? `Compare ${one.name} across connected Agent servers` : 'Select one job to compare it across servers',
+      id: 'compareJob', label: 'Compare Job…', icon: 'git-compare', disabled: count !== 1,
+      title: count === 1 ? `Compare ${one?.name ?? 'the selected job'} across connected Agent servers` : 'Select one job to compare it across servers',
       onSelect: () => void workbench.commands.execute('agent.compareJob', { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'copyJobToServer', label: 'Copy Job to Server…', icon: 'export', disabled: !one,
-      title: one ? `Copy ${one.name} to another Agent server with destination preflight` : 'Select one job to copy to another server',
+      id: 'copyJobToServer', label: 'Copy Job to Server…', icon: 'export', disabled: count !== 1,
+      title: count === 1 ? `Copy ${one?.name ?? 'the selected job'} to another Agent server with destination preflight` : 'Select one job to copy to another server',
       onSelect: () => void workbench.commands.execute('agent.copyJobToServer', { tabId: documentId }, 'toolbar')
     }
   ]
@@ -516,11 +518,11 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           <JobToolbarVerbs verbs={runVerbs} fold={fold} />
           {fold < 2 && <JobToolbarMenu label="Enable / Disable" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable or disable selected jobs'} items={enableMenuItems} />}
           <JobToolbarVerbs verbs={suspendVerbs} fold={fold} />
-          <JobToolbarMenu label="More actions" disabled={!selected.length} title={selected.length ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
+          <JobToolbarMenu label="More actions" disabled={!count} title={count ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
           <JobToolbarEnd selection={selection}>
             <SuspendSnapshotChip documentId={documentId} service={service} />
-            <button type="button" className="activity-tool agent-chevron" aria-expanded={expandedHere} disabled={!one} title={one ? 'Show the last run of the selected job below the list' : 'Select one job to see its last run'}
-              onClick={() => service.toggleExpanded(documentId, one)}><Icon name={expandedHere ? 'chevron-down' : 'chevron-right'} />Last run</button>
+            <button type="button" className="activity-tool agent-chevron" aria-expanded={expandedHere} disabled={count !== 1} title={count === 1 ? 'Show the last run of the selected job below the list' : 'Select one job to see its last run'}
+              onClick={() => { if (one) service.toggleExpanded(documentId, one); else void service.toggleLastRun(documentId) }}><Icon name={expandedHere ? 'chevron-down' : 'chevron-right'} />Last run</button>
           </JobToolbarEnd>
         </div>
         <div className="agent-jobs-grid" ref={menuTarget} onDoubleClick={event => {

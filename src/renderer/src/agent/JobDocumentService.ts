@@ -2217,7 +2217,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   openSeveralCreated(id: string, name: string): void {
     const connectionId = this.connectionOf(id)
     if (!connectionId) return
-    try { this.openJob(connectionId, name) } catch (failure) { this.feedback.say(id, namedNotice(this.noticeName(id), failure instanceof Error ? failure.message : 'The job could not be opened.'), 'warning') }
+    try { this.openJob(connectionId, name); this.feedback.worked(id) } catch (failure) { this.feedback.fail(id, namedNotice(this.noticeName(id), failure instanceof Error ? failure.message : 'The job could not be opened.')) }
   }
   /** Close, from the results: the table's tab closes (the close prompt asks while rows are not created). */
   closeSeveral(id: string): void { this.options.documents.close(id).catch(onUnexpectedError) }
@@ -2231,7 +2231,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const next = { ...state, ...patch } as JobDocumentState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
-    // The compare of a stale save is an answer the document waits for: it is drawn there, not said.
+    // The compare of a stale save is an answer the document waits for: it is drawn there, not said, and what was said before it goes.
+    if (next.stale && !state.stale) this.feedback.drop(id)
     this.feedback.follow(id, next.stale || errorInDocument(next) ? undefined : next.error, () => {
       const field = jobErrorField(next.error)
       return {

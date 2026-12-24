@@ -93,6 +93,27 @@ describe('what an Agent document says about its last action', () => {
     expect(toasts()).toEqual([])
   })
 
+  it('keeps an action that failed until one works, whatever else the document said meanwhile', () => {
+    const { feedback, toasts } = setup()
+    feedback.fail('a', 'Not found.')
+    expect(toasts()).toMatchObject([{ severity: 'error', message: 'Not found.', autoHide: false }])
+    feedback.worked('a')
+    expect(toasts()).toEqual([])
+    // What took its place is not the failure's to take away.
+    feedback.fail('a', 'Not found.')
+    feedback.say('a', 'Saved.')
+    feedback.worked('a')
+    expect(toasts().map(toast => toast.message)).toEqual(['Saved.'])
+    feedback.fail('a', 'Not found.')
+    feedback.follow('a', refused, () => ({}))
+    feedback.worked('a')
+    expect(toasts().map(toast => toast.message)).toEqual(['Refused.'])
+    feedback.follow('a', undefined, () => ({}))
+    feedback.fail('a', 'Not found.')
+    feedback.clear('a')
+    expect(toasts()).toEqual([])
+  })
+
   it('draws an error in the document only while it has no content', () => {
     expect(errorInDocument({ error: refused })).toBe(refused)
     expect(errorInDocument({ error: refused, model: {} })).toBeUndefined()
@@ -103,6 +124,10 @@ describe('what an Agent document says about its last action', () => {
     expect(keptNotice(state, 'proxy', false)).toBe(keptAgentText.restored('proxy', 'server-a'))
     expect(keptNotice(state, 'proxy', true)).toBe(keptAgentText.notReread('proxy'))
     expect(keptNotice({ server: 'server-a' }, 'proxy', true)).toBeUndefined()
+    // An operator's notifications are several, as schedules are.
+    expect(keptNotice(state, 'notifications', true)).toBe('Your unsaved changes are still on the notifications as they were last session. Connect again to read them now before saving.')
+    expect(keptAgentText.conflicts('notifications')).toContain('as read now. They were also changed on the server')
+    expect(keptAgentText.conflicts('alert')).toContain('as read now. It was also changed on the server')
     const html = renderToStaticMarkup(createElement(DocumentState, { kept: 'Connect to server-a.' }, createElement('i', null, 'Enabled')))
     expect(html).toContain('Kept from last session')
     expect(html).toContain('title="Connect to server-a."')

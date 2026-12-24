@@ -269,7 +269,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     commands.register('agent.suspendJobs', {
       when: args => { const id = monitorOf(args); return id ? jobActivity.canBulk(id, 'disable') : !!fleetOf(args) && !fleetJobActivity.suspendUnavailable() },
       unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id, 'disable') : fleetOf(args) ? fleetJobActivity.suspendUnavailable() : undefined },
-      run: args => { const id = monitorOf(args); if (id) jobActivity.setSuspendOpen(id, true); else if (fleetOf(args)) fleetJobActivity.askSuspend() }
+      run: args => { const id = monitorOf(args); if (id) return jobActivity.askSuspend(id); if (fleetOf(args)) fleetJobActivity.askSuspend() }
     }),
     commands.register('agent.manageSuspendSnapshots', {
       run: async () => {

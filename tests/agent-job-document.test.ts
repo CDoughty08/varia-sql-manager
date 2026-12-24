@@ -166,14 +166,19 @@ describe('the job document', () => {
     expect(documents.get(id)?.dirty).toBe(false)
   })
   it('opens the compare on STALE, keeps the draft, and reloads keeping or discarding it', async () => {
-    const { jobDocuments, answers, setModel } = opened()
+    const { jobDocuments, answers, setModel, notifications } = opened()
     const id = jobDocuments.openJob('c1', 'Nightly load')
     await settled()
+    jobDocuments.updateDraft(id, { description: 'First' })
+    expect(await jobDocuments.save(id)).toBe(true)
+    expect(documentToast(notifications, id)).toContain(jobDocumentText.saved)
     jobDocuments.updateDraft(id, { description: 'Mine' })
     setModel(model({ job: record({ description: 'Theirs', category: 'Database Maintenance', version: 8 }) }))
     answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'STALE', message: 'Changed by someone else since it was opened. Reload to see the changes.', retryable: false } } })
     expect(await jobDocuments.save(id)).toBe(false)
     const stale = jobDocuments.get(id)!.stale!
+    // The document says "Not saved" itself: the save before it is not still called saved beside that.
+    expect(documentToast(notifications, id)).toBeUndefined()
     expect(stale.rows.map(row => [row.field, row.conflict])).toEqual([['description', true], ['category', false]])
     expect(jobDocuments.get(id)?.draft?.description).toBe('Mine')
     expect(jobDocuments.canEdit(id)).toBe(false)

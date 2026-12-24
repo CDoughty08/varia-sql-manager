@@ -163,7 +163,8 @@ export interface JobActivityState {
   readonly selected: readonly SelectedJob[]
   /** The selection holds more jobs than most bulk verbs take (agentLimits.startJobs); only Change category (bulkCap) takes them all. */
   readonly overCap: boolean
-  /** How many rows are selected, to one over Change category's cap: kept here so the bar's count and Change category redraw as it changes. */
+  /** How many rows are selected, to one over Change category's cap. Known at once, where `selected` waits for the rows to be read: the bar's
+   *  count and what is enabled follow this. */
   readonly selectionCount?: number
   readonly bulk?: BulkRun
   readonly form?: BulkForm
@@ -267,7 +268,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   private readonly stopFollowing: () => void
   private readonly handles = new Map<string, LiveHandle>()
   private readonly gridStates = new Map<string, LiveGridState>()
-  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
+  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void>; picked?: { readonly table: GridTable; readonly rows: readonly number[] } }>()
   private readonly watches = new Map<string, () => void>()
   private readonly drawerAnnouncements = new Map<string, string>()
   private readonly listSampleSeq = new Map<string, number>()
@@ -645,6 +646,12 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.setState(id, { expanded: !job || same ? undefined : { id: job.id.toLowerCase(), name: job.name } })
   }
 
+  /** The bar's Last run: the one picked job's, once it is read. */
+  async toggleLastRun(id: string): Promise<void> {
+    const jobs = await this.settledSelection(id)
+    if (jobs.length === 1) this.toggleExpanded(id, jobs[0])
+  }
+
   private setState(id: string, patch: Pick<Partial<JobActivityState>, 'expanded' | 'columnFilters'>): void {
     const before = this.get(id)
     if (!before) return
@@ -714,12 +721,17 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (!table || !selection) {
       // A read still in flight is for a selection that is gone: it must not bring it back.
       entry.read++
+      entry.picked = undefined
       if (this.get(id)?.selected.length || this.get(id)?.selectionCount) this.patch(id, { selected: [], overCap: false, selectionCount: 0 })
       return
     }
     const selectionCount = selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, bulkCap('changeCategory') + 1).length
     if (this.get(id)?.selectionCount !== selectionCount) this.patch(id, { selectionCount })
     const rows = selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, keptCap + 1)
+    // Other rows of the revision already read: the jobs known are not the picked ones, so nothing names or takes them meanwhile. A new
+    // revision keeps them, since the grid keeps the picked jobs through it.
+    if (entry.picked?.table === table && entry.picked.rows.join() !== rows.join() && this.get(id)?.selected.length) this.patch(id, { selected: [], overCap: false })
+    entry.picked = { table, rows }
     const read = ++entry.read
     entry.reading = (async () => {
       const selected = await readJobs(table, rows)
@@ -1040,6 +1052,10 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     return environmentPreset(connection?.environment) === 'Production'
   }
 
+  /** Suspend Jobs…: asks once the picked jobs are read, so the dialog names those and no others. */
+  async askSuspend(id: string): Promise<void> {
+    if ((await this.settledSelection(id)).length && this.canBulk(id, 'disable')) this.setSuspendOpen(id, true)
+  }
   setSuspendOpen(id: string, open: boolean): void {
     const state = this.get(id)
     if (!state || !!state.suspendOpen === open) return

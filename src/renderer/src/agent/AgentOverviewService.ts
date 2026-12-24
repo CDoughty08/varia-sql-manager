@@ -145,6 +145,8 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
   private readonly reads = new Map<string, number>()
   private readonly targetBindings: CustomDocumentTargets
   private readonly feedback: DocumentFeedback
+  /** The documents told to connect first: the message goes once they are connected. */
+  private readonly offline = new Set<string>()
   private disposed = false
 
   constructor(private readonly options: AgentOverviewServiceOptions) {
@@ -205,6 +207,7 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
     for (const state of Object.values(this.getSnapshot().documents)) {
       const connectionId = this.options.documents.get(state.id)?.connectionId
       if (connectionId !== state.connectionId) this.patch(state.id, { connectionId })
+      if (this.offline.has(state.id) && this.live(state.id)) { this.offline.delete(state.id); this.feedback.worked(state.id) }
     }
   }
 
@@ -225,7 +228,7 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
   /** Runs a check's fix through its owning surface. */
   async fix(id: string, action: OverviewFix): Promise<void> {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.say(id, agentOverviewText.notConnected); return }
+    if (!connectionId) { this.fail(id, agentOverviewText.notConnected); this.offline.add(id); return }
     const fixes = this.options.fixes
     try {
       switch (action.kind) {
@@ -237,27 +240,29 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
         case 'schedules': fixes.schedules(connectionId); break
         case 'startAgent': await fixes.startAgent(connectionId); break
       }
-    } catch (failure) { this.say(id, failure instanceof Error ? failure.message : String(failure)) }
+      this.feedback.worked(id)
+    } catch (failure) { this.fail(id, failure instanceof Error ? failure.message : String(failure)) }
   }
   /** A named object's link: a job opens its document, a schedule the Schedules document. */
   openObject(id: string, object: OverviewObject): void {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.say(id, agentOverviewText.notConnected); return }
+    if (!connectionId) { this.fail(id, agentOverviewText.notConnected); this.offline.add(id); return }
     try {
       if (object.kind === 'job') this.options.fixes.openJob(connectionId, object.name)
       else this.options.fixes.schedules(connectionId)
-    } catch (failure) { this.say(id, failure instanceof Error ? failure.message : String(failure)) }
+      this.feedback.worked(id)
+    } catch (failure) { this.fail(id, failure instanceof Error ? failure.message : String(failure)) }
   }
   /** The header's Properties: SQL Server Agent Properties. */
   properties(id: string): void {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.say(id, agentOverviewText.notConnected); return }
-    try { this.options.fixes.agentProperties(connectionId) } catch (failure) { this.say(id, failure instanceof Error ? failure.message : String(failure)) }
+    if (!connectionId) { this.fail(id, agentOverviewText.notConnected); this.offline.add(id); return }
+    try { this.options.fixes.agentProperties(connectionId); this.feedback.worked(id) } catch (failure) { this.fail(id, failure instanceof Error ? failure.message : String(failure)) }
   }
   /** A KPI tile clicked: opens Job Activity Monitor (all, failed, or running) or Operators and Notifications. */
   openTile(id: string, tileId: OverviewTile['id']): void {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.say(id, agentOverviewText.notConnected); return }
+    if (!connectionId) { this.fail(id, agentOverviewText.notConnected); this.offline.add(id); return }
     try {
       switch (tileId) {
         case 'jobs': this.options.fixes.jobsView?.(connectionId, 'all'); break
@@ -265,10 +270,16 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
         case 'running': this.options.fixes.jobsView?.(connectionId, 'running'); break
         case 'alerts': this.options.fixes.alerts?.(connectionId); break
       }
-    } catch (failure) { this.say(id, failure instanceof Error ? failure.message : String(failure)) }
+      this.feedback.worked(id)
+    } catch (failure) { this.fail(id, failure instanceof Error ? failure.message : String(failure)) }
   }
 
-  private say(id: string, message: string): void { this.feedback.say(id, namedNotice(this.options.documents.get(id)?.name, message), 'warning') }
+  private fail(id: string, message: string): void {
+    // One that ends after its document closed has nobody to tell.
+    if (!this.get(id)) return
+    this.offline.delete(id)
+    this.feedback.fail(id, namedNotice(this.options.documents.get(id)?.name, message))
+  }
   private live(id: string): boolean {
     const connectionId = this.get(id)?.connectionId
     return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
@@ -285,6 +296,8 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
     this.targetBindings.forget(id)
+    this.offline.delete(id)
+    this.feedback.clear(id)
     this.watches.get(id)?.()
     this.watches.delete(id)
     this.handles.get(id)?.dispose()

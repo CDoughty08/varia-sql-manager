@@ -125,9 +125,9 @@ How Varia SQL Manager finds, downloads and installs new releases.
 
 ### Environment › Live Data
 
-Live views, such as the Activity Monitor and Fleet Job Activity: when they pause while hidden, how much chart history they keep, and Fleet polling bounds.
+Live views, such as the Activity Monitor and Fleet Job Activity: when they pause while hidden, how much chart history they keep, and how Fleet Job Activity Monitor reads its servers.
 
-Sections: **Hidden views** (Live views in tabs that are not shown, or in a minimized window), **Object Explorer**, **Charts**, **Fleet Job Activity** (Live-subscription cap and polling interval for Fleet Job Activity Monitor).
+Sections: **Hidden views** (Live views in tabs that are not shown, or in a minimized window), **Object Explorer**, **Charts**, **Fleet Job Activity** (How many servers Fleet Job Activity Monitor reads at once, and how often).
 
 | Section | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- | --- |

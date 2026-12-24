@@ -129,10 +129,15 @@ describe('a grid whose rows are what commands act on', () => {
     }
     const narrow = await show(1, 6)
     grid.state.userSized = new Set([1])
-    const wide = await show(2, 40)
+    const wide = await show(2, 20)
     expect(wide[0]).toBeGreaterThan(narrow[0]!)
     expect(wide[1]).toBe(narrow[1])
     expect(await show(3, 6)).toEqual(wide)
+    // A new revision is measured whatever its number of rows: as many with a longer status, then fewer with a longer name.
+    const longer = await show(3, 30)
+    expect(longer[0]).toBeGreaterThan(wide[0]!)
+    expect(longer[1]).toBe(narrow[1])
+    expect((await show(2, 40))[0]).toBeGreaterThan(longer[0]!)
     expect(grid.root.hasAttribute('data-grow-columns')).toBe(true)
     grid.view.dispose()
   })

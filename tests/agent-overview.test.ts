@@ -12,11 +12,13 @@ import { liveArgsSchemas } from '../src/shared/live/schema'
 import { liveProbes, liveSources } from '../src/shared/live/catalog'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import AgentOverview from '../src/renderer/src/agent/AgentOverview'
-import { factsOfRows } from '../src/renderer/src/agent/AgentOverviewService'
+import { agentOverviewText, factsOfRows } from '../src/renderer/src/agent/AgentOverviewService'
+import { documentToastKey } from '../src/renderer/src/agent/document-feedback'
+import { autoHides } from '../src/renderer/src/core/notifications'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
-import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 import { agentOverviewFixText, createAgentOverviewFixes } from '../src/renderer/src/agent/agent-overview-fixes'
 import { jobSections } from '../src/renderer/src/agent/JobDocumentService'
@@ -302,6 +304,30 @@ describe('the Agent overview document', () => {
     await fixture.jobActivity.retryForm(id)
     expect(fixture.jobActivity.get(id)!.form).toMatchObject({ state: 'ready', jobs: given })
     expect(fixture.api.describeObject).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps saying why a fix or a link failed until one works, the server is back or the document closes', async () => {
+    const { agentOverview, overviewFixes, connections, notifications, documents } = overview()
+    const id = agentOverview.open('c1')
+    const toast = () => notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))
+    vi.mocked(overviewFixes.startAgent).mockRejectedValueOnce(new Error(agentOverviewFixText.cannotStart))
+    await agentOverview.fix(id, { kind: 'startAgent' } as never)
+    expect(toast()).toMatchObject({ severity: 'error', message: expect.stringContaining(agentOverviewFixText.cannotStart) })
+    expect(autoHides(toast()!)).toBe(false)
+    agentOverview.openTile(id, 'failed')
+    expect(toast()).toBeUndefined()
+    connections.markLostBefore(2)
+    agentOverview.properties(id)
+    expect(toast()).toMatchObject({ severity: 'error', message: expect.stringContaining(agentOverviewText.notConnected) })
+    expect(autoHides(toast()!)).toBe(false)
+    connections.add(connectionInfo('c1', 2), connectionOptions)
+    expect(agentOverview.isLive(id)).toBe(true)
+    expect(toast()).toBeUndefined()
+    vi.mocked(overviewFixes.startAgent).mockRejectedValueOnce(new Error(agentOverviewFixText.cannotStart))
+    await agentOverview.fix(id, { kind: 'startAgent' } as never)
+    expect(toast()).toBeDefined()
+    await documents.close(id)
+    expect(toast()).toBeUndefined()
   })
 
   it('opens one document per connection from its command, reads each sample into checks and runs a fix through its owner', async () => {

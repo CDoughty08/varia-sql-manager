@@ -28,6 +28,8 @@ export class DocumentFeedback {
   private readonly errors = new Map<string, ActionError>()
   /** The documents whose shown message waits for the person: an error or a `lasting` one. */
   private readonly waiting = new Set<string>()
+  /** The documents whose shown message is a `fail`. */
+  private readonly failed = new Set<string>()
   /** The documents that say what a read dropped. */
   private readonly losses = new Set<string>()
   /** The documents reading again after a refusal (`hold`), with the error to show when they are done. */
@@ -37,8 +39,24 @@ export class DocumentFeedback {
 
   /** `lasting` stays until the person dismisses it, or the document moves on. */
   say(id: string, message: string, severity: ToastSeverity = 'success', lasting = false): void {
+    this.failed.delete(id)
     if (lasting) this.waiting.add(id); else this.waiting.delete(id)
     this.notices?.notify({ key: documentToastKey(id), severity, message, ...lasting ? { autoHide: false } : {} })
+  }
+
+  /** What the person asked for failed, but the document itself has no error (a link that opens another one): it stays until the next one
+   *  that works (`worked`) or it is dismissed. */
+  fail(id: string, message: string): void {
+    this.say(id, message, 'error', true)
+    this.failed.add(id)
+  }
+  worked(id: string): void { if (this.failed.has(id)) this.drop(id) }
+
+  /** The document now draws the answer itself: whatever was said of it before, a success too, would contradict it. */
+  drop(id: string): void {
+    this.failed.delete(id)
+    this.waiting.delete(id)
+    this.notices?.dismissByKey(documentToastKey(id), { silent: true })
   }
 
   /** Unsaved changes a read had to drop: a warning of its own that later outcomes and errors leave standing, until it is dismissed or `clear`. */
@@ -53,6 +71,7 @@ export class DocumentFeedback {
     if (this.errors.get(id) === error) return
     if (!error) { this.settle(id); return }
     this.errors.set(id, error)
+    this.failed.delete(id)
     this.waiting.add(id)
     const { name, field, context, actions } = words()
     this.notices?.notify({
@@ -78,6 +97,6 @@ export class DocumentFeedback {
   }
   private settle(id: string): void {
     this.errors.delete(id)
-    if (this.waiting.delete(id)) this.notices?.dismissByKey(documentToastKey(id), { silent: true })
+    if (this.waiting.has(id)) this.drop(id)
   }
 }
