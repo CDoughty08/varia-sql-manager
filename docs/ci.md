@@ -136,9 +136,14 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   while its longest job took 10; the median job waited 16 min for a runner (up to 50). Several agent sessions push at
   once, so every job and slot-minute a push adds delays every other run. **Removing whole jobs beats shaving steps.**
 - Packaging runs only for PRs that touch it: packaging every PR had caught nothing CI missed in 232 runs.
-- Main on 2026-11-11 (3 runs, `--workflow ci.yml --workflow release.yml --branch main`): CI 10.8 min wall, 47 Linux +
-  26 Windows + 5 macOS runner-minutes; packaging 14.1 min, 3 + 14 + 4. That was before the fourth Windows smoke shard,
-  which adds one job's setup and `build:smoke` (a few Windows runner-minutes); the next baseline replaces these figures.
+- Baseline, 2026-12-24 (25 successful runs, `--workflow ci.yml`): 11.9 min wall, 67 Linux + 39 Windows + 9 macOS
+  runner-minutes. PR jobs, p50/p90 min: Benchmarks 10.5/13.1, Smoke Windows 10.5/11.9 and Linux 9.7/11.2, Check Linux
+  9.7/13.7 and Windows 8.1/9.5, Live 8.8/9.7 and 7.8/8.9. Packaging takes 14.1 min: 3 + 14 + 4 runner-minutes.
+- One run's job times say little: the same job took 30% longer on one runner than on another the same day. To compare two
+  `npm run check` layouts, run both at once on one Linux machine, each under `taskset` on 4 CPUs of its own with
+  `CI=true`, then swap the CPUs. Starting vitest beside the .NET lanes rather than after tsc took 454 against 477 s and
+  365 against 382 s that way.
+- The benchmarks' setup (`build:smoke` and the ReadyToRun publish) takes about 2 min side by side, 3 one after the other.
 - In `npm run check` on CI the critical path on Linux is vitest, which shares 4 vCPUs with the .NET chain; speeding up
   vitest under that contention is the next gain there. On macOS and Windows, which skip typechecking, the
   electron-vite build and the pure-managed suites, it is the .NET chain: the Release build, then the offline checks (134
