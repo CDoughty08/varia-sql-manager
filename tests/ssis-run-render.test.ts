@@ -9,6 +9,7 @@ import type { GridViewOptions } from '../src/renderer/src/grid/GridView'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
 import { focusOperations } from '../src/renderer/src/ssis/SsisOperationsService'
 import { liveProbes } from '../src/shared/live/catalog'
+import { ssisLimits } from '../src/shared/ssis/catalog'
 import { executionText } from '../src/shared/ssis/execution'
 import { startMostWidth } from '../src/renderer/src/grid/measure'
 import { messagesMost } from '../src/renderer/src/ssis/run-page'
@@ -94,6 +95,8 @@ it('offers Refresh, the header\'s word, where the rows would be while operations
   expect(host.querySelector('.document-heading [role="status"].visually-hidden')!.textContent).toBe('')
 })
 
+/** The words of a chip that says since when what it is about is out of date. */
+const staleSince = /^Stale since \d\d:\d\d:\d\d$/
 it('keeps the rows it has while operations fail to be read: a chip in the header says so, aloud too, and holds Refresh', async () => {
   const { operations, live, host, mount } = setup()
   document.body.append(host)
@@ -112,10 +115,19 @@ it('keeps the rows it has while operations fail to be read: a chip in the header
   expect(host.querySelector('.inline-error')).toBeNull()
   expect(host.querySelector('.ssis-operations-empty')).toBeNull()
   expect(said.isConnected && said.textContent).toBe('Operations are out of date')
+  // Its words are the only ones in the header that say how old the rows are.
+  expect(chip()!.textContent).toMatch(staleSince)
+  expect(host.querySelector('.document-header')!.textContent!.match(/Stale/g)).toHaveLength(1)
   await act(async () => chip()!.click())
   const reason = document.querySelector('.ssis-state-popover')!
   expect(reason.textContent).toContain('The catalog did not answer in time.')
+  // Tab past its last control closes it, back on the chip.
   expect(button(reason, 'Refresh')).toBeDefined()
+  const last = [...reason.querySelectorAll('button')].at(-1)!
+  last.focus()
+  await act(async () => { last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
+  expect(document.querySelector('.ssis-state-popover')).toBeNull()
+  expect(document.activeElement).toBe(chip())
 })
 
 it('gives the columns of Operations and of a run\'s messages room for words that come after the first rows', async () => {
@@ -224,6 +236,52 @@ it('keeps the run, its path and the focus on the page while the run stepped to i
   expect(older.getAttribute('aria-disabled')).toBe('true')
   expect(older.disabled).toBe(false)
   expect(document.activeElement).toBe(older)
+})
+
+it('steps on as often as Newer run is pressed, never saying there is no later run before the run shown is read', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const waiting: (() => void)[] = []
+  const answer = async () => { for (const next of waiting.splice(0)) await act(async () => next()); await settle() }
+  // As many runs as an answer lists, down to 76: there are older ones.
+  const listed = (id: number) => {
+    const read = run(id), one = read.value.model.runs[0]!
+    Object.assign(read.value.model, { runs: Array.from({ length: Math.min(ssisLimits.executionRuns, id) }, (_, index) => ({ ...one, id: id - index })) })
+    return read
+  }
+  api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => waiting.push(() => resolve(listed(executionId))))) as never)
+  const id = operations.openExecution('source', 101)
+  await mount([id])
+  await answer()
+  const title = () => host.querySelector('.document-title')!.textContent
+  const older = button(host, 'Older run'), newer = button(host, 'Newer run')
+  const says = (arrow: HTMLElement) => [title(), arrow.getAttribute('aria-disabled'), arrow.title]
+  const press = async (arrow: HTMLElement, times: number) => { arrow.focus(); for (let at = 0; at < times; at++) await act(async () => arrow.click()) }
+  await press(newer, 3)
+  expect(says(newer)).toEqual(['Execution 102', null, 'Reading execution 102'])
+  await answer()
+  expect(says(newer)).toEqual(['Execution 103', null, 'Reading execution 103'])
+  await answer()
+  expect(says(newer)).toEqual(['Execution 104', null, 'Reading execution 104'])
+  await answer()
+  expect(says(newer)).toEqual(['Execution 104', null, 'Newer run: execution 105, the run of Daily.dtsx after this one'])
+  // Older run takes a press back: the runs go no further. Nor do they past the last one.
+  await press(newer, 2)
+  await press(older, 1)
+  await answer()
+  expect(title()).toBe('Execution 104')
+  await press(newer, 4)
+  await answer()
+  await answer()
+  expect(says(newer)).toEqual(['Execution 105', 'true', 'No later run'])
+  expect(document.activeElement).toBe(newer)
+  // The oldest run listed is not the package's first until its own answer says so.
+  await act(async () => { operations.go(id, { kind: 'execution', executionId: 76 }) })
+  expect(says(older)).toEqual(['Execution 76', null, 'Reading execution 76'])
+  await press(older, 1)
+  await answer()
+  expect(title()).toBe('Execution 75')
 })
 
 it('keeps the path, the arrows and the focus without the server, offering no run it cannot read and saying so for one never read', async () => {
@@ -476,9 +534,18 @@ it('leads on from a run that cannot be read, and moves the focus to the bar of t
   expect(host.querySelector('.document-title')!.textContent).toBe('Execution 104')
   expect(host.querySelector('.ssis-page .inline-error')!.textContent).toContain('Timed out')
   expect(document.activeElement).toBe(older)
+  // Which run comes before it is known, and so is the one after it: the run stepped from.
+  expect([older.title, button(host, 'Newer run').title].map(title => title.split(',')[0])).toEqual(['Older run: execution 103', 'Newer run: execution 105'])
   await act(async () => older.click())
   await settle()
   expect(host.querySelector('.document-title')!.textContent).toBe('Execution 103')
+  // Stepped to from before it, only its own answer names the run after it: that is not known, rather than none.
+  const newer = button(host, 'Newer run')
+  await act(async () => { newer.focus(); newer.click() })
+  await settle()
+  expect([host.querySelector('.document-title')!.textContent, newer.getAttribute('aria-disabled'), newer.title]).toEqual(['Execution 104', 'true', 'Execution 104 was not read, so the run after it is not known'])
+  await act(async () => older.click())
+  await settle()
   const bar = host.querySelector<HTMLButtonElement>('.ssis-history-bar[data-run="102"]')!
   await act(async () => bar.focus())
   await act(async () => bar.click())
@@ -667,6 +734,33 @@ it('takes the focus along from a run\'s own tab: to the same arrow or bar of the
   await show()
   expect(title()).toBe('Execution 103')
   expect(document.activeElement).toBe(elsewhere)
+})
+
+it('leaves the focus with a document gone back to while the run opened from it is read in another group', async () => {
+  const { operations, documents, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const source = operations.openRunTab('source', 104)
+  await mount([source])
+  await settle()
+  const inside = (id: string) => host.querySelector<HTMLElement>(`[data-ssis-operations="${id}"]`)!
+  const messages = (id: string) => inside(id).querySelector<HTMLElement>('.ssis-run-messages [role="grid"]')!
+  let answer = () => {}
+  api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId)) })) as never)
+  for (const [executionId, back] of [[103, true], [102, false]] as const) {
+    messages(source).focus()
+    await act(async () => { operations.go(source, { kind: 'execution', executionId }) })
+    const opened = documents.active!.id
+    await mount([source, opened])
+    await settle()
+    // The run being read holds the focus, though its source is still in view.
+    expect(document.activeElement).toBe(inside(opened).closest('.ssis-document'))
+    if (back) messages(source).focus()
+    await act(async () => answer())
+    await settle()
+    expect(document.activeElement).toBe(messages(back ? source : opened))
+  }
 })
 
 it('shows a run whose answer names no data flows, from its first read on, as one without any', async () => {
@@ -861,6 +955,7 @@ it('keeps a run whose refresh fails on the page, with the reason and Retry behin
   await settle()
   expect(flow()).toEqual(before)
   expect(host.querySelector('.inline-error')).toBeNull()
+  expect(host.querySelector('.document-heading .ssis-state-chip')!.textContent).toMatch(staleSince)
   await act(async () => host.querySelector<HTMLButtonElement>('.document-heading .ssis-state-chip')!.click())
   const reason = document.querySelector('.ssis-state-popover')!
   expect(reason.textContent).toContain('Timed out')
@@ -1237,7 +1332,11 @@ it('says as of when its counts are once the server is disconnected, and turns th
   const focused: string[] = []
   const focus = operations.focus.bind(operations)
   operations.focus = target => { focused.push(target); focus(target) }
+  // Counts already out of date said so beside the live pill, which goes with the server, and so do those words.
+  await act(async () => handle.set({ status: 'live', probes: { [probe]: { state: 'stale', intervalMs: 2000, effectiveIntervalMs: 2000, lastSampleAt, series: [] } } } as never))
+  expect(host.querySelector('.document-header')!.textContent).toContain('Stale since 09:41:07')
   await act(async () => connections.remove('source'))
+  expect(host.querySelector('.document-header')!.textContent).not.toContain('Stale')
   expect(contexts()).toEqual(['As of 09:41', 'As of 09:41', '24 h to 09:41', '24 h to 09:41', '24 h to 09:41'])
   expect(host.querySelector('.document-header .status-pill')!.textContent).toBe('Disconnected')
   expect(host.querySelector<HTMLElement>('.document-header .status-pill')!.dataset.tone).toBe('warning')

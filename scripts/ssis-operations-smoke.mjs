@@ -185,8 +185,8 @@ try {
   await expect(frame()).toContainText('All Operations')
   await expect.poll(async () => (await rows()).some(row => row.id === '101')).toBe(true)
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status).toBe('Canceled')
-  // A kind chip reads the window again: only the deployment. Chosen, it is checked, and no chip moves.
-  const chipBoxes = () => frame().getByRole('group', { name: 'Filters', exact: true }).evaluate(filters => [...filters.querySelectorAll('button[aria-pressed]')].map(item => { const { x, y, width, height } = item.getBoundingClientRect(); return [x, y, width, height] }))
+  // A kind chip reads the window again: only the deployment. Chosen, it is checked, and no chip moves, nor its row's label.
+  const chipBoxes = () => frame().getByRole('group', { name: 'Filters', exact: true }).evaluate(filters => [...filters.querySelectorAll('button[aria-pressed], :has(+ [role="group"])')].map(item => { const { x, y, width, height } = item.getBoundingClientRect(); return [x, y, width, height] }))
   const chipsAt = await chipBoxes()
   await chip('Kind', 'Deployments').click()
   await expect(chip('Kind', 'Deployments')).toHaveAttribute('aria-pressed', 'true')
@@ -225,6 +225,9 @@ try {
   await expect(frame()).toContainText(/Live · every 1 min/)
   const ids = async () => (await rows()).map(row => row.id).join(',')
   await chip('Kind', 'Executions').click()
+  // The first chip of a row is the one its label stands beside.
+  await expect(chip('Kind', 'Executions')).toHaveAttribute('aria-pressed', 'true')
+  expect(await chipBoxes()).toEqual(chipsAt)
   await expect.poll(async () => { const shown = await rows(); return shown.length >= 4 && shown.every(row => row.type === 'Create and start execution') }, { timeout: 10000 }).toBe(true)
   await frame().getByLabel('Package', { exact: true }).fill('Daily.dtsx')
   await page.keyboard.press('Enter')
@@ -641,6 +644,19 @@ try {
   await selectOperation(runningId)
   const runningPreview = page.getByRole('region', { name: `Preview of execution ${runningId}`, exact: true })
   await expect(runningPreview.getByRole('button', { name: 'Stop Operation', exact: true })).toBeEnabled()
+  // Stop Operation's question stays at its button when the tab turns narrow, where the preview has the list's place, and wide again.
+  const previewStop = runningPreview.getByRole('button', { name: 'Stop Operation', exact: true })
+  await previewStop.click()
+  const besideStop = async () => { const [asked, button] = await Promise.all([question.boundingBox(), previewStop.boundingBox()]); return !!asked && !!button && [Math.round(asked.x - button.x), Math.round(asked.y - button.y - button.height)] }
+  const beside = await besideStop(), wideAt = (await previewStop.boundingBox()).x
+  await size(1024, 700)
+  await expect.poll(async () => (await previewStop.boundingBox()).x).toBeLessThan(wideAt - 100)
+  await expect.poll(besideStop).toEqual(beside)
+  await size(1440, 900)
+  await expect.poll(async () => (await previewStop.boundingBox()).x).toBe(wideAt)
+  await expect.poll(besideStop).toEqual(beside)
+  await question.getByRole('button', { name: 'Keep running', exact: true }).click()
+  await expect(question).toHaveCount(0)
   // At a laptop's width the list beside the preview is narrow: what its header holds before a stop, for the check below.
   await size(1330, 800)
   const listLayout = async () => (await Promise.all([frame().getByRole('heading', { level: 1 }), frame().getByText(/^Live · every/), grid()].map(item => item.boundingBox()))).map(({ x, y }) => [Math.round(x), Math.round(y)])

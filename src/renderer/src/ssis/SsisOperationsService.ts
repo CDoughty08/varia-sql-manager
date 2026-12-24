@@ -107,8 +107,9 @@ const sameOperation = (left: SelectedOperation | undefined, right: SelectedOpera
   left?.id === right.id && left.type === right.type && left.name === right.name && samePath(left.expectedExecution, right.expectedExecution)
 /** What a step left from, so the page it leads to takes the focus there: the same arrow, the run's own bar, or its rows. */
 export type SsisStepFrom = 'older' | 'newer' | 'history' | 'rows'
-/** A step that led here from another document, whose page went with the focus or still has it in another group. */
-export interface SsisArrival { readonly from: SsisStepFrom; readonly source: string }
+/** A step that led here from another document, whose page went with the focus or still has it in another group. `source` is
+ *  that document until this one has the focus: a focus in it after that is the user's, gone back there. */
+export interface SsisArrival { readonly from: SsisStepFrom; readonly source?: string }
 export interface SsisOperationsNotice { readonly tone: 'info' | 'error'; readonly text: string; readonly code?: string }
 export interface SsisOperationsState {
   readonly id: string
@@ -881,6 +882,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private lead(source: string, id: string, from: SsisStepFrom): string {
     if (id !== source) this.patch(id, { arrival: { from, source } })
     return id
+  }
+  /** The document holds the focus a step from another brought, until its page has something to take it. */
+  held(id: string): void {
+    const arrival = this.get(id)?.arrival
+    if (arrival?.source !== undefined) this.patch(id, { arrival: { from: arrival.from } })
   }
   /** The page has taken the focus a step from another document brought, or the user has gone elsewhere. */
   arrived(id: string): void {

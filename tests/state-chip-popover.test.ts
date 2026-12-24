@@ -129,6 +129,22 @@ describe('StateChipPopover', () => {
     expect(open).toBe(false)
   })
 
+  it('stays beside its control when the page around it is laid out anew, which moves the control at its own size', () => {
+    const watching: { run: () => void; targets: Element[] }[] = []
+    const Observer = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class { readonly targets: Element[] = []; constructor(run: () => void) { watching.push({ run, targets: this.targets }) } observe(target: Element) { this.targets.push(target) } unobserve() {} disconnect() { this.targets.length = 0 } } as unknown as typeof ResizeObserver
+    cleanups.push(() => { globalThis.ResizeObserver = Observer })
+    const pane = document.body.appendChild(document.createElement('div')), control = pane.appendChild(document.createElement('button'))
+    let left = 600
+    control.getBoundingClientRect = () => new DOMRect(left, 100, 80, 24)
+    mountIn(document, createElement(StateChipPopover, { open: true, onOpenChange: () => {}, tone: 'warning', placement: 'below', anchor: () => control, popoverRole: 'alertdialog', children: 'question' }))
+    const popover = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    expect(popover.style.left).toBe('600px')
+    left = 200
+    act(() => { for (const { run, targets } of watching) if (targets.includes(pane)) run() })
+    expect(popover.style.left).toBe('200px')
+  })
+
   it('keeps Tab among the controls of one drawn beside another control, which has no place of its own in the tab order', () => {
     const control = document.body.appendChild(document.createElement('button'))
     mountIn(document, createElement(StateChipPopover, {

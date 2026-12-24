@@ -224,8 +224,9 @@ export default function StateChipPopover({
     }
     view.addEventListener('resize', onResize)
     view.addEventListener('scroll', onResize, true)
+    // What is laid out anew around the trigger (a page turned narrow after the window's resize) moves it at its own size.
     const observed: Element[] = []
-    if (trigger) observed.push(trigger)
+    for (let at: Element | null = trigger; at; at = at.parentElement) observed.push(at)
     if (popover) observed.push(popover)
     const resizeObs = observed.length > 0 ? observeResize(observed, onResize) : undefined
 

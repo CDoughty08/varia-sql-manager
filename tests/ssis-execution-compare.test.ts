@@ -586,6 +586,12 @@ describe('SSISDB execution compare engine', () => {
     expect(md).toContain('truncated at the catalog cap')
   })
 
+  it('names the side a task was found on alone as the page does: baseline or target', () => {
+    const task = (name: string): SsisExecutionTask => ({ path: `\\Package\\${name}`, name, durationMs: 1000, runs: 1, failed: false })
+    const { tasks } = compareSsisExecutions(makeExecution({ id: 1, tasks: [task('Both'), task('Before')] }), makeExecution({ id: 2, tasks: [task('Both'), task('After')] }))
+    expect(tasks.filter(({ name }) => name !== 'Both').map(({ name, deltaText }) => [name, deltaText]).sort()).toEqual([['After', 'Only in target'], ['Before', 'Only in baseline']])
+  })
+
   it('H1: redacts plaintext secrets in sensitive=0 connection strings and secret-named parameters across diff, LocalGrid DOM, and Markdown', () => {
     const connSecret = 'SuperSecretSqlPwd!99'
     const keySecret = 'az-storage-acct-key-xyz789'
@@ -929,11 +935,13 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     act(() => {
       root.render(createElement(WorkbenchProvider, {
         workbench: fixture as unknown as Workbench,
-        children: createElement(SsisExecutionCompare, { leftModel: makeExecution({ id: 48210, tasks: [task] }), rightModel: { ...other, overview: { ...other.overview, package: 'LoadDimensions.dtsx' } } })
+        children: createElement(SsisExecutionCompare, { leftModel: makeExecution({ id: 48210, environment: 'Staging', tasks: [task] }), rightModel: { ...other, overview: { ...other.overview, package: 'LoadDimensions.dtsx' } } })
       }))
     })
     expect([...container.querySelectorAll('.ssis-cmp-side-card')].map(card => card.querySelector('.ssis-cmp-side-package')?.textContent))
       .toEqual(['Package Finance \\ DailyETL \\ LoadFacts.dtsx', 'Package Finance \\ DailyETL \\ LoadDimensions.dtsx'])
+    // A run without an environment says nothing of one.
+    expect([...container.querySelectorAll('.ssis-cmp-side-card')].map(card => /Environment [A-Z][a-z]+/.exec(card.textContent!)?.[0])).toEqual(['Environment Staging', undefined])
     expect([...container.querySelectorAll<HTMLElement>('.ssis-cmp-status-change .status-pill')].map(pill => [pill.textContent, pill.dataset.tone])).toEqual([['Succeeded', 'success'], ['Running', 'running']])
 
     // Empty Data Flow hint accurately cites Verbose logging level (never Basic/Performance).

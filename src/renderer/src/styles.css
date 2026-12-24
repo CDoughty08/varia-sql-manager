@@ -3756,9 +3756,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* A pressed tile filters the grid and is filled as an on chip is; a ring alone would read as the keyboard focus. */
 .ssis-tile[aria-pressed="true"] .tile { background: var(--varia-chip-activeBackground); border-color: var(--varia-chip-activeBorder); }
 .ssis-filters { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-/* Each chip row starts with its label, as the name fields do, in a column of its own so the rows line up. */
-.ssis-filter-row { display: flex; align-items: baseline; gap: var(--varia-space-2); }
-.ssis-filter-label { flex: none; min-width: 6ch; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* Each chip row starts with its label, as the name fields do, in a column of its own so the rows line up. The label is as
+   high as a chip: on the row's baseline it would move with the first chip's check. */
+.ssis-filter-row { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
+.ssis-filter-label { flex: none; min-width: 6ch; padding-block: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-filter-row > .chip-group { flex: 1; min-width: 0; }
 .ssis-filter-fields { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); }
 .ssis-filter-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
