@@ -1782,7 +1782,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     let submitted = false
     let runProof: QueryResult['runProof']
     // M7: Measure execution start strictly AFTER safetyGate and costGate complete (excluding user prompt dwell time).
-    const execStartedAt = this.now(), newSession = !!this.documents.get(tabId)?.sessionNotice
+    const execStartedAt = this.now()
+    let ended: SessionNotice | undefined
     try {
       // The options are read once, so the Results view's discard notice and cell-cap labels describe what this run was asked.
       const options = this.executionOptions(connection)
@@ -1808,6 +1809,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         throw new Error('The statement context changed. Review the query and try again.')
       const runHints = lens ? { ...lens.request, schema: observation?.schema ?? false, guarded: true as const,
         ...approved && { estimateEpoch: approved.epoch } } : observation
+      // This run opens the new session, so why the last one ended is its to say; a notice set while it runs is about its own.
+      // A re-attach adopts the job's session (its transaction included), so there the notice waits for a run in a new one.
+      ended = attach ? undefined : this.documents.get(tabId)?.sessionNotice
+      if (ended) this.documents.update(tabId, { sessionNotice: undefined })
       if (reservation) {
         this.dispatchingStatements.delete(queryId)
         if (reservation.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
@@ -1912,13 +1917,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (bigQuery && summary?.job?.location) this.locations.set(tabId, summary.job.location)
     // A summary means the backend ran the script in a session; the first one after a reconnect is a new session.
     let notice: string | undefined
-    // A re-attach adopts the job's session (its transaction included), so the notice waits for a run in a new one, as it
-    // does when the session ended under this run: a job left running at Disconnect ran in the old one.
-    const reason = attach || !newSession ? undefined : this.documents.get(tabId)?.sessionNotice
-    if (summary && reason) {
+    if (summary && ended) {
       // A Fresh each run query never had what the notice says is gone.
-      if (!fresh) notice = (bigQuery ? bigQueryNoticeMessages : noticeMessages)[reason]
-      this.documents.update(tabId, { sessionNotice: undefined })
+      if (!fresh) notice = (bigQuery ? bigQueryNoticeMessages : noticeMessages)[ended]
+    } else if (ended && code !== 'BACKEND_LOST' && this.documents.get(tabId)?.connectionId === connection.id && !this.documents.get(tabId)?.sessionNotice) {
+      // It ran in no session, so the next run says it. One the backend stopped under ended with the backend instead.
+      this.documents.update(tabId, { sessionNotice: ended })
     }
     if (override?.notes?.length) {
       const notesText = override.notes.join(' ')

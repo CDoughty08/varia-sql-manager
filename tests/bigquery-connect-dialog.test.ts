@@ -134,6 +134,17 @@ describe('Connect dialog: BigQuery', () => {
       await view.click(action)
       expect(note(), action).toBeUndefined()
     }
+    // The same with SQL Server as the type shown.
+    for (const [action, server] of [['Test Connection', 'sql03.example'], ['Save', 'sql04.example'], ['Connect', 'sql05.example']]) {
+      await view.setServerType('sqlserver')
+      await view.set('#connect-server', server)
+      await view.setServerType('bigquery')
+      await view.set('#connect-bq-project', server.replace('.', '-'))
+      await view.setServerType('sqlserver')
+      expect(note(), action).toBeDefined()
+      await view.click(action)
+      expect(note(), action).toBeUndefined()
+    }
   })
 
   it('shows all the labels of the saved connection a typed project names, and takes them back for another project', async () => {

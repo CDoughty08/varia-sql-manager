@@ -8,6 +8,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ConnectionLibrary, ConnectionProfile, ConnectionProfileInput } from '../src/shared/connections'
 import type { ConnectionOptions, VariaApi } from '../src/shared/contracts'
 import { connectionDefaults, connectionKey } from '../src/shared/connections'
+import { connectionFolderLimits, connectionFolderMemberKey } from '../src/shared/connection-folders'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 import { deferred } from './fixtures/documents'
@@ -660,6 +661,12 @@ describe('Save and Test Connection', () => {
     expect(view.saveConnectionProfile).toHaveBeenCalledWith(expect.objectContaining({ id: saved.id, forgetPassword: true }))
     expect(view.saveConnectionProfile.mock.calls.at(-1)?.[0]).not.toHaveProperty('rememberPassword')
     expect(text(view)).toContain('The saved password was forgotten, and the typed one was not kept.')
+    // One that main could not remove is still there, which is a warning.
+    const kept = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
+    await kept.choose('Sql profile')
+    await act(async () => remember(kept).click())
+    await act(async () => kept.button('Save').click())
+    expect(notice(kept)).toEqual(['Saved to History, but the saved password could not be removed.', 'warning', true])
   })
 
   it('says Object Explorer connections using the old password will need the new one', async () => {
@@ -790,6 +797,13 @@ describe('Save and Test Connection', () => {
     await save()
     await press('Delete folder Live')
     expect(text(view)).not.toContain('Saved to History.')
+    // So does an Advanced value out of range, though it never reaches the options.
+    await save()
+    await press('Advanced')
+    await pick(view, '#advanced-packetSize', '100')
+    expect(text(view)).not.toContain('Saved to History.')
+    await pick(view, '#advanced-packetSize', '8192')
+    await press('Connection Properties')
     // A stopped test is over once the list loads.
     const held = deferred<Awaited<ReturnType<VariaApi['discoverDatabases']>>>()
     vi.mocked(window.varia.discoverDatabases).mockReturnValueOnce(held.promise)
@@ -938,6 +952,37 @@ describe('Save and Test Connection', () => {
     expect(notice(view)).toEqual(['Trust server certificate is now checked. The saved password is kept for the old settings only, so enter the password, then test the connection.', 'warning', true])
   })
 
+  it('warns when the library loads with a warning, and when a connection string cannot be copied or a folder is full', async () => {
+    const view = await mount(undefined, { beforeRender: workbench => {
+      expect(workbench.connectionFolders.createFolder('Full').ok).toBe(true)
+      const folderId = workbench.connectionFolders.getSnapshot().folders[0]!.id
+      for (let item = 0; item < connectionFolderLimits.maxItemsPerFolder; item++) workbench.connectionFolders.assignConnection(connectionFolderMemberKey({ options: { ...connectionDefaults('win32'), server: `full-${item}` } })!, folderId)
+    } })
+    const varia = (window as unknown as { varia: VariaApi }).varia
+    varia.previewConnection = vi.fn<VariaApi['previewConnection']>(async () => ({ ok: true, value: { connectionString: 'Server=server-2;' } }))
+    await view.choose('On profile')
+    await act(async () => view.button('Connection String').click())
+    await vi.waitFor(() => expect(view.button('Copy').disabled).toBe(false))
+    for (const refuse of [async () => ({ ok: false as const, error: 'Busy.' }), async () => { throw new Error('Busy.') }]) {
+      varia.writeClipboardText = vi.fn<VariaApi['writeClipboardText']>(refuse)
+      await act(async () => view.button('Copy').click())
+      expect(notice(view)).toEqual(['Could not copy connection string.', 'warning', true])
+      await view.choose('Off profile')
+      await view.choose('On profile')
+      expect(view.host.querySelector('.connect-outcome [role="status"]')).toBeNull()
+      await vi.waitFor(() => expect(view.button('Copy').disabled).toBe(false))
+    }
+    await act(async () => view.button('Connection Properties').click())
+    await pick(view, '#connect-folder', view.connectionFolders.getSnapshot().folders[0]!.id)
+    await act(async () => view.button('Save').click())
+    const refused = view.host.querySelector('.connect-outcome [role="alert"]')!
+    expect([refused.textContent, refused.getAttribute('data-tone'), !!refused.querySelector('[data-icon="warning"]')]).toEqual([`At most ${connectionFolderLimits.maxItemsPerFolder} connections can be placed in a single folder.`, 'warning', true])
+    const load = vi.mocked(varia.loadConnectionLibrary).getMockImplementation()!
+    vi.mocked(varia.loadConnectionLibrary).mockImplementationOnce(async () => { const loaded = await load(); return loaded.ok ? { ...loaded, value: { ...loaded.value, warning: 'History was unreadable and was set aside.' } } : loaded })
+    await view.reopen()
+    expect(notice(view)).toEqual(['History was unreadable and was set aside.', 'warning', true])
+  })
+
   it('warns when a pasted connection string has nothing to fill in', async () => {
     const view = await mount()
     await act(async () => view.button('Connection String').click())
@@ -1057,12 +1102,19 @@ describe('Save and Test Connection', () => {
     view.api.changePassword.mockResolvedValueOnce({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
     await act(async () => view.button('Change Password & Connect').click())
     expect([panel.querySelector('.connect-note-row')?.textContent, panel.querySelector('.inline-error')]).toEqual(['Password change canceled.', null])
+    expect(document.activeElement?.id).toBe('connect-new-password')
     view.api.changePassword.mockResolvedValueOnce({ ok: false, error: 'Password validation failed.', code: 'SQL_ERROR', details: { number: 18466, state: 1, class: 14, server: saved.options.server } })
     await act(async () => view.button('Change Password & Connect').click())
     expect(panel.querySelector('.connect-note-row')?.textContent).toBe('')
     expect(panel.querySelector('.inline-error')?.textContent).toContain('Password validation failed.')
     expect(panel.querySelector('.inline-error')?.textContent).toContain('Copy details')
     // Back in the field to correct, not on the button that was Stop.
+    expect(document.activeElement?.id).toBe('connect-new-password')
+    // So it is when the change could not be asked for at all.
+    view.api.changePassword.mockRejectedValueOnce(new Error('The backend is gone.'))
+    view.button('Change Password & Connect').focus()
+    await act(async () => view.button('Change Password & Connect').click())
+    expect(panel.querySelector('.inline-error')?.textContent).toContain('The backend is gone.')
     expect(document.activeElement?.id).toBe('connect-new-password')
   })
 
@@ -1120,19 +1172,25 @@ describe('Save and Test Connection', () => {
     })
     const currentInput = view.host.querySelector<HTMLInputElement>('#connect-current-password')
     expect(currentInput).toBeTruthy()
+    expect(document.activeElement).toBe(currentInput)
     expect(view.host.querySelector('.connect-change-password')?.textContent).not.toContain('Using the saved password as the current password.')
     // Entering current password + updated Database Name merges Database Name and succeeds.
     await setValue('#connect-current-password', 'TypedCurrent#1')
     await setValue('#connect-database', 'Sales')
     view.api.changePassword.mockResolvedValueOnce({ ok: true, value: { changed: true, historyWarning: 'Password changed, but the saved password could not be updated.' } })
-    view.api.connect.mockResolvedValueOnce({ ok: false, error: 'Database offline.', code: 'SQL_ERROR', details: { number: 942, state: 4, class: 14, server: saved.options.server } })
+    const connecting = deferred<Awaited<ReturnType<typeof view.api.connect>>>()
+    view.api.connect.mockReturnValueOnce(connecting.promise)
     await act(async () => view.button('Change Password & Connect').click())
+    // Said as a warning at once, while it connects.
+    const warned = [...view.host.querySelectorAll('.connect-outcome [role="status"]')].find(note => note.textContent?.includes('the saved password could not be updated. Connecting…'))
+    expect([warned?.getAttribute('data-tone'), !!warned?.querySelector('[data-icon="warning"]')]).toEqual(['warning', true])
+    await act(async () => connecting.resolve({ ok: false, error: 'Database offline.', code: 'SQL_ERROR', details: { number: 942, state: 4, class: 14, server: saved.options.server } }))
     expect(view.api.connect).toHaveBeenLastCalledWith(
       expect.objectContaining({ server: saved.options.server, database: 'Sales', password: 'New#Strong1' }),
       expect.anything()
     )
     expect(view.host.querySelector<HTMLInputElement>('#connect-password')?.value).toBe('New#Strong1')
-    expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain('Password changed, but the saved password could not be updated.')
+    expect(notice(view)).toEqual([expect.stringContaining('Password changed, but the saved password could not be updated.'), 'warning', true])
   })
 
   it('reconnects a disconnected matching target in place after Change Password instead of leaving a stale offline target', async () => {
@@ -1645,9 +1703,12 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     await act(async () => view.button('Connection Properties').click())
     expect(view.button('Connect').disabled).toBe(true)
     expect(view.host.querySelector('.connect-outcome [role="alert"]')?.textContent).toContain('Packet size must be between 512 and 32767.')
+    const refusal = (name: string) => [view.button(name).disabled, view.button(name).title, view.button(name).getAttribute('aria-describedby')]
+    expect(refusal('Load databases')).toEqual([true, 'Packet size must be between 512 and 32767.', 'connect-advanced-error'])
     // Connection String preview must not send invalid Advanced options to main.
     await act(async () => view.button('Connection String').click())
     await vi.waitFor(() => expect(view.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Connection string preview"]')!.value).toContain('Packet size must be between 512 and 32767.'))
+    expect(refusal('Copy')).toEqual([true, 'Packet size must be between 512 and 32767.', 'connect-advanced-error'])
     expect(previewConnection).not.toHaveBeenCalled()
     // Switching back keeps the typed invalid text; fixing it re-enables Connect and commits the valid value.
     await act(async () => view.button('Advanced').click())

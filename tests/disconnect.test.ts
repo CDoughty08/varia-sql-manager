@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
-import { DisconnectCoordinator, wentAhead, type DisconnectDocument, type DisconnectHost } from '../src/renderer/src/services/disconnect'
+import { DisconnectCoordinator, type DisconnectDocument, type DisconnectHost } from '../src/renderer/src/services/disconnect'
 import { deferred } from './fixtures/documents'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -339,14 +339,14 @@ describe('server disconnect coordinator', () => {
 
     it('asks every question once for all of them, then disconnects each', async () => {
       const f = several()
-      const results = await f.coordinator.disconnectMany(everyone, 'Finance')
+      const results = await f.coordinator.disconnectMany(everyone, { folder: 'Finance', leaving: () => { f.order.push('leaving') } })
       expect(f.host.confirm).toHaveBeenCalledExactlyOnceWith({ folder: 'Finance', servers: [
         { targetId: id(1), name: 'same-server', tabs: [{ id: 'one', name: 'one.sql', dirty: true, running: false }] },
         { targetId: id(2), name: 'second-server', tabs: [{ id: 'two', name: 'two.sql', dirty: true, running: false }] }
       ] })
       expect(f.host.prepareClose).toHaveBeenCalledExactlyOnceWith(['one', 'two'])
       expect(f.host.prepareSessions).toHaveBeenCalledExactlyOnceWith(['one', 'two'])
-      expect(f.order).toEqual(['confirm', 'saves', 'sessions', 'cancel', 'disconnect 1', 'close one', 'disconnect 2', 'close two'])
+      expect(f.order).toEqual(['confirm', 'saves', 'sessions', 'cancel', 'leaving', 'disconnect 1', 'close one', 'disconnect 2', 'close two'])
       expect([...results]).toEqual([
         [id(1), { status: 'disconnected', closed: ['one'], removed: false }], [id(2), { status: 'disconnected', closed: ['two'], removed: false }], [id(3), { status: 'disconnected', closed: [], removed: false }]
       ])
@@ -358,20 +358,22 @@ describe('server disconnect coordinator', () => {
       if (stage === 'choice') f.host.confirm.mockResolvedValue('cancel')
       if (stage === 'save') f.host.prepareClose.mockResolvedValue(undefined)
       if (stage === 'session') f.host.prepareSessions.mockResolvedValue(undefined)
-      const results = await f.coordinator.disconnectMany(everyone)
+      const leaving = vi.fn(), results = await f.coordinator.disconnectMany(everyone, { leaving })
       expect([...results.values()].map(result => result.status)).toEqual(['cancelled', 'cancelled', 'cancelled'])
+      expect(leaving).not.toHaveBeenCalled()
       expect(f.states()).toEqual(['connected', 'connected', 'connecting'])
       expect(f.host.disconnect).not.toHaveBeenCalled()
       expect(f.state.docs).toBe(before)
     })
     it('disconnects none when one refuses or changes, naming it', async () => {
-      const f = several()
+      const f = several(), leaving = vi.fn()
       f.host.refusal.mockImplementation(targetId => targetId === id(2) ? 'Stop Restore Database first.' : undefined)
-      expect([...await f.coordinator.disconnectMany(everyone)]).toEqual([[id(1), { status: 'cancelled' }], [id(2), { status: 'blocked', error: 'second-server: Stop Restore Database first.' }], [id(3), { status: 'cancelled' }]])
+      expect([...await f.coordinator.disconnectMany(everyone, { leaving })]).toEqual([[id(1), { status: 'cancelled' }], [id(2), { status: 'blocked', error: 'second-server: Stop Restore Database first.' }], [id(3), { status: 'cancelled' }]])
       expect(f.host.confirm).not.toHaveBeenCalled()
       f.host.refusal.mockReturnValue(undefined)
       f.host.confirm.mockImplementationOnce(async () => { f.state.docs = f.state.docs.map(doc => doc.id === 'two' ? { ...doc, revision: 2 } : doc); return 'keep-tabs' })
-      expect((await f.coordinator.disconnectMany(everyone)).get(id(1))).toMatchObject({ status: 'failed', error: expect.stringMatching(/^second-server: An affected document/) })
+      expect((await f.coordinator.disconnectMany(everyone, { leaving })).get(id(1))).toMatchObject({ status: 'failed', error: expect.stringMatching(/^second-server: An affected document/) })
+      expect(leaving).not.toHaveBeenCalled()
       expect(f.states()).toEqual(['connected', 'connected', 'connecting'])
     })
     it('keeps the answers for the others when one fails to disconnect, and checks only its own sessions again', async () => {
@@ -382,7 +384,6 @@ describe('server disconnect coordinator', () => {
       const results = await f.coordinator.disconnectMany(everyone)
       expect(results.get(id(1))).toMatchObject({ status: 'failed', error: expect.stringMatching(/^same-server: Teardown failed\..* 1 query session already ended as selected/) })
       expect(results.get(id(2))).toMatchObject({ status: 'disconnected' })
-      expect([...results.values()].map(wentAhead)).toEqual([true, true, true])
       expect(f.plan.current.mock.lastCall).toEqual([new Set(['two'])])
     })
     it.each(['keep-tabs', 'close-query-tabs'] as const)('goes on when a later one is typed in or gets a new query while an earlier one disconnects: %s', async choice => {
@@ -406,7 +407,6 @@ describe('server disconnect coordinator', () => {
       f.host.disconnect.mockImplementationOnce(async () => { f.state.docs = f.state.docs.map(doc => doc.id === 'two' ? { ...doc, executionVersion: 1 } : doc) })
       const result = (await f.coordinator.disconnectMany(everyone)).get(id(2))!
       expect(result).toEqual({ status: 'failed', error: 'second-server: An affected document or query session changed while confirming disconnect. Review the latest state before trying again. 1 query session already ended as selected; those changes cannot be undone.' })
-      expect(wentAhead(result)).toBe(false)
       expect(f.states()).toEqual(['disconnected', 'connected', 'disconnected'])
     })
     it('waits for one that is already being disconnected instead of asking about it again', async () => {
@@ -417,6 +417,48 @@ describe('server disconnect coordinator', () => {
       expect((await many).get(id(1))).toBe(await first)
       expect(f.host.confirm.mock.calls.map(([request]) => request.servers.map(server => server.name))).toEqual([['same-server'], ['second-server']])
       expect(f.states()).toEqual(['disconnected', 'disconnected', 'connecting'])
+    })
+    it('ends what is still connecting before the first one leaves, and not while a question is open', async () => {
+      const f = several()
+      f.host.confirm.mockImplementationOnce(async () => { expect(f.states()[2]).toBe('connecting'); return 'keep-tabs' })
+      f.host.disconnect.mockImplementationOnce(async () => { expect(f.states()[2]).toBe('disconnected') })
+      expect((await f.coordinator.disconnectMany(everyone)).get(id(3))).toMatchObject({ status: 'disconnected' })
+      expect(f.host.disconnect).toHaveBeenCalledTimes(2)
+    })
+    it('says one that connected during the question stayed connected', async () => {
+      const f = several()
+      f.targets.cancelConnect(id(3))
+      f.host.confirm.mockImplementationOnce(async () => {
+        f.targets.completeConnect(f.targets.beginConnect(id(3), 1, id(31))!, { id: id(53), generation: 1 }, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'alex' } })
+        return 'keep-tabs'
+      })
+      expect((await f.coordinator.disconnectMany(everyone)).get(id(3))).toEqual({ status: 'stale', error: expect.stringContaining('The connection changed while confirming disconnect.') })
+      expect(f.states()).toEqual(['disconnected', 'disconnected', 'connected'])
+    })
+    it('asks nothing more once the disconnect it waited for is canceled', async () => {
+      const f = several(), answer = deferred<'cancel'>(), leaving = vi.fn()
+      f.host.confirm.mockReturnValueOnce(answer.promise)
+      const first = f.coordinator.disconnect(id(1)), many = f.coordinator.disconnectMany([id(1), id(2)], { leaving })
+      answer.resolve('cancel')
+      expect([...await many]).toEqual([[id(1), await first]])
+      expect(f.host.confirm).toHaveBeenCalledOnce()
+      expect(f.host.disconnect).not.toHaveBeenCalled()
+      expect(leaving).not.toHaveBeenCalled()
+    })
+    it('goes ahead with the disconnects it only waits for: before one leaves, or at once when it is leaving already', async () => {
+      const f = several(), answer = deferred<'keep-tabs'>(), teardown = deferred<void>(), called: string[] = []
+      f.host.confirm.mockReturnValueOnce(answer.promise)
+      f.host.disconnect.mockImplementationOnce(async () => { called.push('disconnect'); await teardown.promise })
+      const first = f.coordinator.disconnect(id(1)), waiting = f.coordinator.disconnectMany([id(1)], { leaving: () => { called.push('waiting') } })
+      expect(called).toEqual([])
+      answer.resolve('keep-tabs')
+      await vi.waitFor(() => expect(called).toEqual(['waiting', 'disconnect']))
+      const late = f.coordinator.disconnectMany([id(1)], { leaving: () => { called.push('late') } })
+      expect(called).toEqual(['waiting', 'disconnect', 'late'])
+      teardown.resolve()
+      expect((await waiting).get(id(1))).toBe(await first)
+      expect((await late).get(id(1))).toBe(await first)
+      expect(called).toHaveLength(3)
     })
   })
 })

@@ -1072,6 +1072,33 @@ describe('BigQuery execution', () => {
     expect(f.results.finish.mock.calls[2][2]).toMatchObject({ notice: disconnectedSessionMessage })
     expect(disconnectedSessionMessage).not.toContain('restarted')
   })
+  it('gives each run the reason its own session is new, whatever ends that session while it runs', async () => {
+    const f = fixture(), pending = deferred<ApiResult<QueryResult>>()
+    const said = () => f.results.finish.mock.lastCall?.[2]?.notice, waiting = () => f.documents.get(f.tab.id)?.sessionNotice
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    // The first run after a restart, left running at Disconnect.
+    f.documents.update(f.tab.id, { sessionNotice: 'restarted' })
+    f.queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledOnce())
+    expect(waiting()).toBeUndefined()
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    pending.resolve({ ok: true, value: output() })
+    await run
+    expect([said(), waiting()]).toEqual([newSessionMessage, 'disconnected'])
+    // The backend stops under the first run after that Disconnect: that ended the session, so the reconnect says why.
+    f.queryApi.execute.mockResolvedValueOnce({ ok: false, error: 'The SQL backend stopped.', code: 'BACKEND_LOST' })
+    await f.queries.execute(f.tab.id)
+    expect([said(), waiting()]).toEqual([undefined, undefined])
+    // A run that never got a session leaves the reason to the next one, unless the query has moved on meanwhile.
+    f.documents.update(f.tab.id, { sessionNotice: 'disconnected' })
+    f.queryApi.execute.mockResolvedValueOnce({ ok: false, error: 'Login failed.', code: 'SQL_ERROR' })
+    await f.queries.execute(f.tab.id)
+    expect([said(), waiting()]).toEqual([undefined, 'disconnected'])
+    f.queryApi.execute.mockImplementationOnce(async () => { f.documents.update(f.tab.id, { connectionId: 'server-b' }); return { ok: false, error: 'Login failed.', code: 'SQL_ERROR' } })
+    await f.queries.execute(f.tab.id)
+    expect(waiting()).toBeUndefined()
+  })
   it('says nothing about a session to a query that runs fresh each time', async () => {
     const f = fixture()
     Object.assign(f.connection, { providerId: 'bigquery' })

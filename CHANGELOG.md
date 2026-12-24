@@ -81,10 +81,10 @@
   SSIS candidate tabs opened from a job step, still need opening again.
 - **Honest connection dots:** a server that is still connecting or disconnecting shows a gray ring in Object Explorer, not
   the green dot of a connected one.
-- **The restart notice gets out of the way:** once every lost connection is back, the notice closes by itself. Its report
-  stays behind the status bar until you dismiss it, and the keyboard goes back to your query or page. It counts a server
-  still disconnected from an earlier restart. While the backend is not responding, the status bar turns amber like the
-  notice, not red.
+- **The restart notice gets out of the way:** once every lost connection is back, the notice closes by itself. A server lost
+  in an earlier restart and still disconnected keeps it open too, unless you dismissed that notice. Its report stays behind
+  the status bar until you dismiss it, and the keyboard goes back to your query or page. While the backend is not
+  responding, the status bar turns amber like the notice, not red.
 - **The right reason for a new session:** after you disconnect and reconnect, Messages says the old session ended because
   you disconnected, not because the SQL backend restarted.
 - **One question for a whole folder:** Disconnect Folder and Disconnect Selected ask once, listing every server with its

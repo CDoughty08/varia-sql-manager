@@ -79,7 +79,7 @@ describe('BackendStateService', () => {
     expect(recovered()).toBeUndefined()
     connections.remove('server-b')
     expect(recovered()).toBe(true)
-    expect(noticeText(service.getSnapshot().notice!)).toMatch(/nothing was re-run\. No connection is lost any more\.$/)
+    expect(noticeText(service.getSnapshot().notice!)).toMatch(/nothing was re-run\. These connections no longer need reconnecting\.$/)
     // The next loss is news again.
     service.receive(restarting(2, 'crash', 1))
     expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 3, queries: 0 })
@@ -98,6 +98,19 @@ describe('BackendStateService', () => {
     connections.failAttempt(attempt, 'network')
     expect(service.getSnapshot().notice?.recovered).toBeUndefined()
     expect(connect(2, '00000000-0000-4000-8000-000000000011').status).toBe('accepted')
+    expect(service.getSnapshot().notice?.recovered).toBe(true)
+  })
+  it('waits no more for a lost server taken out of Object Explorer, though a query still names it', () => {
+    const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)
+    cleanups.push(() => { service.dispose(); connections.dispose() })
+    const targetId = '00000000-0000-4000-8000-000000000001', options = { server: 'a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
+    connections.accept({ ...connectionInfo('00000000-0000-4000-8000-000000000010'), generation: 1 }, options, targetId,
+      { principal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' } }, connections.beginConnect(options, 1, targetId)!)
+    service.receive(restarting(1, 'crash', 1))
+    service.receive(readyBackend(2))
+    expect(service.getSnapshot().notice?.recovered).toBeUndefined()
+    connections.remove(connections.getSnapshot()[0]!.id)
+    expect(connections.connectionTargets.get(targetId)).toMatchObject({ inExplorer: false, lifecycle: { state: 'lost' } })
     expect(service.getSnapshot().notice?.recovered).toBe(true)
   })
   it('keeps waiting for a server from an earlier crash whose reconnect failed when another crash comes', () => {

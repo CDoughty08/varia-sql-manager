@@ -2828,14 +2828,15 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   Closing the last window starts no new backend unless the app keeps running (macOS).
 - **Reconnect.** A lost connection stays in Object Explorer as "{server} — connection lost" with **Reconnect…** and
   **Remove**. [Reconnecting the server](connections-explorer.md#disconnect-reconnect-and-remove) reattaches its query
-  tabs. Their first execution starts with "This query opened a new SQL session. The previous session ended
-  when the SQL backend restarted, so its SET options, temporary tables, and open transaction no longer exist." After the
-  user's own Disconnect it says "…ended when you disconnected, so its SET options and temporary tables no longer exist."
-  instead, and in BigQuery "This query started a new BigQuery session because you disconnected. Temp tables and variables
-  from the earlier session are not in it." A run that belonged to the old session keeps the notice for the next one, and a
-  **Fresh each run** query says nothing. Once every connection a restart took is live again or removed, its banner closes;
-  the status bar chip keeps the report, with "No connection is lost any more.", until **Dismiss**. When a banner's button
-  goes away, focus returns to the document, or in SSIS Studio to where it was there.
+  tabs. Their first execution starts with "This query opened a new SQL session. The previous session ended when the SQL
+  backend restarted, so its SET options, temporary tables, and open transaction no longer exist." After the user's own
+  Disconnect it says "…ended when you disconnected, so its SET options and temporary tables no longer exist." instead,
+  and in BigQuery "This query started a new BigQuery session because you disconnected. Temp tables and variables from
+  the earlier session are not in it." A run says only why its own session is new: when a Disconnect or a crash ends that
+  session while it runs, the next one says so, and a run that got no session leaves the reason to the next. A **Fresh
+  each run** query says nothing. Once every connection a restart took is live again or removed, its banner closes; the
+  status bar chip keeps the report, with "These connections no longer need reconnecting.", until **Dismiss**. When a
+  banner's button goes away, focus returns to the document, or in SSIS Studio to where it was there.
 
 ## Limits
 
@@ -3000,7 +3001,7 @@ terminal for live probes. Display login text is never identity proof.
 | --- | --- |
 | Status bar | "Starting SQL backend…", "Ready" (tooltip: runtime, SMO and SqlClient versions), "SQL backend not responding…", "Restarting SQL backend…", "SQL backend unavailable" |
 | Banner: not responding | "The SQL backend is not responding. You can keep waiting, or restart it; restarting closes all connections and rolls back uncommitted transactions." **Restart now** |
-| Banner: unexpected restart | "The SQL backend stopped unexpectedly and was restarted. {n} connection(s) were lost and {m} running query(ies) were stopped; nothing was re-run." ({m} counts scripts and BigQuery loads into memory.) Once every connection it took is live again or removed, the status bar chip's report ends with "No connection is lost any more." **Reconnect…** **Copy details** **Dismiss** |
+| Banner: unexpected restart | "The SQL backend stopped unexpectedly and was restarted. {n} connection(s) were lost and {m} running query(ies) were stopped; nothing was re-run." ({m} counts scripts and BigQuery loads into memory.) Once every connection it took is live again or removed, the status bar chip's report ends with "These connections no longer need reconnecting." **Reconnect…** **Copy details** **Dismiss** |
 | Banner: manual restart | "The SQL backend was restarted. {n} connection(s) were closed." The chip's report gets the same ending. **Reconnect…** **Dismiss** |
 | Banner: crash loop | "The SQL backend stopped repeatedly and was not restarted again." **Restart SQL Backend** **Copy details** |
 | Banner: cannot start | Development: "Could not start the .NET backend. Install .NET 11 and run npm run backend:build." Packaged: "Could not start the SQL backend. Reinstall Varia SQL Manager." |

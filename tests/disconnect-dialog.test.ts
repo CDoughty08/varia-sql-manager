@@ -64,7 +64,7 @@ describe('disconnect dialog', () => {
     const view = await mount(), text = () => [...view.dialog().querySelectorAll('p')].map(line => line.textContent)
     expect(view.dialog().querySelector('h2')?.textContent).toBe('Disconnect Production?')
     expect([...view.dialog().querySelectorAll('[aria-label="Affected query tabs"] > li')].map(item => item.textContent)).toEqual(['Deployment.sql — unsaved changes', 'Report.sql — running'])
-    const lines = ['Keep Tabs leaves them open with their text and results.', 'Close Query Tabs asks about unsaved changes first.']
+    const lines = ['Keep Tabs leaves query tabs open with their text and results.', 'Close Query Tabs asks about unsaved changes first.']
     expect(text()).toEqual(['These query tabs use the connection:', ...lines, 'Running queries are canceled once you confirm. Statements that already completed may have taken effect.', 'You will be asked about open transactions.'])
     // Keeping the tabs loses nothing, so it leads; the focus stays on Cancel.
     expect([...view.dialog().querySelectorAll('button.primary')]).toEqual([view.button('Disconnect and Keep Tabs')])

@@ -37,7 +37,7 @@ function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonl
         ? <><p>{only.tabs.length === 1 ? 'This query tab uses' : 'These query tabs use'} the connection:</p><Tabs server={only} label="Affected query tabs" /></>
         : <><p>These connections and their query tabs are affected:</p>
           <ul aria-label="Affected connections">{servers.map(server => <li key={server.targetId}>{server.name}{server.tabs.length ? <Tabs server={server} label={`Query tabs of ${server.name}`} /> : ' — no query tabs'}</li>)}</ul></>}
-      <p><strong>Keep Tabs</strong> leaves them open with their text and results.</p>
+      <p><strong>Keep Tabs</strong> leaves query tabs open with their text and results.</p>
       <p><strong>Close Query Tabs</strong> asks about unsaved changes first.</p>
       {running && <p>Running queries are canceled once you confirm. Statements that already completed may have taken effect.</p>}
       <p>You will be asked about open transactions.</p>

@@ -14,7 +14,6 @@ import { explorerNodeOf, filterable, objectNodeOf, peekPropertiesOf, type Explor
 import type { QuickPickItem } from '../quickinput/QuickInputService'
 import { connectSavedProfile, type SavedProfileConnectTarget } from '../services/connect-profile'
 import type { LiveConnection } from '../services/connections'
-import { wentAhead } from '../services/disconnect'
 import { windows } from '../core/windows'
 import { serverItems } from './query'
 
@@ -66,7 +65,11 @@ export function explorerContribution({ commands, documents, connections, explore
   const filterNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && filterable(node) ? node : undefined }
   let disposed = false
   const folderConnectRuns = new Map<string, { readonly controller: AbortController; readonly inFlight: Set<string> }>()
+  /** The offline servers of Object Explorer each Connect Folder last asked to reconnect. */
+  const folderReconnects = new Map<string, readonly string[]>()
   const cancelFolderConnect = (folderId: string) => {
+    for (const id of folderReconnects.get(folderId) ?? []) if (connections.connectionTargets.get(id)?.lifecycle.state !== 'connected') startupReconnect?.cancel(id)
+    folderReconnects.delete(folderId)
     const run = folderConnectRuns.get(folderId)
     if (!run) return
     folderConnectRuns.delete(folderId)
@@ -232,6 +235,7 @@ export function explorerContribution({ commands, documents, connections, explore
           return
         }
         const startedOffline = offlineTargets.length && startupReconnect ? startupReconnect.reconnectTargets(state.generation, offlineTargets) : 0
+        if (startedOffline) folderReconnects.set(folderId, offlineTargets)
         const canOpenSaved = connectableProfiles.length > 0 && !!api.connect && !!api.acceptConnectionRequest && !!api.cancelConnectionRequests
         const startedProfiles = canOpenSaved ? connectableProfiles.length : 0
         if (canOpenSaved) {
@@ -312,9 +316,11 @@ export function explorerContribution({ commands, documents, connections, explore
           .filter(server => !server.lost && !!server.targetId)
           .map(server => server.targetId!)
         if (!targetIds.length) { cancelFolderConnect(folderId); return }
-        const outcomes = await disconnectCoordinator.disconnectMany(targetIds, connectionFolders?.getSnapshot().folders.find(folder => folder.id === folderId)?.name ?? node.label)
-        // Only a Disconnect that went ahead ends a running Connect Folder: Cancel, a refusal, or a tab that changed during the question disconnects nothing.
-        if ([...outcomes.values()].some(wentAhead)) cancelFolderConnect(folderId)
+        const outcomes = await disconnectCoordinator.disconnectMany(targetIds, {
+          folder: connectionFolders?.getSnapshot().folders.find(folder => folder.id === folderId)?.name ?? node.label,
+          // Only a Disconnect that goes ahead ends a running Connect Folder: Cancel, a refusal, or a tab that changed during the question disconnects nothing.
+          leaving: () => cancelFolderConnect(folderId)
+        })
         let firstError: string | undefined
         let firstWarning: string | undefined
         for (const outcome of outcomes.values()) {

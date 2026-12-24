@@ -31,7 +31,7 @@ import {
   scanGoogleSqlDocument, updateGoogleSqlDocumentScan
 } from '../src/shared/googlesql/scope'
 import { TestModel } from './fixtures/documents'
-import { connectionInfo, connectionOptions, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -204,6 +204,17 @@ describe('H34: App & DockWorkspace isolate unrelated store emissions and resize 
     await act(async () => { while (f.notifications.getSnapshot().visible.length) f.notifications.dismiss(f.notifications.getSnapshot().visible[0]!.id) })
     expect(mounted.host.querySelector('.notification-bell')).toBeNull()
     expect(focusActive).toHaveBeenCalledOnce()
+
+    // SSIS Studio's status bar shows the backend's trouble too, and nothing of the query behind it.
+    Object.assign(f.api, { health: vi.fn(async () => ({ ok: false, error: 'Not asked here.' })) })
+    const bar = () => mounted.host.querySelector('.status-bar')?.getAttribute('data-state')
+    await act(async () => { f.workspace.switchTo('ssis') })
+    const shown: (string | null | undefined)[] = []
+    for (const state of [readyBackend(1), { status: 'unresponsive', generation: 1, silentMs: 15_000 }, { status: 'failed', reason: 'crashLoop', message: 'm', details: 'd' }] as const) {
+      await act(async () => { f.api.push(state) })
+      shown.push(bar())
+    }
+    expect(shown).toEqual(['ready', 'warning', 'error'])
   })
 
   it('skips re-rendering DockWorkspace on theme/shell unrelated emissions and on memoized identical pane slots', async () => {

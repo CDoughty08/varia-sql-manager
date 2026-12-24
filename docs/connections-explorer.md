@@ -233,10 +233,11 @@ choose again from its latest state.
 
 When queries are attached, Disconnect asks to keep their tabs, close query tabs or cancel.
 
-- **Disconnect Folder** and **Disconnect Selected** ask once for all their connections, listing each with its query tabs.
-  Every answer (unsaved changes and transactions too) comes before the first connection closes, so Cancel leaves all of
-  them connected and a running Connect Folder connecting. While one of them cannot disconnect, such as during a restore, none does and the reason names it. Should
-  one fail to close, the others still disconnect and the error names it.
+- **Disconnect Folder** and **Disconnect Selected** ask once for all their connections, listing each with its query
+  tabs. Every answer (unsaved changes and transactions too) comes before the first connection closes, so Cancel leaves
+  all of them connected and a running Connect Folder connecting. That Connect Folder ends once the folder disconnects.
+  While one of them cannot disconnect, such as during a restore, none does and the reason names it. Should one fail to
+  close, the others still disconnect and the error names it.
 - Typing in a query, or opening one, after the last answer does not stop the disconnect. If a query about to close was
   edited by then, its server disconnects and that server's query tabs stay open.
 - Closing asks about every unsaved query and transaction before disconnecting or removing any tab; explicit saves stay

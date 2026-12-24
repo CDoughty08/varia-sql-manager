@@ -34,10 +34,7 @@ export interface DisconnectDocument {
 export type DisconnectResult =
   | { readonly status: 'disconnected'; readonly closed: readonly string[]; readonly removed: boolean; readonly warning?: string }
   | { readonly status: 'cancelled' | 'not-connected' | 'busy' }
-  /** `requested`: the backend was already asked to disconnect it, so the outcome may be unknown. */
-  | { readonly status: 'failed' | 'stale' | 'blocked'; readonly error: string; readonly requested?: true }
-/** Whether the disconnect reached this target: not after a Cancel, a refusal or a review that no longer held. */
-export const wentAhead = (result: DisconnectResult): boolean => result.status === 'disconnected' || result.status === 'not-connected' || 'requested' in result
+  | { readonly status: 'failed' | 'stale' | 'blocked'; readonly error: string }
 
 /** One workbench owns this host, including popouts. It adapts durable target IDs to transport/session APIs. */
 export interface DisconnectHost {
@@ -91,6 +88,19 @@ const documentChanged = 'An affected document or query session changed while con
 const changed = 'The connection changed while confirming disconnect. Review its current state before trying again.'
 
 const idsOf = (documents: readonly DisconnectDocument[]) => documents.map(document => document.id)
+
+/** One disconnect's point of no return: its last question is answered, and its first connection leaves next. */
+class PointOfNoReturn {
+  private passed = false
+  private readonly waiting = new Set<() => void>()
+  /** Runs `action` there, or at once when it has passed. */
+  at(action: () => void): void { if (this.passed) action(); else this.waiting.add(action) }
+  pass(): void {
+    this.passed = true
+    for (const action of this.waiting) action()
+    this.waiting.clear()
+  }
+}
 
 /** A connected target one command disconnects, with the documents that use it as last reviewed. */
 class Leaving {
@@ -148,7 +158,7 @@ class Leaving {
  * Several targets are one review: each question is asked once for all of them, and none disconnects before the last answer.
  */
 export class DisconnectCoordinator {
-  private readonly pending = new Map<string, { readonly mode: DisconnectMode; readonly promise: Promise<DisconnectResult> }>()
+  private readonly pending = new Map<string, { readonly mode: DisconnectMode; readonly promise: Promise<DisconnectResult>; readonly leaving: PointOfNoReturn }>()
   constructor(private readonly host: DisconnectHost, private readonly attemptId: () => string = () => crypto.randomUUID()) {}
 
   disconnect(targetId: string, mode: DisconnectMode = 'disconnect'): Promise<DisconnectResult> {
@@ -159,39 +169,50 @@ export class DisconnectCoordinator {
 
   /**
    * Disconnects several targets (Object Explorer's Disconnect Selected, or Disconnect Folder with its `folder` name) as one
-   * question that either happens or does not: a Cancel, or a server that refuses, leaves every one connected.
+   * question that either happens or does not: a Cancel, or a server that refuses, leaves every one connected. `leaving`
+   * runs once, when nothing can stop it any more and before the first one leaves: still inside the document task, where a
+   * connect that has answered is waiting, so one it cancels is never adopted.
    */
-  async disconnectMany(targetIds: readonly string[], folder?: string): Promise<ReadonlyMap<string, DisconnectResult>> {
+  async disconnectMany(targetIds: readonly string[], { folder, leaving }: { readonly folder?: string; readonly leaving?: () => void } = {}): Promise<ReadonlyMap<string, DisconnectResult>> {
     const unique = [...new Set(targetIds)], results = new Map<string, DisconnectResult>()
+    let left = !leaving
+    const leave = () => { if (!left) { left = true; leaving!() } }
+    // With no question of its own to ask, it goes ahead as soon as one already being disconnected does.
+    if (unique.every(id => this.pending.has(id))) for (const id of unique) this.pending.get(id)!.leaving.at(leave)
     // One already being disconnected is waited for, not asked about again.
     for (let id; (id = unique.find(item => !results.has(item) && this.pending.has(item))) !== undefined;) {
       const result = await this.disconnect(id)
       results.set(id, result)
       if (result.status === 'cancelled') return results
     }
-    const started = this.start(unique.filter(id => !results.has(id)), 'disconnect', folder)
+    const rest = unique.filter(id => !results.has(id)), started = rest.length ? this.start(rest, 'disconnect', folder, leave) : []
     for (const [id, promise] of started) results.set(id, await promise)
     return new Map(unique.map(id => [id, results.get(id)!]))
   }
 
-  private start(targetIds: readonly string[], mode: DisconnectMode, folder?: string): ReadonlyMap<string, Promise<DisconnectResult>> {
-    const run = this.perform(targetIds, mode, folder)
+  private start(targetIds: readonly string[], mode: DisconnectMode, folder?: string, leave?: () => void): ReadonlyMap<string, Promise<DisconnectResult>> {
+    const leaving = new PointOfNoReturn()
+    if (leave) leaving.at(leave)
+    const run = this.perform(targetIds, mode, folder, leaving)
     return new Map(targetIds.map(id => {
       const promise = run.then(results => results.get(id)!)
-      this.pending.set(id, { mode, promise })
+      this.pending.set(id, { mode, promise, leaving })
       void promise.finally(() => { if (this.pending.get(id)?.promise === promise) this.pending.delete(id) })
       return [id, promise]
     }))
   }
 
-  private async perform(targetIds: readonly string[], mode: DisconnectMode, folder?: string): Promise<ReadonlyMap<string, DisconnectResult>> {
+  private async perform(targetIds: readonly string[], mode: DisconnectMode, folder: string | undefined, noReturn: PointOfNoReturn): Promise<ReadonlyMap<string, DisconnectResult>> {
     const { host } = this, results = new Map<string, DisconnectResult>()
     const leaving = targetIds.flatMap(id => {
       const target = host.targets.get(id)
       return target?.lifecycle.state === 'connected' ? [new Leaving(host, id, target.details.displayName ?? targetServerName(target.options), target.lifecycle.handle)] : []
     })
-    const settled = !leaving.length || await this.leaveTogether(leaving, mode, folder, results)
-    for (const id of targetIds) if (!results.has(id)) results.set(id, settled ? this.leaveOffline(id, mode) : { status: 'cancelled' })
+    const online = new Set(leaving.map(item => item.targetId))
+    noReturn.at(() => { for (const id of targetIds) if (!online.has(id)) results.set(id, this.leaveOffline(id, mode)) })
+    if (leaving.length) await this.leaveTogether(leaving, mode, folder, results, noReturn)
+    else noReturn.pass()
+    for (const id of targetIds) if (!results.has(id)) results.set(id, { status: 'cancelled' })
     return results
   }
 
@@ -205,8 +226,8 @@ export class DisconnectCoordinator {
     return state === 'connecting' || removed ? { status: 'disconnected', closed: [], removed } : { status: 'not-connected' }
   }
 
-  /** Reviews and disconnects connected targets. False when nothing was disconnected; `results` then says why. */
-  private async leaveTogether(leaving: readonly Leaving[], mode: DisconnectMode, folder: string | undefined, results: Map<string, DisconnectResult>): Promise<boolean> {
+  /** Reviews and disconnects connected targets, passing `noReturn` in between; `results` says what became of each. */
+  private async leaveTogether(leaving: readonly Leaving[], mode: DisconnectMode, folder: string | undefined, results: Map<string, DisconnectResult>, noReturn: PointOfNoReturn): Promise<void> {
     const { host } = this, several = leaving.length > 1
     const all = (result: DisconnectResult) => { for (const { targetId } of leaving) results.set(targetId, result) }
     const named = (item: Leaving, text: string) => several ? `${item.name}: ${text}` : text
@@ -225,7 +246,7 @@ export class DisconnectCoordinator {
     all({ status: 'busy' })
     let reviewed = false
     try {
-      if (host.busy()) return false
+      if (host.busy()) return
       await host.runTask(async () => {
         const refusals = leaving.map(item => host.refusal(item.targetId, item.handle))
         if (refusals.some(Boolean)) {
@@ -270,6 +291,7 @@ export class DisconnectCoordinator {
         }
         validate(true, sessions)
         reviewed = true
+        noReturn.pass()
         for (const item of leaving) {
           const own = new Set(idsOf(item.queries))
           const closing = close && own.size ? { documents: close.documents.filter(({ document }) => own.has(document.id)) } : undefined
@@ -289,7 +311,6 @@ export class DisconnectCoordinator {
       // Every note shows, whatever became of the disconnect: a commit that did not happen is never unseen.
       for (const [id, name, note] of notes) host.sessionNote?.(id, note, name)
     }
-    return reviewed
   }
 
   /** Disconnects one reviewed target, then closes or detaches its documents. */
@@ -304,7 +325,7 @@ export class DisconnectCoordinator {
       if (host.targets.operation(targetId) !== operation) throw new Error('The disconnect operation was replaced before it reached the backend.')
       teardownRequested = true
       await host.disconnect(handle)
-      if (!host.targets.completeDisconnect(operation)) return { status: 'stale', error: 'The backend or connection changed during disconnect. No tabs were closed; review the connection state.', requested: true }
+      if (!host.targets.completeDisconnect(operation)) return { status: 'stale', error: 'The backend or connection changed during disconnect. No tabs were closed; review the connection state.' }
       completed = true
       // Check before detaching: detach intentionally changes transport fields and provider revisions.
       const stillDisconnected = () => host.targets.get(targetId)?.lifecycle.state === 'disconnected' && !host.targets.operation(targetId)
@@ -322,7 +343,7 @@ export class DisconnectCoordinator {
     } catch (error) {
       if (operation && !completed) host.targets.failDisconnect(operation)
       const uncertain = teardownRequested && !completed ? ' The disconnect outcome may be unknown. No tabs were closed; verify the connection before retrying.' : ''
-      return { status: !completed && item.invalidated ? 'stale' : 'failed', error: `${message(error)}${uncertain}${partial}`, ...teardownRequested ? { requested: true } : {} }
+      return { status: !completed && item.invalidated ? 'stale' : 'failed', error: `${message(error)}${uncertain}${partial}` }
     }
   }
 }

@@ -24,7 +24,8 @@ export function backendStatusText(state: BackendState): string {
 /** The sentence for losses the user has not dismissed yet. Nothing is ever re-run, and the banner says so. A running query is
  *  a script or a BigQuery result loading into memory. */
 export function noticeText(notice: BackendNotice): string {
-  const recovered = notice.recovered ? ' No connection is lost any more.' : ''
+  // Only about the ones it counts: a server from a loss dismissed earlier may still be disconnected.
+  const recovered = notice.recovered ? notice.connections === 1 ? ' This connection no longer needs reconnecting.' : ' These connections no longer need reconnecting.' : ''
   if (!notice.unexpected) return `The SQL backend was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} closed.${recovered}`
   return `The SQL backend stopped unexpectedly and was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} lost and ${count(notice.queries, 'running query', 'running queries')} ${were(notice.queries)} stopped; nothing was re-run.${recovered}`
 }

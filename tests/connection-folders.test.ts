@@ -30,7 +30,7 @@ import { ConnectionService } from '../src/renderer/src/services/connections'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { EventBus } from '../src/renderer/src/core/events'
 import { fakeLive } from './fixtures/live-handle'
-import type { TestModel } from './fixtures/documents'
+import { deferred, type TestModel } from './fixtures/documents'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -669,6 +669,49 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   })
 
+  it('Disconnect Folder ends the reconnects Connect Folder started, answered, running or still queued', async () => {
+    const fixture = workbenchFixture({ startupReady: Promise.resolve() })
+    const uuid = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
+    const principal = { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' }
+    const optionsOf = (value: number) => ({ server: `srv-${value}`, database: 'master', authentication: 'windows' as const, trustServerCertificate: true })
+    const states = () => [1, 2, 3, 4].map(value => fixture.connectionTargets.get(uuid(value))?.lifecycle.state)
+    const answer = deferred<void>()
+    try {
+      // The first of them answers during the question, the second never, and the third waits for its turn.
+      fixture.api.connect.mockImplementation(async (options, context) => {
+        if ((options as { server: string }).server !== 'srv-2') return new Promise(() => {})
+        await answer.promise
+        return { ok: true, value: { id: uuid(12), targetId: context!.targetId, generation: 1, server: 'srv-2', database: 'master', serverVersion: '16.0', authentication: { principal } } }
+      })
+      fixture.connectionTargets.restore({ version: 1, targets: [1, 2, 3, 4].map(value => ({ id: uuid(value), options: connectionTargetOptions(optionsOf(value)), details: { autoReconnect: 'off' as const }, inExplorer: true, resumeWanted: true, expectedPrincipal: principal })) })
+      await fixture.settings.load()
+      fixture.api.push(readyBackend(1))
+      await fixture.commands.execute('explorer.groupConnectionsByFolder', undefined, 'api')
+      const auth = { principal }
+      fixture.connections.accept({ id: uuid(11), targetId: uuid(1), server: 'srv-1', database: 'master', serverVersion: '16.0', generation: 1, authentication: auth }, optionsOf(1), uuid(1), auth, fixture.connections.beginConnect(optionsOf(1), 1, uuid(1))!)
+      fixture.connectionFolders.createFolder('Batch', folderAId)
+      for (const value of [1, 2, 3, 4]) fixture.connectionFolders.assignConnection(connectionFolderMemberKey({ options: optionsOf(value) }), folderAId)
+      const query = fixture.documents.newQuery('SELECT 1')
+      fixture.documents.update(query.id, { connectionId: uuid(11), targetId: uuid(1) })
+      const node = fixture.explorer.menuNode(fixture.explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'connectionFolder')!.id)!
+      const run = (command: 'explorer.connectFolder' | 'explorer.disconnectFolder') => fixture.commands.execute(command, { target: { kind: 'explorer', node } }, 'api')
+      await run('explorer.connectFolder')
+      await vi.waitFor(() => expect(fixture.api.connect).toHaveBeenCalledTimes(2))
+      const disconnecting = run('explorer.disconnectFolder')
+      await vi.waitFor(() => expect(fixture.disconnectPrompts.getSnapshot()).toBeDefined())
+      const waits = vi.spyOn(fixture.documents, 'subscribe')
+      answer.resolve()
+      await vi.waitFor(() => expect(waits).toHaveBeenCalled())
+      expect(states()).toEqual(['connected', 'connecting', 'connecting', 'disconnected'])
+      fixture.disconnectPrompts.answer(fixture.disconnectPrompts.getSnapshot()!.promptId, 'keep-tabs')
+      await disconnecting
+      await vi.waitFor(() => expect(states()).toEqual(['disconnected', 'disconnected', 'disconnected', 'disconnected']))
+      expect(fixture.api.connect).toHaveBeenCalledTimes(2)
+    } finally {
+      fixture.dispose()
+    }
+  })
+
   it('keys folder membership per profile so two profiles on the same server have independent folder assignment and reorder slots', () => {
     const salesKey = connectionFolderMemberKey({ options: { server: 'prod-sql', database: 'Sales', authentication: 'sql', username: 'app' } })
     const hrKey = connectionFolderMemberKey({ options: { server: 'prod-sql', database: 'HR', authentication: 'sql', username: 'app' } })
@@ -1240,7 +1283,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   })
 
-  it('keeps a running Connect Folder when Disconnect Folder is canceled or its review no longer holds, and ends it once the folder disconnects', async () => {
+  it.each(['no answer yet', 'an answer during the question', 'an answer while the folder disconnects, with nothing to ask'] as const)('keeps a running Connect Folder when Disconnect Folder is canceled or its review no longer holds, and ends it once the folder disconnects: %s', async answer => {
     const fixture = workbenchFixture({ startupReady: Promise.resolve() })
     const targetId = '11111111-1111-4111-8111-111111111111', handle = '00000000-0000-4000-8000-000000000010'
     const connected = { server: 'srv-one', database: 'master', authentication: 'windows' as const, trustServerCertificate: true }
@@ -1257,11 +1300,16 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       })
       let release!: () => void
       const gate = new Promise<void>(resolve => { release = resolve })
-      fixture.api.connect.mockImplementation(async () => { await gate; return { ok: false, error: 'Canceled.', code: 'CANCELLED' } })
+      const auth = { principal: { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' } }
+      fixture.api.connect.mockImplementation(async (_options, context) => {
+        await gate
+        return answer === 'no answer yet' ? { ok: false, error: 'Canceled.', code: 'CANCELLED' }
+          : { ok: true, value: { id: '00000000-0000-4000-8000-000000000020', targetId: context!.targetId, server: 'slow-srv', database: 'Sales', serverVersion: '16.0', generation: 1, authentication: auth } }
+      })
+      const slowState = () => fixture.connectionTargets.getSnapshot().find(target => 'server' in target.options && target.options.server === 'slow-srv')?.lifecycle.state
       await fixture.settings.load()
       fixture.api.push(readyBackend(1))
       await fixture.commands.execute('explorer.groupConnectionsByFolder', undefined, 'api')
-      const auth = { principal: { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' } }
       fixture.connections.accept({ id: handle, targetId, server: 'srv-one', database: 'master', serverVersion: '16.0', generation: 1, authentication: auth }, connected, targetId, auth, fixture.connections.beginConnect(connected, 1, targetId)!)
       fixture.connectionFolders.createFolder('Batch', folderAId)
       for (const options of [connected, slow.options]) fixture.connectionFolders.assignConnection(connectionFolderMemberKey({ options }), folderAId)
@@ -1273,18 +1321,44 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       await run('explorer.connectFolder')
       await vi.waitFor(() => expect(fixture.api.connect).toHaveBeenCalledTimes(1))
 
-      for (const [choice, edited] of [['cancel', false], ['keep-tabs', true], ['keep-tabs', false]] as const) {
+      /** The slow server connects at last, and waits for the disconnect to be over. */
+      const answerNow = async () => {
+        const waits = vi.spyOn(fixture.documents, 'subscribe')
+        release()
+        await vi.waitFor(() => expect(waits).toHaveBeenCalled())
+        expect(slowState()).toBe('connecting')
+      }
+      for (const [choice, edited] of [['cancel', false], ['keep-tabs', true]] as const) {
         const disconnecting = run('explorer.disconnectFolder')
         await vi.waitFor(() => expect(fixture.disconnectPrompts.getSnapshot()).toBeDefined())
         expect(fixture.disconnectPrompts.getSnapshot()!.folder).toBe('Batch')
-        expect(fixture.api.cancelConnectionRequests).not.toHaveBeenCalled()
         if (edited) fixture.documents.update(query.id, { name: 'Renamed.sql' })
         fixture.disconnectPrompts.answer(fixture.disconnectPrompts.getSnapshot()!.promptId, choice)
         await disconnecting
-        expect(fixture.connectionTargets.get(targetId)?.lifecycle.state).toBe(choice === 'cancel' || edited ? 'connected' : 'disconnected')
-        expect(fixture.api.cancelConnectionRequests).toHaveBeenCalledTimes(choice === 'cancel' || edited ? 0 : 1)
+        expect(fixture.connectionTargets.get(targetId)?.lifecycle.state).toBe('connected')
+        expect(fixture.api.cancelConnectionRequests).not.toHaveBeenCalled()
       }
+      const asks = answer !== 'an answer while the folder disconnects, with nothing to ask'
+      if (!asks) {
+        fixture.documents.update(query.id, { connectionId: undefined })
+        fixture.api.disconnect.mockImplementationOnce(async () => {
+          expect(fixture.api.cancelConnectionRequests).toHaveBeenCalledOnce()
+          release()
+          return { ok: true, value: { disconnected: true } }
+        })
+      }
+      const disconnecting = run('explorer.disconnectFolder')
+      if (asks) {
+        await vi.waitFor(() => expect(fixture.disconnectPrompts.getSnapshot()).toBeDefined())
+        if (answer === 'an answer during the question') await answerNow()
+        fixture.disconnectPrompts.answer(fixture.disconnectPrompts.getSnapshot()!.promptId, 'keep-tabs')
+      }
+      await disconnecting
+      expect(fixture.connectionTargets.get(targetId)?.lifecycle.state).toBe('disconnected')
+      expect(fixture.api.cancelConnectionRequests).toHaveBeenCalled()
       release()
+      await vi.waitFor(() => expect(slowState()).not.toBe('connecting'))
+      expect(slowState()).not.toBe('connected')
     } finally {
       fixture.dispose()
     }

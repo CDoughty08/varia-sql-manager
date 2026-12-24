@@ -105,7 +105,7 @@ describe('BackendBanner single-crash Copy details', () => {
     expect(chip()?.getAttribute('data-has-notice')).toBe('true')
     // The report stays behind the chip until it is dismissed.
     await act(async () => { chip()!.click() })
-    expect(popover()?.textContent).toContain('No connection is lost any more.')
+    expect(popover()?.textContent).toContain('This connection no longer needs reconnecting.')
     // The notice's icon stands where the dot was, not beside it, so the text and the segments after it do not move.
     expect([!!chip()!.querySelector('.backend-status-notice-icon'), !!chip()!.querySelector('.status-dot')]).toEqual([true, false])
     await press('Dismiss')
