@@ -69,7 +69,7 @@ export function plan({ cpus, build = false, skip = [], platform = process.platfo
   const ssisHost = platform === 'win32' ? [{ gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }] : []
   return wide
     ? { all: [...typecheck, ...viteBuild, 'vitest', dotnet, remoteHost, ...ssisHost] }
-    : { all: [{ chain: [...typecheck, 'vitest'] }, { chain: [dotnet, remoteHost, ...ssisHost, ...viteBuild] }] }
+    : { all: ['vitest', { chain: [dotnet, remoteHost, ...ssisHost, ...typecheck, ...viteBuild] }] }
 }
 
 /**
