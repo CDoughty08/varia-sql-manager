@@ -528,7 +528,8 @@ try {
   // The preview's place is kept from the start: the row pressed first is still under the pointer when a slow double-click's
   // second press comes, and it opens the run.
   await expect(page.getByRole('region', { name: 'Execution preview', exact: true })).toContainText('No execution selected')
-  const pressed = grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^102$/ }) }).locator(gridPart.cell).nth(1)
+  const pressed = grid().locator(gridPart.cell, { hasText: /^102$/ })
+  await expect(pressed).toBeVisible()
   const target = await pressed.boundingBox()
   const at = [target.x + target.width / 2, target.y + target.height / 2]
   await page.mouse.click(...at)
