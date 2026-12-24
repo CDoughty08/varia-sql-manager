@@ -480,9 +480,13 @@ try {
   await pageTabs.filter({ hasText: 'Activity Monitor' }).click()
   await expect(livePill(documentFrame(page, 'Activity Monitor'))).toContainText('Live')
   await expect(pageTabs).toHaveCount(2)
+  // Everything this loss took is back. crash-server, still offline from a loss dismissed earlier, does not hold the notice open.
+  await expect(lostServerRows(page).filter({ hasText: 'crash-server' })).toHaveCount(1)
+  await expect(banner()).toHaveCount(0)
   // In SSIS Studio, never used yet, Dismiss gives the focus to the workspace too.
   const workspaces = page.getByRole('tablist', { name: 'Workspace Switcher' })
   await workspaces.getByRole('tab', { name: 'SSIS Studio' }).click()
+  await backendReady(page, 'fake').click()
   await banner().getByRole('button', { name: 'Dismiss', exact: true }).click()
   await expect(banner()).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => document.activeElement?.closest('[data-workspace]')?.getAttribute('data-workspace'))).toBe('ssis')
