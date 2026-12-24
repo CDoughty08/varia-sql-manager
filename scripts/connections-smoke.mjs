@@ -243,14 +243,14 @@ try {
   await dialogClosed(connectWin, 'Connect')
   expect(JSON.parse(await readFile(workbenchProfile(profile, 'mssql-connections.json'), 'utf8')).profiles.some(item => item.options.server === 'label-server')).toBe(false)
   dialog = await open()
-  await expect(dialog.getByText('recent-server', { exact: true })).toBeVisible()
+  await expect(savedConnections(dialog, 'recent-server')).toBeVisible()
   await dialog.getByRole('button', { name: 'Favorite recent-server', exact: true }).click()
   // Favoriting moves it from Recent Connections to Favorites, leaving a single row.
   await expect(dialog.getByRole('button', { name: 'Unfavorite recent-server', exact: true })).toHaveCount(1)
   await expect(dialog.getByRole('button', { name: 'Unfavorite recent-server', exact: true })).toBeFocused()
-  await expect(dialog.locator('details').first().getByText('recent-server', { exact: true })).toBeVisible()
+  await expect(savedConnections(dialog.locator('details').first(), 'recent-server')).toBeVisible()
   await dialog.getByLabel('Filter connections').fill('not-a-match')
-  await expect(dialog.getByText('recent-server', { exact: true })).toHaveCount(0)
+  await expect(savedConnections(dialog, 'recent-server')).toHaveCount(0)
   await dialog.getByLabel('Filter connections').fill('')
   // Connect v2: saved connections on the left, the form on the right, one bounded size.
   expect(await layout(dialog)).toEqual({ size: true, sideBySide: true, connectInside: true, failureAtConnect: null })
