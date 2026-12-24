@@ -938,12 +938,13 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       const afterLeft = parseFloat(card().style.left)
       expect(afterLeft).toBeGreaterThan(beforeLeft + 100)
 
-      // The card ends above the status bar, beside a row and beside a name in an editor.
+      // The card ends above the status bar, beside a row and below a name in an editor.
       const bottom = () => parseFloat(card().style.top) + parseFloat(card().style.height)
       expect(bottom()).toBe(500 - 8)
       act(() => { peek.close() })
       mount(createElement(WorkbenchProvider, { workbench, children: createElement(PeekCard, { placement: 'editor' }) }))
-      act(() => { peek.peekAt(tableNode, { document, rect: () => ({ left: 400, top: 380, right: 460, bottom: 398 }), watch: () => () => {}, focus: () => {} }, 'keyboard') })
+      act(() => { peek.peekAt(tableNode, { document, rect: () => ({ left: 400, top: 100, right: 460, bottom: 118 }), watch: () => () => {}, focus: () => {} }, 'keyboard') })
+      expect(parseFloat(card().style.top)).toBeGreaterThan(118)
       expect(bottom()).toBeLessThanOrEqual(500 - 8)
     } finally {
       raf.mockRestore()

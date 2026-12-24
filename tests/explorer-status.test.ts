@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiResult, ResultDescriptor } from '../src/shared/contracts'
 import { bigQueryStatusChipKinds, statusChipKinds } from '../src/shared/explorer/catalog'
-import { agentChips, agentXpsSublabel, bigQueryChips, databaseChips, serverChips, statusChipDocs } from '../src/shared/explorer/status'
+import { agentChips, agentJobChips, agentXpsSublabel, bigQueryChips, databaseChips, loginChips, queryStoreChips, serverChips, ssisCatalogChips, ssisContainerChips, ssisPackageChips, statusChipDocs } from '../src/shared/explorer/status'
 import { liveProbes, liveSources } from '../src/shared/live/catalog'
 import type { LiveEnd, LiveEvent, LiveSubscribeParams, LiveTick } from '../src/shared/live/schema'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import { explorerContribution } from '../src/renderer/src/contributions/explorer'
+import { toneIcons } from '../src/renderer/src/kit/StatusPill'
 import { ExplorerStatusService, onlineStatus, rowStatus, statusKey } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { LiveService, liveServiceLimits, type PageVisibility } from '../src/renderer/src/live/LiveService'
 import type { LivePatch, LiveStream, ResultHandle, RowWindow } from '../src/renderer/src/results/ResultClient'
@@ -52,6 +53,22 @@ describe('Object Explorer status chips', () => {
     expect(databaseChips(row({ state: 1 }), { name: 'Sales', command: 'RESTORE DATABASE', percent: 42 })[0].value).toBe('42 %')
     expect(databaseChips(row({ state: 1 }))[0].value).toBeUndefined()
     expect(serverChips(1200, [{ name: 'AG1', health: 2, role: 1 }]).map(chip => chip.value)).toEqual(['1,200', undefined])
+  })
+  it('gives every chip a glyph, which is all a narrow row shows of it', () => {
+    const progress = { name: 'Sales', command: 'RESTORE DATABASE', percent: 42 }
+    const job = (status: string | null, lastOutcome: string | null = null) => agentJobChips({ enabled: 'Yes', status, step: null, lastOutcome }, true).chips
+    const ssisPackage = (status: number, lastFailed = false) => ssisPackageChips({ folder: 'F', project: 'P', package: 'A.dtsx', status, executionId: 1, tasksDone: 0, tasksTotal: 0, lastFailed })
+    const groups: ReturnType<typeof databaseChips>[] = [
+      ...[1, 2, 3, 4, 5, 6, 7, 10, 42].flatMap(state => [databaseChips(row({ state })), databaseChips(row({ state }), progress)]),
+      databaseChips(row(), progress), databaseChips(row({ readOnly: true, userAccess: 1 })), databaseChips(row({ standby: true, userAccess: 2 })),
+      ...[0, 1, 2].map(health => serverChips(1, [{ name: 'AG1', health, role: 1 }], 1)), bigQueryChips(1),
+      ...[1, 2, 3, 5, 6, 7].map(state => [...agentChips({ xps: 1, state }, 1).chips]),
+      ...['Executing', 'Waiting for worker thread', 'Performing completion actions', 'Between retries', 'Suspended'].map(status => [...job(status)]), [...job('Idle', 'Failed')],
+      ssisCatalogChips(1, 1), ssisContainerChips(1, 0, 'F'), ssisContainerChips(0, 1, 'F'), ...[2, 5, 8].map(status => ssisPackage(status)), ssisPackage(0, true),
+      loginChips('noAccess'), loginChips('disabled'), ...['Enabled', 'Read-only database', 'Off'].map(queryStoreChips)
+    ]
+    expect(groups.filter(chips => !chips.length)).toEqual([])
+    expect(groups.flat().filter(chip => !(chip.icon ?? toneIcons[chip.tone])).map(chip => chip.label)).toEqual([])
   })
   it('gives a BigQuery connection\'s node a chip for the principal\'s running jobs, none while none runs', () => {
     expect(bigQueryChips(undefined)).toEqual([])

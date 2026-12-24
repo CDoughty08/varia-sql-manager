@@ -17,7 +17,7 @@ const object = (value: ObjectRef, label: string, hasChildren = true): ExplorerNo
 const ok = (nodes: ExplorerNode[]): ApiResult<ExplorerChildrenResult> => ({ ok: true, value: { nodes, elapsedMs: 1, total: nodes.length } })
 
 /**
- * A backend that groups as the real one does: AppData has dbo.Orders, hr.People and the database trigger audit. Grouped,
+ * A backend that groups as the real one does: AppData has dbo.Orders, hr.People, dbo.Ship and the database trigger audit. Grouped,
  * the database keeps Programmability (Database Triggers only) and lists its schemas; a schema row has Tables and
  * Programmability (Stored Procedures), and its Tables lists that schema's tables by name alone.
  */
@@ -46,6 +46,7 @@ function fakeBackend() {
       }
       case 'programmability': return ok(owner.kind === 'schema' ? [folder(owner, 'storedProcedures')]
         : params.groupBySchema ? [folder(owner, 'databaseTriggers')] : [folder(owner, 'storedProcedures'), folder(owner, 'databaseTriggers')])
+      case 'storedProcedures': return ok([object({ kind: 'procedure', database: 'AppData', schema: 'dbo', name: 'Ship' }, 'dbo.Ship')])
       case 'databaseTriggers': return ok([object({ kind: 'databaseTrigger', database: 'AppData', name: 'audit' }, 'audit', false)])
       default: return ok([])
     }
@@ -148,6 +149,8 @@ describe('Object Explorer: Group by Schema', () => {
     await f.open('a.example', 'Databases', 'AppData', 'Programmability', 'Stored Procedures')
     f.explorer.select(f.find('hr.People'))
     const flat = f.labels()
+    // Programmability is in both arrangements: its own open folders come back too.
+    expect(flat).toContain('          dbo.Ship')
     await regroup(true)
     expect(selected()).toBe('AppData')
     await f.open('a.example', 'Databases', 'AppData', 'hr', 'Tables')

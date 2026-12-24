@@ -65,7 +65,7 @@ export function databaseChips(row: DatabaseStatusRow | undefined, progress?: Pro
     // or mirroring secondary) can wait for months, and nothing is running then.
     chips.push({
       id: 'state', tone: base.tone, label: running ? `${base.label} ${running}` : base.label, words: running ? `${base.words} ${running}` : base.words,
-      title: running ? `${base.title} ${progress!.command}: ${running} done.` : base.title, ...running ? { value: running } : base.tone === 'running' ? { icon: 'history' as const } : base.icon ? { icon: base.icon } : {}
+      title: running ? `${base.title} ${progress!.command}: ${running} done.` : base.title, ...running ? { value: running } : base.tone === 'running' ? { icon: 'history' as const } : {}, ...base.icon ? { icon: base.icon } : {}
     })
   }
   if (row?.standby) chips.push({ id: 'readOnly', tone: 'warning', label: 'STANDBY', words: 'Standby, read-only', title: 'The database is a log-shipping standby: read-only between log restores.', icon: 'lock' })
@@ -307,7 +307,7 @@ export function queryStoreChips(sublabel: string | undefined): StatusChip[] {
     case 'Read-only database':
       return [{ id: 'queryStore', tone: 'warning', label: 'Read-only database', words: 'Query Store Read-only database', title: 'Query Store is enabled on a read-only database. Open the dashboard to read its live operation mode.' }]
     case 'Off':
-      return [{ id: 'queryStore', tone: 'neutral', label: 'Off', words: 'Query Store Off', title: 'Query Store is turned off for this database.' }]
+      return [{ id: 'queryStore', tone: 'neutral', label: 'Off', words: 'Query Store Off', title: 'Query Store is turned off for this database.', icon: 'circle-slash' }]
     default:
       return []
   }
