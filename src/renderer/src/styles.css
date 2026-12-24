@@ -5410,8 +5410,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ratio-bar-legend-value { color: var(--varia-foreground); font-weight: 600; }
 @media (forced-colors: active) {
   .inspector-pane-flow .property-field-control > select:focus-visible, .inspector-pane-flow select.property-input:focus-visible { outline-color: Highlight; }
-  /* Forced colors paint every border, the transparent ones included, so the chosen tab is filled and the others lose their line. */
-  .page-tab:not([aria-selected="true"]) { border-bottom-color: Canvas; }
+  /* Forced colors paint every border, the transparent ones included, so the chosen tab is filled and the others give their line's
+     room to padding. Nor do they fill on hover: a tab may lie over the line below its strip. */
+  .page-tab:not([aria-selected="true"]), .page-tab:not([aria-selected="true"]):hover:not(:disabled) { padding-bottom: 2px; border-bottom-width: 0; background: transparent; }
   .page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover:not(:disabled) { forced-color-adjust: none; border-bottom-color: Highlight; background: Highlight; color: HighlightText; }
   .page-tab[aria-selected="true"]:focus-visible { outline: 2px solid HighlightText; outline-offset: -4px; }
   .page-tab[aria-selected="true"] > .inspector-tab-count { color: inherit; }

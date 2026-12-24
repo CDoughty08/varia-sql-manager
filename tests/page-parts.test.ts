@@ -173,8 +173,13 @@ describe('tabs', () => {
     const look = (...states: string[]) => { const style = computed(['button', ...states], true); return ['background-color', 'color', 'border-bottom-color', 'forced-color-adjust'].map(property => style.get(property)) }
     const chosen = ['.page-tab', '[aria-selected="true"]'], hovered = [':hover', ':not(:disabled)']
     expect([look(...chosen), look(...chosen, ...hovered)]).toEqual(Array(2).fill(['Highlight', 'HighlightText', 'Highlight', 'none']))
-    // Forced colors paint a transparent border, so the others' line takes the background's color.
-    expect(look('.page-tab', ':not([aria-selected="true"])')[2]).toBe('Canvas')
+    // Forced colors paint a transparent border, so the others have none. Padding keeps its room, and nothing of theirs covers the line below the Connect window's strip.
+    const other = ['.page-tab', ':not([aria-selected="true"])']
+    for (const states of [other, [...other, ...hovered]]) {
+      const style = computed(['button', ...states], true)
+      expect(['border-bottom-width', 'padding-bottom', 'background-color'].map(property => style.get(property)), states.join('')).toEqual(['0', '2px', 'transparent'])
+    }
+    expect(declared('.page-tab', 'border-bottom')).toBe('2px solid transparent')
     // Inside the fill, where the ring's color shows: at its edge it would run into the page's background.
     const focused = computed(['button', ...chosen, ':focus-visible'], true)
     expect([focused.get('outline-color'), focused.get('outline-offset')]).toEqual(['2px solid HighlightText', '-4px'])
