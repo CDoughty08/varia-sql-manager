@@ -65,8 +65,8 @@ server with no Agent (Express, the cloud editions) answers `NOT_SUPPORTED` witho
 (916) gets a profile with no role and no msdb permission, whose server facts a second read at server scope fills in.
 
 The renderer derives the login's role from it (`agentRoleOf`: sysadmin, operator, reader, user, none; unknown before the
-read, profileFailed after a failed one). The context keys `agentRole` (Object Explorer's menu) and
-`explorerSelectionAgentRole` carry it for Agent nodes.
+read, profileFailed after a failed one). Object Explorer's menus do not read it: they open without waiting for the role,
+and the document an item opens says what the login may do.
 
 | Login | Object Explorer lists | May do |
 | --- | --- | --- |
@@ -804,9 +804,10 @@ jobs and schedules dashed.
 
 `agentAlert`, `agentOperator` and `agentOperators` (docs/object-actions.md). An alert or operator opens in its own tab
 from its node (Enter, double-click or Properties) or the palette. New Alert… and New Operator… are on the Alerts and
-Operators folders, their rows and the palette, and create nothing until Create. Alerts are SQL Server on Windows only
-(`NOT_SUPPORTED` on Linux and Managed Instance). Only sysadmin writes alerts and operators, so the documents open
-read-only for the other roles.
+Operators folders, their rows, the Agent node's New submenu and the palette, and create nothing until Create. Alerts are
+SQL Server on Windows only (`NOT_SUPPORTED` on Linux and Managed Instance). Only sysadmin writes alerts and operators, so
+the documents open read-only for the other roles. The menu items show for every login: below sysadmin the Alerts folder's
+Add Recommended Alerts… opens Operators and Notifications read-only and reports the reason.
 
 Save sends only what changed as one batch in one transaction (`AgentSql.ObjectBatch`). An existing object's batch opens
 with its identity guard (name and id; 50010 `NOT_FOUND` when it was replaced), and a refusal names the call that failed,
@@ -1082,7 +1083,7 @@ dialogs. SSMS's names, order and mnemonics are kept wherever Varia has the verb.
 | Surface | SSMS 2022 | Varia |
 | --- | --- | --- |
 | Agent node | After the server's folders; children Jobs, Job Activity Monitor, Alerts, Operators, Proxies, Error Logs | Same order and names; which children show follows the login's Agent role; Managed Instance has no Alerts or Proxies |
-| Agent node menu | New › Job…, Alert…, Operator…, Proxy…, Schedule…; Start, Stop, Restart; View History; Properties | Same items but New › Alert… and Operator… ([not shown yet](#not-built-yet)), grouped differently (Job Activity Monitor, Agent Overview and View History after New, then Start, Stop and Restart) |
+| Agent node menu | New › Job…, Alert…, Operator…, Proxy…, Schedule…; Start, Stop, Restart; View History; Properties | Same items, grouped differently (Job Activity Monitor, Agent Overview and View History after New, then Start, Stop and Restart) |
 | Jobs folder menu | New Job…, Manage Schedules, View History | Same (Manage Schedules opens the Schedules document) |
 | Job menu | New Job…, Script Job as, Start Job at Step…, Stop Job, Enable/Disable, View History, Rename, Delete, Properties | Same names, grouped as Varia's menus are, plus Create Job Like This…, Compare Job Across Servers… and Copy Job to Server… |
 | Job Activity Monitor node | Double-click or View Job Activity opens it | Double-click, Enter or Job Activity Monitor opens it, one per server |
@@ -1121,10 +1122,7 @@ dialogs. SSMS's names, order and mnemonics are kept wherever Varia has the verb.
   Connection pages, and Error Logs' Configure.
 - Editing a WMI alert's condition.
 - New Job templates.
-- The login's Agent role in Object Explorer's menus: the `agentRole` and `explorerSelectionAgentRole` context keys are
-  always empty. So the tree's job, alert and operator verbs are not greyed by role, and the items that need
-  `agentRole == 'sysadmin'` never show: the Agent node's New › Alert… and New › Operator…, and the Alerts folder's Add
-  Recommended Alerts… (the folders' New items and the palette have them).
+- Greying the tree's job, alert and operator verbs by the login's Agent role, which Object Explorer's menus do not read.
 - Checking an operator's pager duty against the job's schedules.
 - Usual time per pass in Flow: a step a loop ran twice counts both passes in its usual time.
 - Script As goldens from SSMS: a job's script is compared with SMO's own `Job.Script` instead.

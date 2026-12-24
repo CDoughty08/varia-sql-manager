@@ -496,7 +496,14 @@ try {
   expect(alertSave.agentAlert.jobId).toBeTruthy()
   expect(alertSave.agentObjectId).toBeUndefined()
   await page.screenshot({ path: 'artifacts/agent-alert-dark.png' })
-  console.log('New alert passed: the job document opens New Alert for the job, and Create adds it with its operator.')
+  // The Agent node's New submenu opens both documents too; an untouched one closes at once.
+  for (const [item, title] of [['Alert…', 'New Alert'], ['Operator…', 'New Operator']]) {
+    await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], ['New', item])
+    await expect(documentTab(page, title)).toHaveAttribute('aria-selected', 'true')
+    await closeDocumentButton(page, title).click()
+    await expect(documentTab(page, title)).toHaveCount(0)
+  }
+  console.log('New alert passed: the job document opens New Alert for the job, Create adds it with its operator, and the Agent node\'s New opens New Alert and New Operator.')
 
   step = 'operators grid'
   // The palette opens the grid; a cell click cycles its methods, Save sends that alert's change with its id, and Send test e-mail runs at once.
