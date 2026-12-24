@@ -12,6 +12,8 @@ import { ConnectionService } from '../src/renderer/src/services/connections'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { contextRecord } from '../src/shared/commands/context-keys'
+import { focusFirst } from '../src/renderer/src/core/focus'
+import { focusDocumentAfter } from '../src/renderer/src/kit/focus-lost'
 import { backendApi, connectionInfo, readyBackend } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -114,6 +116,31 @@ describe('BackendBanner single-crash Copy details', () => {
     expect([popover()?.dataset.tone, chip()?.querySelector('.status-dot')?.className]).toEqual(['warning', 'status-dot warning'])
     await act(async () => { api.push({ status: 'failed', reason: 'crashLoop', message: 'm', details: 'd' }) })
     expect([popover()?.dataset.tone, chip()?.querySelector('.status-dot')?.className]).toEqual(['error', 'status-dot error'])
+  })
+
+  it('gives the focus back when the page in front takes none of its own, as Query Store', async () => {
+    const layer = document.createElement('div'), banner = document.body.appendChild(document.createElement('button'))
+    layer.innerHTML = '<div class="dv-tab" tabindex="0"><span data-tab-id="store"></span></div><button hidden style="display: none"></button><button id="row"></button><textarea></textarea>'
+    document.body.append(layer)
+    cleanups.push(() => { layer.remove(); banner.remove() })
+    const tab = layer.querySelector<HTMLElement>('.dv-tab')!, row = layer.querySelector<HTMLElement>('#row')!, editor = layer.querySelector('textarea')!
+    const lose = async (remembered?: HTMLElement, focusActive = () => {}) => {
+      banner.focus()
+      focusDocumentAfter(() => layer, { getSnapshot: () => ({ activeId: 'store' }) as never, focusActive }, () => remembered)
+      await vi.waitFor(() => expect(document.activeElement).not.toBe(banner))
+      return document.activeElement
+    }
+    expect(await lose()).toBe(tab)
+    expect(await lose(row)).toBe(row)
+    // What was focused before is gone, or hidden.
+    expect(await lose(document.createElement('button'))).toBe(tab)
+    expect(await lose(row, () => editor.focus())).toBe(editor)
+    // A candidate that takes no focus is passed over, whatever had the focus before.
+    banner.focus()
+    const span = layer.querySelector<HTMLElement>('span')!
+    span.focus = () => {}
+    expect(focusFirst([span, row])).toBe(true)
+    expect(document.activeElement).toBe(row)
   })
 })
 

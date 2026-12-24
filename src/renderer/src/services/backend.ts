@@ -32,7 +32,7 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
   /** The newest generation whose loss has been counted, so a state seen twice is counted once. */
   private counted = 0
   /** Targets of the noticed losses that are not live again yet. */
-  private lost = new Set<string>()
+  private readonly lost = new Set<string>()
   private readonly unsubscribe: () => void
   private readonly stopFollowing: () => void
   constructor(private readonly api: BackendApi, private readonly connections: Pick<ConnectionService, 'markLostBefore' | 'getSnapshot' | 'subscribe'>) {
@@ -69,7 +69,10 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
       if (updated && updated !== notice.details) notice = { ...notice, details: updated }
     }
     this.connections.markLostBefore(liveGeneration(state))
-    if (noticed) this.lost = new Set(this.connections.getSnapshot().filter(connection => connection.inExplorer !== false && (connection.lifecycle ? connection.lifecycle.state === 'lost' : connection.lost)).map(connection => connection.targetId ?? connection.id))
+    // Added to those an earlier loss still waits for, as the notice adds the losses up.
+    if (noticed) for (const connection of this.connections.getSnapshot()) {
+      if (connection.inExplorer !== false && (connection.lifecycle ? connection.lifecycle.state === 'lost' : connection.lost)) this.lost.add(connection.targetId ?? connection.id)
+    }
     this.publish({ state, notice })
   }
   /** A failed or running reconnect leaves its target waiting: only a live connection, or its removal, settles it. */
@@ -83,7 +86,10 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
     }
     if (!this.lost.size) this.publish({ state, notice: { ...notice, recovered: true } })
   }
-  dismiss(): void { if (this.getSnapshot().notice) this.publish({ state: this.getSnapshot().state }) }
+  dismiss(): void {
+    this.lost.clear()
+    if (this.getSnapshot().notice) this.publish({ state: this.getSnapshot().state })
+  }
   /** Resolves to whether the backend restarted (the user can cancel main's confirmation). */
   async restart(): Promise<boolean> {
     const result = await this.api.restartBackend()

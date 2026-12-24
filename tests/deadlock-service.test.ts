@@ -326,6 +326,35 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     notifications.dispose()
   })
 
+  it('follows its server to a new connection, and never to another server', async () => {
+    const fixture = workbenchFixture()
+    const targetId = '00000000-0000-4000-8000-000000000001', first = '00000000-0000-4000-8000-000000000010', second = '00000000-0000-4000-8000-000000000011'
+    const options = { server: 'srv', database: '', authentication: 'windows' as const, trustServerCertificate: true }, auth = { principal: { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' } }
+    const accept = (id: string, generation: number) => fixture.connections.accept({ ...connectionInfo(id), generation, targetId, authentication: auth }, options, targetId, auth, fixture.connections.beginConnect(options, generation, targetId)!)
+    try {
+      accept(first, 1)
+      const tab = fixture.deadlocks.open(first)
+      await vi.waitFor(() => expect(fixture.deadlocks.get(tab)?.loading).toBe(false))
+      expect(fixture.documents.canFollowTarget(tab, targetId)).toBe(true)
+      expect(fixture.documents.canFollowTarget(tab, '00000000-0000-4000-8000-000000000002')).toBe(false)
+      // A connection of another server does not take the page over.
+      fixture.connect(connectionInfo('00000000-0000-4000-8000-000000000012'))
+      fixture.documents.update(tab, { connectionId: '00000000-0000-4000-8000-000000000012' })
+      expect(fixture.deadlocks.get(tab)?.connectionId).toBe(first)
+
+      fixture.connections.markLostBefore(2)
+      accept(second, 2)
+      fixture.documents.update(tab, { connectionId: second })
+      expect(fixture.deadlocks.get(tab)?.connectionId).toBe(second)
+      await vi.waitFor(() => expect(fixture.api.deadlocksList).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: second })))
+      expect(fixture.deadlocks.open(second)).toBe(tab)
+      fixture.documents.close(tab)
+      expect(fixture.documents.canFollowTarget(tab, targetId)).toBe(false)
+    } finally {
+      fixture.dispose()
+    }
+  })
+
   it('DeadlockDocument renders a selector for multi-deadlock <deadlock-list> files and switches graphs', async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     const fixture = workbenchFixture()

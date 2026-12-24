@@ -306,12 +306,14 @@ export function explorerContribution({ commands, documents, connections, explore
         if (!disconnectCoordinator) return
         const node = nodeOf(args)
         if (!node?.connectionFolderId) return
-        cancelFolderConnect(node.connectionFolderId)
-        const targetIds = explorer.folderServerNodes(node.connectionFolderId)
+        const folderId = node.connectionFolderId
+        const targetIds = explorer.folderServerNodes(folderId)
           .filter(server => !server.lost && !!server.targetId)
           .map(server => server.targetId!)
-        if (!targetIds.length) return
-        const outcomes = await disconnectCoordinator.disconnectMany(targetIds, connectionFolders?.getSnapshot().folders.find(folder => folder.id === node.connectionFolderId)?.name ?? node.label)
+        if (!targetIds.length) { cancelFolderConnect(folderId); return }
+        const outcomes = await disconnectCoordinator.disconnectMany(targetIds, connectionFolders?.getSnapshot().folders.find(folder => folder.id === folderId)?.name ?? node.label)
+        // Only a Disconnect that went ahead ends a running Connect Folder: Cancel, or a refusal, changes nothing.
+        if ([...outcomes.values()].some(({ status }) => status === 'disconnected' || status === 'not-connected' || status === 'failed')) cancelFolderConnect(folderId)
         let firstError: string | undefined
         let firstWarning: string | undefined
         for (const outcome of outcomes.values()) {

@@ -980,6 +980,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     })
   })
   const bigQueryPlans = new BigQueryPlanService(documents, {
+    targetIdOf,
     api,
     revealDocument: id => editorGroups.revealDocument(id),
     unavailable: () => notifications.notify({ severity: 'info', message: 'No execution plan is available for this BigQuery job.' }),
@@ -1042,7 +1043,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const suspendSnapshots = new SuspendSnapshotService(api, {
     onWarning: message => notifications.notify({ severity: 'warning', key: 'agent.suspendSnapshots.warning', message })
   })
-  const deadlocks = new DeadlockService(documents, connections, api, notifications)
+  const deadlocks = new DeadlockService(documents, connections, api, notifications, targetIdOf, id => focusLater(() => {
+    const root = findInWindows(`[data-deadlocks-document="${CSS.escape(id)}"]`)
+    ;(root?.querySelector<HTMLElement>('[role="option"][tabindex="0"]') ?? root?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus()
+  }))
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     starts,
@@ -1145,7 +1149,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
   const bigQueryProperties = new BigQueryPropertiesService({
-    api, documents, connections, results, scriptingOptions,
+    api, documents, connections, results, scriptingOptions, targetIdOf,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-bigquery-properties="${CSS.escape(id)}"]`)
@@ -1161,7 +1165,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }),
     focusQueryEditor: () => focusLater(() => documents.focusActive())
   })
-  const queryStore = new QueryStoreService({ documents, connections, targetIdOf, notifications, files })
+  const queryStore = new QueryStoreService({
+    documents, connections, targetIdOf, notifications, files,
+    // Its queries, or its View while it has none to show; the first control of a plan comparison.
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-query-store="${CSS.escape(id)}"], [data-plan-comparison="${CSS.escape(id)}"]`)
+      ;(root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('select, button:not(:disabled)'))?.focus()
+    })
+  })
   const jobDiff = new JobDiffService({
     api, documents, connections, quickInput, notifications,
     onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => {

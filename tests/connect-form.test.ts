@@ -68,6 +68,13 @@ describe('Connect dialog v2 form', () => {
     expect(valueOf('.connect-dialog .connect-note-row', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6 + var(--varia-space-1))')
     expect(valueOf('.connect-folder-note', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6)')
     expect(valueOf('.connect-form-scroll', 'scrollbar-gutter')).toBe('stable')
+    // Every note a line can show is stacked there unseen, so the line is as tall as the tallest in a narrow form too.
+    expect([valueOf('.connect-note-space', 'display'), valueOf('.connect-note-space > *', 'grid-area')]).toEqual(['grid', '1 / 1'])
+    expect([valueOf('.connect-note-space > [data-note]::before', 'content'), valueOf('.connect-note-space > [data-note]::before', 'visibility')]).toEqual(['attr(data-note)', 'hidden'])
+  })
+  it('scrolls the password panel\'s buttons into view with the panel\'s own edge below them', () => {
+    expect(valueOf('.connect-change-password-actions', 'scroll-margin-bottom')).toBe('calc(var(--varia-space-3) + 1px)')
+    expect(valueOf('.connect-change-password', 'padding')).toBe('var(--varia-space-3)')
   })
   it('gives every warning note the warning color', () => {
     expect(valueOf('.field-note[data-tone="warning"]', 'color')).toBe('var(--varia-warningForeground)')

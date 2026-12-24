@@ -681,6 +681,23 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(bigQueryJobPlan).toHaveBeenCalledOnce()
   })
 
+  it('follows its project to a new connection, so its tab reloads there and opens again', () => {
+    const documents = planDocuments(), moved: Record<string, string> = {}
+    const targets: Record<string, string> = { old: 'target-1', next: 'target-1', other: 'target-2' }
+    const service = new BigQueryPlanService({ ...documents, get: id => ({ id, connectionId: moved[id] ?? 'old' }) as never }, { targetIdOf: id => targets[id] })
+    cleanups.push(() => service.dispose())
+    const tab = service.open({ connectionId: 'old', jobId: 'job_1', location: 'US' })
+    expect([service.canFollowTarget(tab, 'target-1'), service.canFollowTarget(tab, 'target-2')]).toEqual([true, false])
+    const move = (connectionId: string) => { moved[tab] = connectionId; documents.activate(tab) }
+    move('other')
+    expect(service.get(tab)?.connectionId).toBe('old')
+    move('next')
+    expect(service.get(tab)?.connectionId).toBe('next')
+    expect(service.open({ connectionId: 'next', jobId: 'job_1', location: 'US' })).toBe(tab)
+    service.closed(tab)
+    expect(service.canFollowTarget(tab, 'target-1')).toBe(false)
+  })
+
   it('delegates BigQueryPlanService.focus to its focus handler and exposes availableViews / hasBigQueryPlan accurately', () => {
     const focusSpy = vi.fn()
     const documents = planDocuments()

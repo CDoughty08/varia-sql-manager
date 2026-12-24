@@ -11,6 +11,7 @@ import type { Disposable, ExternalStore } from '../core/types'
 import type { ExplorerMenuNode } from '../menus/targets'
 import type { ResultsService } from '../results/ResultsService'
 import { isLiveConnection, type ConnectionAvailability } from '../services/connection-availability'
+import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import { hasDefinitionTab, isBigQueryTabAvailable, supportsPreviewTab, type BigQueryPropertiesTabId } from './bigquery-properties-format'
 
@@ -81,9 +82,9 @@ export interface BigQueryPropertiesView {
 
 export interface BigQueryPropertiesSnapshot { readonly views: Readonly<Record<string, BigQueryPropertiesView>> }
 
-export interface BigQueryPropertiesOptions {
+export interface BigQueryPropertiesOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'bigQueryProperties'> & Partial<Pick<VariaApi, 'explorerCancel' | 'scriptObjects' | 'cancelScripting' | 'execute' | 'cancel'>>
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider'> & Partial<Pick<DocumentService, 'activate'>>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider'> & Partial<Pick<DocumentService, 'activate' | 'get' | 'subscribe'>>
   readonly connections?: ExternalStore<readonly (ConnectionAvailability & { readonly id: string })[]>
   readonly results?: Pick<ResultsService, 'begin' | 'finish' | 'release'>
   readonly scriptingOptions?: ExternalStore<{ readonly options: ScriptingOptions }>
@@ -146,6 +147,8 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
   readonly saves = false
   private readonly registration: Disposable
   private readonly unsubscribeConnections?: () => void
+  private readonly unsubscribeDocuments?: () => void
+  private readonly targetBindings: CustomDocumentTargets
   private readonly requests = new Map<string, string>()
   private readonly ddlFlights = new Map<string, DdlFlight>()
   private readonly previewRuns = new Map<string, PreviewRun>()
@@ -155,8 +158,10 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
   constructor(private readonly o: BigQueryPropertiesOptions) {
     super({ views: {} })
     this.newId = o.newId ?? (() => crypto.randomUUID())
+    this.targetBindings = new CustomDocumentTargets(o)
     this.registration = o.documents.registerProvider(this)
     this.unsubscribeConnections = o.connections?.subscribe(() => this.connectionsChanged())
+    this.unsubscribeDocuments = o.documents.subscribe?.(() => this.followTabs())
   }
 
   /** Whether `node` has BigQuery Properties: a table, snapshot, clone, view, materialized view, external table, routine or dataset. */
@@ -219,6 +224,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     const shortName = namePoints.length > 28 ? `${namePoints.slice(0, 27).join('')}…` : identity.name
     const tabTitle = anonymousTemp ? `Temporary table · ${shortName}` : identity.name
     const document = this.o.documents.openCustom('bigQueryProperties', tabTitle, connectionId, identity.dataset.startsWith('_') ? '' : identity.dataset)
+    this.targetBindings.bind(document.id, connectionId)
     this.set(document.id, {
       connectionId,
       kind: identity.kind,
@@ -514,6 +520,17 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     try { this.o.results?.release(key) } catch (error) { onUnexpectedError(error) }
   }
 
+  /** A reconnect moved a tab to a new connection of its project: read from that one. */
+  private followTabs(): void {
+    if (this.disposed) return
+    for (const [id, view] of Object.entries(this.getSnapshot().views)) {
+      const connectionId = this.o.documents.get?.(id)?.connectionId
+      if (!connectionId || connectionId === view.connectionId || !this.targetBindings.matchesConnection(id, connectionId)) continue
+      this.set(id, { ...view, connectionId })
+      void this.refresh(id)
+    }
+  }
+
   private connectionsChanged(): void {
     if (this.disposed) return
     const views = this.getSnapshot().views
@@ -547,7 +564,10 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
   revision(): number { return 0 }
   focus(id: string): void { this.o.focus?.(id) }
   follows(): boolean { return false }
+  canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
+  coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.targetBindings.forget(id)
     this.cancelProperties(id)
     this.stopDdl(id)
     this.releasePreview(id)
@@ -564,6 +584,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     for (const id of [...this.ddlFlights.keys()]) this.stopDdl(id)
     for (const id of [...this.previewRuns.keys()]) this.releasePreview(id)
     this.unsubscribeConnections?.()
+    this.unsubscribeDocuments?.()
     this.registration.dispose()
     this.clearListeners()
   }

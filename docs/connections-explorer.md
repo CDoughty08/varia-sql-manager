@@ -184,12 +184,14 @@ but need the new one entered when they next connect, as after Connect with a new
 and saving forgets the saved password, as Connect does. A remembered password belongs to its login settings: saving
 others (authentication, login, Encrypt, Trust server certificate, Host name in certificate, or the Advanced server
 certificate, failover partner or network protocol) forgets it, and Save says so. Without Remember password, Save keeps the settings and says the password was not kept. A line under
-Remember password says which applies. That line, and the one under Database Name, keep their place while empty, so typing
-a password or loading the databases moves no field.
+Remember password says which applies. That line, and the one under Database Name, keep room for the longest thing they can
+say at the dialog's width, so typing a password or loading the databases moves no field.
 
 Typing the settings of a saved connection fills in its labels too (Name, Color, Environment and Open tabs read-only by
-default), as choosing it from the list does, so Connect and Cancel do not ask about labels you never changed. A label you
-set or cleared yourself stays as you left it, and typing another server takes the filled-in ones away.
+default), as choosing it from the list does, so Connect and Cancel do not ask about labels you never changed. The labels
+follow whichever saved connection the settings name, a chosen one whose database you edit included, and typing another
+server takes them away. A label you set or cleared yourself stays as you left it for that server; one set before any
+server was typed is for the first one you type.
 
 An Advanced value out of range turns off Connect, Save and Test Connection, and a line above them says which value and
 what it may be, on every tab. A folder name that cannot be used says why under its field.
@@ -230,7 +232,7 @@ When queries are attached, Disconnect asks to keep their tabs, close query tabs 
 
 - **Disconnect Folder** and **Disconnect Selected** ask once for all their connections, listing each with its query tabs.
   Every answer (unsaved changes and transactions too) comes before the first connection closes, so Cancel leaves all of
-  them connected. While one of them cannot disconnect, such as during a restore, none does and the reason names it. Should
+  them connected and a running Connect Folder connecting. While one of them cannot disconnect, such as during a restore, none does and the reason names it. Should
   one fail to close, the others still disconnect and the error names it.
 - Closing asks about every unsaved query and transaction before disconnecting or removing any tab; explicit saves stay
   saved if a later choice is cancelled.

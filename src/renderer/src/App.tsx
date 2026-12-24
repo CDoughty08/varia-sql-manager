@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { focusInPlace } from './core/focus'
+import { focusFirst, focusInPlace } from './core/focus'
 import { createPortal } from 'react-dom'
+import { focusDocumentAfter } from './kit/focus-lost'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
@@ -443,12 +444,13 @@ export default function App() {
     // A query waiting at its own prompt gives focus to the prompt; its editor is inert.
     if (remembered?.isConnected && layer?.contains(remembered)) focusInPlace(remembered)
     else if (workspace === 'sql') documents.focusActive()
-    else layer?.querySelector<HTMLElement>('[data-ssis-solution-explorer] [tabindex="0"], [data-ssis-solution-explorer], button:not(:disabled), [tabindex="0"]')?.focus()
+    // What was remembered may be in a closed panel, and an empty solution has no row to focus.
+    if (workspace === 'ssis' && layer && !layer.contains(document.activeElement)) focusFirst(layer.querySelectorAll<HTMLElement>('[data-ssis-solution-explorer] [tabindex="0"], [data-ssis-solution-explorer], button:not(:disabled), [tabindex="0"]'))
   }, [documents])
   /** For the backend's notice, whose buttons go away with it: the next key runs the query. */
   const focusAfterNotice = useCallback(() => {
-    if (workbench.workspace.getSnapshot().active === 'ssis') focusWorkspace('ssis')
-    else documents.focusActive()
+    if (workbench.workspace.getSnapshot().active === 'ssis') { focusWorkspace('ssis'); return }
+    focusDocumentAfter(() => sqlLayerRef.current, documents, () => lastFocusByWorkspaceRef.current.sql ?? undefined)
   }, [documents, focusWorkspace, workbench.workspace])
   useEffect(() => {
     if (prevWorkspaceRef.current === activeWorkspace) return

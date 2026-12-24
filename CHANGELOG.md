@@ -66,29 +66,36 @@
 
 - **Typed connections show their saved labels:** typing the server and sign-in of a saved connection fills in its name,
   color and read-only choice along with its environment. Cancel no longer asks to save changes you did not make, and
-  Connect no longer offers to clear those labels.
+  Connect no longer offers to clear those labels. Going on to another saved connection shows that one's labels, so neither
+  Save nor Connect writes one connection's name or color over another's.
 - **A steady Connect form:** typing a password, checking Remember password, loading databases and changing the server type
-  no longer move the fields. What Save does with the password is now said under Remember password.
+  no longer move the fields, in a narrow window too. What Save does with the password is now said under Remember password.
 - **Why Connect is off:** when an Advanced value is out of range, the reason shows above the buttons on every tab.
 - **Warnings that look like warnings:** warnings in the Connect dialog have a warning color and icon, and a folder name that
   is taken says so right under its field.
-- **Reconnect All brings your pages back:** Activity Monitor, Query Store, Properties and other open pages work again after
-  Reconnect All or connecting a folder, as they do after Reconnect. Query Store now comes back after Reconnect too.
+- **Reconnect All brings your pages back:** Activity Monitor, Query Store, Properties and the other open pages of a server
+  work again after Reconnect All or connecting a folder, as they do after Reconnect. Query Store, Recent Deadlocks and
+  BigQuery's Properties and Query Plan tabs now come back after Reconnect too. Comparisons of two objects or two jobs still
+  need opening again.
 - **Honest connection dots:** a server that is still connecting or disconnecting shows a gray ring in Object Explorer, not
   the green dot of a connected one.
 - **The restart notice gets out of the way:** once every lost connection is back, the notice closes by itself. Its report
-  stays behind the status bar until you dismiss it, and the keyboard goes back to your query. While the backend is not
-  responding, the status bar turns amber like the notice, not red.
+  stays behind the status bar until you dismiss it, and the keyboard goes back to your query or page. It counts a server
+  still disconnected from an earlier restart. While the backend is not responding, the status bar turns amber like the
+  notice, not red.
 - **The right reason for a new session:** after you disconnect and reconnect, Messages says the old session ended because
   you disconnected, not because the SQL backend restarted.
 - **One question for a whole folder:** Disconnect Folder and Disconnect Selected ask once, listing every server with its
-  query tabs, and Cancel leaves all of them connected. Connect Folder is off when there is nothing left to connect.
+  query tabs, and Cancel leaves all of them connected and a running Connect Folder at work. Connect Folder is off when
+  there is nothing left to connect.
 - **A shorter Disconnect prompt:** it lists the affected tabs and says in one line what each choice does. Keeping the tabs
   is the highlighted choice.
 - **Moved servers stay in sight:** a server dropped on a collapsed connection folder opens the folder and stays selected.
 - **Colors shown as colors:** Use selected connection details? shows a color as its swatch and name, not as a code.
-- **A status bar that holds still:** nothing moves in the status bar when the backend's notice appears or is dismissed.
-  Dismissing the last notification puts the keyboard back in your query.
+- **A status bar that holds still:** nothing moves in the status bar when you dismiss the backend's notice. Dismissing the
+  last notification puts the keyboard back in your query.
+- **Tidier spacing:** folder arrows in Object Explorer line up with those of servers outside a folder, and Connection
+  Environment has a gap between its note and the Environment field.
 - **BigQuery's Advanced tab matches SQL Server's:** Reset is off until something is set, and notes line up with the fields.
 - **Clear notes in Connect:** changing an expired password says what is wrong once, beside the fields, and keeps its buttons
   in view. Old messages go away once they no longer apply.

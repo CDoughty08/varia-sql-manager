@@ -468,13 +468,21 @@ try {
   await ready(8)
   await expect(ranked).toHaveCount(0)
   await banner().getByRole('button', { name: 'Reconnect All', exact: true }).click()
+  // The focus goes to the page in front, which has only its View until its queries are back.
+  await expect(page.getByRole('combobox', { name: 'Query Store view', exact: true }).or(ranked).and(page.locator(':focus'))).toHaveCount(1)
   await expect(lostServerRows(page).filter({ hasText: 'pages-server' })).toHaveCount(0)
   await expect(ranked).toBeVisible()
   await expect.poll(async () => (await calls()).filter(call => call.generation === 8 && call.method === 'queryStore.query').map(call => call.params.operation)).toEqual(expect.arrayContaining(['overview', 'ranked']))
   await pageTabs.filter({ hasText: 'Activity Monitor' }).click()
   await expect(livePill(documentFrame(page, 'Activity Monitor'))).toContainText('Live')
   await expect(pageTabs).toHaveCount(2)
+  // In SSIS Studio, never used yet, Dismiss gives the focus to the workspace too.
+  const workspaces = page.getByRole('tablist', { name: 'Workspace Switcher' })
+  await workspaces.getByRole('tab', { name: 'SSIS Studio' }).click()
   await banner().getByRole('button', { name: 'Dismiss', exact: true }).click()
+  await expect(banner()).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest('[data-workspace]')?.getAttribute('data-workspace'))).toBe('ssis')
+  await workspaces.getByRole('tab', { name: 'SQL Workbench' }).click()
   console.log('Reconnect All passed: Activity Monitor and Query Store came back in their own tabs.')
   expect(failures).toEqual([])
 

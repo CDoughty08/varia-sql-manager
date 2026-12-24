@@ -697,8 +697,24 @@ try {
   const authBefore = await dialog.getByLabel('Authentication', { exact: true }).inputValue()
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('sql')
   await dialog.getByLabel('Login', { exact: true }).fill('reader')
-  await dialog.getByLabel('Password', { exact: true }).fill('typed-for-save')
-  const rememberBox = dialog.getByLabel('Remember password', { exact: true })
+  const rememberBox = dialog.getByLabel('Remember password', { exact: true }), typed = dialog.getByLabel('Password', { exact: true })
+  // Whatever the line under Remember password says, the fields below it stay, in a form too narrow to say it on one line too.
+  const usualSize = await connectContentSize()
+  for (const width of [usualSize[0], 820, 740]) {
+    await size(width, usualSize[1])
+    await expect.poll(async () => Math.abs((await dialog.boundingBox()).width - width) <= 2).toBe(true)
+    const databaseTop = async () => (await dialog.getByLabel('Database Name', { exact: true }).boundingBox()).y
+    await typed.fill('')
+    const top = await databaseTop()
+    await typed.fill('typed-for-save')
+    expect(await databaseTop(), `typed at ${width}`).toBe(top)
+    if (await rememberBox.isEnabled()) {
+      await rememberBox.check()
+      expect(await databaseTop(), `remembered at ${width}`).toBe(top)
+      await rememberBox.uncheck()
+    }
+  }
+  await size(...usualSize)
   if (await rememberBox.isEnabled()) {
     await rememberBox.check()
     await expect(dialog.getByText('Save checks this password with the server, then remembers it.', { exact: true })).toBeVisible()

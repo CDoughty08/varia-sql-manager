@@ -117,6 +117,18 @@ export function focusInPlace(element: HTMLElement, { raise = true }: { readonly 
   if (!focusQueryPrompt(waitingQueryOf(element), { raise })) element.focus()
 }
 
+/** Focuses the first of `candidates` that takes the focus: one in a hidden tab, or that is gone, leaves it where it was. */
+export function focusFirst(candidates: Iterable<HTMLElement | null | undefined>): boolean {
+  for (const element of candidates) {
+    if (!element?.isConnected || element.checkVisibility?.({ visibilityProperty: true }) === false) continue
+    const page = element.ownerDocument, before = page.activeElement
+    focusInPlace(element)
+    const now = page.activeElement
+    if (now && now !== page.body && (now === element || now !== before)) return true
+  }
+  return false
+}
+
 /** Whether a prompt drawn in `host` is seen now: the query is in view (not in a hidden tab, workspace or minimized window),
  *  in the window the user is in. */
 export function promptOnScreen(host: Element | null | undefined): boolean {

@@ -121,6 +121,8 @@ export interface QueryStoreServiceDeps {
   readonly targetIdOf?: (connectionId: string) => string | undefined
   readonly notifications?: Pick<NotificationService, 'notify'>
   readonly files?: Pick<FileService, 'saveCopy'>
+  /** Puts the focus in a dashboard's or comparison's page. */
+  readonly focus?: (id: string) => void
   readonly api?: QueryStoreBackendApi
   /** Optional cache byte limits for unit tests (defaults: 64 MiB total across all dashboards, 4 MiB max single cached plan). */
   readonly planCacheMaxBytes?: number
@@ -310,7 +312,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         save: async () => true,
         canClose: () => undefined,
         revision: () => 0,
-        focus: () => {},
+        focus: id => deps.focus?.(id),
         closed: id => this.removeDocument(id),
         ...following
       }),
@@ -321,7 +323,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         save: async () => true,
         canClose: () => undefined,
         revision: () => 0,
-        focus: () => {},
+        focus: id => deps.focus?.(id),
         closed: id => this.removeComparison(id),
         ...following
       })

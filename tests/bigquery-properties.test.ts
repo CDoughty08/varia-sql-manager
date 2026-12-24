@@ -114,7 +114,7 @@ class ConnectionsStore extends SnapshotStore<readonly { readonly id: string; rea
   set(next: readonly { readonly id: string; readonly lost?: true }[]) { this.publish(next) }
 }
 
-function setupService(options: { withBilledGate?: boolean; withPreview?: boolean } = {}) {
+function setupService(options: { withBilledGate?: boolean; withPreview?: boolean; documents?: object; targetIdOf?: (id: string) => string | undefined } = {}) {
   const replies: ReturnType<typeof deferred<ApiResult<BigQueryProperties>>>[] = []
   const scriptReplies: ReturnType<typeof deferred<ApiResult<ScriptResult>>>[] = []
   const executeReplies: ReturnType<typeof deferred<ApiResult<QueryResult>>>[] = []
@@ -134,12 +134,13 @@ function setupService(options: { withBilledGate?: boolean; withPreview?: boolean
   }
   const billedGate = vi.fn(async () => ({ run: true as boolean, maximumBytesBilled: 10_485_760 as number | undefined }))
   let ids = 0
-  const documents = { openCustom: vi.fn(() => ({ id: `doc-${++ids}` })), registerProvider: vi.fn(() => ({ dispose: vi.fn() })) }
+  const documents = { openCustom: vi.fn(() => ({ id: `doc-${++ids}` })), registerProvider: vi.fn(() => ({ dispose: vi.fn() })), ...options.documents }
   const service = new BigQueryPropertiesService({
     api,
     documents: documents as never,
     connections,
     scriptingOptions,
+    targetIdOf: options.targetIdOf,
     ...(options.withPreview === false ? {} : { results }),
     ...(options.withBilledGate === false ? {} : { billedGate })
   })
@@ -358,6 +359,26 @@ describe('BigQueryPropertiesService', () => {
     replies[3].resolve({ ok: true, value: basicFacts('3') })
     await new Promise(resolve => setImmediate(resolve))
     expect(service.view(id)).toBeUndefined()
+  })
+
+  it('follows its project to a new connection and reads from it, but never to another project', async () => {
+    const targets: Record<string, string> = { 'bq-1': 'target-1', 'bq-2': 'target-1', 'bq-3': 'target-2' }
+    const moved = new SnapshotStore<string>('bq-1'), move = (id: string) => { (moved as unknown as { publish(value: string): void }).publish(id) }
+    const { service, api, replies, connections } = setupService({ documents: { get: () => ({ connectionId: moved.getSnapshot() }), subscribe: (listener: () => void) => moved.subscribe(listener) }, targetIdOf: id => targets[id] })
+    const id = service.openObject('bq-1', { kind: 'bqTable', project: 'analytics_prod', dataset: 'commerce', name: 'orders' })!
+    expect([service.canFollowTarget(id, 'target-1'), service.canFollowTarget(id, 'target-2')]).toEqual([true, false])
+    connections.set([{ id: 'bq-1', lost: true }, { id: 'bq-2' }, { id: 'bq-3' }])
+    expect(service.view(id)?.error).toBe('The connection is no longer open.')
+    move('bq-3')
+    expect(service.view(id)?.connectionId).toBe('bq-1')
+    move('bq-2')
+    expect(service.view(id)).toMatchObject({ connectionId: 'bq-2', loading: true, error: undefined })
+    expect(api.bigQueryProperties).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'bq-2', name: 'orders' }))
+    replies.at(-1)!.resolve({ ok: true, value: richTableProps })
+    await vi.waitFor(() => expect(service.view(id)?.value).toEqual(richTableProps))
+    service.closed(id)
+    expect(service.canFollowTarget(id, 'target-1')).toBe(false)
+    service.dispose()
   })
 
   it('never runs billed DDL on selecting Definition, and runs estimate -> billedGate -> scriptObjects on explicit loadDdl', async () => {

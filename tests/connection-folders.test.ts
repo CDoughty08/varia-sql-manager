@@ -1217,6 +1217,54 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   })
 
+  it('keeps a running Connect Folder when Disconnect Folder is canceled, and ends it once the folder disconnects', async () => {
+    const fixture = workbenchFixture({ startupReady: Promise.resolve() })
+    const targetId = '11111111-1111-4111-8111-111111111111', handle = '00000000-0000-4000-8000-000000000010'
+    const connected = { server: 'srv-one', database: 'master', authentication: 'windows' as const, trustServerCertificate: true }
+    const slow: ConnectionProfile = {
+      id: '77777777-7777-4777-8777-000000000001',
+      options: { server: 'slow-srv', database: 'Sales', authentication: 'windows', trustServerCertificate: true },
+      favorite: true,
+      registered: false
+    }
+    try {
+      fixture.api.loadConnectionLibrary.mockResolvedValue({
+        ok: true,
+        value: { library: { version: 1, profiles: [slow] }, savedPasswords: [], windowsIdentity: 'CONTOSO\\dba', passwordStorage: { available: true }, bigQuery: { profiles: [] } }
+      })
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      fixture.api.connect.mockImplementation(async () => { await gate; return { ok: false, error: 'Canceled.', code: 'CANCELLED' } })
+      await fixture.settings.load()
+      fixture.api.push(readyBackend(1))
+      await fixture.commands.execute('explorer.groupConnectionsByFolder', undefined, 'api')
+      const auth = { principal: { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' } }
+      fixture.connections.accept({ id: handle, targetId, server: 'srv-one', database: 'master', serverVersion: '16.0', generation: 1, authentication: auth }, connected, targetId, auth, fixture.connections.beginConnect(connected, 1, targetId)!)
+      fixture.connectionFolders.createFolder('Batch', folderAId)
+      for (const options of [connected, slow.options]) fixture.connectionFolders.assignConnection(connectionFolderMemberKey({ options }), folderAId)
+      const query = fixture.documents.newQuery('SELECT 1')
+      fixture.documents.update(query.id, { connectionId: handle, targetId })
+
+      const node = fixture.explorer.menuNode(fixture.explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'connectionFolder')!.id)!
+      const run = (command: 'explorer.connectFolder' | 'explorer.disconnectFolder') => fixture.commands.execute(command, { target: { kind: 'explorer', node } }, 'api')
+      await run('explorer.connectFolder')
+      await vi.waitFor(() => expect(fixture.api.connect).toHaveBeenCalledTimes(1))
+
+      for (const choice of ['cancel', 'keep-tabs'] as const) {
+        const disconnecting = run('explorer.disconnectFolder')
+        await vi.waitFor(() => expect(fixture.disconnectPrompts.getSnapshot()).toBeDefined())
+        expect(fixture.api.cancelConnectionRequests).not.toHaveBeenCalled()
+        fixture.disconnectPrompts.answer(fixture.disconnectPrompts.getSnapshot()!.promptId, choice)
+        await disconnecting
+        expect(fixture.connectionTargets.get(targetId)?.lifecycle.state).toBe(choice === 'cancel' ? 'connected' : 'disconnected')
+        expect(fixture.api.cancelConnectionRequests).toHaveBeenCalledTimes(choice === 'cancel' ? 0 : 1)
+      }
+      release()
+    } finally {
+      fixture.dispose()
+    }
+  })
+
   it('ConnectDialog inherits folder on Connect after key edit, marks folder draft unsaved, and clears draft on deleteFolder & incomingRequest', async () => {
     const workbench = workbenchFixture()
     workbench.api.push(readyBackend())

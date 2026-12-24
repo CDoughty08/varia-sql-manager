@@ -110,6 +110,10 @@ describe('Connect dialog: BigQuery', () => {
     expect(note()).toBeUndefined()
     await view.setServerType('sqlserver')
     expect(note()?.textContent).toContain('Server type changed to SQL Server; the BigQuery fields are kept.')
+    // Back at the type it was before, nothing has changed any more.
+    await view.setServerType('bigquery')
+    expect(note()).toBeUndefined()
+    await view.setServerType('sqlserver')
     // A row of the other type switches too, but there it is the connection chosen that says so.
     await act(async () => row().click())
     expect([view.serverType(), note()]).toEqual(['bigquery', undefined])
@@ -117,6 +121,17 @@ describe('Connect dialog: BigQuery', () => {
     await view.setServerType('sqlserver')
     await view.set('#connect-server', 'sql02.example')
     expect(note()).toBeUndefined()
+    // So does acting on the form: a test or a connect has its own answer to give there.
+    for (const [action, project] of [['Test Connection', 'varia-beta'], ['Connect', 'varia-gamma']]) {
+      await view.setServerType('bigquery')
+      await view.set('#connect-bq-project', project)
+      await view.setServerType('sqlserver')
+      await view.set('#connect-server', project + '.example')
+      await view.setServerType('bigquery')
+      expect(note(), action).toBeDefined()
+      await view.click(action)
+      expect(note(), action).toBeUndefined()
+    }
   })
 
   it('shows all the labels of the saved connection a typed project names, and takes them back for another project', async () => {
@@ -130,9 +145,27 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.onClose).toHaveBeenCalledOnce()
     await view.set('#connect-bq-project', 'varia-alphabet')
     expect(labels()).toEqual(['', ''])
+    // A name typed for that project is not the saved one's; one typed before any project is for whichever comes.
+    await view.set('#connect-name', 'Mine')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect(labels()).toEqual(['Alpha billing', 'Production'])
+    await view.click('Reset')
     await view.set('#connect-name', 'Mine')
     await view.set('#connect-bq-project', 'varia-alpha')
     expect(labels()).toEqual(['Mine', 'Production'])
+  })
+
+  it("shows and connects with the labels of the saved connection a chosen one's edited project names", async () => {
+    const saved = (value: number, project: string, displayName: string, environment: string, autoReconnect: 'on' | 'off'): BigQueryConnectionProfile => ({ id: id(value), options: { provider: 'bigquery', project, authentication: 'gcloud', displayName, environment }, favorite: true, autoReconnect })
+    const view = await mount({ bigQuery: [saved(1, 'varia-alpha', 'Alpha billing', 'Development', 'off'), saved(2, 'varia-beta', 'Beta ledger', 'Production', 'on')], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    const labels = () => ['#connect-name', '#connect-environment', '#connect-auto-reconnect'].map(selector => view.$<HTMLInputElement | HTMLSelectElement>(selector)!.value)
+    const row = [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.textContent?.includes('varia-alpha'))!
+    await act(async () => row.click())
+    expect(labels()).toEqual(['Alpha billing', 'Development', 'off'])
+    await view.set('#connect-bq-project', 'varia-beta')
+    expect(labels()).toEqual(['Beta ledger', 'Production', 'on'])
+    await view.set('#connect-bq-project', 'varia-gamma')
+    expect(labels()).toEqual(['', '', 'inherit'])
   })
 
   it('opens with the type used last, and shows the account gcloud signs in as', async () => {
@@ -300,6 +333,8 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.$<HTMLSelectElement>('#connect-auto-reconnect')!.value).toBe('inherit')
     await view.setServerType('sqlserver')
     expect(view.$<HTMLSelectElement>('#connect-auto-reconnect')!.value).toBe('on')
+    // An edit makes SQL Server the type to go back to.
+    await view.set('#connect-server', 'sql02.example')
     await view.setServerType('bigquery')
     await view.click('Undo')
     expect([view.serverType(), view.$<HTMLSelectElement>('#connect-auto-reconnect')!.value]).toEqual(['sqlserver', 'on'])

@@ -2835,7 +2835,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   from the earlier session are not in it." A run that belonged to the old session keeps the notice for the next one, and a
   **Fresh each run** query says nothing. Once every connection a restart took is live again or removed, its banner closes;
   the status bar chip keeps the report, with "No connection is lost any more.", until **Dismiss**. When a banner's button
-  goes away, focus returns to the document.
+  goes away, focus returns to the document, or in SSIS Studio to where it was there.
 
 ## Limits
 

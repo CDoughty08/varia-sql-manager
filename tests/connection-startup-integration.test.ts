@@ -137,7 +137,7 @@ describe('workbench startup connection owner', () => {
       const authentication = { principal: record.expectedPrincipal!, credential: record.credential }
       const attempt = value.connections.beginConnect(connectionOptions, 1, record.id)!
       value.connections.accept({ id: id(40), targetId: record.id, generation: 1, server: 'server.example', database: 'master', serverVersion: '17', authentication }, connectionOptions, record.id, authentication, attempt)
-      const monitor = value.activity.open(id(40)), store = value.queryStore.open(id(40), 'Sales')
+      const monitor = value.activity.open(id(40)), store = value.queryStore.open(id(40), 'Sales'), deadlocks = value.deadlocks.open(id(40))
       value.api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'exit', connections: 1, queries: 0 } })
       value.api.push(readyBackend(2))
       expect(value.queryStore.getSnapshot().documents[store]).toMatchObject({ connectionId: id(40), disconnected: true })
@@ -147,10 +147,11 @@ describe('workbench startup connection owner', () => {
       await value.binding.scheduler.whenIdle()
       expect(value.api.connect).toHaveBeenCalledTimes(1)
       const back = by !== 'the automatic pass'
-      for (const page of [monitor, store]) expect(value.documents.get(page)?.connectionId === id(50), page === store ? 'Query Store' : 'Activity Monitor').toBe(back)
+      for (const [page, name] of [[monitor, 'Activity Monitor'], [store, 'Query Store'], [deadlocks, 'Recent Deadlocks']] as const) expect(value.documents.get(page)?.connectionId === id(50), name).toBe(back)
       expect(value.queryStore.getSnapshot().documents[store]).toMatchObject(back ? { connectionId: id(50), disconnected: false } : { connectionId: id(40), disconnected: true })
+      expect(value.deadlocks.get(deadlocks)?.connectionId).toBe(back ? id(50) : id(40))
       // Opening the page again shows the one that came back, not a second beside it.
-      if (back) expect([value.activity.open(id(50)), value.queryStore.open(id(50), 'Sales')]).toEqual([monitor, store])
+      if (back) expect([value.activity.open(id(50)), value.queryStore.open(id(50), 'Sales'), value.deadlocks.open(id(50))]).toEqual([monitor, store, deadlocks])
     } finally { value.dispose() }
   })
 
