@@ -227,10 +227,12 @@ internal static class SearchFreshnessLiveChecks
                     "bulk build excludes AUTO_CLOSE database and reports it skipped as AUTO_CLOSE");
 
                 var manualRefresh = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString(), Stale: true, Database: optDb), CancellationToken.None);
-                check(service.Search.IndexOf(connectionId)?.Get(optDb) is not null
-                    && !manualRefresh.Status.Skipped.Any(s => s.Database == optDb)
-                    && service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), marker + "_opt", In: "names", Database: optDb), CancellationToken.None).Hits.Count == 1,
-                    "manual per-database Refresh still indexes an AUTO_CLOSE database and clears its skip");
+                var refreshHeld = service.Search.IndexOf(connectionId)?.Get(optDb) is not null;
+                var refreshSkip = manualRefresh.Status.Skipped.FirstOrDefault(s => s.Database == optDb);
+                var refreshHits = service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), marker + "_opt", In: "names", Database: optDb), CancellationToken.None).Hits.Count;
+                check(refreshHeld && refreshSkip is null && refreshHits == 1,
+                    "manual per-database Refresh still indexes an AUTO_CLOSE database and clears its skip (held=" + refreshHeld + ", hits=" + refreshHits
+                    + ", state=" + manualRefresh.Status.State + ", skip=" + refreshSkip?.Code + " " + refreshSkip?.Message + ")");
 
                 var setSingleUser = await sql("ALTER DATABASE " + Bracket(optDb) + " SET AUTO_CLOSE OFF; ALTER DATABASE " + Bracket(optDb) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE;", "master");
                 check(setSingleUser.Error is null, "sets scratch database to SINGLE_USER: " + setSingleUser.Error);
