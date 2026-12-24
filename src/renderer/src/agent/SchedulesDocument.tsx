@@ -169,8 +169,8 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
         const switchId = `agent-schedules-${documentId}-enabled-${record.id}`
         const next = nextRunText(record, model, now)
         return <tr key={key} aria-selected={selected} data-disabled={record.enabled ? undefined : true} onClick={() => service.select(documentId, key)}>
-          <td><button type="button" className="agent-schedules-row" aria-current={selected || undefined} onClick={event => { event.stopPropagation(); service.select(documentId, key) }}>
-            {record.name}{drafts.has(key) && <span className="agent-schedule-tag"> · edited</span>}</button></td>
+          <td title={record.name}><button type="button" className="agent-schedules-row" aria-current={selected || undefined} onClick={event => { event.stopPropagation(); service.select(documentId, key) }}>
+            <span className="agent-schedules-row-name">{record.name}</span>{drafts.has(key) && <span className="agent-schedule-tag"> · edited</span>}</button></td>
           <td>{scheduleWhen(record)}</td>
           <td onClick={event => event.stopPropagation()}>
             <label htmlFor={switchId} className="visually-hidden">{`Enabled: ${record.name}`}</label>

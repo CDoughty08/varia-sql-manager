@@ -7000,7 +7000,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .agent-schedules-grid tbody tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
   .agent-schedules-grid tbody tr[data-disabled]:not([aria-selected="true"]) { color: var(--varia-descriptionForeground); }
 }
-.agent-schedules-row { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; overflow: hidden; text-overflow: ellipsis; transition: none; }
+.agent-schedules-row { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; overflow: hidden; transition: none; }
+.agent-schedules-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.agent-schedules-row > .agent-schedule-tag { flex: none; }
 .agent-schedules-rail { background: var(--varia-sideBar-background); }
 .agent-schedules-detail { flex: 1; min-height: 0; gap: 0; padding: 0; border-left: 0; overflow: hidden; }
 .agent-schedules-detail-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }

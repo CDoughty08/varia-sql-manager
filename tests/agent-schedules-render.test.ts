@@ -195,6 +195,9 @@ describe('The Schedules grid', () => {
     const heading = host.querySelector<HTMLElement>('.agent-schedules-detail-title > h3')!
     expect(heading.title).toBe(heading.textContent)
     expect(stylesheetRules().filter(rule => rule.selector === '.agent-schedules-detail-title > h3').flatMap(rule => rule.declarations)).toEqual(expect.arrayContaining([{ property: 'display', value: 'block' }, { property: 'text-overflow', value: 'ellipsis' }]))
+    // So does its row in the list.
+    expect(host.querySelector('.agent-schedules-row[aria-current] > .agent-schedules-row-name')!.closest('td')!.title).toBe(heading.textContent)
+    expect(stylesheetRules().filter(rule => rule.selector === '.agent-schedules-row-name').flatMap(rule => rule.declarations)).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
     const draft = fixture.schedules.draft(id)!
     await act(async () => { fixture.schedules.update(id, { ...draft.fields, activeStartTime: 33000 }) })
     expect(banner()?.textContent).toContain('Shared by 2 jobs. Saving changes when all of them run: ETL – Sales load, Copy of ETL – Sales load.')
