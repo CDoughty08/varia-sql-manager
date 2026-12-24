@@ -104,6 +104,10 @@ const samePath = (left: SelectedOperation['expectedExecution'], right: SelectedO
   left?.folder === right?.folder && left?.project === right?.project && left?.package === right?.package
 const sameOperation = (left: SelectedOperation | undefined, right: SelectedOperation) =>
   left?.id === right.id && left.type === right.type && left.name === right.name && samePath(left.expectedExecution, right.expectedExecution)
+/** What a step left from, so the page it leads to takes the focus there: the same arrow, the run's own bar, or its rows. */
+export type SsisStepFrom = 'older' | 'newer' | 'history' | 'rows'
+/** A step that led here from another document, whose page went with the focus or still has it in another group. */
+export interface SsisArrival { readonly from: SsisStepFrom; readonly source: string }
 export interface SsisOperationsNotice { readonly tone: 'info' | 'error'; readonly text: string; readonly code?: string }
 export interface SsisOperationsState {
   readonly id: string
@@ -135,6 +139,8 @@ export interface SsisOperationsState {
   readonly liveExecution?: LiveExecutionOverlay
   /** Current polling interval (ms) for the active live execution run page. */
   readonly executionIntervalMs: number
+  /** Set by a step from another document until the page has taken its focus (`arrived`). */
+  readonly arrival?: SsisArrival
 }
 /** How a document's view ended by failing: the catalog is missing (nothing to retry until one exists), or another failure
  *  that Refresh may get past, such as access granted since. */
@@ -494,7 +500,10 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         || this.actionPlace(id)?.key !== place.key || this.options.documents.getSnapshot().activeId !== id) return
       target = selected.executionId
     }
-    if (target) this.openRunTab(state.connectionId, target, beside ? id : undefined)
+    if (!target) return
+    const run = this.openRunTab(state.connectionId, target, beside ? id : undefined)
+    // Beside, the document stays in view with its focus.
+    if (!beside) this.lead(id, run, 'rows')
   }
 
   /** One transient tab per execution on an authenticated connection. Never repurpose another run's tab. */
@@ -570,15 +579,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.options.documents.activate(id)
     return id
   }
-  /** Side-by-side comparison of two executions in its connection's document. */
-  openCompare(connectionId: string, leftExecutionId: number, rightExecutionId: number): string {
+  /** Side-by-side comparison of two executions in its connection's document; `source` is the document that asked, if one did. */
+  openCompare(connectionId: string, leftExecutionId: number, rightExecutionId: number, source?: string): string {
     if (!isExecutionId(leftExecutionId) || !isExecutionId(rightExecutionId)) {
       throw new Error('SSIS execution ids must be positive integers.')
     }
     const id = this.ensure(connectionId)
     this.go(id, { kind: 'compare', leftExecutionId, rightExecutionId })
     this.options.documents.activate(id)
-    return id
+    return source ? this.lead(source, id, 'rows') : id
   }
   /** Swaps baseline (left) and target (right) executions in memory on the currently shown compare place. */
   swapCompare(id: string): void {
@@ -609,7 +618,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const place = this.place(id)
     if (!state?.connectionId || place?.kind !== 'package') return id
     if (this.live(id) && !this.options.places.package(place.key)?.loading) {
-      this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package, { forceRefresh: true })
+      this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package, { generation: this.generations.get(id), forceRefresh: true })
     }
     const generation = this.generations.get(id)
     let active = true
@@ -862,26 +871,35 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     return !!state && (!state.fixedExecutionId || this.live(id))
   }
 
-  /** Go to a place: a new step after the shown one (the steps ahead are dropped); the place shown already stays as it is. */
-  go(id: string, target: SsisPlaceTarget): void {
+  /** The document a step of `source` led to takes over its focus, unless it is the same one. */
+  private lead(source: string, id: string, from: SsisStepFrom): string {
+    if (id !== source) this.patch(id, { arrival: { from, source } })
+    return id
+  }
+  /** The page has taken the focus a step from another document brought, or the user has gone elsewhere. */
+  arrived(id: string): void {
+    if (this.get(id)?.arrival) this.patch(id, { arrival: undefined })
+  }
+
+  /** Go to a place: a new step after the shown one (the steps ahead are dropped); the place shown already stays as it is.
+   *  Returns the document that shows it: a run's own tab leads to others, and so does a run that has one. */
+  go(id: string, target: SsisPlaceTarget, from: SsisStepFrom = 'rows'): string {
     const state = this.get(id)
-    if (!state) return
+    if (!state) return id
     if (state.fixedExecutionId) {
-      if (!state.connectionId || !this.canNavigate(id)) return
-      if (target.kind === 'execution') this.openRunTab(state.connectionId, target.executionId)
-      else if (target.kind === 'package') this.openPackage(state.connectionId, target.folder, target.project, target.package)
-      else if (target.kind === 'compare') this.openCompare(state.connectionId, target.leftExecutionId, target.rightExecutionId)
-      else {
-        const list = this.ensure(state.connectionId)
-        this.go(list, target)
-        this.options.documents.activate(list)
-      }
-      return
+      if (!state.connectionId || !this.canNavigate(id)) return id
+      if (target.kind === 'execution') return this.lead(id, this.openRunTab(state.connectionId, target.executionId), from)
+      if (target.kind === 'package') return this.lead(id, this.openPackage(state.connectionId, target.folder, target.project, target.package), from)
+      if (target.kind === 'compare') return this.openCompare(state.connectionId, target.leftExecutionId, target.rightExecutionId, id)
+      const list = this.ensure(state.connectionId)
+      this.go(list, target)
+      this.options.documents.activate(list)
+      return this.lead(id, list, from)
     }
     let preview: SsisExecutionPlace | undefined
     if (target.kind === 'execution' && state.connectionId && this.live(id)) {
       const owner = this.fixedOwner(state.connectionId, target.executionId)
-      if (owner) { this.options.documents.activate(owner.id); return }
+      if (owner) { this.options.documents.activate(owner.id); return this.lead(id, owner.id, from) }
       // A new history entry can take ownership of the preview itself, including its in-flight read,
       // grid state, filters and live stream. Back and Forward keep their own places.
       if (state.preview?.executionId === target.executionId) {
@@ -892,8 +910,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       }
     }
     const { trail } = pushPlace(state.trail, preview ?? target, preview?.key ?? this.newId())
-    if (trail === state.trail) { this.show(id); return }
-    this.moved(id, trail)
+    if (trail === state.trail) this.show(id)
+    else this.moved(id, trail)
+    return id
   }
   /** Back (-1) or Forward (1) one step. */
   step(id: string, delta: -1 | 1): void {
@@ -996,7 +1015,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.savedGrids.delete(place.key)
       this.syncLiveExecution(id)
     } else if (place.kind === 'package') {
-      this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package)
+      this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package, { generation: this.generations.get(id) })
     } else if (place.kind === 'compare') {
       this.options.places.showCompare(place.key, state.connectionId, place.leftExecutionId, place.rightExecutionId, this.generations.get(id))
     }

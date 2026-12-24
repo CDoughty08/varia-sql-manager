@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { maxClipboardText } from '../../../shared/contracts'
 import type { LiveTone } from '../../../shared/live/catalog'
@@ -25,20 +25,27 @@ import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
 
-/** The text lengths an owner-kept state's columns were last sized for. */
-const sizedFor = new WeakMap<GridViewState, readonly number[]>()
+/** The text lengths an owner-kept state's columns were last sized for (`widest`), and those of the part of the list shown since. */
+const sizedFor = new WeakMap<GridViewState, { readonly widest: readonly number[]; readonly part?: string; readonly seen: readonly number[] }>()
 /**
  * For a list its owner reads again under one kept state (a document's Refresh): when a value has outgrown the widths the first
  * read gave, the columns the user has not sized are measured again. Called by the grid's parent, so it runs after the grid
- * has taken the new table and before its next frame.
+ * has taken the new table and before its next frame. `part` names what the owner narrowed the read to (undefined: the whole
+ * list): choosing another part moves no column, whatever it holds; longer values in a new read of the same part do.
  */
-export function useGrownColumns(table: LocalTableData, state: GridViewState | undefined): void {
+export function useGrownColumns(table: LocalTableData, state: GridViewState | undefined, part?: string): void {
   useEffect(() => {
     if (!state || !table.rows.length) return
-    const next = columnsWiden(sizedFor.get(state) ?? [], table, state.sized)
-    sizedFor.set(state, next.widest)
+    const last = sizedFor.get(state), widest = last?.widest ?? []
+    if (last && state.sized && part !== undefined && part !== last.part) {
+      sizedFor.set(state, { widest, part, seen: columnsWiden([], table).widest })
+      return
+    }
+    const sized = state.sized, seen = part === undefined ? [] : last?.seen ?? []
+    const next = columnsWiden(widest.map((length, at) => Math.max(length, seen[at] ?? 0)), table, sized)
+    sizedFor.set(state, part === undefined || !sized || next.grew || !last ? { widest: next.widest, part, seen: [] } : { widest, part, seen: next.widest })
     if (next.grew) state.sized = false
-  }, [table, state])
+  }, [table, state, part])
 }
 
 const visibleLocalColumnCount = (columns: LocalTableData['columns']): number => {
@@ -425,12 +432,24 @@ export const localGridText = { noneMatch: 'No rows match the column filters. Cle
 
 /** A local table's grid: a throw while rendering it stays in its frame (GridErrorBoundary), whose Retry renders it again. */
 export function LocalGrid(props: LocalGridProps) {
-  // Another kept state is another grid: its sort, selection and scroll come back together.
-  return <GridErrorBoundary contents="rows" frameProps={{ className: 'local-grid', 'data-local-grid': props.preset }}><LocalGridBody key={props.state ? instanceKey(props.state) : 'own'} {...props} /></GridErrorBoundary>
+  return <GridFrame preset={props.preset}><KeyedBody {...props} /></GridFrame>
 }
-/** A LocalGrid whose owner reads its table again (useGrownColumns). `sized`: the whole table, when the one shown is it
- *  filtered by the owner, so that a filter moves no column. */
-export function GrownGrid({ sized, ...props }: LocalGridProps & { readonly sized?: LocalTableData }) {
-  useGrownColumns(sized ?? props.table, props.state)
-  return <LocalGrid {...props} />
+const GridFrame = ({ preset, children }: { readonly preset: LocalGridPreset; readonly children: ReactNode }) =>
+  <GridErrorBoundary contents="rows" frameProps={{ className: 'local-grid', 'data-local-grid': preset }}>{children}</GridErrorBoundary>
+// Another kept state is another grid: its sort, selection and scroll come back together.
+const KeyedBody = (props: LocalGridProps) => <LocalGridBody key={props.state ? instanceKey(props.state) : 'own'} {...props} />
+
+export interface GrownGridProps extends LocalGridProps {
+  /** The whole table, when the one shown is it filtered by the owner, so that a filter moves no column. */
+  readonly sized?: LocalTableData
+  /** What the owner read of the list, when it did not read all of it: a filter that reads again moves no column either. */
+  readonly part?: string
+}
+/** A LocalGrid whose owner reads its table again (useGrownColumns). */
+export function GrownGrid(props: GrownGridProps) {
+  return <GridFrame preset={props.preset}><GrownBody {...props} /></GridFrame>
+}
+function GrownBody({ sized, part, ...props }: GrownGridProps) {
+  useGrownColumns(sized ?? props.table, props.state, part)
+  return <KeyedBody {...props} />
 }

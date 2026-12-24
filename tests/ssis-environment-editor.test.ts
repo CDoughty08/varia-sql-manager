@@ -15,27 +15,31 @@ import { catalogWriteReadOnlyReason } from '../src/renderer/src/ssis/SsisPropert
 import SsisReferences from '../src/renderer/src/ssis/SsisReferences'
 import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from '../src/renderer/src/ssis/SsisEnvironmentEditor'
 import { stylesheetRules } from './fixtures/css-rules'
+import type { LocalGridProps } from '../src/renderer/src/grid/LocalGrid'
 import { deferred } from './fixtures/documents'
 import { settle as settled } from './fixtures/settle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 // Lightweight LocalGrid mock exposing row selection buttons so happy-dom tests can deterministically drive active row changes.
-vi.mock('../src/renderer/src/grid/LocalGrid', async importOriginal => ({
-  ...await importOriginal<typeof import('../src/renderer/src/grid/LocalGrid')>(),
-  LocalGrid: ({ table, onActiveRow }: {
-    readonly table: { readonly rows: readonly (readonly string[])[] }
-    readonly onActiveRow?: (row: number | undefined) => void
-  }) => createElement('div', { 'data-testid': 'mock-local-grid' },
-    table.rows.map((row, idx) =>
-      createElement('button', {
-        key: idx,
-        type: 'button',
-        'data-row-index': idx,
-        onClick: () => onActiveRow?.(idx)
-      }, row[0] ?? `row-${idx}`)
-    )
-  )
-}))
+vi.mock('../src/renderer/src/grid/LocalGrid', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/renderer/src/grid/LocalGrid')>()
+  return {
+    ...actual,
+    GrownGrid: ({ table, state, onActiveRow }: LocalGridProps) => {
+      actual.useGrownColumns(table, state)
+      return createElement('div', { 'data-testid': 'mock-local-grid' },
+        table.rows.map((row, idx) =>
+          createElement('button', {
+            key: idx,
+            type: 'button',
+            'data-row-index': idx,
+            onClick: () => onActiveRow?.(idx)
+          }, row[0] ?? `row-${idx}`)
+        )
+      )
+    }
+  }
+})
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

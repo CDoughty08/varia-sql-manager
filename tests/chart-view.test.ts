@@ -481,6 +481,9 @@ describe('ChartView', () => {
     const pending = columnsWiden(gap.widest, row('now', '0/s'), false)
     expect(pending).toEqual({ widest: [4, 4], grew: false })
     expect(columnsWiden(pending.widest, chartTable(series, [{ time: 'now', values: ['1/s'], gapBefore: true }])).grew).toBe(true)
+    // A column that is not drawn (a row's tone) has no width to outgrow.
+    const toned = (tone: string | null) => ({ columns: [{ name: 'Source' }, { name: 'Tone', role: 'tone' as const }], rows: [['Load', tone]] })
+    expect(columnsWiden(columnsWiden([], toned(null)).widest, toned('warning')).grew).toBe(false)
   })
   it('labels expanded charts with values and times', () => {
     const ring = ringOf(30, 1, index => index)

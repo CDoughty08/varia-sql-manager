@@ -822,7 +822,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
         if (change === 'generation') connection.generation++
         quickInput.accept(0)
         if (change === 'unchanged' || change === 'preview') {
-          expect(openCompare).toHaveBeenCalledWith('handle-1', 48210, 48213)
+          expect(openCompare).toHaveBeenCalledWith('handle-1', 48210, 48213, source.id)
           expect(focusActive).toHaveBeenCalledOnce()
         } else {
           expect(openCompare).not.toHaveBeenCalled()

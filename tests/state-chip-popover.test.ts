@@ -41,6 +41,13 @@ function mountIn(doc: Document, element: ReturnType<typeof createElement>) {
   return { host, root, dispose }
 }
 
+/** Presses Tab: whether the page took the key, and what has the focus after it. */
+const tab = (shiftKey: boolean) => {
+  const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+  act(() => { document.activeElement!.dispatchEvent(event) })
+  return [event.defaultPrevented, document.activeElement!.textContent]
+}
+
 describe('state-popover-coordinator', () => {
   it('isolates transient mutual exclusion per ownerDocument and stacks pinned popovers on the same edge', () => {
     const docA = document.implementation.createHTMLDocument('window-a')
@@ -120,6 +127,45 @@ describe('StateChipPopover', () => {
     rects.mockReturnValue([] as unknown as DOMRectList)
     act(() => { window.dispatchEvent(new Event('resize')) })
     expect(open).toBe(false)
+  })
+
+  it('keeps Tab among the controls of one drawn beside another control, which has no place of its own in the tab order', () => {
+    const control = document.body.appendChild(document.createElement('button'))
+    mountIn(document, createElement(StateChipPopover, {
+      open: true, onOpenChange: () => {}, tone: 'warning', anchor: () => control, autoFocusPopover: true, popoverRole: 'alertdialog',
+      children: ['Stop', 'Keep running'].map(name => createElement('button', { key: name, ...name === 'Stop' ? {} : { 'data-autofocus': '' } }, name))
+    }))
+    expect(document.activeElement!.textContent).toBe('Keep running')
+    // Between two of its controls the browser moves the focus.
+    expect(tab(true)).toEqual([false, 'Keep running'])
+    expect(tab(false)).toEqual([true, 'Stop'])
+    expect(tab(true)).toEqual([true, 'Keep running'])
+    // From its own text, which a press focuses, it goes to the first or the last.
+    const popover = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    act(() => popover.focus())
+    expect(tab(true)).toEqual([true, 'Keep running'])
+    act(() => popover.focus())
+    expect(tab(false)).toEqual([false, popover.textContent])
+  })
+
+  it('returns to its trigger by Tab past either end where asked to, never to the title bar or the status bar', () => {
+    let open = true
+    mountIn(document, createElement(function Harness() {
+      const [shown, setShown] = useState(false)
+      open = shown
+      return createElement(StateChipPopover, { open: shown, onOpenChange: setShown, tone: 'info', autoFocusOnKeyboard: true, tabCloses: true, triggerContent: 'Filters', children: ['First', 'Last'].map(name => createElement('button', { key: name }, name)) })
+    }))
+    const trigger = document.querySelector<HTMLButtonElement>('.state-chip-trigger')!
+    for (const shiftKey of [true, false]) {
+      act(() => trigger.click())
+      expect(document.activeElement!.textContent).toBe('First')
+      if (!shiftKey) {
+        expect(tab(false)).toEqual([false, 'First'])
+        ;[...document.querySelectorAll<HTMLElement>('.state-chip-popover button')].at(-1)!.focus()
+      }
+      expect(tab(shiftKey)).toEqual([true, 'Filters'])
+      expect(open).toBe(false)
+    }
   })
 
   it('portals directly into a secondary ownerDocument without flashing into main document.body and positions/handles clicks in that document', () => {

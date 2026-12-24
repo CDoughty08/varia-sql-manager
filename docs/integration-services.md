@@ -154,7 +154,8 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
   duration (with the package's usual time), error and warning counts, caller and environment, with arrows for Older run and Newer run. The run you step from stays, dimmed, until the next one is
-  read (a running one with the messages it streamed), and the arrow keeps the focus, so Enter steps on. Back and Forward (Alt+Left and Alt+Right) keep it on the same control
+  read (a running one with the messages it streamed), and the arrow keeps the focus, so Enter steps on. In a run's own tab a step
+  leads to the other run's own tab, where the same arrow has the focus once that run is read. Back and Forward (Alt+Left and Alt+Right) keep it on the same control
   between two runs. Any other page you go to takes the focus on its rows, or on its first button when it has none.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`
   (`ssis.execution.live`, configurable `1 s / 2 s / 5 s` interval, Pause/Resume, and **Stop Operation** right in the header),

@@ -30,7 +30,8 @@ export interface StateChipPopoverProps {
   readonly portalTarget?: HTMLElement | null
   /**
    * The control the popover belongs to when that is not a chip of its own (a header's Stop Operation, whose question this
-   * is): no trigger is drawn, and the popover closes when the control goes out of sight. Called as the popover opens.
+   * is): no trigger is drawn, Tab stays among the popover's own controls, and the popover closes when the control goes out
+   * of sight. Called as the popover opens.
    */
   readonly anchor?: () => HTMLElement | null
   /** Toolbar actions use the same metrics as their neighbouring buttons, independent of chip typography. */
@@ -53,12 +54,15 @@ export interface StateChipPopoverProps {
   readonly autoFocusPopover?: boolean
   /** When true, moves focus into the popover only when opened via keyboard activation (Enter/Space), not pointer or programmatic open. */
   readonly autoFocusOnKeyboard?: boolean
+  /** When true, Tab past either end closes the popover and returns focus to the trigger, as Escape does. */
+  readonly tabCloses?: boolean
   /** Form actions can dismiss and return focus to the trigger just like Escape. */
   readonly children: ReactNode | ((dismiss: () => void) => ReactNode)
 }
 
 const VIEWPORT_MARGIN = 8
 const TRIGGER_GAP = 6
+const focusableIn = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
 /**
  * Reusable Tier 2 zero-shift feedback primitive: renders an interactive status/toolbar chip directly in a Fragment
@@ -91,6 +95,7 @@ export default function StateChipPopover({
   popoverDataAttributes,
   autoFocusPopover = false,
   autoFocusOnKeyboard = false,
+  tabCloses = false,
   children
 }: StateChipPopoverProps) {
   const workbench = useOptionalWorkbench()
@@ -183,9 +188,7 @@ export default function StateChipPopover({
       const popover = popoverRef.current
       if (popover) {
         const firstFocusable = popover.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)')
-          ?? popover.querySelector<HTMLElement>(
-            'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-          )
+          ?? popover.querySelector<HTMLElement>(focusableIn)
         ;(firstFocusable ?? popover).focus({ preventScroll: true })
       }
     } else if (!wasPopoverOpenRef.current) {
@@ -319,6 +322,16 @@ export default function StateChipPopover({
   const handlePopoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Keep Enter local to the popover. Allow native button activation without invoking the modal's default action.
     if (event.key === 'Enter' && event.currentTarget.closest('[aria-modal="true"]')) event.stopPropagation()
+    // It is last in the document, so Tab past its ends would go to the title bar or the status bar.
+    if (event.key === 'Tab' && (anchored || tabCloses) && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      const popover = event.currentTarget, stops = [...popover.querySelectorAll<HTMLElement>(focusableIn)]
+      const at = stops.indexOf(popover.ownerDocument.activeElement as HTMLElement)
+      if (event.shiftKey ? at > 0 : at < stops.length - 1) return
+      event.preventDefault()
+      if (anchored) stops.at(event.shiftKey ? -1 : 0)?.focus({ preventScroll: true })
+      else close(true)
+      return
+    }
     if (event.key !== 'Escape') return
     event.preventDefault()
     event.stopPropagation()

@@ -588,7 +588,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     parts stay in result coordinates (`transposedCopyPlan`), and `ResultTextWriter`'s column-major mode writes a line per
     column for the rows drawn, counting the rest in `capped` (docs/ipc.md, Copy and Save Results As).
   - A grid sizes its columns once, from its first rows. A list whose later rows are longer declares its longest texts
-    (`widest`, by column, for `LiveGridPane` and `LocalGrid`), and a catalog list read again under one kept state uses `useGrownColumns` (`grid/LocalGrid.tsx`).
+    (`widest`, by column, for `LiveGridPane` and `LocalGrid`), and a catalog list read again under one kept state is a `GrownGrid` (`grid/LocalGrid.tsx`),
+    which a filter, in memory or by reading again (`part`), never widens or narrows.
     A column of long names before the one that matters declares the most its first width takes (`startMost`),
     and the room it leaves that one in a narrower grid.
   - Live tables show through `LiveGrid` (`src/renderer/src/live/`), which swaps each revision into its `GridView`; the
@@ -1451,7 +1452,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A small question about one verb (Operations' Stop Operation) is the same
-    popover on the verb's own button (`anchor`), as an `alertdialog` with the safe answer focused; unmounted with its
+    popover on the verb's own button (`anchor`), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
     document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
     Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login and

@@ -1,6 +1,7 @@
 import type { ResultColumn } from '../../../shared/contracts'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { gridLimits as g } from './constants'
+import { isHiddenColumn } from './hidden-columns'
 
 // Column widths come from character counts in the grid's monospace font, so sizing a column is O(1) per cell: before
 // any rows from its declared type, then once from the widest display text of the first rows, then on a double-click.
@@ -61,11 +62,12 @@ export function fitWidth(headerTextWidth: number, chars: number, charWidth: numb
  * first table), and the lengths they are sized for after `table`: the grid sizes its columns once, so when one has outgrown
  * its width all are sized again from this table (LiveChart, useGrownColumns), which may narrow the others, so the lengths
  * become this table's. While the grid has not sized yet (`sized` false: not drawn yet, hidden, or a measure asked for), it
- * will size from the latest table, so the lengths are that table's and nothing more is asked.
+ * will size from the latest table, so the lengths are that table's and nothing more is asked. A column that is not drawn (a
+ * row's tone) has no width to outgrow.
  */
 export function columnsWiden(widest: readonly number[], table: LocalTableData, sized = true): { readonly widest: number[]; readonly grew: boolean } {
   if (!sized) widest = []
-  const next = table.columns.map((column, at) => table.rows.reduce((most, row) => Math.max(most, row[at]?.length ?? 4), column.name.length))
+  const next = table.columns.map((column, at) => isHiddenColumn(column) ? 0 : table.rows.reduce((most, row) => Math.max(most, row[at]?.length ?? 4), column.name.length))
   const grew = widest.length > 0 && next.some((length, at) => length > (widest[at] ?? 0))
   return { widest: grew || widest.length === 0 ? next : next.map((length, at) => Math.max(length, widest[at] ?? 0)), grew }
 }

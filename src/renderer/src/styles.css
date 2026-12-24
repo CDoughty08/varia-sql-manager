@@ -3767,6 +3767,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-filters :is(input, select):disabled { opacity: .5; }
 .ssis-filter-prefix { gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .ssis-filter-clear { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
+/* Both can hold the keyboard focus with nothing to do: their words and icon are dimmed, not the focus ring. */
+:is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"], :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:hover { color: var(--varia-disabledForeground); cursor: default; background: transparent; }
 .ssis-operations-grid { position: relative; display: flex; flex: 1; min-height: 160px; border: 1px solid var(--varia-panel-border); }
 /* Under the column headers, so an empty window still names its columns. */
 .ssis-operations-empty { position: absolute; inset: var(--varia-space-5) 0 0; background: var(--varia-resultsGrid-background); }
@@ -5811,7 +5813,6 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .document-frame[data-ssis-run] .document-title { flex: none; }
 .ssis-steps { display: inline-flex; gap: var(--varia-space-1); }
 .ssis-step { justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; }
-.ssis-step[aria-disabled="true"], .ssis-step[aria-disabled="true"]:hover { opacity: .4; cursor: default; background: transparent; }
 /* The run stepped from, while the next is read: dimmed once that takes longer than a moment. */
 .document-frame[data-ssis-reading] :is(.ssis-page, .document-facts) { opacity: .5; transition: opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay); }
 .ssis-interval-select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }

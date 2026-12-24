@@ -922,6 +922,20 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
       openTimeline: true
     }))
 
+    // Runs of two packages each name theirs, and a running task is running, not a warning.
+    expect(container.querySelectorAll('.ssis-cmp-side-package')).toHaveLength(0)
+    const task = { path: '\\Package\\DFT Load', name: 'DFT Load', durationMs: 20_000, runs: 1, failed: false }
+    const other = makeExecution({ id: 48213, status: 2, tasks: [{ ...task, running: true }] })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(SsisExecutionCompare, { leftModel: makeExecution({ id: 48210, tasks: [task] }), rightModel: { ...other, overview: { ...other.overview, package: 'LoadDimensions.dtsx' } } })
+      }))
+    })
+    expect([...container.querySelectorAll('.ssis-cmp-side-card')].map(card => card.querySelector('.ssis-cmp-side-package')?.textContent))
+      .toEqual(['Package Finance \\ DailyETL \\ LoadFacts.dtsx', 'Package Finance \\ DailyETL \\ LoadDimensions.dtsx'])
+    expect([...container.querySelectorAll<HTMLElement>('.ssis-cmp-status-change .status-pill')].map(pill => [pill.textContent, pill.dataset.tone])).toEqual([['Succeeded', 'success'], ['Running', 'running']])
+
     // Empty Data Flow hint accurately cites Verbose logging level (never Basic/Performance).
     const emptyLeft = makeExecution({ id: 48210 })
     const emptyRight = makeExecution({ id: 48213 })

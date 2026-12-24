@@ -21,7 +21,7 @@ import {
   type SsisProjectModel
 } from '../../../shared/ssis/schema.ts'
 import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { LocalGrid, useGrownColumns } from '../grid/LocalGrid'
+import { GrownGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
 import type { GridViewState } from '../results/ResultsService'
@@ -184,7 +184,6 @@ export interface SsisEnvironmentEditorProps {
  * with confirmation, and Clone Environment… with explicit sensitive-variable handling and per-step results.
  */
 export default function SsisEnvironmentEditor({ documentId, model, label, table, empty, suggestedName, state: gridState }: SsisEnvironmentEditorProps) {
-  useGrownColumns(table, gridState)
   const { ssisProperties: service } = useWorkbench()
   const { documents } = useServiceSnapshot(service)
   const doc = documents[documentId]
@@ -645,7 +644,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     </CatalogPanel>}
 
     <div className="ssis-properties-grid">
-      <LocalGrid table={table} label={label} preset="page" fit maxRows={Infinity} empty={empty} suggestedName={suggestedName} state={gridState}
+      <GrownGrid table={table} label={label} preset="page" fit maxRows={Infinity} empty={empty} suggestedName={suggestedName} state={gridState}
         onActiveRow={row => setSelectedName(row === undefined ? undefined : model.variables[row]?.name)} />
     </div>
   </div>
@@ -775,7 +774,6 @@ const storesSecret = (parameter: SsisParameter) => parameter.valueSet && paramet
  * a literal value (set_object_parameter_value 'V'), or a referenced environment variable ('R'), with live T-SQL Script drawer preview.
  */
 export function SsisParameterBindings({ documentId, model, label, table, empty, suggestedName, state: gridState }: SsisParameterBindingsProps) {
-  useGrownColumns(table, gridState)
   const { ssisProperties: service } = useWorkbench()
   const { documents } = useServiceSnapshot(service)
   const editor = documents[documentId]?.catalogEditor ?? idleCatalogEditor
@@ -1027,7 +1025,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
     </CatalogPanel>}
 
     <div className="ssis-properties-grid">
-      <LocalGrid table={table} label={label} preset="page" fit maxRows={Infinity} empty={empty} suggestedName={suggestedName} state={gridState}
+      <GrownGrid table={table} label={label} preset="page" fit maxRows={Infinity} empty={empty} suggestedName={suggestedName} state={gridState}
         onActiveRow={row => setSelectedName(row === undefined ? undefined : model.parameters[row]?.name)} />
     </div>
   </div>

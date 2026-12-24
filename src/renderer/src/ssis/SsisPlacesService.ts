@@ -98,13 +98,13 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
     void this.read(key, types, source)
   }
   /** A package page shown: read it unless its read is kept on this connection (or `forceRefresh` is requested). */
-  showPackage(key: string, connectionId: string, folder: string, project: string, name: string, options?: { readonly forceRefresh?: boolean }): void {
+  showPackage(key: string, connectionId: string, folder: string, project: string, name: string, options?: { readonly generation?: number; readonly forceRefresh?: boolean }): void {
     const state = this.package(key)
     if (state && state.connectionId === connectionId) {
       if (options?.forceRefresh) void this.read(key)
       return
     }
-    this.put({ kind: 'package', key, connectionId, folder, project, package: name, loading: false, gone: false, grid: emptyGrid() })
+    this.put({ kind: 'package', key, connectionId, generation: options?.generation, folder, project, package: name, loading: false, gone: false, grid: emptyGrid() })
     void this.read(key)
   }
 

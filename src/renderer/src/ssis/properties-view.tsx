@@ -10,7 +10,7 @@ import { formatCount } from '../results/status'
 import type { GridViewState } from '../results/ResultsService'
 import type { Crumb, Fact, FrameSection } from '../kit/DocumentFrame'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
-import { LocalGrid, useGrownColumns } from '../grid/LocalGrid'
+import { GrownGrid } from '../grid/LocalGrid'
 import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from './SsisEnvironmentEditor'
 import type { SsisPropertiesModel, SsisPropertiesState } from './SsisPropertiesService'
 import SsisReferences from './SsisReferences'
@@ -149,9 +149,8 @@ export interface SsisListProps {
  * while `GridView` virtualizes painted rows against the outer scroller.
  */
 export function SsisList({ label, table, empty, suggestedName, state }: SsisListProps) {
-  useGrownColumns(table, state)
   return <div className="ssis-properties-grid">
-    <LocalGrid table={table} label={label} preset="page" fit maxRows={Infinity} empty={empty} suggestedName={suggestedName} state={state} />
+    <GrownGrid table={table} label={label} preset="page" fit maxRows={Infinity} empty={empty} suggestedName={suggestedName} state={state} />
   </div>
 }
 

@@ -38,7 +38,7 @@ import { gridTarget } from '../grid/anchor'
 import { formatCount } from '../results/status'
 import {
   canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filterCount, filtered, filterRunMessages, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
-  type SsisOperationsFilters, type SsisOperationsState, type TextFilter
+  type SsisArrival, type SsisOperationsFilters, type SsisOperationsState, type SsisStepFrom, type TextFilter
 } from './SsisOperationsService'
 import { freshEnterOnly } from './CatalogPanel'
 import CatalogProblem from './CatalogProblem'
@@ -111,6 +111,7 @@ function Filters({ state, disabled, drafts, onDraft, onChange, onChangeWithDraft
 }) {
   const { filters, id } = state
   const hasDraft = textFields.some(({ field }) => drafts[field] !== (filters[field] ?? ''))
+  const nothing = !filtered(filters) && !hasDraft
   const windowId = windowFieldId(id)
   const windows = operationsWindows.some(choice => choice.hours === filters.windowHours) ? operationsWindows : [...operationsWindows, { hours: filters.windowHours, label: windowLabel(filters.windowHours) }].sort((a, b) => a.hours - b.hours)
   return <div className="ssis-filters" role="group" aria-label="Filters">
@@ -131,8 +132,9 @@ function Filters({ state, disabled, drafts, onDraft, onChange, onChangeWithDraft
           {windows.map(choice => <option key={choice.hours} value={choice.hours}>{choice.label}</option>)}
         </select>
       </span>
-      <button type="button" className="ssis-filter-clear" disabled={disabled || (!filtered(filters) && !hasDraft)} onMouseDown={preventBlur}
-        onClick={onClear}><Icon name="clear-all" />Clear filters</button>
+      {/* Focusable with nothing left to clear, so the focus that cleared them stays here. */}
+      <button type="button" className="ssis-filter-clear" disabled={disabled} aria-disabled={nothing || undefined} onMouseDown={preventBlur}
+        onClick={() => { if (!nothing) onClear() }}><Icon name="clear-all" />Clear filters</button>
     </div>
   </div>
 }
@@ -198,7 +200,7 @@ function HeaderChip({ documentId, tone, icon, spin, fill, label, name, children 
   }, [operations, documentId, chip])
   const tones: Record<typeof tone, StateChipTone> = { info: 'info', warning: 'warning', critical: 'error' }
   const glyph = icon ?? toneIcons[tone]
-  return <StateChipPopover open={open} onOpenChange={setOpen} tone={tones[tone]} placement="below" align="start" autoFocusOnKeyboard
+  return <StateChipPopover open={open} onOpenChange={setOpen} tone={tones[tone]} placement="below" align="start" autoFocusOnKeyboard tabCloses
     triggerClassName={`status-pill ssis-state-chip${fill ? ' fill' : ''}`} triggerTitle={fill ? `${label}: ${name}` : name} triggerDataAttributes={{ ...own, 'data-pill': tone }} popoverDataAttributes={own}
     triggerContent={<>{glyph && <Icon name={glyph} spin={spin} />}<span className="status-pill-label">{label}</span><Icon name="chevron-down" /></>}
     popoverClassName="ssis-state-popover" popoverAriaLabel={name}>{children}</StateChipPopover>
@@ -243,10 +245,9 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
   const focusWindow = useCallback(() => findInWindows(`[id="${windowFieldId(documentId)}"]`)?.focus(), [documentId])
   useLayoutEffect(() => { if (unfolded === 'window') focusWindow() }, [unfolded, focusWindow])
   const connected = service.connected(documentId), page = useRef<HTMLDivElement>(null)
-  // The tiles and filters stop with the connection: focus on one goes to the list, not nowhere.
+  // The tiles and filters stop with the connection, and the popover closes with its button: focus on one goes to the list, not nowhere.
   useLayoutEffect(() => {
     if (connected) return
-    setUnfolded(undefined)
     const active = windows.activeElement()
     if (page.current?.contains(active) ? active!.matches(':disabled') : !!unfolded && (!active || active === active.ownerDocument.body)) service.focus(documentId)
   }, [connected, service, documentId])
@@ -316,7 +317,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
           })}
         </div>
         {compact ? <div className="ssis-filter-fold">
-          <StateChipPopover open={!!unfolded} onOpenChange={unfold} tone="info" placement="below" autoFocusOnKeyboard triggerButton={{ variant: 'secondary' }} triggerDisabled={!connected}
+          <StateChipPopover open={!!unfolded} onOpenChange={unfold} tone="info" placement="below" autoFocusOnKeyboard tabCloses triggerButton={{ variant: 'secondary' }} triggerDisabled={!connected}
             triggerAriaLabel={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'}
             triggerContent={<><Icon name="filter" />Filters<span className="chip-count">{filtersOn || ''}</span><Icon name="chevron-down" /></>}
             popoverClassName="ssis-filters-popover" popoverAriaLabel="Filters">{filters}</StateChipPopover>
@@ -340,7 +341,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
               {connected && rows === 0 && <EmptyState className="ssis-operations-empty" icon="pulse"
                 title={isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
                 detail={emptyDetail(state.filters)}
-                actions={isFiltered ? [{ label: 'Clear filters', run: clearAll, primary: true }]
+                actions={isFiltered ? [{ label: 'Clear filters', run: () => { clearAll(); service.focus(documentId) }, primary: true }]
                   : [{ label: 'Choose window', run: () => { if (compact) setUnfolded('window'); else focusWindow() } }]} />}
             </>}
         </div>
@@ -613,10 +614,13 @@ function RunSection({ name, expanded, onToggle, folded, tools, className, childr
 const sum = (model: SsisExecutionModel, types: readonly number[]) => model.counts.filter(item => types.includes(item.type)).reduce((total, item) => total + item.count, 0)
 const eventIcon = (type: number) => type === 120 || type === 130 ? 'error' as const : type === 110 ? 'warning' as const : undefined
 
+/** A run whose answer names no data flows has none; the same list each time, so its table is made once. */
+const noDataFlows: NonNullable<SsisExecutionModel['dataFlows']> = []
+
 /** The run a document last showed whole, kept on the page while a run beside it is read. */
 interface HeldRun { readonly place: SsisExecutionPlace; readonly read: SsisRunState; readonly model: SsisExecutionModel }
 /** What the user stepped from: the control that takes the focus on the page the step leads to. */
-type StepFrom = 'older' | 'newer' | 'history'
+type StepFrom = Exclude<SsisStepFrom, 'rows'>
 /** What outlives a run page: the run it showed, and a step on its way. */
 interface RunSteps { held?: HeldRun; from?: StepFrom }
 
@@ -685,26 +689,34 @@ function MessagesGrid({ moving, children }: { readonly moving: RefObject<boolean
   return <div ref={own} className="ssis-fill-grid">{children}</div>
 }
 
-/** Whether what had the focus went with the last page: it is on the body, on the document or on a control now off. */
-function focusLost(root: HTMLElement): boolean {
+/** Whether what had the focus went with the last page: it is on the body, on the document or on a control now off, or still
+ *  in the document `source` the step here was made in, shown in another group. */
+function focusLost(root: HTMLElement, source?: string): boolean {
   const active = root.ownerDocument.activeElement
   return !active || active === root.ownerDocument.body || active === root || (root.contains(active) && active.matches(':disabled'))
+    || (!!source && !!active.closest('.ssis-document')?.querySelector(`[data-ssis-operations="${CSS.escape(source)}"]`))
 }
 /**
  * A page led to (Back, Forward, Open, a crumb, a bar of the run history) takes the focus the page before it had: on its rows,
- * else on its first control, once it is read. It comes after the pages, so a run's page led to from another run's has taken
- * the focus already, on the same control.
+ * else on its first control, once it is read. A step from another document (a run's own tab leads to others) brings its focus
+ * the same way (`arrival`). It comes after the pages, so a run's page led to from another run's has taken the focus already,
+ * on the same control.
  */
-function StepFocus({ root, documentId, place, shadowed }: { readonly root: HTMLElement; readonly documentId: string; readonly place: SsisPlace; readonly shadowed: boolean }) {
+function StepFocus({ root, documentId, place, shadowed, arrival }: {
+  readonly root: HTMLElement; readonly documentId: string; readonly place: SsisPlace; readonly shadowed: boolean; readonly arrival?: SsisArrival
+}) {
   const { operations, ssisPlaces } = useWorkbench()
   const handle = place.kind === 'list' ? operations.handle(documentId) : undefined
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   // The document drawn anew (its tab shown again) leaves the focus to what showed it.
-  const step = useRef({ key: place.key, lost: false })
+  const step = useRef<{ key: string; lost: boolean; arrival?: SsisArrival }>({ key: place.key, lost: false })
   useLayoutEffect(() => {
-    if (step.current.key !== place.key) step.current = { key: place.key, lost: focusLost(root) }
-    if (!step.current.lost) return
-    if (!focusLost(root)) { step.current.lost = false; return }
+    if (step.current.key !== place.key || (arrival && step.current.arrival !== arrival)) step.current = { key: place.key, lost: focusLost(root, arrival?.source), arrival }
+    if (!step.current.lost || !focusLost(root, arrival?.source)) {
+      step.current.lost = false
+      operations.arrived(documentId)
+      return
+    }
     const read = ssisPlaces.get(place.key), probe = live.probes[operationsProbe]?.state
     const reading = operations.connected(documentId) && !shadowed && (handle
       ? live.status !== 'ended' && probe !== 'unavailable' && probe !== 'failing' && !handle.table(operationsProbe, 0)
@@ -713,7 +725,10 @@ function StepFocus({ root, documentId, place, shadowed }: { readonly root: HTMLE
     const target = root.querySelector<HTMLElement>('[role="grid"]') ?? root.querySelector<HTMLElement>('.document-actions button:not(:disabled)')
     step.current.lost = false
     target?.focus({ preventScroll: true })
+    operations.arrived(documentId)
   })
+  // One not taken before its tab was left is not taken when the tab is shown again.
+  useLayoutEffect(() => () => operations.arrived(documentId), [operations, documentId])
   return null
 }
 
@@ -794,7 +809,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const set = (change: { readonly types?: readonly number[] | null; readonly source?: string | null }) => operations.setRunFilters(documentId, change)
   const open = (executionId: number, from: StepFrom) => {
     steps.current.from = from
-    operations.go(documentId, { kind: 'execution', executionId })
+    if (operations.go(documentId, { kind: 'execution', executionId }, from) !== documentId) steps.current.from = undefined
   }
   const older = useRef<HTMLButtonElement>(null), newer = useRef<HTMLButtonElement>(null), page = useRef<HTMLDivElement>(null)
 
@@ -906,7 +921,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   // here takes the focus, unless the user has gone elsewhere since.
   const twin = useRef<Twin | undefined>(undefined)
   useLayoutEffect(() => {
-    const from = steps.current.from, kept: Twin | undefined = from === 'history' ? { selector: '.ssis-history-bar', words: '' } : twin.current
+    const led = state.arrival?.from, from = steps.current.from ?? (led === 'rows' ? undefined : led), kept: Twin | undefined = from === 'history' ? { selector: '.ssis-history-bar', words: '' } : twin.current
     if ((!from && !kept) || preview) return
     const header = from === 'older' || from === 'newer'
     if (!header && (held || (!ownModel && next?.loading))) return
@@ -914,8 +929,8 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
     const target = from === 'older' ? older.current : from === 'newer' ? newer.current : (page.current && kept ? findTwin(page.current, kept) : null) ?? older.current
     if (!target && next?.loading) return
     steps.current.from = twin.current = undefined
-    const active = target?.ownerDocument.activeElement
-    if (target && (!active || active === target.ownerDocument.body || active.matches('.ssis-document'))) target.focus({ preventScroll: true })
+    const root = target?.closest<HTMLElement>('.ssis-document')
+    if (root && focusLost(root, state.arrival?.source)) target!.focus({ preventScroll: true })
   })
 
   // A run stepped from while it streams keeps the messages it streamed: those of its page's own read may be long out of date.
@@ -934,7 +949,8 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
     [liveMessages, effectiveModel?.messages, place.types, place.source]
   )
   const messages = localMessages && tableOf(localMessages, () => messagesTable(localMessages))
-  const dataFlows = useMemo(() => effectiveModel ? dataFlowsTable(effectiveModel.dataFlows ?? []) : undefined, [effectiveModel?.dataFlows])
+  const flowList = effectiveModel?.dataFlows ?? noDataFlows
+  const dataFlows = useMemo(() => dataFlowsTable(flowList), [flowList])
   const parameters = useMemo(() => effectiveModel ? parametersTable(effectiveModel.parameters) : undefined, [effectiveModel?.parameters])
   // A run seen open keeps its live controls, greyed, once it has ended: the header does not lay out again under the pointer.
   const live = useRef<string | undefined>(undefined)
@@ -976,7 +992,6 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const errors = sum(effectiveModel, runCountTypes.errors), warnings = sum(effectiveModel, runCountTypes.warnings)
   const totalTasks = taskRows.length
   const completedTasks = taskRows.filter(row => row.left !== undefined && !row.running).length
-  const flowList = effectiveModel.dataFlows ?? []
   const totalRows = overlay ? overlay.totalRows : flowList.reduce((acc, item) => acc + item.rowsSent, 0)
   const facts: Fact[] = [
     { label: 'Started', value: ssisTime(overview.started ?? overview.created) || '—' },
@@ -1059,6 +1074,8 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const failedRun = overview.status === 4 || overview.status === 6
   const counts = typeCounts(effectiveModel), total = totalMessages(effectiveModel), problems = problemCount(effectiveModel)
   const pinned = effectiveModel.firstError ?? (!effectiveModel.truncated && read?.fetchedTypes === undefined && read?.fetchedSource === undefined ? firstError(effectiveModel.messages) : undefined)
+  // A run whose messages are not all here is read again for a filter, so what it has is that filter's.
+  const part = read?.fetchedTypes === undefined && read?.fetchedSource === undefined ? undefined : JSON.stringify([read.fetchedTypes, read.fetchedSource])
   const shown = localMessages?.length ?? effectiveModel.messages.length
   const view = place.view ?? 'messages'
   const errorsOnly = place.types?.length === 1 && place.types[0] === 120
@@ -1157,7 +1174,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
             ? <LiveGridPane live={liveMessages} probe={executionLiveProbe} table={0} label="Messages" contextMenu={false} sortable={false} widest={messagesWidest} startMost={messagesMost}
                 newRowsLabel={count => `${formatCount(count)} new ${count === 1 ? 'message' : 'messages'} · Jump to latest`}
                 state={operations.executionGridState(documentId, place.key)} onGrid={setLiveGrid} />
-            : <GrownGrid table={messages!} sized={tableOf(effectiveModel.messages, () => messagesTable(effectiveModel.messages))} label="Messages" preset="page" filterable widest={messagesWidest} startMost={messagesMost}
+            : <GrownGrid table={messages!} sized={tableOf(effectiveModel.messages, () => messagesTable(effectiveModel.messages))} part={part} label="Messages" preset="page" filterable widest={messagesWidest} startMost={messagesMost}
                 empty={total === 0 ? executionText.noMessages : streamEnded && !effectiveModel.messages.length ? executionText.unread : executionText.noMatch}
                 suggestedName={`Execution ${overview.id}-Messages`} state={read!.grids.messages} onActiveRow={row => setSelection({ key: place.key, row })} />}
         </MessagesGrid>
@@ -1170,7 +1187,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
       </p>
     </> : view === 'dataFlows' ? <div className="ssis-run-dataflows">
       <div className="ssis-fill-grid">
-        <GrownGrid table={dataFlows!} label="Data flows" preset="page" filterable
+        <GrownGrid table={dataFlows} label="Data flows" preset="page" filterable
           empty="No data flow statistics were recorded for this run. Row counts appear at Verbose logging level (or a custom logging level that captures data statistics)."
           suggestedName={`Execution ${overview.id}-DataFlows`} state={read!.grids.dataFlows} />
       </div>
@@ -1403,7 +1420,7 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
         <button type="button" className="ssis-tool" onClick={() => service.go(documentId, place)}>Focus run</button>
       </DocumentFrame>
       : <RunPage key="run" documentId={documentId} state={state} place={place} steps={steps} />}
-    {root && <StepFocus root={root} documentId={documentId} place={place} shadowed={shadowed} />}
+    {root && <StepFocus root={root} documentId={documentId} place={place} shadowed={shadowed} arrival={state.arrival} />}
     {root && <StopQuestion state={state} root={root} />}
   </div>
 }

@@ -3,7 +3,7 @@ import { displayText } from '../../../shared/explorer/refs.ts'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import type { SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { LocalGrid, useGrownColumns } from '../grid/LocalGrid'
+import { GrownGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import InlineError from '../kit/InlineError'
 import type { LiveRowActions } from '../menus/targets'
@@ -66,7 +66,6 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
   const readOnly = service.referencesReadOnly(documentId)
   const canEdit = service.canEditReferences(documentId)
   const table = useMemo(() => referencesTable(model), [model])
-  useGrownColumns(table, gridState)
   const missing = useMemo(() => unsupplied(model, model.references), [model])
   const selected = model.references.some(reference => reference.id === editor.selected) ? editor.selected : undefined
   // The list's menu (Add Reference…, Remove Reference…) acts on this document.
@@ -113,7 +112,7 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     {editor.removing !== undefined && <RemoveQuestion documentId={documentId} model={model} referenceId={editor.removing} />}
     {model.references.length === 0 ? <p className="ssis-properties-note">{referencesText.empty}</p>
       : <div className="ssis-properties-grid">
-        <LocalGrid table={table} label="References" preset="page" fit maxRows={Infinity} suggestedName={`${displayText(model.name)}-References`} state={gridState} rows={rows}
+        <GrownGrid table={table} label="References" preset="page" fit maxRows={Infinity} suggestedName={`${displayText(model.name)}-References`} state={gridState} rows={rows}
           onActiveRow={row => service.selectReference(documentId, row === undefined ? undefined : model.references[row]?.id)} />
       </div>}
   </div>

@@ -273,6 +273,9 @@ it('says why a running execution no longer updates and reads it again, with the 
   expect(isLive()).toBe(false)
   expect(document.activeElement).toBe(messages())
   expect(chip()!.textContent).toBe('Live updates stopped')
+  // Said aloud as well: the chip itself is no announcement.
+  const said = () => [...host.querySelectorAll('.document-heading [role="status"].visually-hidden')].map(item => item.textContent)
+  expect(said()).toContain('Live updates stopped')
   expect(host.querySelector('.document-heading .live-pill')).toBeNull()
   // The page's own read has none of the messages counted since: it does not blame the filter.
   expect(host.querySelector('.ssis-run-messages')!.textContent).toContain(executionText.unread)
@@ -480,6 +483,104 @@ it('gives the focus of the page left to the rows of the list or package gone to,
   expect(document.activeElement).toBe(elsewhere)
 })
 
+it('takes the focus along from a run\'s own tab: to the same arrow or bar of the run in the next tab, and to the rows of any other page', async () => {
+  const { operations, documents, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => executionId === 101 ? { ok: false, code: 'TIMEOUT', error: 'Timed out' } : run(executionId)) as never)
+  api.packageRunsSsis.mockImplementation((async () => ({ ok: true, value: { elapsedMs: 1, model: { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', runs: run(105).value.model.runs, truncated: false, now: '2026-05-01T10:00:05Z' } } })) as never)
+  // The editor draws only the tab in front.
+  const show = async () => { await mount([documents.active!.id]); await settle() }
+  const title = () => host.querySelector('.document-title')!.textContent
+  const press = async (control: HTMLElement) => { await act(async () => { control.focus(); control.click() }); await show() }
+  const first = operations.openRunTab('source', 104)
+  await show()
+  // Opened, it leaves the focus to what opened it.
+  expect(document.activeElement).toBe(document.body)
+  button(host, 'Older run').focus()
+  for (const expected of ['Execution 103', 'Execution 102']) {
+    await press(document.activeElement as HTMLElement)
+    expect(title()).toBe(expected)
+    expect(document.activeElement).toBe(button(host, 'Older run'))
+  }
+  // A tab already open takes it the same way, and does not take it again when it is only shown.
+  await press(button(host, 'Newer run'))
+  expect(title()).toBe('Execution 103')
+  expect(document.activeElement).toBe(button(host, 'Newer run'))
+  await act(async () => documents.activate(first))
+  await show()
+  expect(document.activeElement).toBe(document.body)
+  await press(host.querySelector<HTMLElement>('.ssis-history-bar[data-run="102"]')!)
+  expect(title()).toBe('Execution 102')
+  expect((document.activeElement as HTMLElement).dataset.run).toBe('102')
+  // A run that cannot be read has no arrows: its first button.
+  await press(button(host, 'Older run'))
+  expect(title()).toBe('Execution 101')
+  expect(document.activeElement).toBe(button(host, 'Refresh'))
+  await act(async () => documents.activate(first))
+  await show()
+  await press(button(host, 'All runs'))
+  expect(document.activeElement).toBe(host.querySelector('[data-ssis-page="package"] [role="grid"]'))
+  // While the run is read, its document holds the focus; a tab left meanwhile does not take it when it is shown again.
+  const list = documents.active!.id
+  await act(async () => documents.activate(first))
+  await show()
+  let answer = () => {}
+  api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId)) })) as never)
+  await press(button(host, 'Newer run'))
+  const newer = documents.active!.id
+  expect(document.activeElement).toBe(host.querySelector('.ssis-document'))
+  await act(async () => documents.activate(first))
+  await show()
+  await act(async () => answer())
+  await act(async () => documents.activate(newer))
+  await show()
+  expect(title()).toBe('Execution 105')
+  expect(document.activeElement).toBe(document.body)
+  await act(async () => { await documents.close(newer) })
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  await act(async () => documents.activate(list))
+  await show()
+  // From Operations to a run that has its own tab.
+  await act(async () => { operations.go(list, { kind: 'execution', executionId: 105 }) })
+  await settle()
+  await press(button(host, 'Older run'))
+  expect(documents.active!.id).toBe(first)
+  expect(document.activeElement).toBe(button(host, 'Older run'))
+  // In another group the document left stays in view, with the focus until the step takes it; a focus elsewhere is not taken.
+  await mount([first, list])
+  const inside = (id: string) => host.querySelector<HTMLElement>(`[data-ssis-operations="${id}"]`)!
+  await act(async () => { const all = button(inside(first), 'All runs'); all.focus(); all.click() })
+  await settle()
+  expect(document.activeElement).toBe(inside(list).querySelector('[role="grid"]'))
+  const elsewhere = document.body.appendChild(document.createElement('button'))
+  cleanups.push(() => elsewhere.remove())
+  await act(async () => { elsewhere.focus(); operations.go(first, { kind: 'execution', executionId: 103 }) })
+  await show()
+  expect(title()).toBe('Execution 103')
+  expect(document.activeElement).toBe(elsewhere)
+})
+
+it('shows a run whose answer names no data flows, from its first read on, as one without any', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const read = run(103)
+  delete (read.value.model as { dataFlows?: unknown }).dataFlows
+  let answer = () => {}
+  api.executionSsis.mockImplementation((() => new Promise(resolve => { answer = () => resolve(read) })) as never)
+  const id = operations.openExecution('source', 103)
+  await mount([id])
+  await settle()
+  expect(host.querySelector('.skeleton')).not.toBeNull()
+  await act(async () => answer())
+  await settle()
+  await act(async () => operations.setRunView(id, 'dataFlows'))
+  await settle()
+  expect(host.querySelector('.ssis-run-dataflows [role="grid"]')).not.toBeNull()
+  expect(host.querySelector('.ssis-run-dataflows')!.textContent).toContain('No data flow statistics were recorded')
+})
+
 it('reads the chosen message only for its own run: the next run stepped to starts with none', async () => {
   const { operations, api, host, mount } = setup()
   document.body.append(host)
@@ -537,6 +638,7 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
   await settle()
   const chip = [...host.querySelectorAll<HTMLButtonElement>('.document-heading button')].find(item => item.textContent === 'Stopping operation 105…')!
   expect(chip).toBeDefined()
+  expect([...host.querySelectorAll('.document-heading [role="status"].visually-hidden')].map(item => item.textContent)).toContain('Stopping operation 105…')
   expect(flow()).toEqual(before)
   expect(verbs()).toEqual(actions)
   await act(async () => chip.click())
@@ -755,6 +857,13 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
   const stop = button(detail(), 'Stop Operation')
   expect(stop.disabled).toBe(false)
   expect(stop.classList.contains('danger')).toBe(true)
+  // Pause says whether this run is paused, which the list beside it is not.
+  const pause = () => [...host.querySelectorAll<HTMLButtonElement>('[data-command="ssis.pauseOperations"]')].map(verb => [!!verb.closest('.ssis-monitor-detail'), verb.textContent, verb.getAttribute('aria-pressed')])
+  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Pause', 'false']])
+  await act(async () => operations.executionHandle(id)!.setUserPaused(true))
+  await act(async () => operations.focusPreview(id, false))
+  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Resume', 'true']])
+  await act(async () => operations.executionHandle(id)!.setUserPaused(false))
   // The list's header has the verb too: the question is beside the one that was pressed.
   const verbsDrawn = [...host.querySelectorAll<HTMLElement>('[data-command="ssis.stopOperation"]')]
   expect(verbsDrawn).toHaveLength(2)
@@ -779,16 +888,21 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
   expect(operations.get(id)!.preview).toBeUndefined()
 })
 
-it('gives a narrow tab\'s rows the room: filters fold behind a button, and the way back to the list shows only with a preview', async () => {
-  const { operations, api, live, host, mount } = setup()
-  document.body.append(host)
-  cleanups.push(() => host.remove())
-  let width = 1000
+/** Draws Operations `width` px wide, and returns what makes it another. */
+function monitorWidth(width: number): (to: number) => Promise<void> {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')!
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get(this: HTMLElement) { return this.classList.contains('ssis-monitor') ? width : 0 } })
   const resized = new Set<() => void>(), observer = globalThis.ResizeObserver
   globalThis.ResizeObserver = class { constructor(private readonly run: () => void) { resized.add(run) } observe() {} unobserve() {} disconnect() { resized.delete(this.run) } } as unknown as typeof ResizeObserver
   cleanups.push(() => { Object.defineProperty(HTMLElement.prototype, 'clientWidth', own); globalThis.ResizeObserver = observer })
+  return async to => { width = to; await act(async () => { for (const run of [...resized]) run() }) }
+}
+
+it('gives a narrow tab\'s rows the room: filters fold behind a button, and the way back to the list shows only with a preview', async () => {
+  const { operations, connections, api, live, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const resize = monitorWidth(1000)
   api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
   const id = operations.open('source', 'operations')
   await mount([id])
@@ -814,7 +928,19 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   expect(popover()).toBeNull()
   expect(operations.get(id)!.filters).toMatchObject({ folder: 'Finance' })
   expect(button(host, 'Filters, 2 on')).toBeDefined()
-  await act(async () => operations.clearFilters(id))
+  // Cleared from the keyboard, the filters stay open with the focus where it was, and there is nothing left to clear.
+  await act(async () => button(host, 'Filters, 2 on').click())
+  const clear = button(popover()!, 'Clear filters')
+  await act(async () => { clear.focus(); clear.click() })
+  expect(button(host, 'Filters')).toBeDefined()
+  expect(popover()).not.toBeNull()
+  expect(clear.disabled).toBe(false)
+  expect(clear.getAttribute('aria-disabled')).toBe('true')
+  expect(document.activeElement).toBe(clear)
+  // Tab from this last control goes back to the Filters button, with the popover closed.
+  await act(async () => { clear.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
+  expect(popover()).toBeNull()
+  expect(document.activeElement).toBe(button(host, 'Filters'))
   // Opening a preview hides the list, so the focus in it goes to the button that leads back; it is not lost when that goes.
   host.querySelector<HTMLElement>('.ssis-tile')!.focus()
   await act(async () => operations.preview(id, 103))
@@ -824,13 +950,11 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   const focused: string[] = []
   const focus = operations.focus.bind(operations)
   operations.focus = target => { focused.push(target); focus(target) }
-  width = 1400
-  await act(async () => { for (const resize of [...resized]) resize() })
+  await resize(1400)
   expect(picker()).toBeNull()
   expect(focused).toEqual([id])
   expect(host.querySelector('.ssis-filters')).not.toBeNull()
   // Widened with the popover open, the tab shows the filters in place, with what was typed; narrow again, they are folded.
-  const resize = async (to: number) => { width = to; await act(async () => { for (const run of [...resized]) run() }) }
   await act(async () => operations.closePreview(id))
   await resize(700)
   await act(async () => button(host, 'Filters').click())
@@ -844,6 +968,43 @@ it('gives a narrow tab\'s rows the room: filters fold behind a button, and the w
   await resize(700)
   expect(button(host, 'Filters, 1 on')).toBeDefined()
   expect(popover()).toBeNull()
+  // Cleared where the rows would be, which takes that button away, the focus goes to the rows.
+  focused.length = 0
+  await act(async () => button(host.querySelector('.ssis-operations-empty')!, 'Clear filters').click())
+  expect(operations.get(id)!.filters.folder).toBeUndefined()
+  expect(focused).toEqual([id])
+  // Without the server there is nothing to filter: the popover closes, and stays closed once it is back.
+  await act(async () => button(host, 'Filters').click())
+  expect(popover()).not.toBeNull()
+  await act(async () => connections.replace('source', { ...connectionInfo('source'), lost: true } as never, connectionOptions))
+  expect(operations.connected(id)).toBe(false)
+  expect(popover()).toBeNull()
+  await act(async () => connections.replace('source', connectionInfo('source'), connectionOptions))
+  expect(popover()).toBeNull()
+})
+
+it('shows a stop on its way once: in the list\'s header, or in a narrow tab in the header of the preview in its place', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const resize = monitorWidth(1400)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, 2)) as never)
+  api.executeSsis.mockImplementation((() => new Promise(() => {})) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  await act(async () => operations.preview(id, 105))
+  await settle()
+  await act(async () => button(host.querySelector('.ssis-monitor-detail')!, 'Stop Operation').click())
+  await act(async () => button(document.querySelector('[role="alertdialog"]')!, 'Stop Operation').click())
+  await settle()
+  const chips = () => [...host.querySelectorAll<HTMLButtonElement>('.ssis-state-chip')].filter(chip => chip.textContent === 'Stopping operation 105…')
+  expect(chips().map(chip => !!chip.closest('.ssis-monitor-list'))).toEqual([true])
+  await resize(700)
+  expect(host.querySelector('.ssis-monitor-list')!.hasAttribute('inert')).toBe(true)
+  const shown = chips().filter(chip => !chip.closest('[inert]'))
+  expect(shown).toHaveLength(1)
+  await act(async () => shown[0]!.click())
+  expect(button(document, 'Cancel stopping operation 105')).toBeDefined()
 })
 
 it('says as of when its counts are once the server is disconnected, and turns the filters off where they are', async () => {
@@ -934,7 +1095,7 @@ it('leaves the messages room beside a long source name, in the page\'s grid as i
   expect(narrow - startMostWidth(messagesMost.Source, narrow)!).toBeGreaterThanOrEqual(100)
 })
 
-it('makes room in a package\'s runs for a status and a caller a refresh brings', async () => {
+it('makes room in a package\'s runs for a status and a caller a refresh brings, and leads to a run with its path', async () => {
   const { operations, ssisPlaces, api, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
@@ -956,6 +1117,12 @@ it('makes room in a package\'s runs for a status and a caller a refresh brings',
   }
   expect(await refresh({ caller: 'bob' })).toBe(true)
   expect(await refresh({ caller: 'CONTOSO\\a-much-longer-login' })).toBe(false)
+  // A run opened from here has its whole path before it is read.
+  api.executionSsis.mockImplementation((() => new Promise(() => {})) as never)
+  await act(async () => operations.go(id, { kind: 'execution', executionId: 103 }))
+  await settle()
+  expect(host.querySelector('.skeleton')).not.toBeNull()
+  expect([...host.querySelectorAll('.ssis-crumb')].map(crumb => crumb.textContent).slice(1)).toEqual(['SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Execution 103'])
 })
 
 it('makes room among a run\'s messages and data flows for longer names a refresh brings, never for a filter', async () => {
@@ -983,6 +1150,26 @@ it('makes room among a run\'s messages and data flows for longer names a refresh
   await act(async () => operations.setRunFilters(id, { types: [110] }))
   await act(async () => operations.setRunFilters(id, { types: null }))
   expect(kept.messages.sized).toBe(true)
+  // A run whose messages are not all here is read again for a filter: its columns stay too, until the same part brings longer names.
+  const reread = async (source: string, change: () => void) => {
+    const read = run(103)
+    Object.assign(read.value.model, { truncated: true, messages: [{ id: 1, time: '2026-05-01T10:00:01Z', type: 110, message: 'Loading', source }] })
+    api.executionSsis.mockImplementation((async () => read) as never)
+    await act(async () => change())
+    await settle()
+    return kept.messages.sized
+  }
+  const again = () => button(host, 'Refresh').click(), filter = (types: number[] | null) => () => operations.setRunFilters(id, { types })
+  const whole = 'Load every warehouse', part = `${whole} and what it holds`
+  await reread(whole, again)
+  kept.messages.sized = true
+  expect(await reread(part, filter([110]))).toBe(true)
+  expect(ssisPlaces.run(operations.place(id)!.key)!.fetchedTypes).toEqual([110])
+  expect(await reread(part, again)).toBe(true)
+  expect(await reread(whole, filter(null))).toBe(true)
+  expect(await reread(part, filter([110]))).toBe(true)
+  expect(await reread(`${part} and more`, again)).toBe(false)
+  await refresh(whole)
   await act(async () => operations.setRunView(id, 'dataFlows'))
   kept.dataFlows.sized = true
   await refresh('Load every warehouse of the north')

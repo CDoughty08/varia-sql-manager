@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ResultColumn, ResultDescriptor } from '../src/shared/contracts'
 import { GridView, type GridSource } from '../src/renderer/src/grid/GridView'
-import { useGrownColumns } from '../src/renderer/src/grid/LocalGrid'
+import { GrownGrid, useGrownColumns } from '../src/renderer/src/grid/LocalGrid'
 import type { StartMost } from '../src/renderer/src/grid/measure'
 import type { GridViewState } from '../src/renderer/src/results/ResultsService'
 
@@ -70,4 +70,13 @@ it('measures a list again when a second read holds a longer value than its colum
   expect(state.sized).toBe(true)
   await show(table('Load every warehouse.dtsx'))
   expect(state.sized).toBe(false)
+})
+
+it('keeps a fault in the measuring of a grid\'s columns in the grid', async () => {
+  const host = document.createElement('div'), root = createRoot(host, { onCaughtError: () => {} })
+  cleanups.push(() => act(() => root.unmount()))
+  const broken = { columns: [{ name: 'Name' }], get rows(): never { throw new Error('No rows') } }
+  await act(async () => root.render(createElement('div', null, 'page', createElement(GrownGrid, { table: broken, state: { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true }, label: 'Broken', preset: 'page' }))))
+  expect(host.textContent).toMatch(/^page/)
+  expect(host.querySelector('.local-grid')).not.toBeNull()
 })
