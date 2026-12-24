@@ -895,7 +895,7 @@ try {
   await resizeContent(application, page, 1600, 1000)
   // The pane says what it is for as long as that leaves Save in view.
   const varsPane = page.getByRole('region', { name: /^Package Variables — / })
-  for (const [width, titled] of [[830, true], [660, true], [610, true], [500, false]]) {
+  for (const [width, titled] of [[830, true], [660, true], [640, true], [500, false]]) {
     await varsPane.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
     await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: titled })
     // The width it has in a default window: the grid's last column, Delete, needs no scrolling.

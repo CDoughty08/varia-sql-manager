@@ -861,8 +861,8 @@ export const toolbarReach = toolbar => toolbar.evaluate(bar => ({
 export const toolboxRowFaults = toolbox => toolbox.evaluate(pane => {
   const { right } = pane.getBoundingClientRect()
   const rows = [...pane.querySelectorAll('.ssis-toolbox-header, .ssis-toolbox-cat, .ssis-toolbox-subhead, .ssis-toolbox-item, .ssis-toolbox-ext-note')].filter(row => row.checkVisibility())
-  const bottom = row => Math.max(...[row, ...row.querySelectorAll('*')].map(part => part.getBoundingClientRect().bottom))
-  const isPast = row => [row, ...row.querySelectorAll('*')].some(part => { const box = part.getBoundingClientRect(); return box.width > 1 && box.right > right + 0.5 && !part.closest('.ssis-toolbox-name, .ssis-toolbox-desc') })
+  const bottom = row => Math.max(...[row, ...row.querySelectorAll('*')].map(inner => inner.getBoundingClientRect().bottom))
+  const isPast = row => [row, ...row.querySelectorAll('*')].some(inner => { const box = inner.getBoundingClientRect(); return box.width > 1 && box.right > right + 0.5 && !inner.closest('.ssis-toolbox-name, .ssis-toolbox-desc') })
   return rows.filter((row, index) => isPast(row) || (rows[index + 1] && bottom(row) > rows[index + 1].getBoundingClientRect().top + 0.5)).map(row => row.textContent)
 })
 /** Where a toolbar's visible controls start and end, and which those are. */

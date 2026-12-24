@@ -377,6 +377,6 @@ it('gives up a project card\'s version and the Variables filters before a name o
   expect(hidesTitle.map(rule => [rule.at, rule.selector])).toEqual([
     // The warning that the pane shows another package's variables takes the title's place, not the filters'.
     [['@container ssis-variables (width < 860px)'], '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name:not(.warn), .ssis-dock-title-group:has(> .ssis-dock-pkg-name.warn) > .ssis-dock-title'],
-    [['@container ssis-variables (width < 600px)'], '.ssis-dock-title-group:has(> .ssis-dock-pkg-name) > .ssis-dock-title']
+    [['@container ssis-variables (width < 630px)'], '.ssis-dock-title-group:has(> .ssis-dock-pkg-name) > .ssis-dock-title']
   ])
 })
