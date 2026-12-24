@@ -940,7 +940,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
       ].filter(Boolean).join(' · ')
   const failedRun = overview.status === 4 || overview.status === 6
   const counts = typeCounts(effectiveModel), total = totalMessages(effectiveModel), problems = problemCount(effectiveModel)
-  const pinned = effectiveModel.firstError ?? (!effectiveModel.truncated && !place.types && !place.source ? firstError(effectiveModel.messages) : undefined)
+  const pinned = effectiveModel.firstError ?? (!effectiveModel.truncated && read?.fetchedTypes === undefined && read?.fetchedSource === undefined ? firstError(effectiveModel.messages) : undefined)
   const shown = localMessages?.length ?? effectiveModel.messages.length
   const view = place.view ?? 'messages'
   const errorsOnly = place.types?.length === 1 && place.types[0] === 120

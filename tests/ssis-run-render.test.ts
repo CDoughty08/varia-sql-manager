@@ -388,7 +388,7 @@ it('moves no chip when a task narrows the messages, and names a warning in its o
   const { operations, api, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
-  const answer = run(103)
+  const answer = run(103, 4)
   Object.assign(answer.value.model, {
     counts: [{ type: 110, count: 1 }, { type: 120, count: 1 }],
     messages: [{ id: 2, time: '2026-05-01T10:00:02Z', type: 110, message: 'Slow', source: 'Load facts' }, { id: 1, time: '2026-05-01T10:00:01Z', type: 120, message: 'Broken', source: 'Load facts' }]
@@ -398,9 +398,13 @@ it('moves no chip when a task narrows the messages, and names a warning in its o
   await mount([id])
   await settle()
   const group = host.querySelector('.ssis-run-messages-bar .chip-group')!, before = group.innerHTML
+  // The callout keeps the first error, so nothing under it moves either.
+  const callout = host.querySelector('.ssis-callout')!, said = callout.textContent
+  expect(said).toContain('Broken')
   await act(async () => operations.setRunFilters(id, { source: 'Load facts' }))
   await settle()
   expect(group.innerHTML).toBe(before)
+  expect(callout.textContent).toBe(said)
   const tag = button(host, 'Task: Load facts')
   expect(group.nextElementSibling).toBe(tag)
   expect(tag.hasAttribute('aria-pressed')).toBe(false)
