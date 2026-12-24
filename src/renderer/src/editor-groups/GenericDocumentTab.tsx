@@ -9,6 +9,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import type { TabRenameService } from '../services/tab-rename'
 import TabRenameBox from '../TabRenameBox'
 import type { TabDocumentAdapter } from './tab-document-host'
+import TabCloseButton, { tabMiddleClick } from './TabCloseButton'
 
 const accentVariable = (accent: string | undefined): Record<string, string> => accent ? { '--tab-accent': accent } : {}
 
@@ -17,10 +18,11 @@ const accentVariable = (accent: string | undefined): Record<string, string> => a
  * inline rename), metadata/subtitle slot, dirty dot, fixed 20 px pin & close slots, roving focus, tooltip, and
  * workspace-scoped `MenuService` target.
  */
-export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
+export default function GenericDocumentTab({ headerProps, adapter, windowId, focusShown }: {
   readonly headerProps: IDockviewPanelHeaderProps
   readonly adapter: TabDocumentAdapter
   readonly windowId?: string
+  readonly focusShown: () => void
 }) {
   const { api, containerApi } = headerProps
   const workbench = useWorkbench(), id = api.id
@@ -71,6 +73,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
   const hasMetadata = customContent !== undefined && customContent !== null && customContent !== false
     ? true
     : !!item.subtitle
+  const closing = { disabled: storeBusy, focusShown, close: () => adapter.close(id, 'toolbar') }
   return <div
     className={selected ? 'query-tab active' : 'query-tab'}
     ref={ref}
@@ -79,6 +82,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
     data-pinned={item.pinned || undefined}
     data-tab-accent={tabAccent ? '' : undefined}
     style={accentVariable(tabAccent)}
+    {...tabMiddleClick(workbench.gestures, closing)}
     onDoubleClick={event => {
       if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin')) return
       if (windowId && workbench.gestures.matches('popout.returnToMain', event)) { adapter.editorGroups.moveToMainWindow(id); return }
@@ -116,16 +120,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
       }}>
       <Icon name={item.pinned ? 'pinned' : 'pin'} />
     </button>}
-    <button
-      type="button"
-      className="tab-close"
-      tabIndex={-1}
-      aria-label={`Close ${item.name}`}
-      title={item.closeTitle ?? `Close ${item.name}`}
-      disabled={storeBusy}
-      onClick={() => adapter.close(id, 'toolbar')}>
-      <Icon name="close" />
-    </button>
+    <TabCloseButton name={item.name} title={item.closeTitle} {...closing} />
   </div>
 }
 

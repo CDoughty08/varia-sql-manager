@@ -458,4 +458,14 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(popover?.declarations.find(d => d.property === 'inset')?.value).toBe('auto clamp(8px, anchor(right), max(8px, calc(100vw - 432px))) anchor(top) auto')
     expect(popover?.declarations.find(d => d.property === 'width')?.value).toBe('min(424px, calc(100vw - 16px))')
   })
+
+  it('keeps the server\'s name beside the dot in a narrow query window, ahead of the login, line endings and encoding', () => {
+    const rules = stylesheetRules()
+    const value = (selector: string, property: string) => rules.find(rule => rule.selector === selector)?.declarations.find(d => d.property === property)?.value
+    expect(Number(value('.query-popout-footer .query-status-login', 'flex-shrink'))).toBeGreaterThan(Number(value('.query-popout-footer .query-status-server', 'flex-shrink')))
+    // The footer spreads its parts out; the connection stays at the dot.
+    expect(value('.status-bar.query-popout-footer > .query-status', 'margin-right')).toBe('auto')
+    const narrow = rules.filter(rule => rule.at.some(at => at.startsWith('@media (max-width')) && rule.selector.includes('.query-popout-footer .editor-status-file'))
+    expect(narrow.flatMap(rule => rule.declarations.map(d => `${d.property}: ${d.value}`))).toContain('display: none')
+  })
 })

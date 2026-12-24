@@ -98,7 +98,7 @@ describe('command catalogue', () => {
   it('is the renderer\'s command id type', () => {
     expectTypeOf<CommandId>().toEqualTypeOf<RendererCommandId>()
     // Includes generated Script As commands and internal lifecycle commands.
-    expect(commandIds).toHaveLength(703)
+    expect(commandIds).toHaveLength(705)
     expect(commandIds.filter(id => id.startsWith('explorer.script') && id.includes('To'))).toEqual([...scriptCommandIds])
   })
   it('has a handler for every command once all contributions have run', () => {
@@ -132,6 +132,13 @@ describe('command catalogue', () => {
   it('accepts only its own ids', () => {
     expect(isCommandId('file.new')).toBe(true)
     for (const value of ['__proto__', 'toString', 'constructor', 'file.New', 'theme.mode.dark', '', 1, null, undefined, {}]) expect(isCommandId(value), String(value)).toBe(false)
+  })
+  it('gives both split commands an icon, and the window layout commands none, in the Window menu', () => {
+    const icon = (id: CommandId) => commandDescriptor(id).icon
+    expect([icon('editor.splitRight'), icon('editor.splitDown')]).toEqual(['split-horizontal', 'split-vertical'])
+    expect([icon('layout.save'), icon('layout.load'), icon('layout.reset')]).toEqual([undefined, undefined, undefined])
+    // Moving a window back in is not drawn as opening one.
+    expect(icon('editor.moveToMainWindow')).not.toBe(icon('editor.moveToNewWindow'))
   })
   it('names icons of the registry', () => {
     // tests/icons.test.ts checks the registry against the bundled codicon font.

@@ -745,7 +745,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
         children: createElement(QueryPopoutWindow, { record, controller })
       }))
     })
-    expect(host.querySelector('.query-popout-title')?.textContent).toBe('Popout.sql')
+    expect(titleSpy).toHaveBeenLastCalledWith('Popout.sql — Varia SQL Manager')
     appearanceSpy.mockClear()
 
     // Unrelated updates on mainTab / c3 must NOT re-render QueryPopoutWindow.
@@ -756,7 +756,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     // Updating the popout's own tab DOES update the popout title reactively.
     await act(async () => { f.documents.rename(popoutTab.id, 'PopoutRenamed.sql') })
     expect(appearanceSpy).toHaveBeenCalledTimes(1)
-    expect(host.querySelector('.query-popout-title')?.textContent).toBe('PopoutRenamed.sql')
+    expect(titleSpy).toHaveBeenLastCalledWith('PopoutRenamed.sql — Varia SQL Manager')
 
     // Updating a status-bar field (e.g., database via rehome) on the popout's active single connection DOES propagate.
     appearanceSpy.mockClear()

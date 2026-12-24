@@ -21,7 +21,7 @@ export const paneDrag = {
 }
 
 /**
- * A query/document popout window dragged via its header handle onto another Varia window (HTML5 DnD works across OS
+ * A query/document popout window dragged by its Move window back button onto another Varia window (HTML5 DnD works across OS
  * windows even on Linux Wayland where global window coordinates are hidden).
  */
 export const documentDragType = 'application/x-varia-document'
@@ -33,13 +33,13 @@ export const documentDrag = {
     if (transfer) transfer.effectAllowed = 'move'
   },
   end(): void { draggingDocumentWindow = undefined },
-  /** Ends the active header drag if it belongs to `windowId`, returning whether one was ended. */
+  /** Ends the active window drag if it belongs to `windowId`, returning whether one was ended. */
   endIf(windowId: string): boolean {
     if (draggingDocumentWindow?.windowId !== windowId) return false
     draggingDocumentWindow = undefined
     return true
   },
-  /** The popout window id a drag over another window carries for `workspace`, if it is a popout header drag. */
+  /** The popout window id a drag over another window carries for `workspace`, if it is a popout window drag. */
   carried(transfer: DataTransfer | null, workspace: WorkspaceId = 'sql'): string | undefined {
     return draggingDocumentWindow && draggingDocumentWindow.workspace === workspace && transfer?.types.includes(documentDragType)
       ? draggingDocumentWindow.windowId

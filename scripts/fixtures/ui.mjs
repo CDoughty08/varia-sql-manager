@@ -273,6 +273,10 @@ export const part = {
   dockingGuideCell: '.docking-guide-cell',
   activeDockingGuideCell: '.docking-guide-cell.active',
   dockingPreview: '.docking-preview:not([hidden])',
+  /** Dockview's own highlight of where a drop lands. */
+  dropHighlight: '.dv-drop-target-selection',
+  /** The faded tab Dockview draws under the pointer during a drag. */
+  tabGhost: '.dv-tab-ghost-drag',
   editorGroupsRoot: `${sqlScope} .editor-groups-root`,
   sqlEditorGroups: '[data-editor-workspace="sql"] .editor-groups',
   sqlActiveTab: '[data-editor-workspace="sql"] .editor-groups .query-tab.active',
@@ -311,6 +315,8 @@ export const part = {
   explorerRow: '.explorer-row',
   explorerServerRow: '.explorer-row.server',
   activeDocumentTab: '.query-tab.active',
+  /** The document tabs at the left end of their strip, one a row. */
+  tabByDivider: '.dv-tab[style*="--tab-ring-left: 2px"]',
   dialogPages: '.object-dialog-pages',
   titleBarMenus: '.title-bar-menus'
 }
@@ -570,6 +576,8 @@ export const editorGroupForDocument = (page, document) => typeof document === 's
   ? page.getByRole('region', { name: `Editor group: ${document}`, exact: true })
   : editorGroups(page).filter({ has: documentTabs(page).getByRole('tab', { selected: true }).locator(tabIdSelector(document.id)) })
 export const editorGroupTabs = group => group.getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab')
+/** The divider beside Object Explorer in the workbench's dock, whose own dividers come before an editor group's. */
+export const dockPanelSash = page => page.locator('.dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash:not(.dv-disabled)').first()
 export const editorGroupSash = (page, orientation = 'horizontal') =>
   page.locator(part.editorArea).locator(`.dv-split-view-container.dv-${orientation} > .dv-sash-container > .dv-sash:not(.dv-disabled)`)
 export const documentTabFullyShown = tab => tab.evaluate(tab => {
@@ -594,9 +602,24 @@ export const emptyQueryStripPoint = group => group.getByRole('tablist', { name: 
   }
   return null
 })
+/** The place beside a strip for its count of tabs out of view, blank while every tab shows. */
+export const tabCountPlace = group => group.locator('.tab-strip-more')
+/** The count of tabs a strip has scrolled out of view, and the list it opens. */
+export const tabsOutOfViewButton = group => group.getByRole('button', { name: /^Show [1-9]\d* tabs? out of view$/ })
+export const tabsOutOfViewList = group => group.getByRole('group', { name: 'Tabs out of view', exact: true })
+/** The line in a strip that shows where a dragged tab would land. */
+export const tabDropCaret = group => group.locator('.dv-tab--reorder-before, .dv-tab--reorder-after')
 /** One editor group's independent pinned or unpinned shelf and its row count. */
 export const tabShelf = (scope, pinned = false) => scope.locator(`[data-shelf-controls="${pinned ? 'pinned' : 'unpinned'}"]`)
 export const tabShelfRows = (scope, pinned = false) => tabShelf(scope, pinned).getAttribute('data-rows')
+/** Points on the line under a shelf: at the foot of its inactive tabs in view, of its list of hidden tabs, and beside the strip. */
+export const shelfLinePoints = (group, pinned = false) => group.evaluate((group, key) => {
+  const strip = group.querySelector('.query-shelves').getBoundingClientRect(), shelf = group.querySelector(`[data-shelf-controls="${key}"]`).getBoundingClientRect()
+  const y = Math.round(shelf.bottom) - 1, beside = group.querySelector('.tab-strip-more').getBoundingClientRect()
+  const feet = [...group.querySelectorAll(`.dv-tab.dv-inactive-tab[data-tab-shelf="${key}"], [data-shelf-controls="${key}"] .query-shelf-more`)].map(node => node.getBoundingClientRect())
+    .filter(box => Math.abs(box.bottom - shelf.bottom) < 1 && box.left >= strip.left && box.right <= strip.right + 1)
+  return { beside: { x: Math.round(beside.x + 4), y }, feet: feet.map(box => ({ x: Math.round(box.x + box.width / 2), y })) }
+}, pinned ? 'pinned' : 'unpinned')
 export const tabStackFeedback = scope => scope.getByRole('status', { name: 'Tab stack height', exact: true })
 /** The visible native tab strip viewport, including its vertical scroll offset for stacks taller than the group. */
 export const tabStackScrollTop = scope => documentTabs(scope).evaluate(strip => parseFloat(strip.style.getPropertyValue('--tab-stack-scroll-top')) || 0)
@@ -819,6 +842,25 @@ const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
 const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
 export const pane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="sql"]`)
 export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="sql"]`)
+/** The docked group a panel's tab is in: its header and the panel. */
+export const paneGroup = tab => tab.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " dv-groupview ")][1]')
+/** Drags a panel by its tab onto a cell of the compass over another, and holds it there. Gives the box the compass shows. */
+export async function aimGuide(source, target, position, scope = 'panel') {
+  const page = source.page(), shown = selector => page.locator(selector).filter({ visible: true })
+  // Dockview finishes laying out a moved or redocked panel over the next frames; the drag starts where its tab ends up.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  const tab = await source.boundingBox(), over = await target.boundingBox()
+  await page.mouse.move(tab.x + 20, tab.y + tab.height / 2); await page.mouse.down()
+  await page.mouse.move(over.x + over.width / 2 + 95, over.y + over.height / 2, { steps: 5 })
+  // Either workspace's.
+  await expect(shown('.docking-guides:not([hidden])')).toBeVisible()
+  await expect(shown(part.dockingGuideCell)).toHaveCount(9)
+  const cell = await shown(`[data-guide-position="${position}"][data-guide-scope="${scope}"]`).boundingBox()
+  await page.mouse.move(cell.x + cell.width / 2, cell.y + cell.height / 2, { steps: 3 })
+  await expect(shown(part.dockingPreview)).toBeVisible()
+  await expect(shown(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', position)
+  return shown(part.dockingPreview).boundingBox()
+}
 /** The close button on a panel's dock tab, which shows only while the tab does (a group of several panels, or Window › Panel Tabs). */
 export const closePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="sql"]').getByRole('button', { name: 'Close ' + paneTitles[id], exact: true })
 /** The ⋯ button in a panel's own header, which opens the panel's menu. */
@@ -901,6 +943,9 @@ export async function dockPopoutBack(page) {
   await closed
 }
 export const queryPopoutDockButton = page => page.getByRole('button', { name: 'Move window back into main window', exact: true })
+/** Save Changes: the one question about the unsaved documents a command closes, when there are several. */
+export const unsavedDocuments = page => page.getByRole('dialog', { name: 'Save Changes', exact: true })
+export const closeWithoutSaving = page => unsavedDocuments(page).getByRole('button', { name: "Don't Save Any", exact: true }).click()
 export const queryPopoutDragHandle = page => page.locator(part.queryPopoutDragHandle)
 export const editorAreaRoot = page => page.locator(part.editorGroupsRoot)
 /** Native input stays with the previous Electron window after a DOM-only focus change. */

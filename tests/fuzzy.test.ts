@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { commandDescriptor, commandIds, paletteLabel } from '../src/shared/commands/catalog'
+import { menubarIds } from '../src/shared/commands/menus'
 import { compareRanked, fuzzyLimits, mergeRanges, prepareQuery, scoreQuery, type RankedItem } from '../src/renderer/src/quickinput/fuzzy'
 
 const labels = ['File: New Query', 'File: Open File…', 'File: Save', 'File: Save As…', 'File: Close Query', 'Edit: Undo', 'Edit: Redo', 'View: Show Object Explorer',
-  'View: Save Layout…', 'View: Reset Layout', 'Query: Execute', 'Query: Cancel Executing Query', 'Query: Change Database…', 'Query: Change Connection…', 'Connection: Connect to Server…']
+  'View: Save Window Layout…', 'View: Reset Window Layout', 'Query: Execute', 'Query: Cancel Executing Query', 'Query: Change Database…', 'Query: Change Connection…', 'Connection: Connect to Server…']
 /** Labels that match `query`, best first, as the palette will order them. */
 const rank = (query: string, items: readonly (string | Omit<RankedItem, 'score'>)[] = labels) => items
   .map(item => typeof item === 'string' ? { label: item } : item)
@@ -23,13 +24,19 @@ const highlight = (query: string, label: string) => {
 describe('fuzzy matching', () => {
   it('ranks whole words before longer labels and initials', () => {
     expect(rank('exe').slice(0, 2)).toEqual(['Query: Execute', 'Query: Cancel Executing Query'])
-    expect(rank('save').slice(0, 3)).toEqual(['File: Save', 'File: Save As…', 'View: Save Layout…'])
+    expect(rank('save').slice(0, 3)).toEqual(['File: Save', 'File: Save As…', 'View: Save Window Layout…'])
     expect(rank('fsa')[0]).toBe('File: Save As…')
     expect(rank('cdb')).toContain('Query: Change Database…')
     expect(rank('save file')).toEqual(['File: Save', 'File: Save As…'])
     expect(rank('file save')).toEqual(rank('save file'))
     expect(rank('qcc')[0]).toBe('Query: Change Connection…')
     expect(rank('zzz')).toEqual([])
+  })
+  it('finds every menu bar command by the name its menu shows', () => {
+    const lost = commandIds.filter(id => commandDescriptor(id).palette !== false).flatMap(id => (commandDescriptor(id).menus ?? [])
+      .filter(({ menu, title }) => title && menubarIds.some(bar => menu === bar || menu.startsWith(`${bar}.`)) && !palette(title).includes(paletteLabel(id))).map(({ title }) => title))
+    expect(lost).toEqual([])
+    for (const name of ['Save Window Layout', 'Load Window Layout', 'Reset Window Layout']) expect(palette(name)[0]).toMatch(new RegExp(`^View: ${name}`))
   })
   it('ranks the palette by title, keywords, and availability', () => {
     // 'use' is Change Database's keyword; scattered letters in "Uncomment Selection" must not beat it.

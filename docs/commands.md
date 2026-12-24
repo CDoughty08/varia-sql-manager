@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (703)
+## Commands (705)
 
 ### File
 
@@ -116,9 +116,9 @@ keys it uses are listed below.
 | Toggle Results Pane | `view.toggleResultsPane` | Ctrl+R | Ctrl+R | ⌘R | `activeDocumentIsQuery`; checked when `outputPaneVisible` | Window › Show Results Pane |
 | Toggle Output Position | `view.toggleOutputPosition` | — | — | — | `activeDocumentIsQuery` | Window › Toggle Output Position |
 | Switch Between Query and Results | `window.switchPane` | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), ⇧F6 (`!activityMonitorFocus`) | `activeDocumentIsQuery` | — |
-| Save Layout… | `layout.save` | — | — | — | Always | View › Save Layout…; Window › Save Window Layout… |
-| Load Layout… | `layout.load` | — | — | — | Always | View › Load Layout…; Window › Load Window Layout… |
-| Reset Layout | `layout.reset` | — | — | — | Always | View › Reset Layout; Window › Reset Window Layout |
+| Save Window Layout… | `layout.save` | — | — | — | Always | View › Save Window Layout…; Window › Save Window Layout… |
+| Load Window Layout… | `layout.load` | — | — | — | Always | View › Load Window Layout…; Window › Load Window Layout… |
+| Reset Window Layout | `layout.reset` | — | — | — | Always | View › Reset Window Layout; Window › Reset Window Layout |
 | Switch to SQL Workbench | `workspace.switchSql` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'sql'` | View › SQL Workbench |
 | Switch to SSIS Studio | `workspace.switchSsis` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'ssis'` | View › SSIS Studio |
 | Toggle SQL Workbench / SSIS Studio | `workspace.toggle` | Ctrl+Shift+W (`ssisStudioEnabled`) | Ctrl+Shift+W (`ssisStudioEnabled`) | ⇧⌘W (`ssisStudioEnabled`) | `ssisStudioEnabled` | — |
@@ -196,6 +196,8 @@ keys it uses are listed below.
 | Move into New Window (not in the palette) | `pane.moveToNewWindow` | — | — | — | Always | Panel tab context menu › Move into New Window; Object Explorer header › More actions › Move into New Window |
 | Move Back into Main Window (not in the palette) | `pane.moveToMainWindow` | — | — | — | Always | Panel tab context menu › Move Back into Main Window; Object Explorer header › More actions › Move Back into Main Window |
 | Close (not in the palette) | `pane.close` | — | — | — | Always | Panel tab context menu › Close; Object Explorer header › More actions › Close |
+| Close Query Editor Panel (not in the palette) | `pane.closeEditor` | — | — | — | Always | Panel tab context menu › Close Query Editor Panel |
+| Close SSIS Editor Panel (not in the palette) | `pane.closeSsisEditor` | — | — | — | Always | Panel tab context menu › Close SSIS Editor Panel |
 | Toggle Panel Tabs | `window.togglePanelTabs` | — | — | — | Always; checked when `panelTabsVisible` | Window › Panel Tabs; Panel tab context menu › Show Panel Tabs; Object Explorer header › More actions › Show Panel Tabs |
 | Show Solution Explorer | `ssisWindow.solutionExplorer` | — | — | — | Always | Window › Solution Explorer |
 | Show Variables | `ssisWindow.variables` | — | — | — | Always | Window › Variables |
@@ -942,9 +944,9 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **Q**uery History | `view.queryHistory` | Always |
 | `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
 | `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
-| `1_layout` | **S**ave Layout… | `layout.save` | Always |
-| `1_layout` | **L**oad Layout… | `layout.load` | Always |
-| `1_layout` | **R**eset Layout | `layout.reset` | Always |
+| `1_layout` | **S**ave Window Layout… | `layout.save` | Always |
+| `1_layout` | **L**oad Window Layout… | `layout.load` | Always |
+| `1_layout` | **R**eset Window Layout | `layout.reset` | Always |
 | `2_monitor` | Activity **M**onitor | `activity.open` | Always |
 | `2_monitor` | I**n**tegration Services Operations | `ssis.allOperations` | Always |
 | `2_monitor` | View Recent Deadloc**k**s… | `deadlocks.recent` | Always |
@@ -1513,7 +1515,9 @@ Right-click a panel tab or press Shift+F10 or the context-menu key on a focused 
 | `0_tab` | Tab with Column Linea**g**e | `pane.tabWithColumnLineage` | `pane != 'columnLineage'` |
 | `1_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `pane != 'editor' && !panePopout` |
 | `1_dock` | Move B**a**ck into Main Window | `pane.moveToMainWindow` | `panePopout` |
-| `2_close` | **C**lose | `pane.close` | Always |
+| `2_close` | **C**lose | `pane.close` | `pane != 'editor'` |
+| `2_close` | **C**lose Query Editor Panel | `pane.closeEditor` | `pane == 'editor'` |
+| `2_close` | **C**lose SSIS Editor Panel | `pane.closeSsisEditor` | `pane == 'editor'` |
 | `3_tabs` | **S**how Panel Tabs | `window.togglePanelTabs` | Always |
 
 #### Text field context menu (`input.context`)
