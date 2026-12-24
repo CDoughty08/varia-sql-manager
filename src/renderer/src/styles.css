@@ -3695,14 +3695,20 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connection-choice .connection-choice-title strong { flex: 0 1 auto; min-width: 0; }
 .environment-field input { flex: 1; min-width: 0; }
 .chip-group { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
-.chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 10px; border: 1px solid var(--varia-chip-border); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--chip-pad, 10px); border: 1px solid var(--varia-chip-border); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .chip[aria-pressed="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 /* An on chip stays filled under the pointer, so the click that turned it on shows at once, as a key press does. */
 .chip[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
+/* A chip without an icon has the check's room, half on each side of its words, so they are centred off and stay put on. */
+.chip[data-plain] { padding-inline: calc(var(--chip-pad, 10px) + (var(--varia-glyph-sm) + var(--varia-space-1)) / 2); }
+.chip[data-plain] > .codicon:first-child { margin-inline: calc(-1px - var(--varia-glyph-sm)) calc(1px - var(--varia-space-1)); }
+.chip-tag { min-width: 0; }
+.chip-tag > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-tag > .codicon { flex: none; }
 .chip-count { font-weight: 600; font-variant-numeric: tabular-nums; }
 /* A pane toolbar's chips (ChipGroup dense): shorter than its controls, tighter, never wrapping their label. */
 .chip-group.dense { gap: var(--varia-space-0); }
-.chip-group.dense .chip { flex: none; height: calc(var(--varia-control) - var(--varia-space-1)); padding: 0 var(--varia-space-2); white-space: nowrap; }
+.chip-group.dense .chip { --chip-pad: var(--varia-space-2); flex: none; height: calc(var(--varia-control) - var(--varia-space-1)); white-space: nowrap; }
 /* A scroll row (ChipGroup scroll) shrinks instead of wrapping its toolbar; its last chip shows cut at the edge, and a focused
    chip scrolls into view. */
 .chip-group.scroll { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
@@ -3802,20 +3808,30 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-operations { display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; height: 100%; min-height: 360px; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
 .ssis-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--varia-space-2); }
 .ssis-tile { display: block; min-width: 0; padding: 0; border: none; border-radius: var(--varia-radius-lg); background: none; color: inherit; text-align: left; }
-.ssis-tile:hover:not(:disabled) .tile { border-color: var(--varia-chip-activeBorder); }
-/* A pressed tile filters the grid: the accent outline, twice as thick, says so without colour alone (aria-pressed for assistive technology). */
-.ssis-tile[aria-pressed="true"] .tile { border-color: var(--varia-chip-activeBorder); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }
+/* Hovered or pressed, the one ring is the accent: a count past its threshold drops its tone's, its glyph and figure still say it. */
+.ssis-tile:hover:not(:disabled) .tile { border-color: var(--varia-chip-activeBorder); box-shadow: none; }
+/* A pressed tile filters the grid and is filled as an on chip is; a ring alone would read as the keyboard focus. */
+.ssis-tile[aria-pressed="true"] .tile { background: var(--varia-chip-activeBackground); border-color: var(--varia-chip-activeBorder); box-shadow: none; }
 .ssis-filters { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-/* Each chip row starts with its label, as the name fields do, in a column of its own so the rows line up. */
-.ssis-filter-row { display: flex; align-items: baseline; gap: var(--varia-space-2); }
-.ssis-filter-label { flex: none; min-width: 6ch; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* Each chip row starts with its label, as the name fields do, in a column of its own so the rows line up. The label is as
+   high as a chip: on the row's baseline it would move with the first chip's check. */
+.ssis-filter-row { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
+.ssis-filter-label { flex: none; min-width: 6ch; padding-block: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-filter-row > .chip-group { flex: 1; min-width: 0; }
 .ssis-filter-fields { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); }
 .ssis-filter-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-filter-field input { width: 14ch; padding: var(--varia-space-0) var(--varia-space-2); }
 .ssis-filter-field select { padding: var(--varia-space-0) var(--varia-space-1); }
+.ssis-filters :is(input, select):disabled { opacity: .5; }
 .ssis-filter-prefix { gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .ssis-filter-clear { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
+/* Both can hold the keyboard focus with nothing to do: drawn as a disabled button is, but for the focus ring, which is not dimmed. */
+:is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"], :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:hover { opacity: .4; color: var(--varia-button-secondaryForeground); cursor: default; background: transparent; }
+:is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:focus-visible { opacity: 1; color: var(--varia-disabledForeground); }
+@media (forced-colors: none) { :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:focus-visible > .codicon { opacity: .5; } }
+@media (forced-colors: active) {
+  :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"], :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:hover, :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:focus-visible { opacity: 1; color: GrayText; border-color: GrayText; }
+}
 .ssis-operations-grid { position: relative; display: flex; flex: 1; min-height: 160px; border: 1px solid var(--varia-panel-border); }
 /* Under the column headers, so an empty window still names its columns. */
 .ssis-operations-empty { position: absolute; inset: var(--varia-space-5) 0 0; background: var(--varia-resultsGrid-background); }
@@ -3836,7 +3852,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-notice { border: 1px solid var(--varia-panel-border); color: var(--varia-foreground); }
 .ssis-notice > .codicon-info { color: var(--varia-descriptionForeground); }
 @media (forced-colors: active) {
-  .ssis-tile[aria-pressed="true"] .tile { outline: 2px solid Highlight; outline-offset: -2px; }
+  /* Kept out of forcing, so it sets every colour it shows: hovered too, and the glyph of a count past its threshold. */
+  .ssis-tile[aria-pressed="true"] .tile, .ssis-tile[aria-pressed="true"]:hover:not(:disabled) .tile { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .ssis-tile[aria-pressed="true"] .tile *, .ssis-tile[aria-pressed="true"] .tile[data-tone] * { color: inherit; }
+  .ssis-tile[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
 }
 /* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid. */
 .bq-jobs-status { display: flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -4145,6 +4164,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-chip.warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .ssis-references-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .ssis-references-bar > button:first-child { border-color: var(--varia-button-border); }
+:is(.ssis-references-bar, .ssis-references-actions) button.danger, :is(.ssis-references-bar, .ssis-references-actions) button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); }
 .ssis-references-panel { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; overflow-wrap: anywhere; }
 .ssis-references-field { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--varia-space-2); align-items: start; }
@@ -4226,8 +4246,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
   .property-field, .property-facts { grid-template-columns: minmax(0, 1fr); }
   .property-field-note, .property-field-error { grid-column: 1; }
   .document-sections .fact-grid:not(.compact) { grid-template-columns: minmax(0, 1fr); }
-  .document-sections .fact-grid:not(.compact) .fact-grid-row > dt { border-bottom: 0; padding-bottom: 0; padding-top: var(--varia-space-2); }
-  .document-sections .fact-grid:not(.compact) .fact-grid-row > dd { padding-top: var(--varia-space-0); padding-bottom: var(--varia-space-2); }
+  .document-sections .fact-grid:not(.compact) .fact-grid-row { row-gap: var(--varia-space-0); padding-block: var(--varia-space-2); }
 }
 /* The hint strip, in a place of its own under the document's content: always as tall as the longest description needs at
    the document's width, so showing one neither moves a row under the pointer (a click that moves focus would otherwise land
@@ -5426,16 +5445,20 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 /* Unified FactGrid: flush 16 px left alignment, label rail matched with editable PropertyField. */
 .fact-grid { display: grid; grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .fact-grid.compact { grid-template-columns: minmax(84px, 38%) minmax(0, 1fr); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.fact-grid-row { display: contents; }
-.fact-grid-row > dt, .fact-grid-row > dd { min-width: 0; padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
-.fact-grid-row:last-child > dt, .fact-grid-row:last-child > dd { border-bottom: 0; }
+/* A label and its value share a baseline; a value that wraps keeps the label on its first line. */
+.fact-grid-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
+.fact-grid-row:last-child { border-bottom: 0; }
+.fact-grid-row > dt, .fact-grid-row > dd { min-width: 0; }
 .fact-grid-row > dt { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 .fact-grid.compact .fact-grid-row > dt { padding-right: var(--varia-space-2); }
 .fact-grid-row > dd { display: flex; align-items: center; gap: var(--varia-space-2); margin: 0; color: var(--varia-foreground); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; user-select: text; }
+/* As tall as the copy button, which a row without one lacks. */
+.fact-grid:not(.compact) .fact-grid-row > dd { min-height: 20px; }
 .fact-grid.compact .fact-grid-row > dd { position: relative; }
-.fact-grid-row:hover > dt, .fact-grid-row:hover > dd { background: var(--varia-list-hoverBackground); }
+.fact-grid-row:hover { background: var(--varia-list-hoverBackground); }
 .fact-grid-val { flex: 1; min-width: 0; unicode-bidi: isolate; }
-.fact-grid-val.mono { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+/* Inside the value's line, whose own font keeps the baseline and height that the rows beside it have. */
+.fact-grid-val.mono > span { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 1; }
 .fact-grid-val.muted { color: var(--varia-descriptionForeground); }
 .fact-grid-link { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-resultsGrid-linkForeground); font: inherit; text-align: left; }
 .fact-grid-link:hover:not(:disabled) { text-decoration: underline; }
@@ -5459,8 +5482,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .inspector-pane-flow .property-field-control > .switch-field { min-height: var(--varia-control); }
 @container inspector-pane (max-width: 520px) {
   .fact-grid:not(.compact) { grid-template-columns: minmax(0, 1fr); }
-  .fact-grid:not(.compact) .fact-grid-row > dt { border-bottom: 0; padding-bottom: 0; padding-top: var(--varia-space-2); }
-  .fact-grid:not(.compact) .fact-grid-row > dd { padding-top: var(--varia-space-0); padding-bottom: var(--varia-space-2); }
+  .fact-grid:not(.compact) .fact-grid-row { row-gap: var(--varia-space-0); padding-block: var(--varia-space-2); }
   .inspector-pane-flow .property-field { grid-template-columns: minmax(0, 1fr); row-gap: var(--varia-space-1); }
   .inspector-pane-flow .property-field-label { padding-right: 0; }
   .inspector-pane-flow .property-field-note, .inspector-pane-flow .property-field-error { grid-column: 1; }
@@ -5601,26 +5623,42 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 @media (forced-colors: active) { .activity-details-fields .activity-job-link { color: LinkText; } }
 /* The Integration Services document: the history bar over the shown place's frame. */
 .ssis-document { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* It holds the focus only between two of its pages, while no control of either can. */
+.ssis-document:focus-visible { outline: none; }
 .ssis-monitor { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container: ssis-monitor / inline-size; }
 .ssis-monitor-body { flex: 1; min-height: 0; display: flex; }
 .ssis-monitor-list, .ssis-monitor-detail { min-height: 0; min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .ssis-monitor-detail { border-inline-start: 1px solid var(--varia-panel-border); flex: 1.3; }
-.ssis-preview-actions { display: flex; gap: var(--varia-space-2); align-items: center; padding: var(--varia-space-2); flex-wrap: wrap; border-bottom: 1px solid var(--varia-panel-border); }
-.ssis-preview-actions strong { white-space: nowrap; }
 .ssis-monitor .ssis-preview-picker { display: flex; align-self: flex-start; margin: var(--varia-space-1) var(--varia-space-3); }
-.ssis-preview-heading { display: flex; flex-direction: column; justify-content: center; min-inline-size: 22ch; min-block-size: 36px; margin-inline-end: auto; }
 .ssis-monitor[data-preview="true"][data-compact="false"] .ssis-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .ssis-monitor[data-preview="true"][data-compact="false"] .ssis-tile .tile { padding: var(--varia-space-2); min-width: 0; }
-.ssis-monitor .document-header { flex-wrap: wrap; }
-.ssis-monitor .document-actions { flex-wrap: wrap; }
 .ssis-monitor-detail .ssis-run-messages { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(130px, 1fr) minmax(96px, .7fr); min-height: 240px; }
 .ssis-monitor[data-compact="true"][data-preview="true"][data-picker="false"] .ssis-monitor-list,
 .ssis-monitor[data-compact="true"][data-picker="true"] .ssis-monitor-detail { display: none; }
-.ssis-document .ssis-confirm, .ssis-document .ssis-notice { flex-wrap: wrap; overflow-wrap: anywhere; }
-.ssis-document .ssis-confirm > p { flex: 1 1 15rem; unicode-bidi: isolate; }
+/* The list's heading keeps one line in its half of a split, so no state that comes or goes moves the rows. */
+.ssis-monitor-list .document-heading, .document-frame[data-ssis-run] .document-heading { flex-wrap: nowrap; }
+/* The preview's heading keeps Close at its right end, over the run's own tools and verbs, which wrap in their own row. */
+.ssis-monitor .document-header, .ssis-monitor .document-actions { flex-wrap: wrap; }
+.ssis-monitor-detail .document-heading { flex: 1 1 100%; flex-wrap: nowrap; }
+.ssis-monitor-detail .document-actions { flex: 1 1 100%; margin-left: 0; }
+.ssis-preview-note { flex: 0 1 auto; min-width: 0; align-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-preview-close { flex: none; align-self: center; margin-inline-start: auto; }
+/* A narrow tab's filters fold into a popover, and its tiles take less, so the rows have the height. */
+.ssis-filter-fold { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-filter-fold .chip-count { min-width: 1ch; }
+.state-chip-popover.ssis-filters-popover { width: min(560px, calc(100vw - 16px)); max-width: none; }
+.ssis-monitor[data-compact="true"] .ssis-tile .tile { padding: var(--varia-space-1) var(--varia-space-2); min-width: 0; }
+/* The preview's place before a run is chosen. */
+.ssis-monitor-detail > .empty-state { margin: auto; }
 @container (max-width: 1000px) {
   .document-frame[data-ssis-operations] .document-header { flex-wrap: wrap; }
   .document-frame[data-ssis-operations] .document-actions { flex: 1 1 100%; margin-left: 0; }
+}
+/* A live run's header holds more verbs, and pills that come and go: its verbs take their own row at a width that has room
+   for none of them to push the others about, never as a pill arrives. */
+@container (max-width: 1520px) {
+  .document-frame[data-ssis-run="live"] .document-header { flex-wrap: wrap; }
+  .document-frame[data-ssis-run="live"] .document-actions { flex: 1 1 100%; margin-left: 0; }
 }
 .ssis-navbar { flex: none; display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-nav-button { display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; border: none; background: none; color: var(--varia-foreground); }
@@ -5637,7 +5675,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-tool { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
 /* A package's and a run's page: the summary sits above and the grid takes the rest of the height. When the summary and the
    grid's least height do not fit, the package and run pages scroll as one (below) rather than cut the grid off. */
-.ssis-page { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3) var(--varia-space-4); }
+/* Positioned, so what is placed in it (words for assistive technology only) scrolls and clips with it, never the dock's view. */
+.ssis-page { position: relative; flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3) var(--varia-space-4); }
 /* The package page: its run history takes the height it needs and the grid the rest; in a short document the page scrolls as
    one, keeping the grid tall enough to use, rather than cutting the grid off. */
 .ssis-page[data-ssis-page="package"] { overflow-y: auto; }
@@ -5656,13 +5695,11 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-run-section-head { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; min-height: var(--varia-control); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-run-section-toggle { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-1) 0 0; border: none; background: none; color: var(--varia-foreground); font: inherit; font-weight: 600; }
 .ssis-run-section-toggle > .codicon { color: var(--varia-descriptionForeground); }
-.ssis-run-section-toggle:hover > span { text-decoration: underline; }
 .ssis-run-section-folded { flex: 1; min-width: 0; overflow: hidden; color: var(--varia-descriptionForeground); text-overflow: ellipsis; white-space: nowrap; }
 .ssis-run-section-tool { margin-left: auto; }
 .ssis-run-history > .ssis-run-section-head { flex-wrap: wrap; }
 .ssis-run-section-tools { display: inline-flex; flex: none; flex-wrap: wrap; max-width: 100%; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .ssis-run-section-tools > .ssis-tool { padding: var(--varia-space-1) var(--varia-space-2); }
-.ssis-run-history .ssis-history-chart { margin-top: var(--varia-space-1); }
 .ssis-run-section[data-expanded] > .ssis-run-section-head { margin-bottom: var(--varia-space-1); }
 /* The Task column takes what its names need up to almost half the width; a longer name ends in an ellipsis. */
 .ssis-run-summary .ssis-timeline { grid-template-columns: fit-content(45%) minmax(200px, 1fr) max-content max-content; }
@@ -5670,8 +5707,17 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-run-summary .ssis-task-cell { overflow: hidden; }
 .ssis-timeline-more { margin-top: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .ssis-callout-first { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The bar keeps one line, whatever it filters by: the chips give way to a chosen task's tag and scroll. In a narrow tab the
+   chips have a line of their own, and the tag takes the room after the views. */
+.ssis-run-messages-bar { align-items: center; }
+.ssis-run-messages-bar > .chip-group { flex: 0 1000 auto; flex-wrap: nowrap; }
+.ssis-run-messages-bar > .chip-tag { flex: 0 1 auto; max-width: 280px; height: calc(var(--varia-control) - var(--varia-space-1)); }
+@container (max-width: 760px) {
+  .ssis-run-messages-bar { flex-wrap: wrap; }
+  .ssis-run-messages-bar > .chip-group { order: 1; flex: 1 1 100%; }
+  .ssis-run-messages-bar > .chip-tag { flex: 1 1 0; max-width: max-content; }
+}
 .ssis-run-tabs { flex: none; display: flex; }
-.ssis-run-bar { align-items: center; }
 /* Messages: the grid and, beside it, the selected message whole (below it in a narrow document). */
 /* The run page: the summary takes the height it needs, and the messages (or details) the rest. In a short document the
    page scrolls as one, with the messages kept tall enough to use, rather than the summary scrolling on its own. */
@@ -5682,6 +5728,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-message-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-message-head { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-message-head > .codicon { flex: none; color: var(--varia-errorForeground); }
+.ssis-message-head[data-tone="warning"] > .codicon { color: var(--varia-warningForeground); }
 .ssis-message-head > .ssis-tool { margin-left: auto; }
 .ssis-message-time { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-message-meta { flex: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-2) 0; color: var(--varia-descriptionForeground); overflow-wrap: anywhere; user-select: text; }
@@ -5689,7 +5736,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-message-more { flex: none; align-self: flex-start; margin: 0 var(--varia-space-2) var(--varia-space-2); }
 /* Details: the run's facts beside the parameters it used, which fill the rest. */
 .ssis-run-details { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--varia-space-3) var(--varia-space-5); min-width: 0; overflow: hidden; }
-.ssis-run-details > .ssis-execution-overview { flex: 0 1 380px; align-content: start; max-height: 100%; margin: 0; overflow-y: auto; }
+.ssis-run-details > .ssis-execution-overview { position: relative; flex: 0 1 380px; max-height: 100%; overflow-y: auto; }
 .ssis-run-parameters { flex: 1 1 420px; align-self: stretch; display: flex; flex-direction: column; min-width: 0; min-height: 0; max-height: 100%; }
 .ssis-run-parameters > .ssis-subsection-title { margin-top: 0; }
 .ssis-run-parameters > .ssis-fill-grid { flex: 1; }
@@ -5724,7 +5771,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-history-verdict-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--varia-space-1) var(--varia-space-3); margin: 0 0 var(--varia-space-1); }
 .ssis-history-verdict { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* The chart: a value axis, the plot and the day labels under it; the plot's height is the chart's less the labels. */
-.ssis-history-chart { display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 18px; margin-top: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+/* Over the plot, room for the top axis label and the runs' marks. The plot is the chart less its axis row and its own line. */
+.ssis-history-chart { --ssis-history-plot: calc(var(--ssis-history-height) - 19px); display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 18px; margin-top: calc(var(--varia-line-xs) + var(--varia-space-1)); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .ssis-history-y { position: relative; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-history-y > span { position: absolute; right: var(--varia-space-2); transform: translateY(50%); white-space: nowrap; }
 .ssis-history-plot { position: relative; display: flex; align-items: flex-end; gap: 2px; min-width: 0; border-bottom: 1px solid var(--varia-panel-border); }
@@ -5732,9 +5780,11 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-history-grid { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--varia-panel-border); pointer-events: none; }
 .ssis-history-band { position: absolute; left: 0; right: 0; background: var(--varia-charts-succeeded); opacity: .16; pointer-events: none; }
 .ssis-history-median { position: absolute; z-index: 2; left: 0; right: 0; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); pointer-events: none; }
-.ssis-history-median > span { position: absolute; right: 0; bottom: 1px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-descriptionForeground); white-space: nowrap; }
 .ssis-history-bar { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; max-width: 48px; padding: 0; border: none; border-top-left-radius: var(--varia-radius-sm); border-top-right-radius: var(--varia-radius-sm); opacity: .75; cursor: pointer; }
 .ssis-history-plot[data-dense] .ssis-history-bar { min-width: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+/* A run is pointed at anywhere in its column, however short its bar. */
+.ssis-history-bar::before { content: ''; position: absolute; bottom: 0; inset-inline: -1px; height: var(--ssis-history-plot); }
+.ssis-history-plot[data-dense] .ssis-history-bar::before { inset-inline: 0; }
 .ssis-history-bar:hover, .ssis-history-bar:focus-visible { opacity: 1; }
 .ssis-history-bar[aria-disabled="true"] { cursor: default; }
 .ssis-history-bar[data-outcome="failed"] { opacity: .9; }
@@ -5767,12 +5817,12 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-history-bar[aria-current="true"] { opacity: 1; outline: 1px solid var(--varia-foreground); outline-offset: 1px; cursor: default; }
 /* Focus wins over the outlines that mark this run and the grid's run, which would otherwise hide where the keyboard is. */
 .ssis-history-bar:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
-/* This run's label, over its bar (clear of the warning dot), ending at the bar's right edge so the newest bar keeps it inside
-   the plot; beside the bar's top when the bar is nearly full height. With this run at the right, the median's label moves
-   to the left so the two never meet. */
-.ssis-history-this { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; pointer-events: none; }
-.ssis-history-this[data-beside] { top: 0; right: calc(100% + 4px); bottom: auto; }
-.ssis-history-median[data-start] > span { right: auto; left: 0; }
+/* A run's mark, in the row over the plot: This run ends at its bar's right edge, so the newest bar keeps it inside the plot.
+   The numbers of two compared runs lie over their bars and grow away from each other where the bars are narrower, with a gap
+   of their own: 1 and 2 of two neighbours never read as 12. */
+.ssis-history-mark { position: absolute; right: 0; bottom: var(--ssis-history-plot); min-width: 100%; text-align: center; color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; pointer-events: none; }
+.ssis-history-bar[data-compare-selected] > .ssis-history-mark { padding-inline: var(--varia-space-0); }
+.ssis-history-bar[data-compare-selected="right"] > .ssis-history-mark { right: auto; left: 0; }
 .ssis-timeline { display: grid; grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content; column-gap: var(--varia-space-3); row-gap: 1px; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-timeline.has-studio-col { grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content max-content; }
 .ssis-timeline-studio-head { text-align: center; }
@@ -5787,8 +5837,10 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-history-compare-clear.is-hidden { visibility: hidden; pointer-events: none; }
 .ssis-history-compare-hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-history-compare-hint.is-hidden { visibility: hidden; }
-.ssis-history-bar[data-compare-selected="left"] { outline: 2px solid var(--varia-list-highlightForeground); outline-offset: 1px; }
-.ssis-history-bar[data-compare-selected="right"] { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; }
+/* A run picked to compare: numbered, its column tinted up to the number, and outlined inside the bar, so it is not taken for
+   the grid's run and never covers the bars beside it. The outline thins with the bars: how the run ended stays in sight. */
+.ssis-history-plot > .ssis-history-bar[data-compare-selected] { opacity: 1; box-shadow: inset 0 0 0 min(2px, 15cqi / var(--ssis-history-bars)) var(--varia-foreground); }
+.ssis-history-bar[data-compare-selected]::before { box-sizing: border-box; border-inline: 1px solid transparent; background: var(--varia-foreground) padding-box; opacity: .12; }
 .ssis-timeline-head, .ssis-timeline-row { display: contents; }
 .ssis-timeline-head > span { color: var(--varia-descriptionForeground); padding-bottom: var(--varia-space-1); }
 .ssis-timeline-head > span:nth-child(n+3), .ssis-task-duration, .ssis-task-delta { text-align: right; font-variant-numeric: tabular-nums; }
@@ -5807,7 +5859,31 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-task-delta[data-tone="warning"] { color: var(--varia-warningForeground); }
 .ssis-task-delta[data-tone="running"] { color: var(--varia-list-highlightForeground); font-weight: 600; }
 .ssis-timeline-row[data-running] .ssis-task { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-list-highlightForeground); }
-.ssis-run-state-pills { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
+.ssis-run-state-pills { display: contents; }
+.ssis-run-state-pills > :is(.status-pill, .live-pill) { flex: none; align-self: center; }
+/* A stop on its way takes the room the heading has left, down to its icons, which have their place before it comes. */
+.document-heading .state-chip-trigger.ssis-state-chip.fill, .ssis-stopping-room { box-sizing: border-box; flex: 1 1 0; min-width: 48px; max-width: max-content; }
+.document-heading .ssis-stopping-room { flex: none; width: 48px; }
+/* A state whose rest is in a popover (a stop on its way, a page out of date): a pill in the header, in its tone hovered or open. */
+.state-chip-trigger.ssis-state-chip[data-pill="info"], .state-chip-trigger.ssis-state-chip[data-pill="info"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
+.state-chip-trigger.ssis-state-chip[data-pill="warning"], .state-chip-trigger.ssis-state-chip[data-pill="warning"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
+.state-chip-trigger.ssis-state-chip[data-pill="critical"], .state-chip-trigger.ssis-state-chip[data-pill="critical"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
+.state-chip-popover:is(.ssis-stop-popover, .ssis-state-popover) { width: max-content; max-width: min(400px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-state-popover > .inline-error { padding: 0; }
+.ssis-stop-question { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-2); }
+.ssis-stop-question > p { margin: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.ssis-stop-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--varia-space-1); }
+.ssis-stop-actions button, .ssis-stopping button { border-color: var(--varia-button-border); }
+.ssis-stop-actions button.danger, .ssis-stop-actions button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); }
+.ssis-stopping { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0; padding: 0; list-style: none; }
+.ssis-stopping > li { display: flex; align-items: center; gap: var(--varia-space-3); }
+.ssis-stopping span { flex: 1; min-width: 0; }
+/* Which run this is stays whole in the header; what it ran gives way first. */
+.document-frame[data-ssis-run] .document-title { flex: none; }
+.ssis-steps { display: inline-flex; gap: var(--varia-space-1); }
+.ssis-step { justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; }
+/* The run stepped from, while the next is read: dimmed once that takes longer than a moment. */
+.document-frame[data-ssis-reading] :is(.ssis-page, .document-facts) { opacity: .5; transition: opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay); }
 .ssis-interval-select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }
 .ssis-run-dataflows { display: flex; flex-direction: column; min-width: 0; }
 .ssis-run-dataflows > .ssis-fill-grid { flex: 1; }
@@ -5815,35 +5891,31 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 /* SSISDB Execution Comparison document (QOL-22) */
 .ssis-compare-page { overflow-y: auto; }
 .ssis-compare-doc { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-1) 0 var(--varia-space-3); min-width: 0; }
-.ssis-cmp-header-strip { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); }
-.ssis-cmp-header-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
-.ssis-cmp-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); min-width: 0; }
-.ssis-cmp-title { margin: 0; display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }
-.ssis-cmp-path { font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-cmp-toolbar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .ssis-cmp-studio-primary { border-color: var(--varia-focusBorder); color: var(--varia-list-highlightForeground); font-weight: 500; }
 .ssis-cmp-sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(190px, auto) minmax(0, 1fr); gap: var(--varia-space-3); align-items: stretch; }
 @media (max-width: 960px) { .ssis-cmp-sides { grid-template-columns: minmax(0, 1fr); } }
 .ssis-cmp-side-card { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); min-width: 0; }
 .ssis-cmp-side-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
-.ssis-cmp-side-role { padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); text-transform: uppercase; letter-spacing: 0.03em; }
+.ssis-cmp-side-role { padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .ssis-cmp-exec-link, .ssis-cmp-exec-id { font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-foreground); }
 .ssis-cmp-side-meta { display: flex; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-3); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.ssis-cmp-side-package { flex: 1 0 100%; overflow-wrap: anywhere; }
 .ssis-cmp-side-meta strong { color: var(--varia-foreground); font-weight: 600; }
 .ssis-cmp-delta-hero { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); text-align: center; }
 .ssis-cmp-delta-hero[data-direction="regression"] { border-color: var(--varia-warningForeground); background: var(--varia-statusPill-warningBackground); }
 .ssis-cmp-delta-hero[data-direction="improvement"] { border-color: var(--varia-notificationsSuccessIcon-foreground); background: var(--varia-statusPill-successBackground); }
-.ssis-cmp-delta-hero-caption { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); text-transform: uppercase; letter-spacing: 0.04em; }
+.ssis-cmp-delta-hero-caption { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
+.ssis-cmp-delta-hero-status { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }
 .ssis-cmp-delta-hero-value { font-size: var(--varia-size-lg); line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--varia-foreground); }
 .ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-delta-hero-value,
 .ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-delta-hero-caption,
-.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-mini-pill:not(.is-warning):not(.is-info) { color: var(--varia-statusPill-warningForeground); }
+.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-mini-pill:not(.is-info) { color: var(--varia-statusPill-warningForeground); }
 .ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-delta-hero-value,
 .ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-delta-hero-caption,
-.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-mini-pill:not(.is-warning):not(.is-info) { color: var(--varia-statusPill-successForeground); }
+.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-mini-pill:not(.is-info) { color: var(--varia-statusPill-successForeground); }
 .ssis-cmp-delta-hero-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--varia-space-1); }
 .ssis-cmp-mini-pill { padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
-.ssis-cmp-mini-pill.is-warning { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
 .ssis-cmp-mini-pill.is-info { border-color: var(--varia-focusBorder); color: var(--varia-list-highlightForeground); }
 
 .ssis-cmp-section { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-editor-background); min-width: 0; }
@@ -5875,14 +5947,9 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-cmp-bar.is-right.is-regression { background: var(--varia-warningForeground); }
 .ssis-cmp-bar.is-right.is-improvement { background: var(--varia-notificationsSuccessIcon-foreground); }
 .ssis-cmp-delta { font-weight: 600; }
-.ssis-cmp-delta[data-class="regression"] { color: var(--varia-warningForeground); }
-.ssis-cmp-delta[data-class="improvement"] { color: var(--varia-notificationsSuccessIcon-foreground); }
+.ssis-cmp-delta[data-direction="regression"] { color: var(--varia-warningForeground); }
+.ssis-cmp-delta[data-direction="improvement"] { color: var(--varia-notificationsSuccessIcon-foreground); }
 .ssis-cmp-status-change { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
-.ssis-cmp-status-tag { display: inline-flex; align-items: center; padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); white-space: nowrap; }
-.ssis-cmp-status-tag[data-tone="error"] { border-color: var(--varia-errorForeground); color: var(--varia-errorForeground); }
-.ssis-cmp-status-tag[data-tone="warning"] { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
-.ssis-cmp-status-tag[data-tone="success"] { border-color: var(--varia-notificationsSuccessIcon-foreground); color: var(--varia-notificationsSuccessIcon-foreground); }
-.ssis-cmp-status-tag[data-tone="muted"] { color: var(--varia-descriptionForeground); }
 .ssis-cmp-action-col, .ssis-cmp-action-cell { width: 42px; text-align: center; }
 .ssis-cmp-studio-btn { padding: 0 var(--varia-space-1); height: 22px; }
 
@@ -6012,7 +6079,7 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .ssis-env-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-env-status-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 420px; max-height: 280px; overflow: auto; }
 .state-chip-trigger.ssis-exec-needed-chip:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
-.ssis-exec-needed-chip:hover { filter: brightness(1.06); }
+.ssis-exec-needed-chip:hover, .ssis-state-chip:hover { filter: brightness(1.06); }
 .ssis-exec-needed { list-style: none; margin: 0; padding: 0; max-height: calc(var(--varia-row) * 10); overflow: auto; }
 .ssis-exec-needed button { display: flex; align-items: center; gap: var(--varia-space-3); width: 100%; min-height: var(--varia-row); padding: 0 var(--varia-space-2); text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .ssis-exec-needed button > bdi { flex: 1; min-width: 0; }
@@ -6038,7 +6105,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
   .ssis-history-bar[aria-current="true"] { outline-color: CanvasText; }
   .ssis-history-bar[data-selected] { outline: 1px dashed CanvasText; }
   .ssis-history-bar:focus-visible { outline: 2px solid Highlight; }
-  .ssis-history-this { forced-color-adjust: none; background: Canvas; color: CanvasText; }
+  .ssis-history-mark { forced-color-adjust: none; color: CanvasText; }
+  .ssis-history-bar[data-compare-selected]:not(:focus-visible) { outline: 2px solid CanvasText; outline-offset: -2px; }
   .ssis-history-band { background: none; opacity: 1; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
   .ssis-history-legend { forced-color-adjust: none; color: CanvasText; }
   .ssis-history-legend i, .ssis-history-legend i[data-outcome="succeeded"] { background: Highlight; opacity: 1; }

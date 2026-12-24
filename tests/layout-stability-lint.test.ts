@@ -166,6 +166,26 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     }
   })
 
+  it('mounts no question, stop or read problem in flow above the tiles, history or grids in SsisOperations.tsx', () => {
+    const src = read('src', 'renderer', 'src', 'ssis', 'SsisOperations.tsx')
+    expect(src).not.toMatch(/className="[^"]*ssis-(?:confirm|notice)|state\.notice/)
+    expect(src).toContain('<StateChipPopover')
+    const above = /role="alert"|role="status"|InlineError|ReadProblem|\{problem\}|StoppingChip|StopQuestion/
+    for (const [start, end, label] of [
+      ['<div ref={page} className="ssis-operations">', '<div className="ssis-operations-grid"', 'the operations list'],
+      ['className="ssis-monitor" data-preview', '<div className="ssis-monitor-body">', 'the monitor'],
+      ['className="ssis-page ssis-run"', '<div className="ssis-run-summary">', 'a run'],
+      ['<PackageRunHistory', '<GrownGrid', 'a package']
+    ] as const) expect(sliceBetween(src, start, end, 'SsisOperations.tsx').replace(/<CatalogProblem [^>]*>/, ''), `${label}: nothing in flow above its grid`).not.toMatch(above)
+    // A read problem fills a page only while the page has nothing else to show.
+    expect(src.match(/\{!model && problem\}/g)).toHaveLength(1)
+    // A run's live controls grey when it ends instead of leaving the header.
+    expect(src).toMatch(/\.\.\.wasLive \? \[\{ command: 'ssis\.stopOperation'/)
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    // What a page places absolutely scrolls and clips with it, never the dock's view around it.
+    expect(css).toMatch(/\n\.ssis-page \{ position: relative;/)
+  })
+
   it('surfaces loaded preset secret/environment notices via StateChipPopover rather than an in-flow banner in SsisExecutePackage.tsx', () => {
     const src = read('src', 'renderer', 'src', 'ssis', 'SsisExecutePackage.tsx')
     const banner = sliceBetween(src, 'const banner = <>', 'const frame: FrameState', 'SsisExecutePackage.tsx banner')

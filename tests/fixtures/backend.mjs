@@ -2948,12 +2948,14 @@ async function ssisExecution(id, { executionId, types, source, summaryOnly, veri
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
   const run = ssisPackageRuns.find(item => item.id === executionId)
-  const runs = summaryOnly ? [] : [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
+  // ssis/running in the control directory: a run the package's history does not hold is still going.
+  const running = !run && await controlled(join('ssis', 'running'))
+  const runs = summaryOnly ? [] : [run ?? { id: executionId, status: running ? 2 : 4, started: '2026-11-15T02:31:00.000Z', ...running ? {} : { ended: '2026-11-15T02:31:05.000Z' } }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
   const newer = summaryOnly ? undefined : ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
   const failed = (run?.status ?? 4) === 4
   const overview = {
-    id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? 4,
-    created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z'
+    id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? (running ? 2 : 4),
+    created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ...running ? {} : { ended: run?.ended ?? '2026-11-15T02:31:05.000Z' }, server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z'
   }
   if (verifyStart) return respond(id, { verification: overview, elapsedMs: 1 })
   return respond(id, {

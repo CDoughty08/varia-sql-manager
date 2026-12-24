@@ -399,6 +399,12 @@ describe('SSIS properties view', () => {
     const none = `<span class="fact-grid-val"><span class="ssis-properties-none"><span aria-hidden="true">—</span><span class="visually-hidden">${noneLabel}</span></span></span>`
     expect(markup('general')).toContain(`<dt>Description</dt><dd>${none}</dd>`)
     expect(markup('general')).toContain(`<dt>Last validated</dt><dd>${none}</dd>`)
+    // The code font is for names alone: numbers, times and words keep the page's own.
+    const inCode = (item: ReactElement) => [...html(item).matchAll(/<dt>([^<]+)<\/dt><dd[^>]*><span class="fact-grid-val mono">/g)].map(match => match[1])
+    const general = (model: SsisProjectModel | SsisPackageModel | SsisEnvironmentModel | SsisFolderModel) => inCode(createElement('div', null, ssisSectionViews(viewState(model)).find(section => section.id === 'general')!.content))
+    expect([project, pkg, environment, folder].map(general)).toEqual([['Name', 'Folder', 'Deployed by'], ['Name', 'Folder', 'Project'], ['Name', 'Folder', 'Created by'], ['Name', 'Created by']])
+    for (const term of ['Identifier', 'Version LSN']) expect(markup('general')).toContain(`<dt>${term}</dt>`)
+    expect(html(createElement('div', null, ssisSectionViews(viewState(pkg))[0]!.content))).toContain('<dt>Version</dt>')
     // Each list is a page grid named for its section, whose Save suggests a file named for the object and the list.
     const packages = list(sections.find(section => section.id === 'packages'))
     expect(packages).toMatchObject({ label: 'Packages', suggestedName: 'Loads-Packages', empty: 'This project has no packages.' })
@@ -451,8 +457,10 @@ describe('SSIS properties view', () => {
     const parameters = list(ssisSectionViews(viewState(many))[2])
     expect(parameters.table.rows).toHaveLength(2048)
     // A page at natural height (`maxRows: Infinity`, zero nested vertical scroll), virtualized against the outer section column.
-    const grid = (SsisList(parameters) as ReactElement<{ children: ReactElement<{ preset: string; fit: boolean; maxRows: number }> }>).props.children
-    expect(grid.props).toMatchObject({ preset: 'page', fit: true, maxRows: Infinity })
+    let grid: ReactElement<{ preset: string; fit: boolean; maxRows: number }> | undefined
+    // Called inside a component, for its hooks; the grid itself needs a browser.
+    renderToStaticMarkup(createElement(() => { grid = (SsisList(parameters) as ReactElement<{ children: typeof grid }>).props.children; return null }))
+    expect(grid!.props).toMatchObject({ preset: 'page', fit: true, maxRows: Infinity })
     // The list's view state is the document's (its lists): kept across Refresh's new models, never another document's.
     const lists = new Map(), mine = list(ssisSectionViews(viewState({ ...many }, { lists }))[2]).state
     expect(list(ssisSectionViews(viewState({ ...many }, { lists }))[2]).state).toBe(mine)

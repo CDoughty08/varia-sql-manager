@@ -40,18 +40,35 @@ export function specificity(selector: string): [number, number, number] {
 export const compare = (x: readonly number[], y: readonly number[]) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]
 /** Shorthands set the colour longhand the cascade below compares. */
 const colorProperty: Record<string, string> = { background: 'background-color', outline: 'outline-color', border: 'border-color' }
+/** Whether a compound selector is made only of the given simple selectors (`*` is any element). */
+function compoundApplies(compound: string, simple: readonly string[]): boolean {
+  const tokens = compound.match(/:not\([^)]*\)|\[[^\]]*\]|::?[\w-]+|[.#][\w-]+|^[a-z][\w-]*|^\*/gi) ?? []
+  return tokens.join('') === compound && tokens.every(token => token === '*' || simple.includes(token))
+}
+/** Whether a selector applies to the last element of a path from the outermost named ancestor down, each the parent of the next. */
+function applies(selector: string, path: ReadonlyArray<readonly string[]>): boolean {
+  const steps = selector.match(/\s*[>+~]\s*|\s+|(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+/g) ?? []
+  const from = (step: number, element: number): boolean => {
+    if (element < 0 || !compoundApplies(steps[step], path[element])) return false
+    if (step === 0) return true
+    const combinator = steps[step - 1].trim()
+    if (combinator === '>') return from(step - 2, element - 1)
+    return combinator === '' && path.slice(0, element).some((_, ancestor) => from(step - 2, ancestor))
+  }
+  return steps.length > 0 && from(steps.length - 1, path.length - 1)
+}
 /**
- * The cascade for one element: the declarations of every rule in styles.css whose selector is one compound made only of
- * the given simple selectors (so `button:hover:not(:disabled)` applies to a hovered chip, `.dock-empty button` does not),
- * at the top level or, with `forcedColors`, also inside the forced-colors block; the winner by specificity, then order.
+ * The cascade for one element: the declarations of every rule in styles.css whose selector is made only of the given simple
+ * selectors (so `button:hover:not(:disabled)` applies to a hovered chip, `.dock-empty button` does not) and those of the
+ * ancestors named, outermost first, at the top level or, with `forcedColors`, also inside the forced-colors block; the winner
+ * by specificity, then order.
  */
-export function computed(simple: readonly string[], forcedColors = false): Map<string, string> {
+export function computed(simple: readonly string[], forcedColors = false, ancestors: ReadonlyArray<readonly string[]> = []): Map<string, string> {
   const winners = new Map<string, { value: string; rank: [number, number, number]; order: number }>()
   rules.forEach((rule, order) => {
     if (rule.at.length && !(forcedColors && rule.at.join(' ') === forced)) return
     for (const part of selectorParts(rule.selector)) {
-      const tokens = part.match(/:not\([^)]*\)|\[[^\]]*\]|::?[\w-]+|[.#][\w-]+|^[a-z][\w-]*/gi) ?? []
-      if (tokens.join('') !== part || !tokens.every(token => simple.includes(token))) continue
+      if (!applies(part, [...ancestors, simple])) continue
       const rank = specificity(part)
       for (const { property, value } of rule.declarations) {
         const name = colorProperty[property] ?? property, current = winners.get(name)

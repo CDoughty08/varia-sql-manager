@@ -19,7 +19,7 @@ import { gridKeyAction, pageStep } from './keyboard'
 import { cellKey, type GridMarks } from './marks'
 import { ColumnLayout, frozenColumn, hitTest, rowHeaderWidth, visibleRange, type ColumnAxis, type VisibleRange } from './layout'
 import { UniformLayout } from './uniform-layout'
-import { fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, typeHintChars } from './measure'
+import { displayColumns, fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, startMostWidth, typeHintChars, type StartMost } from './measure'
 import { freshRing, ringStep, rotation, slotOf, type RowRing } from './ring'
 import { RowSizes } from './row-sizes'
 import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, topRowOf, type ScrollModel } from './scroll'
@@ -188,6 +188,12 @@ export interface GridViewOptions {
   readonly stats?: GridStats
   /** Whether headers show each column's SQL type after its name (Tools › Options › Query Results › Results to Grid). */
   readonly showTypes?: boolean
+  /** By column, a text its first width always has room for: the longest word of a fixed set, a whole time. The first rows may
+   *  hold none of them, and they size the columns once. */
+  readonly widest?: readonly (string | undefined)[]
+  /** By column, the most its first width takes, under the usual 400 px: a long name must not push the column that matters out
+   *  of view. Dragging or fitting the column widens it as any other. */
+  readonly startMost?: readonly (StartMost | undefined)[]
   /** How cells show spaces, tabs and line breaks (queryResults.grid.whitespace); `none` by default. */
   readonly whitespace?: WhitespaceMode
   /** A bar behind each row number shows the row's bytes (queryResults.grid.rowSize); off by default. */
@@ -284,8 +290,9 @@ export interface GridViewOptions {
  * view. Rows and cells live in slots reused by index (row r in slot r mod n); a cell's look is one class string and its
  * text a persistent Text node, written only when they change. Up to the scroll cap the scroller is native; past it the
  * view maps a cap-tall scroller onto the rows (scroll.ts). Exactly one animation frame is pending at a time; a frame
- * reads the scroller first and writes after. Widths live in the grid's saved state: the first rows size the columns
- * once, and after that only the user does, by dragging a header's border or double-clicking it to fit. Every frame and
+ * reads the scroller first and writes after. Widths live in the grid's saved state: the first rows (and the
+ * owner's `widest` texts) size the columns once, and after that only the user does, by dragging a header's border or
+ * double-clicking it to fit, but for a live list's, which grow for wider values (`growColumns`). Every frame and
  * listener is contained: after 3 failures in a row the grid stops and its shell offers Retry.
  */
 export class GridView {
@@ -509,12 +516,12 @@ export class GridView {
     } else {
       // Widths belong to the grid's saved state; they are allocated on first mount, from the declared types.
       if (!o.state.widths || o.state.widths.length !== this.columns) {
-        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth))
+        o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth, startMostWidth(o.startMost?.[index], undefined)))
         o.state.sized = false
         delete o.state.fillBase
       } else if (o.state.widths.some(Number.isNaN)) {
         // A rebuilt Pivot keeps the widths of the columns it shares with the old one by name; the rest start as new.
-        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth) : width)
+        o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth, startMostWidth(o.startMost?.[index], undefined)) : width)
       }
       this.offsets = o.state
       const maxTotal = this.cap - rowHeaderWidth(0, this.charWidth)
@@ -1002,6 +1009,7 @@ export class GridView {
     this.fitting = undefined
     this.cancelMeasure()
     this.measureShort = 0
+    this.unmeasured = undefined
     this.stopHandle()
     this.pendingMatch = undefined
     this.data.dispose()
@@ -2119,7 +2127,7 @@ export class GridView {
   private measureColumns(rows: number, revision: number | undefined): void {
     const state = this.o.state, kept = this.rotated ? state.transposed! : state
     if (kept.sized && this.o.growColumns && !this.rotated) { this.growWidths(rows); return }
-    if (kept.sized || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
+    if (kept.sized || this.unmeasured === kept || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
     const abort = new AbortController()
     this.measuring = abort
     const current = () => {
@@ -2141,10 +2149,14 @@ export class GridView {
         for (let index = 0; index < widths.length; index++) chars = Math.max(chars, widths[index])
         this.uniform.setShared(this.sharedWidth(chars))
       } else {
-        for (let column = 0; column < this.columns; column++) {
+        const { viewportWidth, rowHeader } = this.pinMetrics()
+        // What the columns before this one leave in view.
+        let room = viewportWidth - rowHeader
+        for (let column = 0; column < this.columns; room -= state.widths![column]!, column++) {
           if (state.userSized?.has(column)) continue
           const extra = this.decorationExtraChars(column, measured)
-          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious((widths[column] ?? 0) + extra, widths[this.previousOf(column)] ?? 0), this.charWidth)
+          const chars = Math.max(widths[column] ?? 0, displayColumns(this.o.widest?.[column] ?? ''))
+          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(chars + extra, widths[this.previousOf(column)] ?? 0), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
           if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
           else this.layout.setWidth(column, nextWidth)
         }
@@ -2156,11 +2168,15 @@ export class GridView {
       if (!current()) return
       // A full results port has room again shortly.
       if (portBusy(error)) { this.measureShortly(); return }
-      // The type hints stay; a released or lost result is shown as such by its shell.
-      kept.sized = true
+      // The type hints stay until another result swaps in (a live view that had stopped starts again), whose rows size the
+      // columns; a released or lost result is shown as such by its shell.
+      this.unmeasured = kept
       if ((error as Error)?.name !== 'AbortError') this.schedule()
     })
   }
+
+  /** The state whose first measure the shown result refused: it is not asked again. */
+  private unmeasured: object | undefined
 
   /** `growColumns`: measures the rows not measured yet, at most a first measure's worth (of a long list, those in view on), and
    *  widens the columns the user has not sized whose values need it. */
@@ -2179,11 +2195,12 @@ export class GridView {
       if (!current()) return
       this.grownTo = rows
       const state = this.o.state
-      let grew = false
-      for (let column = 0; column < this.columns; column++) {
+      const { viewportWidth, rowHeader } = this.pinMetrics()
+      let grew = false, room = viewportWidth - rowHeader
+      for (let column = 0; column < this.columns; room -= state.widths![column]!, column++) {
         const display = this.displayCol(column)
         if (display < 0 || state.userSized?.has(column)) continue
-        const width = initialWidth(this.headerTextWidth(column), (widths[column] ?? 0) + this.decorationExtraChars(column, from + measured, from), this.charWidth)
+        const width = initialWidth(this.headerTextWidth(column), (widths[column] ?? 0) + this.decorationExtraChars(column, from + measured, from), this.charWidth, startMostWidth(this.o.startMost?.[column], viewportWidth > 0 ? room : undefined))
         const fills = column === this.o.fillColumn
         if (width <= ((fills ? state.fillBase : undefined) ?? this.layout.width(display))) continue
         if (fills) state.fillBase = width
