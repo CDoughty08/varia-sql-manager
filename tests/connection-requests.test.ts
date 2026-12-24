@@ -13,6 +13,7 @@ import { testCipher, type SecretCipher } from '../src/main/secret-cipher'
 import { validateRequest } from '../src/main/validation'
 import type { ConnectionInfo, ConnectionOptions } from '../src/shared/contracts'
 import { connectionTargetOptions, type ConnectionCredentialReference } from '../src/shared/connection-targets'
+import { heavyTimeout } from './fixtures/work-meter'
 
 const marker = 'correct-horse-marker'
 const stablePrincipal = 'sid:01020304'
@@ -600,7 +601,7 @@ describe('remembered password requests', () => {
     expect(profiles).toHaveLength(30)
     expect(profiles.map(profile => profile.id)).not.toContain(first)
     expect((await savedPasswords.load()).ids.sort()).toEqual([kept, added].sort())
-  })
+  }, heavyTimeout)
   it('keeps a password it cannot decrypt, failing the request as a value', async () => {
     let deny = false
     const real = testCipher()

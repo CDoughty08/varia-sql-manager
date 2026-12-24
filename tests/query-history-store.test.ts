@@ -29,6 +29,7 @@ import { QueryHistoryKeyStore, queryHistoryKeyFile } from '../src/main/query-his
 import { openHistoryEnvelope, QueryHistoryStore, sealHistoryEnvelope } from '../src/main/query-history-store'
 import { lockedCipher, testCipher } from '../src/main/secret-cipher'
 import { queryHistoryLimits, redactCredentialDdl } from '../src/shared/query-history'
+import { heavyTimeout } from './fixtures/work-meter'
 
 const tempDirs: string[] = []
 async function makeTempDir(): Promise<string> {
@@ -817,7 +818,8 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     const storeA = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
       now: () => (clock += 1000)
     })
-    for (let i = 0; i < 150; i++) {
+    // Each record is a flushed write, slow beside a build on a Windows runner: just past the cap of 100, with a long limit.
+    for (let i = 0; i < 105; i++) {
       await storeA.record({
         sqlText: `SELECT ${i} AS row_num;`,
         dialect: 'sqlserver',
@@ -827,7 +829,7 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
       })
     }
     await storeA.flush()
-    expect((await storeA.status()).entryCount).toBe(150)
+    expect((await storeA.status()).entryCount).toBe(105)
 
     // Store B lowers maxEntries before initialization: keyStore is NOT touched during configure(),
     // then status() and list() immediately enforce the 100-entry cap on load and delete evicted blobs.
@@ -845,7 +847,7 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     expect(listed.entries).toHaveLength(100)
     const filesOnDisk = await readdir(join(historyDir, 'entries'))
     expect(filesOnDisk).toHaveLength(100)
-  })
+  }, heavyTimeout)
 
   it('replays encrypted journal frames across restarts without flush and compacts cleanly on flush', async () => {
     const root = await makeTempDir()
