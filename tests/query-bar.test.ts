@@ -306,6 +306,12 @@ describe('query bar', () => {
     const changed = render(createElement(QueryBar, { tabId: tab.id }))
     expect(changed).toContain('data-changed=""')
     expect(changed).toContain('aria-label="Session: 3 kept"')
+    // The count has the icon's place and width, so what follows it in the bar stays put as a transaction begins or ends.
+    const face = (html: string) => /<button[^>]*bigquery-session-chip"[^>]*>(.*?)<\/button>/.exec(html)![1]!
+    expect(face(plain)).toMatch(/^<[^>]*(codicon|icon)[^>]*>.*<span class="bigquery-session-chip-label">Session<\/span>$/)
+    expect(face(changed)).toBe('<span class="bigquery-session-chip-count" aria-hidden="true">3</span><span class="bigquery-session-chip-label">Session</span>')
+    const count = stylesheetRules().find(rule => rule.selector === '.bigquery-session-chip-count' && !rule.at.length)!.declarations
+    expect(['box-sizing', 'min-width'].map(name => count.find(item => item.property === name)?.value)).toEqual(['border-box', 'var(--varia-glyph-md)'])
     expect(changed).toContain('aria-label="Session default: acme-analytics.&lt;no default dataset&gt;"')
     expect(changed).toContain('aria-label="Reset session default project and dataset (acme-analytics.&lt;no default dataset&gt;)"')
     expect(changed).not.toContain('aria-label="Query dataset"')
