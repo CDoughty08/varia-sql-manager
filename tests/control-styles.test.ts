@@ -156,8 +156,12 @@ describe('shared control styles', () => {
       '.options-heading', '.options-filter-bar', '.options-form', '.options-dialog .options-list', '.options-description', '.options-nav-top', '.options-empty', '.options-note', '.options-dialog .options-error', '.tab-studio', '.connect-sources-pane']
     expect(starts.filter(selector => start(selector) !== 'var(--varia-space-4)')).toEqual([])
     // The footer holds its first item at that edge, so neither a status nor what leads the footer adds a start of its own.
-    const first = ['.create-catalog-status', '.sub-dialog-status', '.options-staged', '.dialog-footer-message', '.ssis-plugins-footer-leading', '.ssis-rwf-footer-note', '.ssis-ext-tier2-wrap', '.ssis-vault-confirm-all']
-    expect(base.filter(rule => first.some(name => rule.selector.split(/,\s*/).includes(name))).flatMap(rule => rule.declarations.filter(({ property }) => /^(?:padding|margin)(?:$|-left|-inline)/.test(property)).map(({ property }) => `${rule.selector} ${property}`))).toEqual([])
+    const footers = globSync('src/renderer/src/**/*.tsx').flatMap(file => readFileSync(file, 'utf8').split(/<DialogFooter\b/).slice(1).map(text => text.split(/\btrailing=/)[0]!))
+    const first = new Set(footers.flatMap(text => [...text.matchAll(/\b(?:leading|status)=\{[^<]*<(?:span|div)\b[^>]*?className=\{?["'`]([\w-]+)/g)].map(match => match[1]!)))
+    expect(first.size).toBeGreaterThan(5)
+    // Forms share the note's class and may indent their own, so only its shared rule counts.
+    const leads = (selector: string) => ['dialog-footer-message', ...first].some(name => name === 'field-note' ? selector === '.field-note' : new RegExp(`\\.${name}(?![\\w-])[^\\s>+~]*$`).test(selector))
+    expect(base.filter(rule => rule.selector.split(/,\s*/).some(leads)).flatMap(rule => rule.declarations.filter(({ property, value }) => /^(?:padding|margin)(?:$|-left|-inline)/.test(property) && value !== '0').map(({ property }) => `${rule.selector} ${property}`))).toEqual([])
     // A message is a box of its own, so its margin holds the edge.
     expect(value('.object-dialog-message', 'margin')?.split(' ')[1]).toBe('var(--varia-space-4)')
     // Their right edge meets the footer's last button.
