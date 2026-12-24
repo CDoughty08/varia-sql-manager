@@ -378,8 +378,8 @@ try {
   await expect(editorTextbox(page)).toBeFocused()
   await activeDocument(page).focus()
   await page.keyboard.press('Space')
-  // The keyboard focus ring is a 2 px inset outline: the strip would clip the default ring, and forced colors drop box shadows.
-  expect(await activeDocument(page).evaluate(element => { const style = getComputedStyle(element); return [style.outlineStyle, style.outlineWidth, style.outlineOffset, style.boxShadow] })).toEqual(['solid', '2px', '-2px', 'none'])
+  // The keyboard focus ring is a 2 px inset outline, on the tab's own content so its fill cannot cover it: the strip would clip the default ring, and forced colors drop box shadows.
+  expect(await activeDocument(page).locator(part.activeDocumentTab).evaluate(element => { const style = getComputedStyle(element); return [style.outlineStyle, style.outlineWidth, style.outlineOffset, style.boxShadow] })).toEqual(['solid', '2px', '-2px', 'none'])
   await menu('file.save')
   await expect(unsavedMark(activeDocument(page))).toHaveCount(1)
   const originalName = await activeDocument(page).getAttribute('aria-label')
