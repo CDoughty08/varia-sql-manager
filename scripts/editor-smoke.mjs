@@ -1350,12 +1350,12 @@ try {
     await page.keyboard.up('Shift')
     await page.keyboard.up('Control')
   }
-  const divider = await dockPanelSash(page).boundingBox(), dividerY = divider.y + divider.height / 2
-  await page.mouse.move(divider.x + divider.width / 2, dividerY)
+  const explorerSash = await dockPanelSash(page).boundingBox(), explorerSashY = explorerSash.y + explorerSash.height / 2
+  await page.mouse.move(explorerSash.x + explorerSash.width / 2, explorerSashY)
   await page.mouse.down()
-  await page.mouse.move(divider.x + 40, dividerY, { steps: 4 })
+  await page.mouse.move(explorerSash.x + 40, explorerSashY, { steps: 4 })
   await page.mouse.up()
-  await expect.poll(async () => (await dockPanelSash(page).boundingBox()).x).toBeGreaterThan(divider.x + 20)
+  await expect.poll(async () => (await dockPanelSash(page).boundingBox()).x).toBeGreaterThan(explorerSash.x + 20)
   await expect(textbox()).toBeFocused()
   const blank = await blankStatusPoint(page)
   await page.mouse.click(blank.x, blank.y)
