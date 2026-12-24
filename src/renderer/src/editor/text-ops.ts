@@ -531,3 +531,14 @@ export function applyTextOp(editor: TextOpEditor, source: string, op: TextOp): v
   }
   if (op.selections.length) editor.setSelections(op.selections)
 }
+
+/**
+ * The `lineNumbersMinChars` that fits every line number of `text`, at least `least`. An editor filled a chunk a frame is
+ * given it at the start: a line number column that grows by a digit during the fill moves the text and, with word wrap on,
+ * makes Monaco wrap every line again in one task.
+ */
+export function lineNumberChars(text: string, least: number): number {
+  let lines = 1
+  for (let index = text.indexOf('\n'); index >= 0; index = text.indexOf('\n', index + 1)) lines++
+  return Math.max(least, String(lines).length)
+}

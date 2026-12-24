@@ -5,6 +5,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isElement } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
+import { lineNumberChars } from '../editor/text-ops'
 import { kindInfo } from '../documents'
 import { peekEditorContextKey } from '../explorer/peek-editor'
 import { gridLimits as g } from '../grid/constants'
@@ -204,12 +205,16 @@ function usePreviewRoom(panel: { current: HTMLElement | null }, paneVisible: boo
   return room
 }
 
+/** The narrow panel's line number column has room for three digits; a longer value widens it before it fills. */
+const minNumberChars = 3
+
 function usePreviewEditor(enabled: boolean) {
   const workbench = useWorkbench()
   const editorHostRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<QueryEditorInstance | undefined>(undefined)
   const modelRef = useRef<MonacoEditor.ITextModel | undefined>(undefined)
   const largeModel = useRef(false)
+  const numberChars = useRef(minNumberChars)
   const lastTextRef = useRef<string | undefined>(undefined)
   const fillCancelRef = useRef<(() => void) | undefined>(undefined)
   const fillDoneRef = useRef(true)
@@ -267,6 +272,8 @@ function usePreviewEditor(enabled: boolean) {
       return preserveCRLF ? part : part.replace(/\r\n?/g, '\n')
     }
     model.setValue(chunk(0, first))
+    numberChars.current = first < text.length ? lineNumberChars(text, minNumberChars) : minNumberChars
+    instance.updateOptions({ lineNumbersMinChars: numberChars.current })
     if (first < text.length && model.getEOL() !== (preserveCRLF ? '\r\n' : '\n')) model.setEOL(preserveCRLF ? 1 : 0)
     instance.setScrollTop(0)
     instance.setScrollLeft(0)
@@ -325,7 +332,7 @@ function usePreviewEditor(enabled: boolean) {
         wordWrap: cur.wordWrap && !hugeSingleLine ? 'on' : 'off',
         renderWhitespace: cur.showWhitespace ? 'all' : 'none',
         folding: true,
-        lineNumbersMinChars: 3,
+        lineNumbersMinChars: numberChars.current,
         ...large ? { guides: { bracketPairs: false } } : {},
         matchBrackets: large ? 'never' : 'always'
       })

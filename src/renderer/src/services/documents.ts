@@ -12,7 +12,7 @@ import { mainDocument } from '../core/windows'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { gridLimits } from '../grid/constants'
-import { computeMinimalTextEdit } from '../editor/text-ops'
+import { computeMinimalTextEdit, lineNumberChars } from '../editor/text-ops'
 
 export const documentUri = (id: string): string => `varia-sql://query/${id}`
 export const secondaryDocumentUri = (id: string): string => `varia-sql://query/${id}/secondary`
@@ -34,7 +34,10 @@ export const isWelcomeQuery = (text: string): boolean => welcomeTexts.some(welco
 export type ModelFactory = (text: string, uri: string, language: string) => editor.ITextModel
 /** A large text still being appended, one chunk a frame; edits the user makes meanwhile keep the document dirty. */
 interface Fill { appending: boolean; userEdited: boolean; done: Promise<void>; finish: () => void }
-/** `plain`: a large value document, shown without bracket matching and colours. */
+/** Monaco's own `lineNumbersMinChars`, which the query editors keep. */
+const defaultNumberChars = 5
+/** `plain`: a large value document, shown without bracket matching and colours. `numberChars`: the width of its line numbers
+ *  once it is filled. */
 interface DocumentEntry {
   model: editor.ITextModel
   subscription: Disposable
@@ -46,6 +49,7 @@ interface DocumentEntry {
   secondaryViewState?: editor.ICodeEditorViewState | null
   fill?: Fill
   plain?: boolean
+  numberChars?: number
   edits: number
   syncing?: boolean
 }
@@ -197,6 +201,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   private successor?: (closing: string) => string | undefined
   /** The bracket matching mode applied to each editor, so it changes only when it must. */
   private readonly matching = new Map<editor.IStandaloneCodeEditor, 'always' | 'near' | 'never'>()
+  /** The `lineNumbersMinChars` last applied to each editor. */
+  private readonly numbering = new Map<editor.IStandaloneCodeEditor, number>()
   private disposed = false
   private queryCounter = 1
   private readonly closedQueries: ClosedQuery[] = []
@@ -946,6 +952,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     let finish = () => {}
     const done = new Promise<void>(resolve => { finish = resolve })
     const fill: Fill = entry.fill = { appending: false, userEdited: false, done, finish }
+    entry.numberChars = lineNumberChars(text, defaultNumberChars)
+    for (const [instance, shown] of this.shown) if (shown.id === id) this.sizeNumbers(instance, entry)
     const step = () => {
       if (this.disposed || this.entries.get(id) !== entry || entry.fill !== fill) { fill.finish(); return }
       const { model } = entry, end = chunkEnd(text, at), line = model.getLineCount(), column = model.getLineMaxColumn(line)
@@ -986,12 +994,20 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const mode: 'always' | 'near' | 'never' = entry?.plain ? 'never' : configured === true ? 'always' : configured === false ? 'never' : configured
     if (mode !== (this.matching.get(instance) ?? 'always')) { this.matching.set(instance, mode); instance.updateOptions({ matchBrackets: mode }) }
   }
+  /** Follows the model: while the editor still holds the last one, a new width would lay all of that one out again. */
+  private sizeNumbers(instance: editor.IStandaloneCodeEditor, entry: DocumentEntry | undefined): void {
+    const chars = entry?.numberChars ?? defaultNumberChars
+    if (chars === (this.numbering.get(instance) ?? defaultNumberChars)) return
+    this.numbering.set(instance, chars)
+    instance.updateOptions({ lineNumbersMinChars: chars })
+  }
   private showModel(instance: editor.IStandaloneCodeEditor, id: string, pane: 'primary' | 'secondary' = 'primary'): void {
     const entry = this.entries.get(id)
     const model = pane === 'secondary' ? entry?.secondaryModel : entry?.model
     this.matchBrackets(instance, entry)
     this.shown.set(instance, model ? { id, pane } : { id: '', pane })
     instance.setModel(model ?? null)
+    this.sizeNumbers(instance, entry)
     const viewState = pane === 'secondary' ? entry?.secondaryViewState : entry?.viewState
     if (model && viewState) instance.restoreViewState(viewState)
     if (model) this.applyPendingReveal(instance, id)
@@ -1105,6 +1121,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     } finally {
       this.shown.delete(instance)
       this.matching.delete(instance)
+      this.numbering.delete(instance)
     }
   }
   /**

@@ -612,6 +612,29 @@ describe('CellPreviewPanel component', () => {
     }
   })
 
+  it('sizes the line numbers for the whole value before its second chunk, and back for a short one', async () => {
+    const calls: unknown[] = []
+    const instance = { updateOptions: vi.fn((options: object) => { if ('lineNumbersMinChars' in options) calls.push(options.lineNumbersMinChars) }), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
+    const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(75)
+    cleanups.push(() => { create.mockRestore(); frame.mockRestore() })
+    const model = {
+      updateOptions: vi.fn(), dispose: vi.fn(), isDisposed: () => false, getLanguageId: () => 'json', getEOL: () => '\n',
+      setValue: vi.fn((value: string) => { calls.push(value.length) }), getLineCount: () => 1, getLineMaxColumn: () => 1, applyEdits: vi.fn(() => { calls.push('chunk') })
+    }
+    const panel = previewFixture({ editor: { createModel: () => model, setModelLanguage: vi.fn() } })
+    panel.render(true)
+    calls.length = 0
+    await panel.answer(0, 'x\n'.repeat(12_000))
+    act(() => { frame.mock.calls.at(-1)![0](0) })
+    // The width follows the small first chunk: before it, the editor could still hold the last long value.
+    expect(calls).toEqual([grid.documentFirstChunk, 5, 'chunk'])
+    calls.length = 0
+    panel.render(true, 1)
+    await panel.answer(1, 'next')
+    expect(calls.at(-1)).toBe(3)
+  })
+
   it('keeps the editor and focus across an empty target, clearing text and cancelling its fill', async () => {
     const instance = { updateOptions: vi.fn(), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
     const dispose = vi.fn()
