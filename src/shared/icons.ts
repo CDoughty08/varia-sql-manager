@@ -82,7 +82,7 @@ export const codiconIcons = [
   'chevron-up', 'chrome-maximize', 'chrome-restore', 'circle-filled', 'circle-outline', 'circle-slash', 'circuit-board', 'clear-all', 'clippy', 'close', 'close-all', 'cloud', 'cloud-download', 'code',
   'collapse-all', 'comment', 'copy', 'debug-disconnect', 'debug-pause', 'debug-restart', 'debug-stop', 'device-camera', 'discard', 'edit', 'ellipsis',
   'error', 'export', 'eye', 'file', 'file-code', 'filter', 'filter-filled', 'folder', 'folder-library', 'folder-opened', 'git-compare', 'go-to-file', 'graph',
-  'graph-line', 'history', 'info', 'insert', 'json', 'law', 'layers', 'layout', 'link', 'link-external', 'list-flat', 'list-ordered', 'list-tree', 'loading', 'lock',
+  'graph-line', 'history', 'info', 'insert', 'json', 'law', 'layers', 'layout', 'link', 'link-external', 'list-flat', 'list-ordered', 'list-tree', 'loading', 'lock', 'mail',
   'milestone', 'multiple-windows', 'new-file', 'output', 'package', 'pass', 'person', 'play', 'plug', 'project', 'pulse', 'record-keys', 'redo', 'references',
   'pin', 'pinned', 'refresh', 'regex', 'remote', 'remove', 'replace', 'save', 'save-all', 'save-as', 'screen-full', 'search', 'settings-gear', 'split-horizontal', 'split-vertical', 'star-empty',
   'star-full', 'symbol-color', 'symbol-constant', 'symbol-field', 'symbol-file', 'symbol-function', 'symbol-key', 'symbol-namespace', 'symbol-numeric',

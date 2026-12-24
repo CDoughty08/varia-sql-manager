@@ -1,4 +1,4 @@
-// The SQL Server Agent alert document (AG-7, docs/agent-plan.md › Alerts, docs/agent-ui-rethink.md › rx-alert, rx-alert-perf): what its
+// The SQL Server Agent alert document (docs/sql-server-agent.md › Alerts): what its
 // describe reads, the draft the document edits on one screen (When / Then / Options, history in the header), what Save sends (one
 // `agentAlert` action: New Alert's sp_add_alert, or an existing alert's sp_update_alert with only the changed arguments, each new inline
 // operator's sp_add_operator first and each notification change's sp_add_, sp_update_ or sp_delete_notification after, in one transaction),
@@ -395,7 +395,7 @@ export const alertKindsOffered = (platform: AgentPlatform): AgentAlertKind[] =>
 
 // --- Add recommended alerts --------------------------------------------------------------------------------------------
 
-/** The community-standard set (docs/agent-ui-rethink.md › rx-alerts-recommended): severity 17 and 19 to 25, and errors 823 to 825. */
+/** The community-standard set (docs/sql-server-agent.md › Alerts): severity 17 and 19 to 25, and errors 823 to 825. */
 export const recommendedAlerts: readonly { readonly name: string; readonly messageId: number; readonly severity: number }[] = [
   { name: 'Severity 017 - Insufficient resources', messageId: 0, severity: 17 },
   { name: 'Severity 019 - Fatal error in resource', messageId: 0, severity: 19 },
@@ -469,7 +469,7 @@ export type AgentAlertCommandId = 'agent.newAlert' | 'agent.newAlertOnAgent' | '
 export interface AgentObjectCommandEntry {
   readonly title: string
   readonly category: 'SQL Server Agent'
-  readonly icon: 'go-to-file' | 'add' | 'save' | 'refresh' | 'bell' | 'agent-operator' | 'check'
+  readonly icon: 'go-to-file' | 'add' | 'save' | 'refresh' | 'bell' | 'mail' | 'check'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -477,7 +477,7 @@ export interface AgentObjectCommandEntry {
 }
 const connected = 'backendReady && hasConnection'
 const connectFirst = 'Connect to a SQL Server whose SQL Server Agent you can see first.'
-/** Alerts are SQL Server on Windows only (agentPlatformGates.alerts), and only sysadmin creates them. */
+/** Alerts are SQL Server on Windows only (agentPlatformGates.alerts). Only sysadmin creates them; the document says so, so the menus do not wait for the login's role. */
 export const alertsMenuWhen = "explorerServerEngine == 'box' && !explorerServerLinux && !explorerServerLost"
 /**
  * The alert document's commands: New Alert… (the Agent node's New › Alert…, the Alerts folder and an alert's menus,
@@ -495,7 +495,7 @@ export function agentAlertCommandEntries(): { readonly [K in AgentAlertCommandId
     'agent.newAlertOnAgent': {
       title: 'Alert…', category: 'SQL Server Agent', icon: 'add', keywords: [], palette: false,
       precondition: connected, unavailableHint: connectFirst,
-      menus: [{ menu: 'explorer.new', group: '2_agent', order: 2, mnemonic: 'a', when: `explorerNode == 'agent' && agentRole == 'sysadmin' && ${alertsMenuWhen}` }]
+      menus: [{ menu: 'explorer.new', group: '2_agent', order: 2, mnemonic: 'a', when: `explorerNode == 'agent' && ${alertsMenuWhen}` }]
     },
     'agent.openAlert': {
       title: 'Open Alert…', category: 'SQL Server Agent', icon: 'go-to-file', keywords: ['agent', 'alert', 'properties', 'edit', 'sqlserveragent'],
@@ -504,7 +504,7 @@ export function agentAlertCommandEntries(): { readonly [K in AgentAlertCommandId
     'agent.addRecommendedAlerts': {
       title: 'Add Recommended Alerts…', category: 'SQL Server Agent', icon: 'check', keywords: ['agent', 'alert', 'severity', 'corruption', 'practice', 'recommended', 'sqlserveragent'],
       precondition: connected, unavailableHint: connectFirst,
-      menus: [{ menu: 'explorer.context', group: '0_new', order: 2, mnemonic: 'r', when: "explorerNode == 'folder' && explorerFolder == 'agentAlerts' && agentRole == 'sysadmin' && !explorerServerLost" }]
+      menus: [{ menu: 'explorer.context', group: '0_new', order: 2, mnemonic: 'r', when: "explorerNode == 'folder' && explorerFolder == 'agentAlerts' && !explorerServerLost" }]
     },
     'agentAlert.save': {
       title: 'Save Alert', category: 'SQL Server Agent', icon: 'save', keywords: ['agent', 'alert', 'apply', 'ok', 'update'],

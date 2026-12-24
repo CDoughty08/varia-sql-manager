@@ -5,7 +5,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   diffSuspendSnapshot, formatRestoreDiffSummary, planSuspendJobs, snapshotMatchesServer,
-  snapshotServerDisplay, suspendSnapshotLimits, validateSuspendLabel,
+  snapshotServerDisplay, snapshotTimeText, suspendSnapshotLimits, validateSuspendLabel,
   type SuspendCandidateJob, type SuspendRestoreDiff, type SuspendSnapshot
 } from '../../../shared/agent/suspend-snapshot'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -15,16 +15,14 @@ import StateChipPopover from '../kit/StateChipPopover'
 import { formatCount, plural } from '../results/status'
 import type { JobActivityService, SelectedJob } from './JobActivityService'
 
+/** Marks a chip that says something needs attention: where several show, a narrow toolbar drops their words (styles.css). */
+export const warns = { 'data-warns': '' } as const
+
 type PopoverMode = 'summary' | 'inspect' | 'restore' | 'dismiss'
 
 export interface SuspendSnapshotChipProps {
   readonly documentId: string
   readonly service: JobActivityService
-}
-
-function formatSnapshotTime(iso: string): string {
-  const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString()
 }
 
 export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChipProps) {
@@ -213,13 +211,14 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
     popoverClassName="agent-suspend-popover"
     popoverAriaLabel="Maintenance suspend snapshot"
     autoFocusOnKeyboard
-    triggerContent={<><Icon name="warning" /><span>Suspended ({formatCount(suspendedCount)})</span></>}
+    triggerContent={<><Icon name="warning" /><span className="chip-text"><span className="chip-word">Suspended </span>({formatCount(suspendedCount)})</span></>}
+    triggerDataAttributes={warns}
   >
     <div className="agent-suspend-pop-head">
       <Icon name="warning" className="state-chip-popover-icon" />
       <div className="agent-suspend-pop-title">
         <strong>{activeSnapshot.label}</strong>
-        <span>{formatSnapshotTime(activeSnapshot.createdAt)}</span>
+        <span>{snapshotTimeText(activeSnapshot.createdAt)}</span>
       </div>
     </div>
 
@@ -381,7 +380,8 @@ export function FleetSuspendSnapshotsChip() {
     popoverClassName="agent-suspend-popover fleet-snapshots-popover"
     popoverAriaLabel="All maintenance suspend snapshots"
     autoFocusOnKeyboard
-    triggerContent={<><Icon name="warning" /><span>Suspended ({formatCount(totalSuspended)})</span></>}
+    triggerContent={<><Icon name="warning" /><span className="chip-text"><span className="chip-word">Suspended </span>({formatCount(totalSuspended)})</span></>}
+    triggerDataAttributes={warns}
   >
     <div className="agent-suspend-pop-head">
       <Icon name="warning" className="state-chip-popover-icon" />
@@ -400,7 +400,7 @@ export function FleetSuspendSnapshotsChip() {
           <div className="fleet-snapshot-meta">
             <strong>{snap.label}</strong>
             <span>{serverName} · {conn ? 'Connected' : 'Disconnected'} · {formatCount(snap.originallyEnabledJobIds.length)} {plural(snap.originallyEnabledJobIds.length, 'job')}</span>
-            <span>{formatSnapshotTime(snap.createdAt)}</span>
+            <span>{snapshotTimeText(snap.createdAt)}</span>
           </div>
           {confirming ? (
             <div className="fleet-snapshot-actions">
@@ -476,7 +476,7 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
     okDisabled={!canConfirm} onOk={() => void submit()} onCancel={onCancel} cancelDisabled={busy}
     dismissOnBackdrop manageReturnFocus={false}>
     <p className="agent-suspend-modal-desc">
-      Records a non-secret maintenance snapshot for <strong>{serverLabel}</strong> and disables only the currently enabled jobs so already-disabled jobs are never accidentally enabled on restore.
+      Records a maintenance snapshot for <strong>{serverLabel}</strong> and disables only the currently enabled jobs so already-disabled jobs are never accidentally enabled on restore.
     </p>
     {isProduction && <p className="agent-suspend-prod-warn" role="note">
       <Icon name="warning" /><span><strong>Production server:</strong> disabling scheduled jobs on {serverLabel} pauses their automated runs until you restore them.</span>

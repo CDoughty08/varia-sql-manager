@@ -1,4 +1,4 @@
-// The SSIS step's package field (docs/sql-server-agent.md › SSIS package steps; mock docs/mockups/ssis-package-picker.html): one
+// The SSIS step's package field (docs/sql-server-agent.md › SSIS package steps): one
 // combobox that holds the package's path. Typing searches every folder, project and package name in SSISDB (ssis-package-search.ts);
 // click or Enter on a package writes it into the field. Esc or leaving the field keeps the current package.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'

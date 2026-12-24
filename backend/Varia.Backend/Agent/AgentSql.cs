@@ -15,7 +15,7 @@ internal sealed record AgentParameter(string Name, SqlDbType Type, int Size = 0)
 /// characters of each, so an nvarchar(max) value is never held whole (the caller sees the extra character and marks the cut).</summary>
 internal sealed record AgentStatement(string Id, string Text, IReadOnlyList<string> Columns, IReadOnlyList<AgentParameter> Parameters, string Cap, int? TextChars = null);
 
-/// <summary>SQL Server Agent's read statements and their lint (docs/agent-plan.md › SQL rules). Every Agent read that EXECs, in
+/// <summary>SQL Server Agent's read statements and their lint (docs/sql-server-agent.md › SQL rules). Every Agent read that EXECs, in
 /// any caller (live, listing, Search Objects, describe), is checked by <see cref="LintRead"/>: <see cref="LiveSql.Lint"/>'s
 /// rules, plus two exemptions. A statement may be exactly <c>EXEC msdb.dbo.&lt;procedure&gt; @arg = @param, …;</c> for a
 /// procedure the catalogue lists, with named arguments each a parameter or one of its listed constants, or one of the

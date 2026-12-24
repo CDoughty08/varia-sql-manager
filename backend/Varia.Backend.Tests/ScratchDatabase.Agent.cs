@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace Varia.Backend.Tests;
 
-/// <summary>Scratch SQL Server Agent objects (docs/agent-plan.md › Testing): server-level objects in msdb named with the run
+/// <summary>Scratch SQL Server Agent objects (docs/sql-server-agent.md › Testing): server-level objects in msdb named with the run
 /// prefix and a kind tag (<see cref="AgentKinds"/>), carrying <see cref="JobMarker"/> where the object has a description,
 /// dropped in finally by the suite that made them, and swept by <see cref="SweepAsync"/> once the prefix's timestamp is more
 /// than 6 hours old (kinds without a creation date included).</summary>

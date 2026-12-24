@@ -497,7 +497,7 @@ managed identity cache; Azure.Identity credentials), never on disk or IPC.
 - Authority hosts and resources the server names must be on an allowlist (public, US Government and China clouds; SQL
   audiences) before any token is requested. It does not limit which server receives the token: as in SSMS, silent modes (cached MFA, Integrated,
   Managed Identity, Default) send it to the named server with no prompt, so a hostile server could replay it until it
-  expires (60 to 90 minutes). Main does not gate this, by the owner's decision.
+  expires (60 to 90 minutes). Main does not gate this.
 - Every connect and Load databases gives up its open as soon as its token is cancelled, so Stop answers at once.
 
 **Cancellation channels.** Cancellable requests carry a renderer `requestId`; main maps it to its REQUEST frame and a
@@ -2618,6 +2618,13 @@ and the "n new rows" button.
   with `track` (sent only when the list changes), `linger` counting the selected keys, and maps rows to where the backend says their keys went; an unanswered
   selected key stays pinned until a revision places it. A view at the very top stays at the top. Departed rows are muted for
   their one revision. A disposed grid sends an empty list.
+- **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors). No first cell is selected on its own. A
+  revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
+  there: one that left, muted or not, leaves the selection instead of passing it to a neighbour. A refused read is tried again, and a
+  revision gone before its keys were read is skipped, so neither unpicks a row; a newer revision waits for the one being read. A
+  remount places them the same way before it builds the grid. When the grid gets shorter (a form or drawer opens under it), the view
+  moves up to keep the active row in it, and back once the room returns, unless it was scrolled meanwhile.
+- **Column widths.** Columns the user has not sized widen when rows come with longer values (`GridViewOptions.growColumns`); they never shrink.
 - **Tones.** Each row takes `tone-error`, `tone-warning`, `tone-running` or `tone-muted` (theme keys
   `resultsGrid.row{Error,Warning,Running,Muted}{Background,Foreground}`); `toneLabel` names tones for screen readers.
 - **Append segments.** At the last row the view follows; scrolled up it stays and counts new rows ("n new rows · Jump to

@@ -988,10 +988,12 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     } catch { /* Editor DOM may already belong to a closing child window. */ }
   }
   /** Matching is an editor option: on while the setting is and the document is not a large value. It changes before the
-   *  model does, so it never runs over a large value. */
+   *  model does, so it never runs over a large value. An editor about to show nothing keeps its option until the next
+   *  document: changing it would redraw the one it is closing. */
   private matchBrackets(instance: editor.IStandaloneCodeEditor, entry: DocumentEntry | undefined): void {
+    if (!entry) return
     const configured = this.options.matchBrackets?.() ?? true
-    const mode: 'always' | 'near' | 'never' = entry?.plain ? 'never' : configured === true ? 'always' : configured === false ? 'never' : configured
+    const mode: 'always' | 'near' | 'never' = entry.plain ? 'never' : configured === true ? 'always' : configured === false ? 'never' : configured
     if (mode !== (this.matching.get(instance) ?? 'always')) { this.matching.set(instance, mode); instance.updateOptions({ matchBrackets: mode }) }
   }
   /** Whether the editor's line numbers are not yet as wide as `entry` needs. */

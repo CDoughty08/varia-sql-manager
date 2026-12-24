@@ -16,6 +16,7 @@ import { NotificationService } from '../src/renderer/src/core/notifications'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { minimapVisibilityStore, registerVisibleMinimap } from '../src/renderer/src/ssis-studio/canvas/minimap-visibility'
+import { settle } from './fixtures/settle'
 import { manualTimers, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -38,6 +39,13 @@ function mountIn(doc: Document, element: ReturnType<typeof createElement>) {
   cleanups.push(dispose)
   act(() => { root.render(element) })
   return { host, root, dispose }
+}
+
+/** Presses Tab: whether the page took the key, and what has the focus after it. */
+const tab = (shiftKey: boolean) => {
+  const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+  act(() => { document.activeElement!.dispatchEvent(event) })
+  return [event.defaultPrevented, document.activeElement!.textContent]
 }
 
 describe('state-popover-coordinator', () => {
@@ -84,6 +92,96 @@ describe('StateChipPopover', () => {
     const trigger = host.querySelector('button')!
     expect(trigger.matches('.ui-button.toolbar-action[data-control-size="dense"][data-control-variant="secondary"]')).toBe(true)
     expect(trigger.classList.contains('state-chip-trigger')).toBe(false)
+  })
+
+  it('closes a transient popover when another workspace covers its trigger, and keeps a pinned one', async () => {
+    const layer = document.body.appendChild(document.createElement('div'))
+    layer.className = 'workspace-layer'
+    const open = { transient: true, pinned: true }
+    const popover = (kind: 'transient' | 'pinned') => createElement(function Harness() {
+      const [shown, setShown] = useState(true)
+      open[kind] = shown
+      return createElement(StateChipPopover, { open: shown, onOpenChange: setShown, tone: 'info', dismissOnOutsideClick: kind === 'transient', triggerContent: kind, children: kind })
+    })
+    const host = layer.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    act(() => root.render([popover('pinned'), popover('transient')].map((element, key) => createElement('div', { key }, element))))
+    expect(open).toEqual({ transient: true, pinned: true })
+    await act(async () => { layer.dataset.workspaceHidden = 'false'; await settle() })
+    expect(open).toEqual({ transient: true, pinned: true })
+    await act(async () => { layer.dataset.workspaceHidden = 'true'; await settle() })
+    expect(open).toEqual({ transient: false, pinned: true })
+  })
+
+  it('closes one drawn beside another control when that control goes out of sight, and stays through a resize that leaves it', () => {
+    let open = true
+    const control = document.body.appendChild(document.createElement('button'))
+    mountIn(document, createElement(function Harness() {
+      const [shown, setShown] = useState(true)
+      open = shown
+      return createElement(StateChipPopover, { open: shown, onOpenChange: setShown, tone: 'warning', anchor: () => control, children: 'question' })
+    }))
+    const rects = vi.spyOn(control, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 80, 24)] as unknown as DOMRectList)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(open).toBe(true)
+    rects.mockReturnValue([] as unknown as DOMRectList)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(open).toBe(false)
+  })
+
+  it('stays beside its control when the page around it is laid out anew, which moves the control at its own size', () => {
+    const watching: { run: () => void; targets: Element[] }[] = []
+    const Observer = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class { readonly targets: Element[] = []; constructor(run: () => void) { watching.push({ run, targets: this.targets }) } observe(target: Element) { this.targets.push(target) } unobserve() {} disconnect() { this.targets.length = 0 } } as unknown as typeof ResizeObserver
+    cleanups.push(() => { globalThis.ResizeObserver = Observer })
+    const pane = document.body.appendChild(document.createElement('div')), control = pane.appendChild(document.createElement('button'))
+    let left = 600
+    control.getBoundingClientRect = () => new DOMRect(left, 100, 80, 24)
+    mountIn(document, createElement(StateChipPopover, { open: true, onOpenChange: () => {}, tone: 'warning', placement: 'below', anchor: () => control, popoverRole: 'alertdialog', children: 'question' }))
+    const popover = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    expect(popover.style.left).toBe('600px')
+    left = 200
+    act(() => { for (const { run, targets } of watching) if (targets.includes(pane)) run() })
+    expect(popover.style.left).toBe('200px')
+  })
+
+  it('keeps Tab among the controls of one drawn beside another control, which has no place of its own in the tab order', () => {
+    const control = document.body.appendChild(document.createElement('button'))
+    mountIn(document, createElement(StateChipPopover, {
+      open: true, onOpenChange: () => {}, tone: 'warning', anchor: () => control, autoFocusPopover: true, popoverRole: 'alertdialog',
+      children: ['Stop', 'Keep running'].map(name => createElement('button', { key: name, ...name === 'Stop' ? {} : { 'data-autofocus': '' } }, name))
+    }))
+    expect(document.activeElement!.textContent).toBe('Keep running')
+    // Between two of its controls the browser moves the focus.
+    expect(tab(true)).toEqual([false, 'Keep running'])
+    expect(tab(false)).toEqual([true, 'Stop'])
+    expect(tab(true)).toEqual([true, 'Keep running'])
+    // From its own text, which a press focuses, it goes to the first or the last.
+    const popover = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    act(() => popover.focus())
+    expect(tab(true)).toEqual([true, 'Keep running'])
+    act(() => popover.focus())
+    expect(tab(false)).toEqual([false, popover.textContent])
+  })
+
+  it('returns to its trigger by Tab past either end where asked to, never to the title bar or the status bar', () => {
+    let open = true
+    mountIn(document, createElement(function Harness() {
+      const [shown, setShown] = useState(false)
+      open = shown
+      return createElement(StateChipPopover, { open: shown, onOpenChange: setShown, tone: 'info', autoFocusOnKeyboard: true, tabCloses: true, triggerContent: 'Filters', children: ['First', 'Last'].map(name => createElement('button', { key: name }, name)) })
+    }))
+    const trigger = document.querySelector<HTMLButtonElement>('.state-chip-trigger')!
+    for (const shiftKey of [true, false]) {
+      act(() => trigger.click())
+      expect(document.activeElement!.textContent).toBe('First')
+      if (!shiftKey) {
+        expect(tab(false)).toEqual([false, 'First'])
+        ;[...document.querySelectorAll<HTMLElement>('.state-chip-popover button')].at(-1)!.focus()
+      }
+      expect(tab(shiftKey)).toEqual([true, 'Filters'])
+      expect(open).toBe(false)
+    }
   })
 
   it('portals directly into a secondary ownerDocument without flashing into main document.body and positions/handles clicks in that document', () => {
@@ -161,6 +259,26 @@ describe('StateChipPopover', () => {
     expect(enter.defaultPrevented).toBe(false)
     act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.activeElement).toBe(host.querySelector('button'))
+  })
+
+  it('hands its focus to its chip when a press outside closes it, for what is pressed to take or leave', () => {
+    const Harness = () => {
+      const [open, setOpen] = useState(true)
+      return createElement('div', null, createElement(StateChipPopover, { open, onOpenChange: setOpen, tone: 'info', dismissOnModal: false, triggerContent: 'Filters', children: createElement('input') }), createElement('button', { className: 'tool' }))
+    }
+    const { host } = mountIn(document, createElement(Harness))
+    const [trigger, tool] = host.querySelectorAll('button')
+    const press = () => act(() => { tool!.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+    act(() => document.querySelector('input')!.focus())
+    press()
+    expect(document.querySelector('input')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    // A focus that is not in it stays.
+    act(() => trigger!.click())
+    tool!.focus()
+    press()
+    expect(document.querySelector('input')).toBeNull()
+    expect(document.activeElement).toBe(tool)
   })
 
   it('respects pinned vs transient outside-click, partial-mock menus.controller, modalOpen, and focus-safe Escape', () => {

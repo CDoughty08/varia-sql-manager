@@ -1,4 +1,4 @@
-// SQL Server Agent's Schedules document (AG-6c, docs/agent-ui-rethink.md › rx-schedules-doc): the toolbar (filter, All / Unused / Disabled,
+// SQL Server Agent's Schedules document (docs/sql-server-agent.md › Schedules document): the toolbar (filter, All / Unused / Disabled,
 // New schedule, Duplicate, Delete, Refresh), the schedules' grid with an Enabled switch that saves at once, and beside it the selected
 // schedule's editor (the job document's ScheduleEditor), the jobs that use it with Attach and Detach, and "Save · n changes"; or, with
 // Timeline chosen (AG-14), SchedulesTimeline: when the jobs run over the next 24 hours or 7 days. SchedulesService keeps every state; this
@@ -18,7 +18,9 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import SearchField from '../kit/SearchField'
-import { formatCount } from '../results/status'
+import { formatCount, plural } from '../results/status'
+import { errorInDocument } from './document-feedback'
+import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import ScheduleEditor from './ScheduleEditor'
 import SchedulesTimeline from './SchedulesTimeline'
 import { newScheduleKey, scheduleJobNames, schedulesText, timelineFiltered, visibleSchedules, type SchedulesMode, type SchedulesService, type SchedulesState, type SchedulesView } from './SchedulesService'
@@ -154,7 +156,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
   const drafts = new Set(edited.split(',').filter(Boolean))
   const now = service.now(documentId)
   return <table className="agent-table borderless agent-schedules-grid" aria-label="Schedules" aria-rowcount={rows.length}>
-    <thead><tr><th scope="col">Name</th><th scope="col">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col">Used by</th><th scope="col">Next Run</th><th scope="col">Owner</th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col">Used by</th><th scope="col" className="agent-schedules-next">Next Run</th><th scope="col">Owner</th></tr></thead>
     <tbody>
       {rows.map(record => {
         const key = String(record.id), selected = current === key
@@ -213,6 +215,8 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
     <Segmented id={`${modeId}-seg`} labelledBy={modeId} value={state.mode ?? 'grid'} onChange={value => service.setMode(documentId, value as SchedulesMode)}
       segments={[{ value: 'grid', label: 'Grid' }, { value: 'timeline', label: 'Timeline' }]} />
   </>
+  const failure = errorInDocument(state)
+  const progress = state.busy ? schedulesText.busy[state.busy] : state.phase === 'loading' ? schedulesText.reading : undefined
   const body = <div className="document-body agent-schedules-doc">
     <div className="activity-pane-tools one-row agent-schedules-tools" role="toolbar" aria-label="Schedules">
       <SearchField id={filterId} inputRef={filterBox} className="activity-filter-box" label="Filter schedules or jobs" placeholder="Filter schedules or jobs…" maxLength={agentLimits.nameChars} value={state.filter}
@@ -227,10 +231,8 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
       </>}
       <span className="field-note agent-schedules-time">Times are server time</span>
     </div>
-    {state.error && <InlineError message={state.error.message} code={state.error.code} context={`Schedules on ${state.server}`} />}
-    {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
+    {failure && <InlineError message={failure.message} code={failure.code} context={`Schedules on ${state.server}`} />}
     {model?.truncated && <p className="field-note">{schedulesText.truncated}</p>}
-    {!timeline && state.view === 'unused' && <p className="field-note">{schedulesText.unusedNote}</p>}
     {state.phase === 'loading' && !model ? <Skeleton /> : model && timeline && timelineRead ? <SchedulesTimeline documentId={documentId} model={timelineRead} span={state.span ?? 'day'}
       onSpan={span => service.setSpan(documentId, span)} onOpenJob={name => service.openJob(documentId, name)} onOpenSchedule={id => service.openSchedule(documentId, id)} />
       : model && <ResizableSplit className="agent-schedules-split" mainClassName="agent-schedules-main" railClassName="agent-schedules-rail"
@@ -240,14 +242,17 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
           <ScheduleGrid documentId={documentId} rows={rows} {...state.selected ? { selected: state.selected } : {}} edited={Object.keys(state.drafts).sort().join(',')} busy={busy}
             service={service} model={model} operatorRole={!!state.operatorRole} jobNames={jobNames} />
           {!rows.length && (model.schedules.length
-            ? <EmptyState icon="agent-schedule" title="No schedules match the filters" detail="Clear the filter box and choose All to see every schedule."
+            ? <EmptyState icon="agent-schedule" title="No schedules match the filters" detail={`Clear the filter box and choose All to see every schedule.${state.view === 'unused' ? ` ${schedulesText.unusedNote}` : ''}`}
               actions={[{ label: 'Clear filters', run: () => { service.setFilter(documentId, ''); service.setView(documentId, 'all'); filterBox.current?.focus() }, primary: true }]} />
             : <EmptyState icon="agent-schedule" title="No schedules yet" detail="This server has no shared schedule. Make one with New schedule." />)}
+          {rows.length > 0 && state.view === 'unused' && <p className="field-note agent-schedules-note">{schedulesText.unusedNote}</p>}
         </div>
       </ResizableSplit>}
   </div>
   return <DocumentFrameView id={`agent-schedules-${documentId}`} title="Schedules"
     crumbs={[{ label: state.server }, { label: 'SQL Server Agent' }]}
-    state={model && <StatusPill tone="neutral" icon={null} label={`${formatCount(model.schedules.length)} shared`} />}
+    state={<DocumentState progress={progress} unread={unreadNotice(state)} unreadLabel={schedulesText.unreadLabel} kept={keptNotice(state, 'schedules', service.live(documentId))}>
+      {model && <StatusPill tone="neutral" icon={null} label={`${formatCount(model.schedules.length)} ${plural(model.schedules.length, 'schedule')}`} />}
+    </DocumentState>}
     tools={tools} verbs={[...refreshVerbs, newScheduleVerb]} attributes={{ 'data-agent-schedules': documentId }} body={body} />
 }

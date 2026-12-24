@@ -563,6 +563,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     the larger possible Monaco model before display. The allowance fits one maximum binary value in hex
     with its prefix and model. Hiding the drawer cancels fills and releases visible text. Only pins in
     `CellPreviews` may keep hidden text under a separate `uiCacheUnits` limit.
+  - Large values fill Monaco a chunk a frame, in Cell Preview and in a document (`DocumentService.fill`).
+    Reserve the gutter for the whole value's last line number (`lineNumbersMinChars`) before the chunks
+    arrive: under Word Wrap a gutter that gains a digit makes Monaco wrap every line again in one task.
   - `GridView` works in drawn rows and columns for geometry, pools and scrolling, and meets the result's rows and columns
     at named seams (`selection`/`select`, `sourceRange`, a cell's lookup in `paintCell`, `targetOf`, `buttonColumn`, Open
     Value and Fit), each the identity in a table; saved state, marks and callbacks are always in result coordinates.
@@ -587,6 +590,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - A transposed grid copies and saves as drawn, storing nothing: the request says `transposed` (and the header column),
     parts stay in result coordinates (`transposedCopyPlan`), and `ResultTextWriter`'s column-major mode writes a line per
     column for the rows drawn, counting the rest in `capped` (docs/ipc.md, Copy and Save Results As).
+  - A grid sizes its columns once, from the first rows it can read (a stopped view's are gone, so the next result's). Only a live list's grow
+    after that, for wider values, and never shrink (`growColumns`). A list whose later rows are longer declares its longest texts
+    (`widest`, by column, for `LiveGridPane` and `LocalGrid`), and a catalog list read again under one kept state is a `GrownGrid` (`grid/LocalGrid.tsx`),
+    which a filter, in memory or by reading again (`part`), never widens or narrows.
+    A column of long names before the one that matters declares the most its first width takes, which growing keeps to (`startMost`),
+    and the room it leaves that one in a narrower grid.
   - Live tables show through `LiveGrid` (`src/renderer/src/live/`), which swaps each revision into its `GridView`; the
     row tone column (catalogue `role: 'tone'`, last) is hidden and left out of Copy and Save (`ResultJobs`).
   - **Local tables** show through `LocalGrid` (`grid/LocalGrid.tsx`): a small read-only table the renderer already holds (a
@@ -1362,8 +1371,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   editor, including the two dialect editors in Cross-Engine. The query modifier and output slot clip overflow.
   The split excludes the sash from the percentage base. At least 485 px are needed for Right. Reserve one
   toolbar row, two below 400 px. An inactive tab reserves exactly the same bar, sash and shown output space
-  for the first editor measure. Only the visible tab mounts viewers. Reveal and Hide intentionally resize
-  the editor. Progress, failure and Cancel controls must never change the reserved space.
+  for the first editor measure. Only the visible tab mounts viewers, and a tab shown again mounts its output
+  in a task after the editor's (`useDeferredValue` in `QuerySplit`): closing or switching a tab must not do
+  both in one. Code that needs the output's elements right after an activation waits for them, as
+  `focusOutput` does. Reveal and Hide intentionally resize the editor. Progress, failure and Cancel controls
+  must never change the reserved space.
   - `QueryOutputService` tracks selection, placement, visibility and unread content by document ID. The
     layout, selected tab, outer editor, current workspace and owning window determine visibility. Explicit
     navigation can activate a document and raise its owner. Execution and passive restore cannot. A restored
@@ -1455,7 +1467,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     into the floating `<Toasts />` overlay (`src/renderer/src/kit/Toasts.tsx`), styled with crisp 1 px semantic borders
     and mild soft outer glow (never thick left-edge accent stripes or `backdrop-filter: blur()`). Toasts are
     key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `priority` and `autoHide`; no actions, whose callbacks may
-    act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, show a stack header with the count and Clear all once more than one is
+    act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, cut a long sentence on the card but keep it for the tooltip and Copy details (`notificationLimits`), show a stack header with the count and Clear all once more than one is
     open (Clear All Notifications in the palette does the same), support `priority: 'high'` preemption and explicit
     `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
@@ -1471,7 +1483,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
-    presses, modals, menus, and `CloseWatcher`.
+    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A focus inside goes to the trigger, also on a
+    press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
+    popover on the verb's own button (`anchor`), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
+    document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
     Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login and
     offers Refresh for every failure but a missing catalog.

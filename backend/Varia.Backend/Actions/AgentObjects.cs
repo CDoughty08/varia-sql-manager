@@ -8,7 +8,7 @@ using Varia.Backend.Explorer;
 
 namespace Varia.Backend.Actions;
 
-/// <summary>SQL Server Agent alerts and operators (AG-7, docs/agent-plan.md › Alerts and Operators, docs/sql-server-agent.md). The alert and operator
+/// <summary>SQL Server Agent alerts and operators (docs/sql-server-agent.md › Alerts and operators). The alert and operator
 /// documents' Save are the actions <c>agentAlert</c> and <c>agentOperator</c>; the tree's Enable, Disable, Rename and Delete on an alert or operator,
 /// Add recommended alerts (<c>addRecommendedAlerts</c>) and Send test e-mail (<c>notifyOperator</c>) run here too. Every write is one batch in one
 /// transaction (<see cref="AgentSql.ObjectBatch"/>): an existing object's opens with its identity guard (name and id, 50010), and each call is followed by

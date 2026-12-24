@@ -8,7 +8,7 @@ using Varia.Backend.Scripting;
 
 namespace Varia.Backend.Actions;
 
-/// <summary>The SQL Server Agent proxy document (AG-8b, docs/agent-plan.md › Alerts, operators, proxies, credentials). Proxies are sysadmin's
+/// <summary>The SQL Server Agent proxy document (docs/sql-server-agent.md › Proxies and credentials). Proxies are sysadmin's
 /// alone, so its describe refuses any other login (PERMISSION_DENIED), then reads the proxy, the subsystems, the credentials, the principals
 /// and the job steps that run as it in one catalogue batch (<see cref="CredentialSql.ProxyRead"/>). Its Save is the action <c>agentProxy</c>:
 /// one batch in one transaction (<see cref="AgentSql.ProxySave"/>) that resolves an existing proxy by name and the proxy_id the document read,

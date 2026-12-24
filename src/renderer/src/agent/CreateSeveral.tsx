@@ -1,4 +1,4 @@
-// Create several (AG-6f, docs/agent-ui-rethink.md › Create several, mocks rx-create-several and rx-create-several-review): the copy's tab as
+// Create several (docs/sql-server-agent.md › Create several): the copy's tab as
 // a table, one row per new job. A toolbar (Add row, Duplicate row, Paste rows, Fill names, Columns, then Review and create), the rows with
 // grey inherited cells and accent-edged typed ones, Other changes and Check, and the selected row's details (every field it differs in, with
 // Reset, Open full editor and Remove row). Review lists what each row sends; the results list each row's own outcome, with Open, Back to the
@@ -11,6 +11,7 @@ import {
 } from '../../../shared/agent/create-several.ts'
 import Icon from '../Icon'
 import StatusPill from '../kit/StatusPill'
+import { NoticeChip } from './DocumentState'
 import type { JobDocumentService, JobDocumentState, JobSeveral } from './JobDocumentService'
 
 interface Props { readonly state: JobDocumentState; readonly service: JobDocumentService }
@@ -203,7 +204,11 @@ function Results({ state, service, several, context, checks }: TableProps) {
   const left = rows.filter(row => !severalLocked(row) && checks.get(row.key)?.blocking.length).length
   const created = (row: SeveralRow) => row.result?.state === 'created' ? row.result : undefined
   return <div className="agent-several-results">
-    {several.phase === 'review' && <p role="status">{createSeveralText.reviewTitle(sending, left)}</p>}
+    {/* One line through review, creation and results, so the table keeps its place as they follow each other. */}
+    <p className="document-status" role="status">{several.phase === 'review' ? createSeveralText.reviewTitle(sending, left)
+      : several.enabling ? <><Icon name="loading" spin />{createSeveralText.enabling}</>
+      : several.phase === 'done' ? <><Icon name="info" />{severalDoneText(several.table, several.skipped?.length ?? 0)}</>
+      : <><Icon name="loading" spin />{createSeveralText.creating(several.progress?.at ?? 1, several.progress?.count ?? sending)}</>}</p>
     <table className="agent-several-table" aria-label={several.phase === 'review' ? 'Jobs to create' : 'Results'}>
       <thead><tr><th scope="col"><span className="visually-hidden">Row</span></th><th scope="col">Job</th><th scope="col">What is sent</th><th scope="col">Result</th></tr></thead>
       <tbody>{rows.map((row, index) => {
@@ -235,17 +240,17 @@ function Results({ state, service, several, context, checks }: TableProps) {
   </div>
 }
 
-/** The banner's lines for the table: what it is, progress, and what the last action said. */
-export function SeveralBanner({ state, service }: Props) {
-  const several = state.several!
-  const skipped = several.skipped?.length ?? 0
+/** The banner's line for the table: what it is. */
+export function SeveralBanner({ state }: Pick<Props, 'state'>) {
+  return <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{createSeveralText.banner(state.source?.base.name ?? '')}</span></div>
+}
+
+/** The table's state in the header: that its server is gone, which leaves the rows as they are and where they are. */
+export function SeveralState({ state, service }: Props) {
+  const lost = !service.live(state.id)
   return <>
-    <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{createSeveralText.banner(state.source?.base.name ?? '')}</span></div>
-    {several.phase === 'creating' && several.progress && <p className="document-status" role="status"><Icon name="loading" spin />{createSeveralText.creating(several.progress.at, several.progress.count)}</p>}
-    {several.enabling && <p className="document-status" role="status"><Icon name="loading" spin />{createSeveralText.enabling}</p>}
-    {several.phase === 'done' && <p className="document-status" role="status"><Icon name="info" />{severalDoneText(several.table, skipped)}</p>}
-    {several.notice && <p className="document-status" role="status"><Icon name="pass" />{several.notice}</p>}
-    {!service.live(state.id) && <p className="property-field-error" role="alert"><Icon name="error" />The server was disconnected. Reconnect to create the jobs.</p>}
+    {lost && <NoticeChip label="Disconnected" about="Server disconnected" text={createSeveralText.disconnected} />}
+    <span className="visually-hidden" role="status">{lost ? createSeveralText.disconnected : ''}</span>
   </>
 }
 
