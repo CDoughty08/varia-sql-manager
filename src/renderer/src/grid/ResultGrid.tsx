@@ -4,6 +4,7 @@ import type { QueryResult } from '../../../shared/contracts'
 import { focusOutput } from '../contributions/output-focus'
 import { argsFor, outputTarget } from '../menus/targets'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { useGridSetting } from '../results/useGridSetting'
 import { useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 import { ResultError, type ResultHandle } from '../results/ResultClient'
@@ -171,7 +172,9 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     return !!tab && group?.pivot?.key === entry.key && pivotOutOfDate(tab, group)
   })
   const showTypes = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.showColumnTypes'])
-  const rowSize = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.rowSize'])
+  const rowSize = useGridSetting(tabId, 'rowSize')
+  // GridShell follows Options itself until this query chooses its own marks.
+  const whitespace = useServiceSelector(workbench.output, () => workbench.output.get(tabId).grid?.whitespace)
   const viewRef = useRef<GridView | undefined>(undefined), apiRef = useRef<GridShellApi | undefined>(undefined)
   // The operation over this grid's result, from the one busy state every result control reads.
   const operation = useSyncExternalStore(results.operations.subscribe, () => gridOperation(results.operations.getSnapshot()[tabId]?.items, entry.key))
@@ -546,7 +549,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const quiet = loadNote !== undefined && other === loadNote
   // The entry's key names the grid for commands and menus; the generation and result id say which stored result it showed
   // when a target was read from it, so a target read before a re-run is told from the new one.
-  return <GridShell mountKey={`${tabId}|${key}|${instanceKey(entry)}${turnedView ? '|transposed' : ''}`} mount={mount} onApi={onApi}
+  return <GridShell whitespace={whitespace} mountKey={`${tabId}|${key}|${instanceKey(entry)}${turnedView ? '|transposed' : ''}`} mount={mount} onApi={onApi}
     rootProps={{
       'data-result-grid': '', 'data-output-view': 'grid', 'data-tab-id': tabId, 'data-result-entry': key, 'data-result-generation': entry.descriptor.generation,
       'data-result-id': entry.descriptor.resultId, 'data-result-kind': entry.descriptor.kind,

@@ -6,19 +6,19 @@ export const queryResultsSettings = [
     key: 'queryResults.grid.layout', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show results', type: 'enum',
     values: [{ value: 'stacked', label: 'Stacked' }, { value: 'tabs', label: 'As tabs' }], default: 'tabs',
     keywords: ['layout', 'tabs', 'stacked', 'stack', 'groups', 'results', 'pivot', 'comparison', 'view'],
-    description: 'Stacked shows every result of a run one under another, each Pivot under its result, comparisons last. As tabs, the default, shows one at a time: a row of tabs for the results and comparisons, the selected result\'s Table and Pivot as view tabs beneath, and one grid; when the tabs do not fit, a button at the end of the row opens a list of every result, view and comparison (Go to Result…). Switching keeps each grid\'s scroll, column widths, selection, sort and filters. The results toolbar changes this too.'
+    description: 'Stacked shows every result of a run one under another, each Pivot under its result, comparisons last. The As tabs layout shows one grid at a time, with a tab for each result and comparison and the selected result\'s Table and Pivot beneath. When the tabs do not fit, Go to Result… lists every result, view and comparison. Each grid keeps its scroll, column widths, selection, sort and filters. Each query tab follows this default until you switch layouts in that tab.'
   },
   {
     key: 'queryResults.grid.sortText', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Sort text columns by', type: 'enum',
     values: [{ value: 'value', label: 'Value' }, { value: 'chars', label: 'Length in characters' }, { value: 'bytes', label: 'Length in bytes' }], default: 'value',
     keywords: ['sort', 'order', 'length', 'len', 'datalength', 'characters', 'bytes', 'text'],
-    description: 'How a sorted results grid orders its text and binary columns. Value sorts as ORDER BY would, by the column\'s collation, with NULL first ascending. Length in characters counts every character, spaces included; length in bytes sorts by DATALENGTH. Other columns always sort by value. The results toolbar changes this too, and sorted grids sort again.'
+    description: 'Value sorts text by the column\'s collation, with NULL first ascending. Length in characters counts spaces too. Length in bytes sorts text and binary columns by DATALENGTH. Other columns always sort by value. Each query tab follows this default until you change Sort Text By in that tab. The change re-sorts affected in-memory grids in that tab and leaves windowed BigQuery results alone.'
   },
   {
     key: 'queryResults.grid.whitespace', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show white space in results', type: 'enum',
     values: [{ value: 'none', label: 'Off' }, { value: 'spaces', label: 'Spaces and tabs' }, { value: 'all', label: 'All white space' }], default: 'none',
     keywords: ['whitespace', 'white space', 'spaces', 'tabs', 'line breaks', 'crlf', 'nbsp', 'invisible'],
-    description: 'Spaces show as a raised dot (·) and tabs as an arrow (→) in the results grid. All white space also names line breaks (CR, LF, CRLF) and the invisible characters that make values look alike: no-break and zero-width spaces, BOM and the other Unicode spaces. The marks are only drawn: Copy and Save Results As write the values as they are. The results toolbar changes this too.'
+    description: 'Spaces show as a raised dot (·) and tabs as an arrow (→). All white space also names line breaks (CR, LF, CRLF) and invisible characters such as no-break and zero-width spaces, BOM and other Unicode spaces. Copy and Save Results As keep the original values. Each query tab follows this default until you change White space in that tab. Other grids, including live grids, share this setting.'
   },
   {
     key: 'queryResults.grid.showColumnTypes', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show column data types in the column headers', type: 'boolean', default: true,
@@ -28,12 +28,12 @@ export const queryResultsSettings = [
   {
     key: 'queryResults.grid.rowSize', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show row size behind row numbers', type: 'boolean', default: true,
     keywords: ['row size', 'bytes', 'datalength', 'bar', 'gutter', 'row number'],
-    description: 'A bar behind each row number shows the row\'s size, the sum of DATALENGTH over its columns, scaled to the largest row of the result (or of its filtered rows); large outliers (over half the largest and at least 4 KiB or 2.5× the mean) stand out. Hover a row number for the exact bytes. The results toolbar changes this too.'
+    description: 'A bar behind each row number shows the row\'s size, the sum of DATALENGTH over its columns, scaled to the largest row of the result (or of its filtered rows). Large outliers (over half the largest and at least 4 KiB or 2.5× the mean) stand out. Hover a row number for the exact bytes. Each query tab follows this default until you toggle Row size in that tab.'
   },
   {
     key: 'queryResults.grid.cellPreview', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show the cell preview panel', type: 'boolean', default: false,
     keywords: ['preview', 'cell', 'inspector', 'json', 'xml', 'struct', 'array', 'string', 'monaco', 'multiline'],
-    description: 'A panel beside the results shows the active cell\'s full contents (strings, JSON, XML, BigQuery structs and arrays) in a read-only Monaco editor. Clicking a JSON, XML, struct or array cell or double-clicking any cell opens it. The results toolbar changes this too.'
+    description: 'A panel beside the results shows the active cell\'s full contents (strings, JSON, XML, BigQuery structs and arrays) in a read-only Monaco editor. Each query tab follows this default until you open or close Cell Preview in that tab. Clicking a JSON, XML, struct or array cell or double-clicking any cell opens it there.'
   },
   {
     key: 'queryResults.grid.cellPreviewPosition', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Cell preview position', type: 'enum',
@@ -44,12 +44,12 @@ export const queryResultsSettings = [
   {
     key: 'queryResults.grid.cellPreviewWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Cell preview width', type: 'integer', min: 220, max: 900, default: 380, unit: 'px',
     keywords: ['preview', 'cell', 'width', 'size', 'resize', 'sash', 'splitter'],
-    description: 'Preferred width of the cell preview panel, on either side. Drag the edge facing the grid to change it, or double-click the edge to go back to 380 px. The panel takes at most 60 % of the room left beside Column Profile and Pivot so the grid keeps room.'
+    description: 'Default width of Cell Preview on either side. Drag the edge facing the grid to resize the panel in one query tab. Double-click that edge to follow this setting again. The panel takes at most 60 % of the room left beside Column Profile and Pivot so the grid keeps room.'
   },
   {
     key: 'queryResults.grid.columnProfile', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show the column profile panel', type: 'boolean', default: false,
     keywords: ['profile', 'stats', 'statistics', 'distinct', 'nulls', 'min', 'max', 'histogram', 'length'],
-    description: 'A panel beside the results describes each column of the result set that last had focus: its NULLs, distinct values (by the column\'s collation), lowest and highest values, lengths in characters and bytes, and a histogram. It describes the rows as the grid shows them, sorted or filtered, and is computed in the SQL backend. The results toolbar changes this too.'
+    description: 'For each column of the last focused result set, the panel shows NULLs, distinct values (by the column\'s collation), lowest and highest values, lengths in characters and bytes, and a histogram. The SQL backend computes these figures for the rows the grid shows, sorted or filtered. Each query tab follows this default until you open or close Column Profile in that tab.'
   },
   {
     key: 'queryResults.grid.columnProfilePosition', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile position', type: 'enum',
@@ -60,12 +60,12 @@ export const queryResultsSettings = [
   {
     key: 'queryResults.grid.columnProfileWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile width', type: 'integer', min: 200, max: 800, default: 300, unit: 'px',
     keywords: ['profile', 'width', 'size', 'resize', 'sash', 'splitter'],
-    description: 'Preferred width of the column profile panel, on either side. Drag the edge between the panel and the grid to change it, or double-click the edge to go back to 300 px. The panel takes at most half the room the results leave beside Pivot, and at least 200 px where the results have room for it, so the grid keeps room.'
+    description: 'Default width of Column Profile on either side. Drag the edge facing the grid to resize the panel in one query tab. Double-click that edge to follow this setting again. The panel takes at most half the room the results leave beside Pivot, and at least 200 px where the results have room for it, so the grid keeps room.'
   },
   {
     key: 'queryResults.grid.columnProfileSelectedOnly', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show only the selected columns in the column profile', type: 'boolean', default: false,
     keywords: ['profile', 'selected', 'selection', 'columns', 'filter', 'peek'],
-    description: 'The column profile panel lists only the columns the grid\'s selection covers, following it as it changes, instead of every column. Either way the cards of the selected columns are highlighted, and holding Ctrl (⌘ on macOS) with the pointer over the panel shows the other list for as long as it is held. The panel\'s Selected Columns Only button changes this too.'
+    description: 'The column profile panel lists only the columns the grid\'s selection covers, following it as it changes, instead of every column. Either way the cards of the selected columns are highlighted, and holding Ctrl (⌘ on macOS) with the pointer over the panel shows the other list for as long as it is held. Each query tab follows this default until you toggle Selected Columns Only in that tab.'
   },
   {
     key: 'queryResults.grid.filterPopupWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column filter width', title: 'Column filter popup width', type: 'integer', min: 340, max: 900, default: 440, unit: 'px',

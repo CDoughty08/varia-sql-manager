@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
 
@@ -11,6 +12,8 @@ export interface PackageNameModalProps {
   readonly busy: boolean
   readonly error: string
   readonly onSubmit: (name: string) => void
+  /** The typed name changed, so `error` no longer describes it. */
+  readonly onNameChange?: () => void
   readonly onClose: () => void
 }
 
@@ -37,6 +40,7 @@ export default function PackageNameModal({
   busy,
   error,
   onSubmit,
+  onNameChange,
   onClose
 }: PackageNameModalProps) {
   const [value, setValue] = useState(initialName)
@@ -92,7 +96,7 @@ export default function PackageNameModal({
   return <div
     className="modal-backdrop"
     role="presentation"
-    onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}
+    onMouseDown={event => { if (isBackdropPress(event) && !busy) onClose() }}
     onKeyDown={event => { trapFocus(event); if (event.key === 'Escape' && !busy) onClose() }}
   >
     <form
@@ -133,14 +137,18 @@ export default function PackageNameModal({
             maxLength={128}
             placeholder="LoadCustomers"
             disabled={busy}
+            aria-invalid={displayError ? true : undefined}
+            aria-describedby={`${fieldId}-status`}
             onChange={event => {
               setValue(event.target.value)
               if (validationError) setValidationError('')
+              onNameChange?.()
             }}
           />
-          {normalizedPreview && <span className="ssis-field-hint">File: <code>{normalizedPreview}</code></span>}
+          <span id={`${fieldId}-status`} className="ssis-field-hint is-status">
+            {displayError ? <span className="ssis-field-hint is-error" role="alert">{displayError}</span> : <>File: <code>{normalizedPreview || '.dtsx'}</code></>}
+          </span>
         </div>
-        {displayError && <p className="connect-error" role="alert">{displayError}</p>}
       </div>
       <div className="connection-footer dialog-footer">
         <span />

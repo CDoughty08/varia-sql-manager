@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { boundedRecord } from '../zod-bounds.ts'
 import { ssisProtectionLevels, ssisStudioLimits, type SsisProtectionLevel } from './contracts.ts'
+import { ssisFileSha256Schema } from './package-files.ts'
 
 // ============================================================================
 // SSIS Data Type Catalogs (Project.params TypeCodes & .dtsx VARENUM Codes)
@@ -160,6 +161,7 @@ export interface SsisPackageVariablesSnapshot {
   readonly systemVariables: readonly SsisSystemVariableView[]
   readonly projectParameters: readonly SsisParamRefView[]
   readonly packageParameters: readonly SsisParamRefView[]
+  readonly fileSha256?: string
 }
 
 export interface SsisVariableSaveItem {
@@ -181,6 +183,7 @@ export interface SsisSavePackageVariablesInput {
   readonly projectId?: string
   readonly packageId: string
   readonly variables: readonly SsisVariableSaveItem[]
+  readonly baseSha256?: string
   readonly requestId?: string
 }
 
@@ -277,6 +280,7 @@ export interface SsisStudioExpressionMainMethods {
       readonly projectPath?: string
       readonly projectKey?: string
       readonly variables: readonly SsisVariableSaveItem[]
+      readonly baseSha256?: string
     }
     result: SsisPackageVariablesSnapshot
   }
@@ -360,6 +364,7 @@ export const ssisSavePackageVariablesSchema = z.object({
   projectId: opaqueId.optional(),
   packageId: opaqueId,
   variables: z.array(ssisVariableSaveItemSchema).max(ssisExpressionLimits.maxVariablesPerPackage),
+  baseSha256: ssisFileSha256Schema.optional(),
   requestId: opaqueId.optional()
 }).strict()
 

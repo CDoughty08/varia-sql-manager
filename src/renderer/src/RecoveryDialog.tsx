@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useState, type KeyboardEvent } from 'react'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import Icon from './Icon'
 import { savedAgo } from './services/recovery'
@@ -18,13 +18,6 @@ export default function RecoveryDialog() {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const discardButton = useRef<HTMLButtonElement>(null), asked = useRef(false)
-  // The confirmation takes its focused button with it: focus returns to the button that asked, unless a check box closed it.
-  useLayoutEffect(() => {
-    const button = discardButton.current, active = button?.ownerDocument.activeElement
-    if (asked.current && !confirming && (!active || active === button?.ownerDocument.body || active.getAttribute('role') === 'dialog')) button?.focus()
-    asked.current = confirming
-  }, [confirming])
   const chosen = entries.filter(entry => !unselected.has(entry.id)).map(entry => entry.id)
   const all = chosen.length === entries.length
   const close = () => {
@@ -81,15 +74,11 @@ export default function RecoveryDialog() {
           </tr>
         })}</tbody>
       </table>
-      {confirming && <div className="recovery-confirm" role="alert">
-        <span>Discard {count}? This cannot be undone.</span>
-        <button type="button" className="primary" disabled={busy} autoFocus onClick={() => void discard()}>Discard</button>
-        <button type="button" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
-      </div>}
       {error && <p className="connect-error" role="alert">{error}</p>}
     </div>
     <DialogFooter
-      leading={<button ref={discardButton} type="button" disabled={!chosen.length || busy} onClick={() => { setError(''); setConfirming(true) }}>Discard Selected</button>}
+      confirm={confirming ? { message: `Discard ${count}? This cannot be undone.`, keepLabel: 'Cancel', discardLabel: 'Discard', disabled: busy, onKeep: () => setConfirming(false), onDiscard: () => void discard() } : undefined}
+      leading={<button type="button" disabled={!chosen.length || busy} onClick={() => { setError(''); setConfirming(true) }}>Discard Selected</button>}
       trailing={<>
         <button className="primary" type="button" autoFocus disabled={!chosen.length || busy} onClick={recover}>Recover Selected</button>
         <button type="button" disabled={busy} onClick={close}>Later</button>

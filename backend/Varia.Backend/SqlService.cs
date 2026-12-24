@@ -59,7 +59,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.getProjectParams", "ssisStudio.saveProjectParams", "ssisStudio.getPackageVariables", "ssisStudio.savePackageVariables", "ssisStudio.evaluateExpression",
         "ssisStudio.listConnections", "ssisStudio.saveConnection", "ssisStudio.deleteConnection",
         "ssisStudio.moveConnectionScope", "ssisStudio.testConnection",
-        "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout",
+        "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout", "ssisStudio.checkPackageFiles",
         "ssisStudio.getProjectProperties", "ssisStudio.saveProjectProperties", "ssisStudio.getPackageProperties", "ssisStudio.savePackageProperties",
         "ssisStudio.readPackageXml", "ssisStudio.applyPackageXml",
         "ssisStudio.loadDataFlow", "ssisStudio.saveDataFlow", "ssisStudio.refreshMetadata",
@@ -654,7 +654,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.savePackageVariables" or "ssisStudio.evaluateExpression"
             or "ssisStudio.listConnections" or "ssisStudio.saveConnection" or "ssisStudio.deleteConnection"
             or "ssisStudio.moveConnectionScope" or "ssisStudio.testConnection"
-            or "ssisStudio.loadPackageGraph" or "ssisStudio.savePackageGraph" or "ssisStudio.savePackageLayout"
+            or "ssisStudio.loadPackageGraph" or "ssisStudio.savePackageGraph" or "ssisStudio.savePackageLayout" or "ssisStudio.checkPackageFiles"
             or "ssisStudio.getProjectProperties" or "ssisStudio.saveProjectProperties" or "ssisStudio.getPackageProperties" or "ssisStudio.savePackageProperties"
             or "ssisStudio.readPackageXml" or "ssisStudio.applyPackageXml"
             or "ssisStudio.loadDataFlow" or "ssisStudio.saveDataFlow" or "ssisStudio.refreshMetadata"

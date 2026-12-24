@@ -21,6 +21,15 @@ const LANGUAGE_LABELS: Readonly<Record<SsisDiffLanguage, string>> = {
   plaintext: 'Plain Text'
 }
 
+/**
+ * Sizes the editor to its host. Monaco's diff editor writes a pixel height on its own root and measures that root when
+ * `layout()` gets no size, so one layout while the tab is hidden would keep it a few pixels tall for good.
+ */
+function layoutToHost(editor: Monaco.editor.IStandaloneDiffEditor | null, host: HTMLElement | null): void {
+  if (!editor || !host || !host.clientWidth || !host.clientHeight) return
+  editor.layout?.({ width: host.clientWidth, height: host.clientHeight })
+}
+
 export interface MonacoDiffFieldProps {
   readonly original: string
   readonly modified: string
@@ -81,9 +90,9 @@ export default function MonacoDiffField({
     if (!visible) return
     const view = hostRef.current ? windowOf(hostRef.current) : window
     const frame = typeof view.requestAnimationFrame === 'function'
-      ? view.requestAnimationFrame(() => { diffEditorRef.current?.layout() })
+      ? view.requestAnimationFrame(() => { layoutToHost(diffEditorRef.current, hostRef.current) })
       : null
-    if (frame === null) diffEditorRef.current?.layout()
+    if (frame === null) layoutToHost(diffEditorRef.current, hostRef.current)
     return () => {
       if (frame !== null && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(frame)
     }
@@ -156,7 +165,7 @@ export default function MonacoDiffField({
         })
       : undefined
 
-    const resizeObserver = observeResize(container, () => { diffEditor.layout?.() })
+    const resizeObserver = observeResize(container, () => { layoutToHost(diffEditor, container) })
 
     return () => {
       unsubscribeOptions?.()

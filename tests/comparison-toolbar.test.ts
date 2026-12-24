@@ -49,7 +49,7 @@ async function fixture() {
   const workbench = {
     results, compare, settings, commands, keybindings,
     documents: { getSnapshot: () => ({ activeId: 't1' }), get: () => ({ kind: 'sql' }) },
-    queries: { executionVersion: () => 1 }, output: { onScreen: () => true, get: () => ({ shown: true, view: 'results' }), root: () => undefined }
+    queries: { executionVersion: () => 1 }, output: { subscribe: () => () => {}, getSnapshot: () => 0, onScreen: () => true, get: () => ({ shown: true, view: 'results' }), root: () => undefined }
   } as unknown as Workbench
   const container = document.createElement('div')
   document.body.append(container)

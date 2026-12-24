@@ -282,6 +282,8 @@ describe('forced colors', () => {
       .flatMap(({ selector }) => [...selector.matchAll(/button(\.ssis-[\w-]+\.is-\w+):hover/g)].map(match => match[1]))
     expect(studio.length).toBeGreaterThan(10)
     expect([...selected, ...studio].filter(selector => !having(selector, 'background', 'Highlight') || !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
+    // The row's buttons lie over the end of its name and cover it with the row's fill, which they take from this property.
+    expect(having('.ssis-tree-row.is-selected', '--ssis-row-background', 'Highlight')).toBe(true)
   })
 
   it('draws the focus ring of a control filled with the selection color in the color of its text', () => {

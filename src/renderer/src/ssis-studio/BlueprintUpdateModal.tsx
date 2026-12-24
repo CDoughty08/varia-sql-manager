@@ -19,6 +19,7 @@ import type { SsisSemanticDiffItemDto, SsisSemanticDiffPropertyDto } from '../..
 import { formatDfConnectionManagerId } from '../../../shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto } from '../../../shared/ssis-studio/graph'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
@@ -655,7 +656,7 @@ export default function BlueprintUpdateModal({
   )
 
   return (
-    <div className="ssis-bp-backdrop ssis-bp-update-backdrop" onClick={event => { if (event.target === event.currentTarget) close() }}>
+    <div className="ssis-bp-backdrop ssis-bp-update-backdrop" onClick={event => { if (isBackdropPress(event)) close() }}>
       <div
         ref={dialogRef}
         tabIndex={-1}

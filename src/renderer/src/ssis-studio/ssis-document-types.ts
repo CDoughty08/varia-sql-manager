@@ -74,6 +74,8 @@ export interface SsisDocumentServiceDeps {
     | 'onDidDeactivate'
     | 'onSolutionClosed'
     | 'onDidDiscardDirtyDocument'
+    | 'onDidReloadPackage'
+    | 'checkExternalChanges'
     | 'registerActivePropertiesTargetProvider'
     | 'saveProjectProperties'
     | 'savePackageProperties'
@@ -86,6 +88,8 @@ export interface SsisDocumentServiceDeps {
   readonly scriptApi?: ScriptStoreApi & Pick<Partial<SsisStudioApi>, 'openScript'>
   readonly getModelOptions?: () => Monaco.editor.ITextModelUpdateOptions
   readonly canPopOutDocument?: (doc: SsisDocument) => boolean
+  /** Reload modified files unless there are unsaved changes. */
+  readonly autoReload?: () => boolean
   readonly notify?: (input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }) => void
 }
 
@@ -354,7 +358,7 @@ export function pruneSsisStoresForWorkspace(
   }
 }
 
-export function createSsisSessionStores(deps: SsisDocumentServiceDeps) {
+export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackageOpen: (packageId: string) => boolean) {
   const { ssisStudio, monaco, scriptApi, getModelOptions } = deps
   return {
     packages: new PackageDesignerSessionStore({
@@ -387,6 +391,7 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps) {
     variables: new VariablesSessionStore({
       loadVariables: (projectId, packageId) => ssisStudio.getPackageVariables(projectId, packageId),
       saveVariables: input => ssisStudio.savePackageVariables(input),
+      isPackageOpen,
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId)

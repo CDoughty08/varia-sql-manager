@@ -34,6 +34,23 @@ describe('UI alignment', () => {
     for (const selector of ['.ssis-pill', '.ssis-tree-tag']) expect(rule(selector)).toContain('line-height: var(--varia-line-xs);')
   })
 
+  // The count is "…" until the list arrives, and in a narrow window the tray's buttons follow it directly.
+  it('keeps the connection tray count as wide while it loads', () => {
+    expect(rule('.ssis-conn-count')).toContain('min-width: calc(2ch + 2 * var(--varia-space-1)); justify-content: center; padding-inline: var(--varia-space-1);')
+  })
+
+  // The row's buttons lie over it, and covered the top and bottom of the focus ring and the right-click outline.
+  it('keeps a Solution Explorer row outline clear of its buttons', () => {
+    expect(rule('.ssis-tree-row:focus-visible')).toContain('outline: 1px solid var(--varia-list-focusOutline); outline-offset: -1px;')
+    expect(rule('.ssis-tree-acts')).toContain('top: 1px; bottom: 1px;')
+  })
+
+  // The controls beside a changed statement's name are fixed in width, so the name gave way down to one letter.
+  it('keeps a changed statement readable in a narrow code comparison', () => {
+    expect(css).toMatch(/@container ssis-code-diff \(width < 800px\) \{[^@]*\.ssis-diff-monaco-title \{ flex: 1 1 0; min-width: min\(180px, 100%\);/)
+    expect(rule('.ssis-diff-monaco-bar')).toContain('flex-wrap: wrap;')
+  })
+
   // A placeholder or value wider than its field ended mid-letter (SSIS search boxes, the Shortcuts search, New Database paths).
   it('ends overflowing input text with an ellipsis', () => {
     expect(rule('input')).toContain('text-overflow: ellipsis;')
