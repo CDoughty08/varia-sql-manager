@@ -1244,6 +1244,9 @@ try {
       await expect.poll(() => queryScopeFit(page), { message: `selected lines beside an open transaction at ${width}px` }).not.toBe('cut')
     }
     await resizeContent(application, page, 1440, 700)
+    await page.keyboard.press('End')
+    await page.keyboard.press('Shift+Home')
+    await expect(queryScope(page)).toHaveText('Line 100')
     await expect.poll(() => queryScopeFit(page)).toBe('whole')
     await resizeContent(application, page, 1024, 700)
     await setText('ROLLBACK')

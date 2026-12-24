@@ -1512,8 +1512,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     and from any other pane that has none of its own, nothing. A refused run moves the caret to the statement it refused
     only while the user is still in that query (`QueryService.ownsFocus`). Until a run is sent, while it is checked or
     waits at a question, it shows no running color or time (`useUnsentRunWaiting`, from `RunningQuery.gated`); one
-    update ends the gate and starts its time. What gives focus back
-    after a wait (a commit) does so only in the window the user is in, or as they return to it, and raises none.
+    update ends the gate and starts its time. What gives focus back after a wait (a commit) does so only in the window the
+    user is in, or as they return to it, and raises none.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.
