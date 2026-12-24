@@ -446,19 +446,25 @@ export async function clickQueryPlanOption(scope, name, page = 'mainFrame' in sc
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await queryPlanOption(page, name).click()
 }
-/** Where the bar's controls lie, and how far its two lists reach past the end of their box (0 or less: they fit). */
+/** The bar's width, where its controls lie, and how far its two lists reach past the end of their box (0 or less: they fit). */
 export const queryBarLayout = scope => queryBar(scope).evaluate(bar => {
   const box = element => element.getBoundingClientRect(), connection = bar.querySelector('[role="group"][aria-label="Connection"]')
   const control = name => bar.querySelector(`button[aria-label="${name}"]`)
   // The Plan button is named for the plans it includes.
   const plan = ['Plan', 'Actual Plan', 'Live Plan', 'Actual + Live'].map(control).find(Boolean)
   return {
+    width: Math.round(box(bar).width),
     lefts: [control('Parse'), plan, control('Include Client Statistics')].map(button => Math.round(box(button).left * 10) / 10),
     past: Math.round(Math.max(...[...connection.querySelectorAll('select')].map(list => box(list).right)) - box(connection).right)
   }
 })
 /** The chip that says the query's session has a transaction open. */
 export const queryTransactionChip = scope => queryBar(scope).getByRole('button', { name: /^Open transaction/ })
+/** The same chip in a window's status bar. */
+export const statusTransactionChip = page => statusBar(page).getByRole('button', { name: /^Open transaction/ })
+/** Whether the BigQuery estimate beside the active query's scope label shows its whole text. */
+export const queryEstimateWhole = page => queryBar(page).getByRole('status', { name: /^Estimate: / }).evaluate(chip =>
+  [chip, ...chip.querySelectorAll('*')].every(item => item.scrollWidth <= item.clientWidth || getComputedStyle(item).display === 'inline'))
 export const queryScope = scope => queryBar(scope).locator(part.queryScope)
 export const queryConnection = scope => queryBar(scope).getByRole('group', { name: 'Connection', exact: true })
 /** The active query's server and database lists in its query bar. */

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { estimatedPlanCacheCharacters, estimatedPlanLimits } from '../src/shared/estimated-plans'
 import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
+import type { ClassifiedStatement } from '../src/shared/safety/guardrails'
 import { bigQueryLostSessionMessage, cancelSettleMs, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
 import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { CommandService } from '../src/renderer/src/core/commands'
@@ -76,6 +77,21 @@ describe('query orchestration', () => {
     expect(f.queryApi.execute).toHaveBeenCalledOnce()
     expect(f.queryApi.estimatePlan).not.toHaveBeenCalled()
     stop()
+    f.queries.dispose()
+  })
+
+  it.each([[true, 'second'], [false, 'first']] as const)('leaves Next at the statement after the one a refused run brought into view (%s: the %s)', async (shown, next) => {
+    const f = fixture()
+    const statement = (line: number): ClassifiedStatement => ({ category: 'dmlUnscoped', kind: 'DELETE', startLine: line, startColumn: 1, endLine: line, endColumn: 9, batchNumber: 1, tempOnly: false, readOnlyAllowed: false, summary: `DELETE ${line}` })
+    const blocked = [statement(2), statement(5)]
+    f.queries.setSafetyGate(async () => ({ allowed: false, blocked, summary: 'DELETE is blocked in Read-Only mode.' }))
+    // An editor that shows other text by now is not moved.
+    const reveal = vi.spyOn(f.documents, 'revealLine').mockReturnValue(shown)
+    await f.queries.execute()
+    expect(f.queryApi.execute).not.toHaveBeenCalled()
+    expect(reveal).toHaveBeenCalledOnce()
+    expect(reveal.mock.calls[0].slice(0, 2)).toEqual([f.tab.id, 2])
+    expect(f.queries.nextReadOnlyBlockedStatement(f.tab.id)).toBe(blocked[next === 'second' ? 1 : 0])
     f.queries.dispose()
   })
 

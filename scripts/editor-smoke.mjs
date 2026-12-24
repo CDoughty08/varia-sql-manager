@@ -1170,7 +1170,7 @@ try {
   await expect(resultGrid(page, 'Result 1')).toContainText('STMT_AT_CARET_SECOND')
   await expect(resultGrid(page, 'Result 1')).not.toContainText('STMT_AT_CARET_FIRST')
   console.log('Editor checks: Ctrl+Shift+Enter executes only the statement at the caret (1 result set from a two-statement buffer).')
-  // Selecting text and running it move nothing in the query bar, and at the smallest window a Production query's lists stay
+  // Selecting text, running it and opening a transaction move nothing in the query bar, and at the smallest window a Production query's lists stay
   // in their box. Dragging the Explorer's divider and pressing the blank status bar leave focus in the query.
   const windowSize = await page.evaluate(() => [innerWidth, innerHeight])
   await resizeContent(application, page, 1024, 700)
@@ -1188,6 +1188,19 @@ try {
     expect(await queryBarLayout(page)).toEqual(resting)
   } finally { await rm(join(control, 'hold', 'query.execute'), { force: true }) }
   await expect(queryBarButton(page, 'Run Selection')).toBeEnabled()
+  await writeFile(join(control, 'report-transactions'), '')
+  try {
+    // The chip appears in the scope label's room, which every bar wider than 700 px has.
+    const beforeTransaction = await queryBarLayout(page)
+    expect(beforeTransaction.width).toBeGreaterThan(700)
+    for (const statement of ['BEGIN TRAN', 'ROLLBACK']) {
+      await setText(statement)
+      await page.keyboard.press('F5')
+      await expect(queryTransactionChip(page)).toHaveCount(statement === 'BEGIN TRAN' ? 1 : 0)
+      await expect(queryBarButton(page, 'Execute')).toBeEnabled()
+      expect(await queryBarLayout(page), statement).toEqual(beforeTransaction)
+    }
+  } finally { await rm(join(control, 'report-transactions'), { force: true }) }
   const divider = await explorerSash(page).boundingBox(), dividerY = divider.y + divider.height / 2
   await page.mouse.move(divider.x + divider.width / 2, dividerY)
   await page.mouse.down()
@@ -1416,8 +1429,14 @@ try {
   await page.keyboard.insertText("SELECT 'STMT_AT_CARET_FIRST';")
   await page.keyboard.press('F5')
   await expect(resultGrid(splitRightGroup, 'Result 1')).toContainText('STMT_AT_CARET_FIRST')
+  // The query left behind keeps its selection, which its own Execute still runs, and its bar says so.
+  await rightText.focus()
+  await page.keyboard.press('Control+A')
+  await expect(queryBarButton(splitRightGroup, 'Run Selection')).toBeVisible()
   await leftText.focus()
   await expect(leftText).toBeFocused()
+  await expect(queryBarButton(splitLeftGroup, 'Execute')).toBeVisible()
+  await expect(queryBarButton(splitRightGroup, 'Run Selection')).toBeVisible()
   const otherSash = await outputSash(splitRightGroup).boundingBox()
   await page.mouse.click(otherSash.x + otherSash.width / 2, otherSash.y + otherSash.height / 2)
   await expect(rightText).toBeFocused()

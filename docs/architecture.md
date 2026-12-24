@@ -1499,13 +1499,17 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
     (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
     Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
-    running move nothing. Each container query that hides the scope label shows a ring on Execute (`data-selection`), which
-    says that only the selection runs; a bar with an open transaction or an active plan gives way sooner. The open
-    transaction chip appears on the side of the status facts that has room, and its popover's actions hold their place while
-    one runs and after it fails. Select All never reaches Chromium's page-wide command, which highlights the window's labels:
-    from a bar, or with nothing focused, it takes the active query (`focusOnChrome`), and from any other pane that has none
-    of its own, nothing. A run that waits at a question shows no running color or time (`useUnsentRunWaiting`), and its time
-    counts from its dispatch.
+    running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip appears
+    in it, so a transaction moves no button either; only a bar without that room (700 px or less) makes way for the chip. The
+    room is a container of its own, so a width rule for what is in it names the container it means (`query-bar`,
+    `query-scope`). Wherever the scope label may be hidden, a ring on Execute (`data-selection`) says that only the selection
+    runs, and every group's bar reads its own editor's selection (`EditorSelectionService`), not the active one's. In a
+    status bar the transaction chip appears on the side of the facts that has room; its popover's actions hold their
+    place while one runs and after it fails, and an action that ends with the session gone gives focus to the query.
+    Select All never reaches Chromium's page-wide command, which highlights the window's labels: from a bar, or with
+    nothing focused, it takes the active query (`focusOnChrome`), and from any other pane that has none of its own,
+    nothing. A run that waits at a question shows no running color or time (`useUnsentRunWaiting`), and its time counts
+    from its dispatch.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

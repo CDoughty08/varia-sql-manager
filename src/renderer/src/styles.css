@@ -542,7 +542,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-hover.workbench-hover.compact .hover-contents { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Monaco's ActionWidget (Quick Fix menu) measures item content width assuming content-box sizing. */
 .action-widget { box-sizing: content-box; }
-/* Function help that opened below the line (function-help.ts) keeps its place, and the suggestion list opens under it. */
+/* Function help that opened below the line (function-help.ts) keeps its place, and a suggestion list on that side opens under it. */
 .editor-overflow-widgets .suggest-widget { margin-top: var(--function-help-room, 0); }
 /* So do its icon buttons: 16 px and 3 px of padding around it, in the Find box and in a panel's title. */
 .monaco-editor .find-widget .button, .monaco-editor .monaco-action-bar .action-label { box-sizing: content-box; }
@@ -1323,7 +1323,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* A query's own bar: Execute (morphing to Cancel with live elapsed time while running), anchored Execution Scope pill,
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
    then the lists give up width, then a long environment label is cut short, and the pill never wraps. */
-.query-bar { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-bar); padding: 0 var(--varia-space-2); flex-shrink: 0; min-width: 0; overflow: hidden; container-type: inline-size; font-size: var(--varia-size-sm); background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-editorGroup-border); }
+.query-bar { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-bar); padding: 0 var(--varia-space-2); flex-shrink: 0; min-width: 0; overflow: hidden; container-type: inline-size; container-name: query-bar; font-size: var(--varia-size-sm); background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-editorGroup-border); }
 .query-size-warning-text { min-width: 0; overflow-wrap: anywhere; }
 .query-bar > * { position: relative; z-index: 1; }
 /* Connection-color hairline + soft leading wash for any preset or custom accent; neutral when unset. */
@@ -1331,7 +1331,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 :root[data-theme-type="light"] .query-bar[data-connection-accent]::before { opacity: 0.065; }
 .query-bar[data-connection-accent]::after { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; pointer-events: none; background: var(--query-bar-accent); opacity: 0.38; }
 :root[data-theme-type="light"] .query-bar[data-connection-accent]::after { opacity: 0.32; }
-/* Its narrowest is every control whole beside the scope pill at its least, so the pill gives way before the connection's names. */
+/* Its narrowest is every control whole beside the scope label's room at its least, so the room gives way before the connection's names. */
 .query-bar-actions { display: flex; align-items: center; flex: 0 1000000 auto; gap: var(--varia-space-1); }
 .query-bar-action { flex-shrink: 0; }
 /* Execute and Cancel share one size: their widest faces lie unseen behind the shown one (RunButtonRoom). */
@@ -1352,9 +1352,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .query-elapsed { display: inline-flex; align-items: center; padding: 0 var(--varia-space-1); border: 1px solid currentColor; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; opacity: 0.9; }
 .query-scope { flex-shrink: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-/* One width whatever it says: up to 18em, which a short bar takes back before anything else. The whole query is the resting state, so only
-   a selection, a statement or both panes draw a box. */
-.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-grid; grid-template-columns: minmax(0, calc(18em - 2px)); align-items: center; flex: 0 1 auto; min-width: 7em; height: var(--ui-control-height); border-radius: var(--varia-radius-sm); border: 1px solid transparent; line-height: var(--varia-line-xs); }
+/* One room whatever it holds: up to 18em, which a short bar takes back before anything else. An open transaction's chip
+   appears at its end and the label keeps the rest, so the buttons after it never move. The whole query is the resting state,
+   so only a selection, a statement or both panes draw a box. */
+.query-scope-room { display: inline-grid; grid-template-columns: minmax(0, 18em); flex: 0 1 auto; min-width: 7em; font-size: var(--varia-size-xs); }
+.query-scope-face { container-type: inline-size; container-name: query-scope; display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; }
+.query-bar .query-scope { --ui-control-height: var(--varia-control); display: inline-grid; grid-template-columns: minmax(0, 1fr); align-items: center; flex: 1 1 0; min-width: 0; height: var(--ui-control-height); border-radius: var(--varia-radius-sm); border: 1px solid transparent; line-height: var(--varia-line-xs); }
 .query-bar .query-scope:is([data-selection], [data-statement-preview], [data-cross-scope]) { text-align: center; }
 .query-scope-text { min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .query-bar .query-scope[data-selection] { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border-color: var(--varia-warningForeground); font-weight: 600; }
@@ -1394,15 +1397,27 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .object-search-database-scope { display: flex; align-items: center; gap: var(--varia-space-1); margin: var(--varia-space-1) 0; min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .object-search-database-scope > .chip { min-width: 0; max-width: 100%; gap: var(--varia-space-1); }
 .object-search-database-scope > .chip > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@container (max-width: 700px) {
-  .query-bar .query-scope { display: none; }
+/* The chip gives up its time beside a label that says more than All, and in a short room; then it takes the label's place.
+   Execute's ring says that only the selection runs, whether the label still fits beside the chip or not. */
+.query-bar .query-scope:is([data-selection], [data-statement-preview]) + .query-txn-chip .query-txn-chip-elapsed { display: none; }
+@container query-scope (max-width: 15.5em) { .query-bar .query-txn-chip-elapsed { display: none; } }
+@container query-scope (max-width: 12.5em) {
+  .query-bar .query-scope:has(+ .query-txn-chip) { display: none; }
+  .query-bar .query-txn-chip { padding: 0 var(--varia-space-1); }
+}
+.query-bar:has(.query-txn-chip) .query-run[data-selection]::after { display: block; }
+/* Without that room the chip has only its own width. */
+@container query-bar (max-width: 700px) {
+  .query-scope-room { grid-template-columns: auto; flex: none; min-width: 0; }
+  .query-scope-face { container-type: normal; min-width: auto; }
+  .query-scope-room:not(:has(.query-txn-chip)), .query-bar .query-scope, .query-bar .query-txn-chip-elapsed { display: none; }
   .query-run[data-selection]::after { display: block; }
 }
 @container (max-width: 650px) { .query-bar .query-readonly-label { display: none; } }
 @container (max-width: 450px) { .query-bar .multi-swatch-stack { display: none; } }
 /* Reserve the target before sizing the optional estimate and execution scope, including in split groups. */
 .query-bar[data-bigquery] .query-bar-actions { flex-shrink: 1; min-width: 0; }
-.query-bar[data-bigquery] .query-scope { flex-shrink: 1; min-width: 0; }
+.query-bar[data-bigquery] .query-scope-room { flex-shrink: 1000000; }
 .query-bar[data-bigquery] .query-connection { flex-shrink: 0; max-width: 40%; }
 .bigquery-cost-chip { display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 18em; }
 .query-connection { --query-connection-start: calc(var(--varia-space-2) + 1px); position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--varia-space-1); flex: 0 1 auto; min-width: 0; height: var(--varia-control); margin-left: auto; padding-inline-start: var(--query-connection-start); background: var(--varia-input-background); border-radius: var(--varia-radius-sm); }
@@ -1427,24 +1442,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-run kbd { display: none; }
   .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label, .query-bar-action.parse-button .query-bar-label, .query-bar-action.query-lock-button .query-bar-label { display: none; }
 }
-/* An open transaction's chip, or a plan that is on, takes the room of a label or two, so that bar gives each up sooner: the
-   chip's time and the scope label, the Plan button's words, Run Selection, every word, then the chip's own. Its tooltip and
-   popover keep them. */
-@container (max-width: 860px) {
-  .query-bar .query-txn-chip-elapsed, .query-bar:has(.query-txn-chip) .query-scope { display: none; }
-  .query-bar:has(.query-txn-chip) .query-run[data-selection]::after { display: block; }
-}
-@container (max-width: 780px) {
-  .query-bar:has(.plan-menu-trigger[data-active]) .query-scope { display: none; }
-  .query-bar:has(.plan-menu-trigger[data-active]) .query-run[data-selection]::after { display: block; }
-}
-@container (500px < width <= 760px) {
-  .query-bar:has(.query-txn-chip) .plan-menu-trigger .query-bar-label { display: none; }
-  .query-bar:has(.query-txn-chip) .query-bar-action { padding: 0 var(--varia-space-1); }
-}
+/* A plan that is on has longer words, which a shorter bar drops for the scope label's room: the button keeps its color,
+   icon and tooltip. */
+@container (max-width: 780px) { .plan-menu-trigger[data-active] .query-bar-label { display: none; } }
+/* Below the scope label's room an open transaction takes that of the long words, then of every word, then its own. */
+@container (max-width: 700px) { .query-bar:has(.query-txn-chip) :is([data-long], .plan-menu-trigger .query-bar-label) { display: none; } }
 /* Below this the widest Execute face, a preset environment tag and both lists no longer fit beside the labels in every system's font. */
 @container (max-width: 650px) {
-  .plan-menu-trigger .query-bar-label, .query-bar:has(.query-txn-chip) [data-long] { display: none; }
+  .plan-menu-trigger .query-bar-label { display: none; }
   .query-bar-action { padding: 0 var(--varia-space-1); }
   .query-connection { --query-connection-start: calc(var(--varia-space-1) + 1px); gap: var(--varia-space-0); }
   /* Reserve compact space for the environment label and both selectors. */
@@ -1462,7 +1467,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-bar-action.query-run { padding: 0 var(--varia-space-1); }
   .query-bar-sep, .query-elapsed { display: none; }
 }
-@container (max-width: 470px) { .query-bar .query-txn-chip > span:not(.codicon, .icon) { display: none; } }
+/* The chip's nearest container can be the scope label's room, so its rules name the bar. */
+@container query-bar (max-width: 500px) { .query-bar .query-txn-chip > span:not(.codicon, .icon) { display: none; } }
 /* The connection's own spacing goes before its names. Its tag still clears the border. */
 @container (max-width: 420px) {
   .query-connection { --query-connection-start: calc(var(--varia-space-0) + 1px); gap: 0; }
@@ -2888,7 +2894,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-status .query-status-segments { margin-left: 0; overflow: hidden; }
 /* The editor's facts are short and keep their size: the query's facts give way (and ellipsize) first. */
 .status-bar > .editor-status { position: relative; display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; margin: 0 var(--varia-space-2); }
-.status-bar.query-popout-footer > .query-status { margin-left: 0; }
+/* It starts at the left like the window's own, so a transaction's chip after the facts moves none of them. */
+.status-bar.query-popout-footer > .query-status { margin-left: 0; margin-right: auto; }
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
 .status-bar.query-popout-footer > .editor-status { margin-right: 0; }
 .editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); }

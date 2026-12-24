@@ -1726,8 +1726,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       if (!safetyResult.allowed) {
         this.stopGated(tabId, queryId)
         if (!cte && safetyResult.blocked?.length) {
-          this.setReadOnlyBlocked(tabId, safetyResult.blocked, safetyResult.summary ?? 'Blocked in Read-Only mode.', true)
-          this.documents.revealLine(tabId, safetyResult.blocked[0]!.startLine, revision, bigQuery ? 'bigquery' : 'sqlserver')
+          const revealed = this.documents.revealLine(tabId, safetyResult.blocked[0]!.startLine, revision, bigQuery ? 'bigquery' : 'sqlserver')
+          this.setReadOnlyBlocked(tabId, safetyResult.blocked, safetyResult.summary ?? 'Blocked in Read-Only mode.', revealed)
         } else if (lens && safetyResult.unverified) {
           this.notify?.('Varia could not verify statement safety. The statement was not run.')
         }

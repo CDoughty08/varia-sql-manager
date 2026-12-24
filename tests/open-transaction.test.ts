@@ -399,6 +399,16 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     expect(document.querySelector('.query-txn-popover')).toBeNull()
     expect(onReturnFocus).toHaveBeenCalledOnce()
 
+    // Failed because the session is gone: the popover goes with it, and the query has the focus, not a button that is no more.
+    onReturnFocus.mockClear()
+    await open()
+    await act(async () => { button('Commit').focus(); button('Commit').click(); root.render(chip({ actionInFlight: 'commit' })) })
+    loseFocus()
+    await act(async () => { root.render(chip({ tranState: 'none', tranCount: 0 })); settle('The session is gone.') })
+    expect(document.querySelector('.query-txn-popover, .query-txn-chip')).toBeNull()
+    expect(onReturnFocus).toHaveBeenCalledOnce()
+    act(() => { root.render(chip()) })
+
     // The user went elsewhere meanwhile: focus stays there.
     const elsewhere = document.body.appendChild(document.createElement('input'))
     await open()

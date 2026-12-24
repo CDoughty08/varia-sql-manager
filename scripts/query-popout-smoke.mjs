@@ -13,7 +13,7 @@ import {
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  queryHintLabels, serverTypeChoice, statusBar, submitConnect, tabNameBox, toolbarButton,
+  queryFacts, queryHintLabels, serverTypeChoice, statusBar, statusTransactionChip, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName, querySafetyPrompt
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -198,6 +198,7 @@ try {
             messagesTruncated: false,
             resultSets: [{ ...synth, index: 0, kind: 'rows' }],
             discardedResultSets: 0,
+            ...globalThis.__qpState.transaction ? { tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() } : { tranCount: 0, tranState: 'none', xactState: 'none' },
             budget: { usedBytes: 2048, globalBytes: 256 * 1024 * 1024, queryBytes: 128 * 1024 * 1024, generation: 1, seq: 1 }
           })
         }
@@ -774,6 +775,22 @@ try {
   await safetyPrompt(page).getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(safetyPrompt(page)).toHaveCount(0)
   expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(executesBeforeSafety)
+
+  // The query window's status bar starts at the left like main's: an open transaction's chip goes after the facts of a
+  // Production query and moves none of them.
+  const factLefts = () => statusBar(safetyPop).evaluate((bar, facts) => facts.map(fact => Math.round(bar.querySelector(fact).getBoundingClientRect().left)), [queryFacts.server, queryFacts.database])
+  await application.evaluate(() => { globalThis.__qpState.transaction = true })
+  await editorTextbox(guardedGroup).focus()
+  await safetyPop.keyboard.press(`${mod}+a`)
+  await safetyPop.keyboard.insertText('SELECT 1 AS open_transaction')
+  const restingFacts = await factLefts()
+  await safetyPop.keyboard.press('F5')
+  await expect(statusTransactionChip(safetyPop)).toBeVisible()
+  await expect(queryBarButton(guardedGroup, 'Execute')).toBeEnabled()
+  expect(await factLefts()).toEqual(restingFacts)
+  await application.evaluate(() => { globalThis.__qpState.transaction = false })
+  await safetyPop.keyboard.press('F5')
+  await expect(statusTransactionChip(safetyPop)).toHaveCount(0)
   await dockQueryPopoutBack(safetyPop)
   await expect.poll(windowCount).toBe(1)
 

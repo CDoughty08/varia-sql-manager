@@ -684,8 +684,9 @@ change the highlight style. Escape, **Clear Column Trace** or an edit clears a p
   built-in function shows its resolved schema, type, FK target, or signature.
 - **Lazy schema preview drawer.** Arrowing through completion suggestions lazily resolves a full schema preview in Monaco's details pane from the local Search Objects RAM index (~1 ms, zero extra SQL Server or BigQuery calls): BigQuery items show their path, PR #738 discovery tier (`Billing`, `★ Starred`, `Discovered`), rows, size, partitioning/clustering, description, nested `STRUCT` field summaries, and top columns; SQL Server items enrich suggestions with columns, types, `PK`/`UK`/`FK`/`IDENTITY` markers, indexes, and incoming/outgoing foreign keys.
 - **Unified status bar IntelliSense popover.** Clicking the status bar's SQL IntelliSense chip opens a Calm Pro popover (dismissible with **Esc** or an outside click) summarizing index and provider health, the shared Search Objects memory budget bar, one-click **Refresh Cache** / **Refresh Local Cache** (`Ctrl+Shift+R`), **Build index** / **Refresh index** when unindexed or memory-capped (`CHILDREN_LEFT_OUT`), and **Settings**. On BigQuery tabs it breaks down the 3-wave index (billing, ★ starred, and discovered / memory-capped projects) and checks the health of each `FROM`/`JOIN` table in the active query; on SQL Server tabs it reports `ScriptDom + Index` for completion, hover, and error checking (`ScriptDom (syntax)` when disconnected or unindexed) and indexed database counts. The status beside the title describes the language service only; errors and warnings in the query show in their own row, in the error or warning color.
-- Function help opens above the line, or below it near the top of the editor so that it leaves the query bar free; the
-  suggestion list then opens under it.
+- Function help opens above the line, or below it near the top of the editor so that it leaves the query bar free; a
+  suggestion list on that side then opens under it. Where the window has no room there for both, the help goes above the
+  line until the list closes.
 - Hover and completion widgets can extend beyond a short query panel within the window; each editor owns its widgets
   across split groups, and menus and dialogs stay above them.
 

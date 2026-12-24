@@ -344,7 +344,7 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     expect(cancel().querySelector('.query-run-face .query-elapsed')).toBeNull()
     // The same prompt beside a run that was sent leaves it running.
     gated.mockReturnValue(false)
-    await rerender(createElement(QueryBar, { tabId: q.id, status: undefined }))
+    await rerender(createElement(QueryBar, { tabId: q.id }))
     expect(cancel().dataset.waiting).toBeUndefined()
     expect(cancel().querySelector('.query-run-face .query-elapsed')).not.toBeNull()
     answer.abort()

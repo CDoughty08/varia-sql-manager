@@ -47,7 +47,7 @@ export interface OpenTransactionChipProps {
   readonly onInspect: () => void | Promise<void>
   readonly onAction: (action: TransactionActionKind) => Promise<string | undefined>
   readonly onCopyRollback: () => void
-  /** The transaction ended and its popover went with the focus: the query takes it back. */
+  /** The transaction ended, or its session did, and its popover went with the focus: the query takes it back. */
   readonly onReturnFocus?: () => void
 }
 
@@ -73,14 +73,17 @@ export function OpenTransactionChip({
     if (open && ((!active && prev.active) || (running && !prev.running) || (toolbarBusy && !prev.toolbarBusy))) setOpen(false)
   }, [active, running, toolbarBusy, open])
 
-  // The action disabled its own button, which gave its focus up. Once it failed and the button is back, so is the focus.
+  // The action disabled its own button, which gave its focus up. Once it failed and the button is back, so is the focus. An
+  // action that failed because the session is gone took the popover along, and the query has the focus instead.
   const retry = useRef<HTMLButtonElement>(undefined)
   const actionInFlight = transaction?.actionInFlight
   useEffect(() => {
     const button = retry.current
-    if (!button || actionInFlight || button.disabled) return
+    if (!button || button.isConnected && (actionInFlight || button.disabled)) return
     retry.current = undefined
-    if (focusLost(button)) button.focus({ preventScroll: true })
+    if (!focusLost(button)) return
+    if (button.isConnected) button.focus({ preventScroll: true })
+    else onReturnFocus?.()
   })
 
   if (!active) return null
@@ -142,7 +145,7 @@ export function OpenTransactionChip({
     onOpenChange={handleOpenChange}
     tone={tone}
     placement={placement}
-    align="end"
+    align={variant === 'toolbar' ? 'start' : 'end'}
     dismissOnOutsideClick
     dismissOnModal
     autoFocusOnKeyboard

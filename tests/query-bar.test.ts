@@ -126,7 +126,8 @@ describe('query bar', () => {
     cleanups.push(() => editorStatus.dispose())
     const workbench = { ...value, targets, theme, editorStatus } as unknown as Workbench
     const render = (element: ReactElement) => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: element }))
-    return { ...value, targets, registry, render, editorStatus }
+    const renderBar = (tabId: string) => render(createElement(QueryBar, { tabId }))
+    return { ...value, targets, registry, render, renderBar, editorStatus }
   }
   it('shows a remembered disconnected target and its environment while preserving the unavailable database', () => {
     const { documents, registry, render, api } = fixture()
@@ -176,12 +177,12 @@ describe('query bar', () => {
     expect(pill).toMatch(/<select id="query-database" class="ui-field" aria-label="Query database" title="Database: AppData"><option value="AppData" selected="">AppData<\/option><\/select>/)
   })
   it('gives Execute, Run Selection and Cancel with its time the same room, whichever shows', () => {
-    const { connections, documents, editorStatus, queries, render } = fixture()
+    const { connections, documents, editorSelections, queries, render } = fixture()
     connections.add(connectionInfo('a'), connectionOptions)
     const tab = documents.create('a.sql', 'SELECT 1', 'master', 'a')
     const room = (html: string) => html.slice(html.indexOf('<span class="query-run-room"'), html.indexOf('</button>'))
     const idle = render(createElement(QueryBar))
-    vi.spyOn(editorStatus, 'getSnapshot').mockReturnValue({ line: 1, column: 9, character: 9, eol: 'lf', selection: { uri: documentUri(tab.id), startLine: 1, endLine: 1 } })
+    vi.spyOn(editorSelections, 'getSnapshot').mockReturnValue(new Map([[documentUri(tab.id), { uri: documentUri(tab.id), startLine: 1, endLine: 1 }]]))
     const selected = render(createElement(QueryBar))
     expect(selected).toContain('aria-label="Run Selection"')
     vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { queryId: 'run-1', connectionId: 'a', startedAt: 1 } } })
@@ -338,15 +339,15 @@ describe('query bar', () => {
     expect(html).not.toContain('aria-description')
   })
   it('labels the execution selection in QueryBar and rejects stale metadata from another query', () => {
-    const { documents, render, editorStatus } = fixture()
+    const { documents, render, editorSelections } = fixture()
     const query = documents.create('a.sql', 'SELECT 1\nSELECT 2', 'master')
-    vi.spyOn(editorStatus, 'getSnapshot').mockReturnValue({ line: 2, column: 9, character: 9, eol: 'lf', selection: { uri: documentUri(query.id), startLine: 1, endLine: 2 } })
+    vi.spyOn(editorSelections, 'getSnapshot').mockReturnValue(new Map([[documentUri(query.id), { uri: documentUri(query.id), startLine: 1, endLine: 2 }]]))
     const modernSelected = render(createElement(QueryBar))
     expect(modernSelected).toContain('aria-label="Run Selection"')
     expect(modernSelected).toContain('Run Selection · Lines 1–2 (F5)')
     expect(modernSelected).toContain('<span class="query-scope" data-selection="" title="Execution scope: Lines 1–2"><span class="query-scope-text">Lines 1–2</span></span>')
     // Single-line selection uses "Line N".
-    vi.spyOn(editorStatus, 'getSnapshot').mockReturnValue({ line: 2, column: 5, character: 5, eol: 'lf', selection: { uri: documentUri(query.id), startLine: 2, endLine: 2 } })
+    vi.spyOn(editorSelections, 'getSnapshot').mockReturnValue(new Map([[documentUri(query.id), { uri: documentUri(query.id), startLine: 2, endLine: 2 }]]))
     expect(render(createElement(QueryBar))).toContain('<span class="query-scope" data-selection="" title="Execution scope: Line 2"><span class="query-scope-text">Line 2</span></span>')
     // The button carries it too, for the widths that hide the label and its own words.
     expect(modernSelected).toMatch(/<button[^>]*query-run[^>]* data-selection=""/)
@@ -355,6 +356,30 @@ describe('query bar', () => {
     expect(html).toContain('aria-label="Execute"')
     expect(html).toContain('<span class="query-scope" title="Execution scope: Entire query"><span class="query-scope-text">All</span></span>')
     expect(html).not.toContain('data-selection=""')
+  })
+  it('says in a split\'s other bar what its Execute runs: the selection its own editor kept', () => {
+    const { connections, documents, editorSelections, renderBar } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const left = documents.create('a.sql', 'SELECT 1\nSELECT 2', 'master', 'a'), right = documents.create('b.sql', 'SELECT 3', 'master', 'a')
+    expect(documents.active?.id).toBe(right.id)
+    vi.spyOn(editorSelections, 'getSnapshot').mockReturnValue(new Map([[documentUri(left.id), { uri: documentUri(left.id), startLine: 2, endLine: 2 }]]))
+    expect(renderBar(left.id)).toContain('aria-label="Run Selection"')
+    expect(renderBar(left.id)).toContain('<span class="query-scope-text">Line 2</span>')
+    expect(renderBar(right.id)).toContain('aria-label="Execute"')
+    expect(renderBar(right.id)).toContain('<span class="query-scope-text">All</span>')
+  })
+  it('shows an open transaction in the scope label\'s room, so its chip moves no button', () => {
+    const { connections, documents, queries, renderBar } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const tab = documents.create('a.sql', 'BEGIN TRAN', 'master', 'a')
+    /** The bar without what is in the label's room. */
+    const beside = (html: string) => { const start = html.indexOf('<span class="query-scope-room">'), end = html.indexOf('<span class="query-bar-sep"'); expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start); return [html.slice(0, start), html.slice(end)] }
+    const idle = renderBar(tab.id)
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { transaction: { connectionId: 'a', tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: 1 } } })
+    const open = renderBar(tab.id)
+    expect(idle).not.toContain('query-txn-chip')
+    expect(open.match(/query-txn-chip[" ]/g)).toHaveLength(1)
+    expect(beside(open)).toEqual(beside(idle))
   })
   it('names the lost connection on Execute, and shows no colour or tag for a disconnected query', () => {
     const { connections, documents, render, api } = fixture()
@@ -395,32 +420,32 @@ describe('query bar', () => {
     // Both lie in one grid cell, so the button is as wide as the widest.
     expect([value('.query-run', 'display'), value('.query-run-face, .query-run-room', 'grid-area'), value('.query-run-room', 'visibility'), value('.query-run-room [data-text]::before', 'content')])
       .toEqual(['inline-grid', '1 / 1', 'hidden', 'attr(data-text)'])
-    // The pill keeps its width as its text changes and shrinks long before the connection's names do.
-    expect([value('.query-bar .query-scope', 'grid-template-columns'), value('.query-bar .query-scope', 'min-width'), value('.query-bar-actions', 'flex')]).toEqual(['minmax(0, calc(18em - 2px))', '7em', '0 1000000 auto'])
+    // The label's room keeps its width whatever it holds and shrinks long before the connection's names do, or a BigQuery estimate.
+    expect([value('.query-scope-room', 'grid-template-columns'), value('.query-scope-room', 'min-width'), value('.query-scope-face', 'container-type'), value('.query-bar-actions', 'flex')]).toEqual(['minmax(0, 18em)', '7em', 'inline-size', '0 1000000 auto'])
+    expect([value('.query-bar[data-bigquery] .query-scope-room', 'flex-shrink'), value('.bigquery-cost-chip', 'flex')]).toEqual(['1000000', '0 1 auto'])
     // Only a narrower run draws a pill; at rest it is plain text, not a disabled button.
     expect(value('.query-bar .query-scope', 'background')).toBeUndefined()
     // Execute keeps a word down to a split's bar: its long ones go first, and not where a bar has fewer buttons beside it.
     const words = rules.filter(rule => rule.at.length && /\[data-long\]|\.query-bar-label$/.test(rule.selector) && !/toggle|has\(/.test(rule.selector) && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
     expect(words.map(rule => [rule.at.join(' '), rule.selector])).toEqual([
+      ['@container (max-width: 780px)', '.plan-menu-trigger[data-active] .query-bar-label'],
+      ['@container (max-width: 650px)', '.plan-menu-trigger .query-bar-label'],
       ['@container (max-width: 560px)', '.query-bar:not([data-bigquery], [data-multi-server]) [data-long]'],
       ['@container (max-width: 500px)', '.query-bar-label'],
       ['@container (width < 1050px)', '.output-indicator .query-bar-label']
     ])
     // Until then an icon button is a 16px icon between two 4px paddings: never narrower than in a split's bar.
     expect(value('.query-bar-action', 'padding', ['@container (max-width: 650px)'])).toBe('0 var(--varia-space-1)')
-    expect(value('.query-bar:has(.query-txn-chip) .query-bar-action', 'padding', ['@container (500px < width <= 760px)'])).toBe('0 var(--varia-space-1)')
     // Wherever a bar hides its scope label, a ring on Execute says that only the selection runs. It lies over the button and takes no room.
     const shows = (part: string, display: string) => rules.filter(rule => rule.declarations.some(item => item.property === 'display' && item.value === display)).flatMap(rule => rule.selector.split(/,\s*(?=\.query)/).filter(item => item.endsWith(part)).map(item => [rule.at.join(' '), item.slice(0, -part.length)]))
-    const hidden = shows('.query-scope', 'none').map(([at, bar]) => [at, bar.trim()])
-    expect(hidden).toEqual([
-      ['@container (max-width: 700px)', '.query-bar'], ['@container (max-width: 860px)', '.query-bar:has(.query-txn-chip)'],
-      ['@container (max-width: 780px)', '.query-bar:has(.plan-menu-trigger[data-active])']
-    ])
-    expect(shows('.query-run[data-selection]::after', 'block').map(([at, bar]) => [at, bar.trim() || '.query-bar'])).toEqual(hidden)
+    const narrow = '@container query-bar (max-width: 700px)'
+    expect(shows('.query-scope', 'none').map(([at, bar]) => [at, bar.trim()])).toEqual([[narrow, '.query-bar']])
+    // With an open transaction the label may give its room to the chip at any width.
+    expect(shows('.query-scope:has(+ .query-txn-chip)', 'none').map(([at]) => at)).toEqual(['@container query-scope (max-width: 12.5em)'])
+    expect(shows('.query-run[data-selection]::after', 'block').map(([at, bar]) => [at, bar.trim()])).toEqual([['', '.query-bar:has(.query-txn-chip)'], [narrow, '']])
     expect([value('.query-run[data-selection]::after', 'display'), value('.query-run[data-selection]::after', 'position'), value('.query-run[data-selection]::after', 'border')])
       .toEqual(['none', 'absolute', '2px solid var(--varia-warningForeground)'])
     expect(value('.query-run kbd', 'display', ['@container (max-width: 960px)'])).toBe('none')
-    expect(value('.query-bar .query-scope', 'display', ['@container (max-width: 700px)'])).toBe('none')
     // In a split the time and the divider go first and the buttons keep 24px; only the narrowest bar gives the icon buttons what the lists leave.
     const split = ['@container (max-width: 500px)'], tight = ['@container (max-width: 380px)']
     expect([value('.query-bar-sep, .query-elapsed', 'display', split), value('.query-bar-action', 'min-width', split), value('.query-bar-actions', 'gap', split)]).toEqual(['none', '24px', 'var(--varia-space-0)'])
@@ -448,6 +473,19 @@ describe('query bar', () => {
     expect([value('.query-bar[data-connection-accent]::before', 'opacity'), value(':root[data-theme-type="light"] .query-bar[data-connection-accent]::before', 'opacity')]).toEqual(['0.08', '0.065'])
     expect([value('.query-bar[data-connection-accent]::after', 'height'), value('.query-bar[data-connection-accent]::after', 'opacity'), value(':root[data-theme-type="light"] .query-bar[data-connection-accent]::after', 'opacity')]).toEqual(['1px', '0.38', '0.32'])
     expect(value('.query-connection[data-connection-accent]::before', 'opacity')).toBe('0.42')
+  })
+  it('names the container in every width rule for what is inside the scope label\'s room, itself a container', () => {
+    const inRoom = stylesheetRules().flatMap(rule => rule.selector.split(/,\s*(?=\.query)/).map(part => [rule.at.at(-1) ?? '', part]))
+      .filter(([at, part]) => at.startsWith('@container') && /\.query-(?:scope(?!-room|-face)|txn-chip)\S*(?: > \S+)?$/.test(part))
+    expect(inRoom.length).toBeGreaterThan(3)
+    for (const [at, part] of inRoom) expect(at, part).toMatch(/^@container query-(?:bar|scope) /)
+  })
+  it('keeps Cancel neutral while the run waits at a prompt, resting and under the pointer', () => {
+    const cancel = ['button', '.ui-button', '.query-bar-action', '.query-run', '.cancel'], hover = [':hover', ':not(:disabled)']
+    const running = computed(cancel), color = (states: string[], property: string) => computed([...cancel, '[data-waiting]', ...states]).get(property)
+    expect(running.get('background-color')).toBe('var(--varia-banner-errorBackground)')
+    for (const property of ['background-color', 'color', 'border-color']) for (const states of [[], hover]) expect(color(states, property), property).not.toMatch(/error/i)
+    expect([color([], 'background-color'), color(hover, 'background-color')]).toEqual(['transparent', 'var(--varia-button-secondaryHoverBackground)'])
   })
   it('turns Execute into Cancel and back at once under the pointer', () => {
     const button = ['button', '.ui-button', '.query-bar-action', '.query-run', ':hover', ':not(:disabled)']

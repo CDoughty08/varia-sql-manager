@@ -138,6 +138,28 @@ describe('the query status facts\' environment tag', () => {
     expect(render('segment')).not.toContain('PROD')
   })
 
+  it('says that the run waits at its prompt, without the running color, until the run is sent', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const theme = { subscribe: () => () => {}, getSnapshot: () => 0, accent: (color?: string) => color }
+    const tab: QueryTab = fixture.documents.create('SQLQuery1.sql', 'DELETE dbo.Orders', 'master', 'c1')
+    const connection: LiveConnection = { id: 'c1', server: 'sql01', database: 'master', serverVersion: '16.00.4135', generation: 1, options: { server: 'sql01', database: 'master', authentication: 'windows', trustServerCertificate: false } }
+    vi.spyOn(fixture.queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { queryId: 'run-1', connectionId: 'c1', startedAt: 1 } } } as never)
+    vi.spyOn(fixture.queries, 'isRunning').mockReturnValue(true)
+    const gated = vi.spyOn(fixture.queries, 'isGated').mockReturnValue(true), stop = new AbortController()
+    void fixture.safetyPrompts.ask({ tabId: tab.id, sql: 'DELETE dbo.Orders', serverName: 'sql01', environment: 'Production', statements: [] } as never, stop.signal)
+    const show = () => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { ...fixture, theme } as unknown as Workbench, children: createElement(QueryStatusBar, { tab, connection, variant: 'bar' }) }))
+    const waiting = show()
+    expect(waiting).toContain('Waiting for safety confirmation.')
+    expect(waiting).not.toContain('data-tone="executing"')
+    // The same prompt beside a run that was sent leaves it executing.
+    gated.mockReturnValue(false)
+    const running = show()
+    expect(running).not.toContain('Waiting for')
+    expect(running).toContain('data-tone="executing"')
+    stop.abort()
+  })
+
   it('puts the open transaction chip after the window status bar\'s facts and before the query window bar\'s, so neither moves', () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)

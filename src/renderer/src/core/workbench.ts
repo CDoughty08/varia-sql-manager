@@ -44,7 +44,7 @@ import { restoreSsisSession } from '../ssis-studio/services/session-restore'
 import { TabRenameService } from '../services/tab-rename'
 import { EditorOptionsService } from '../services/editor-options'
 import { ShellOptionsService } from '../services/shell-options'
-import { EditorStatusService } from '../services/editor-status'
+import { EditorSelectionService, EditorStatusService } from '../services/editor-status'
 import { TargetService } from '../services/targets'
 import { BackendStateService } from '../services/backend'
 import { ResultClient } from '../results/ResultClient'
@@ -324,6 +324,7 @@ export interface Workbench extends Disposable {
   readonly sampleDialog: SampleDialogService
   /** The editor caret's Ln, Col and Ch and the line ending, for the IDE status bar. */
   readonly editorStatus: EditorStatusService
+  readonly editorSelections: EditorSelectionService
   /** Insert or overtype (the Insert key). */
   readonly inputMode: InputModeService
   /** Rename Tab's inline edit in the document strip. */
@@ -590,7 +591,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       setLanguage: (model, language) => switchModelLanguage(monaco, model, language),
       providerChanged: document => notifications.notify(providerSwitchToast(document)),
       readOnly: id => { const conn = connections.get(id); return !!(conn?.readOnly ?? conn?.options?.readOnly) } })
-  const editorStatus = new EditorStatusService(callback => frame(callback)), inputMode = new InputModeService()
+  const editorStatus = new EditorStatusService(callback => frame(callback)), editorSelections = new EditorSelectionService(callback => frame(callback)), inputMode = new InputModeService()
   const sqlLanguage = new SqlLanguageService(monaco, api, documents, connections, backend)
   const sqlDiagnostics = new SqlDiagnosticsService(monaco, sqlLanguage, documents, connections,
     { enabled: () => settings.get('textEditor.sql.errorChecking'), subscribe: listener => settings.subscribe(listener) }, backend)
@@ -1505,6 +1506,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editorDialogs,
     sampleDialog,
     editorStatus,
+    editorSelections,
     inputMode,
     tabRename,
     serverDrop,
@@ -1744,6 +1746,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       editorDialogs.dispose()
       sampleDialog.dispose()
       editorStatus.dispose()
+      editorSelections.dispose()
       inputMode.dispose()
       panes.dispose()
       ssisPanes.dispose()

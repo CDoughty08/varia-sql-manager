@@ -10,7 +10,6 @@ import { modalOpen } from './core/modal'
 import { isElement } from './core/focus'
 import { pressesBlank } from './core/keep-focus'
 import { watchModals, windows } from './core/windows'
-import type { EditorStatusService } from './services/editor-status'
 import { environmentPreset, environmentTag } from '../../shared/environments'
 import { connectionPresets } from '../../shared/theme/connection-colors'
 import EnvironmentTag from './EnvironmentTag'
@@ -34,16 +33,14 @@ const emptyPreviewSnapshot = new Map<string, never>()
 const noopSubscribe = () => () => {}
 
 /** Selection & statement-at-caret preview metadata: the execution service remains the source of the SQL that actually runs. */
-export function useExecutionScope(tabId?: string, statusService?: EditorStatusService): { readonly selected: boolean; readonly statementPreview: boolean; readonly title: string; readonly label: string; readonly detail: string; readonly pill: string; readonly tooltip?: string } {
-  const { documents, editorStatus, statementPreview } = useWorkbench()
+export function useExecutionScope(tabId?: string): { readonly selected: boolean; readonly statementPreview: boolean; readonly title: string; readonly label: string; readonly detail: string; readonly pill: string; readonly tooltip?: string } {
+  const { documents, editorSelections, statementPreview } = useWorkbench()
   const targetId = useServiceSelector(documents, snapshot => tabId ?? snapshot.activeId)
   const isCross = useServiceSelector(documents, snapshot => snapshot.documents.find(value => value.id === targetId)?.multiMode === 'cross')
   const uri = targetId ? documentUri(targetId) : ''
-  const rangeKey = useServiceSelector(statusService ?? editorStatus, status => {
-    if (isCross || !uri) return ''
-    const selection = status?.selection
-    if (!selection || selection.uri !== uri) return ''
-    return `${selection.startLine}:${selection.endLine}`
+  const rangeKey = useServiceSelector(editorSelections, selections => {
+    const lines = isCross ? undefined : selections.get(uri)
+    return lines ? `${lines.startLine}:${lines.endLine}` : ''
   })
   const preview = useSyncExternalStore(
     statementPreview ? statementPreview.subscribe : noopSubscribe,
@@ -420,7 +417,7 @@ const EMPTY_HYGIENE_STORE = {
  * between enabled controls. Pickers keep Up and Down and open with Alt+Down. When a control becomes disabled, focus
  * moves to its nearest enabled neighbor. F5 runs the query from the bar or editor.
  */
-export default function QueryBar({ tabId, onActivate, status }: { tabId?: string; onActivate?: () => void; status?: EditorStatusService }) {
+export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActivate?: () => void }) {
   const { commands, documents, queries, bigQueryParameters, bigQueryCostHygiene, settings } = useWorkbench()
   const { tab, model, running, startedAt, busy, commandArgs, canExecute } = useQueryCommands(tabId)
   const queryKey = tab?.id ?? ''
@@ -445,7 +442,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       setLockPopoverOpen(false)
     }
   }, [readOnlyBlocked, busy, lockPopoverOpen])
-  const scope = useExecutionScope(tabId, status)
+  const scope = useExecutionScope(tabId)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
   const isBigQuery = !!tab && documentProvider(tab) === 'bigquery' && !isMulti
@@ -548,7 +545,10 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
           : <><Icon name="play" /><span className="query-bar-label">{scope.selected ? <>Run<span data-long=""> Selection</span></> : scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}</span>
         <RunButtonRoom executeKey={keys.execute?.text} />
       </button>
-      <span className="query-scope" data-selection={scope.selected ? '' : undefined} data-statement-preview={scope.statementPreview ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}><span className="query-scope-text">{scope.pill}</span></span>
+      {/* The label's room is there whatever it says, so an open transaction's chip appears in it and moves no button. */}
+      <span className="query-scope-room"><span className="query-scope-face"><span className="query-scope" data-selection={scope.selected ? '' : undefined} data-statement-preview={scope.statementPreview ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}><span className="query-scope-text">{scope.pill}</span></span>
+        {!isMulti && tab && <ConnectedOpenTransactionChip tabId={tab.id} placement="below" variant="toolbar" />}
+      </span></span>
       {isCross && <span className="query-readonly-pill" title="Cross-Engine queries are read-only (SELECT / WITH only).">
         <Icon name="lock" /><span className="query-readonly-label">SELECT-only</span>
       </span>}
@@ -582,7 +582,6 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
           documents.focusActive()
         }}
       />}
-      {!isMulti && tab && <ConnectedOpenTransactionChip tabId={tab.id} placement="below" variant="toolbar" />}
       {tab && <OutputIndicator tabId={tab.id} />}
     </div>
     <div className="query-connection" role="group" aria-label={isMulti ? 'Targets' : 'Connection'} data-multi-server={isMulti ? '' : undefined} data-lost={!isMulti && model.connection?.lost || undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle}>

@@ -21,10 +21,16 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   time. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live Plan** and **Display Estimated Plan**, with
   distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live Plan`, or `Actual + Live`), and a choice from it
   returns focus to the query (`QueryBar.tsx`).
-- **Narrow query bars.** The bar keeps one row. The scope label goes first, and a ring around Execute then says that only
-  the selection runs. The Plan label follows, then the long words (**Run Selection** becomes **Run**, Cancel shows only its
-  time), and in the narrowest splits every button is an icon. An open transaction or an active plan takes room, so these
-  steps come sooner with one.
+- **Side by side.** Each bar says what its own Execute runs: a query you left with text selected still shows
+  **Run Selection** and its lines, and its Execute runs only those.
+- **Narrow query bars.** The bar keeps one row. The key hint on Execute and the words of **Parse**, **Client Statistics**
+  and **Read-Only** go first, while the room of the scope label shrinks; next an active plan's words. In a bar of 700 px or
+  less the scope label goes too, then the **Plan** label and the long words (**Run Selection** becomes **Run**, Cancel shows
+  only its time), and in the narrowest splits every button is an icon. Wherever the label may be missing, a ring around
+  Execute says that only the selection runs.
+- **Open transaction.** Its chip appears in the scope label's room, so no button moves when a transaction starts or ends:
+  the chip gives up its time first, then takes the label's place. A bar too narrow for the label makes room for the chip
+  instead, which moves the buttons after it and takes some of their words.
 - **Focus stays in the query.** Dividers, the query bar and the blank parts of the status bar leave the keyboard where it is.
   In another group's bar, or on its output divider, a press makes that query active and moves the keyboard to it.
 - **Zoom.** Ctrl+wheel over the editor (Cmd+wheel also works on macOS) enlarges or shrinks the text in every editor tab

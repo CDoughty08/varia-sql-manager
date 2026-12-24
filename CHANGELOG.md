@@ -71,16 +71,17 @@
 - **The query keeps the keyboard:** Dragging a divider, clicking a blank part of the status bar or query bar, choosing
   from the **Plan** menu, unlocking a read-only tab, and committing or rolling back an open transaction all leave you in
   the query, so typing and Execute carry on. With queries side by side, using the other one's buttons or output divider
-  takes you to it. If a commit or rollback you started from the keyboard fails, focus returns to its button.
+  takes you to it. If a commit or rollback you started from the keyboard fails, focus returns to its button, or to the
+  query when its session is gone.
 - **Select All selects the query:** With the focus on a bar around the query, or on nothing, Ctrl+A (⌘A on macOS) and
   **Edit › Select All** now select the active query, not line numbers, placeholders and other labels across the window.
-- **A steady query bar that fits narrow windows:** Selecting text, starting a query and its growing time no longer push
-  the other buttons sideways, and Execute and Cancel swap without fading through an unreadable color. As the window or a
+- **A steady query bar that fits narrow windows:** Selecting text, starting a query, its growing time and, except in
+  narrow splits, an open transaction no longer push the other buttons sideways, and Execute and Cancel swap without fading through an unreadable color. As the window or a
   split gets narrower, the least important labels go first, so server and database names stay in their box, buttons stay
   easy to click and Execute keeps its word for longer.
 - **See what will run:** The execution scope is plain text for the whole query and a filled label when only a part of
   it, or both engines, will run. Where the bar has no room for it, an amber ring around Execute says that only the
-  selection runs.
+  selection runs. With queries side by side, each bar shows its own query's selection, also the one you are not in.
 - **Prompts no longer look like running queries:** While a safety, Run Mode or cost question waits for your answer, the
   query bar shows a neutral Cancel without a timer, the status bar keeps its usual color, and Query Targets says that
   your answer unlocks the targets. The time starts when the query is sent. A typed confirmation starts with an empty

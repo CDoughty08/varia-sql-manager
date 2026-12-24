@@ -13,7 +13,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, resultGrid,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryEstimateWhole, resultGrid,
   resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -498,6 +498,8 @@ try {
   // At minimum size the plan toolbar wraps. The full toggle must remain above the status bar.
   const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
   await resizeContent(app, page, 1024, 700)
+  // The scope label's room gives way before the estimate beside it does.
+  await expect.poll(() => queryEstimateWhole(page)).toBe(true)
   await expect(timelineToggle).toBeInViewport({ ratio: 1 })
   await timelineToggle.click()
   const chart = timeline.getByRole('img', { name: /^BigQuery Slot Timeline/ })
