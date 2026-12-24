@@ -972,7 +972,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
 
     private static readonly Dictionary<string, string> StateLabels = new(StringComparer.Ordinal)
     {
-        ["running"] = "Running", ["pending"] = "Pending", ["done"] = "Done", ["failed"] = "Failed", ["cancelled"] = "Cancelled"
+        ["running"] = "Running", ["pending"] = "Pending", ["done"] = "Done", ["failed"] = "Failed", ["cancelled"] = "Canceled"
     };
     private static readonly Dictionary<string, string> TypeLabels = new(StringComparer.Ordinal)
     {

@@ -172,7 +172,7 @@ describe('ActivityMonitorService session actions', () => {
     activity.openDetails(id, session57)
     await settled()
     expect(activity.get(id)?.details).toMatchObject({ status: 'failed', error: 'The SQL backend is not running.' })
-    api.activityDetails.mockResolvedValueOnce({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })
+    api.activityDetails.mockResolvedValueOnce({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
     activity.refreshDetails(id)
     await settled()
     expect(activity.get(id)?.details?.status).toBe('loading')

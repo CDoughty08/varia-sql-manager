@@ -39,12 +39,12 @@ export function connectionAccent(stored: string | undefined, active: ResolvedThe
 }
 
 /**
- * The `#rrggbb` the color picker shows: a preset (or no color, which the picker offers as blue) as the active theme
+ * The `#rrggbb` the color picker shows: a preset, or the default of a connection without a color, as the active theme
  * paints it, a custom color as stored. Only what is shown changes; the stored value stays the preset's.
  */
 export function connectionPickerColor(stored: string | undefined, active: ResolvedTheme): string {
   const color = stored ? parseHex(stored) : undefined
-  const preset = color ? presetOf(color) : connectionPresets.find(entry => entry.name === 'blue')
-  if (color && !preset) return opaqueHex(color)
-  return opaqueHex(composite(hexColor(active.colors[preset!.key]), hexColor(active.colors['editor.background'])))
+  const key = color ? presetOf(color)?.key : 'connection.default'
+  if (color && !key) return opaqueHex(color)
+  return opaqueHex(composite(hexColor(active.colors[key!]), hexColor(active.colors['editor.background'])))
 }

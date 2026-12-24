@@ -1079,7 +1079,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   and shown whatever the filters say (pinning clears the search); a hidden document pauses, and Refresh (F5) and
   Pause are in its header. The status line counts the jobs and open jobs, says how far a loading range has come and when
   the range holds more than the view keeps, and names locations BigQuery could not read.
-- **Columns.** State (Running, Pending, Done, Failed, Cancelled, with row tones: failed and cancelled are DONE jobs with an
+- **Columns.** State (Running, Pending, Done, Failed, Canceled, with row tones: failed and cancelled are DONE jobs with an
   error, cancelled when its reason is `stopped` and it did not time out), Job ID, Type, Statement, User, Created, Duration,
   Processed, Billed, Cost (on demand, from bytes billed; empty with Show cost as Bytes only), Slot time, Cache, Location,
   Varia (jobs with the `varia_client` label), Destination, Error and SQL. Each row also carries the identity columns the

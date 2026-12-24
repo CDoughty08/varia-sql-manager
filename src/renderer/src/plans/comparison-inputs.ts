@@ -1,4 +1,5 @@
 import { planLimits } from '../../../shared/plans'
+import { runStatusWords } from '../results/status'
 import type { RetainedPlan } from './RetainedPlansService'
 import type { PlanSource } from './sources'
 
@@ -13,7 +14,7 @@ export function snapshotInput(entry: RetainedPlan): ComparisonInput {
     source: Object.freeze({ key: entry.sourceKey, label: entry.label, batchNumber: entry.batchNumber, iteration: entry.iteration, read: async () => entry.xml }),
     provenance: [entry.captureType === 'query-returned' ? 'SQL-returned (capture type unspecified)' : entry.captureType === 'actual' ? 'Actual' : 'Estimated',
       entry.context.estimateMode === 'session' ? 'Query session' : entry.context.estimateMode === 'isolated' ? 'Isolated' : '',
-      entry.outcome.status, entry.partialExecution ? 'Partial execution' : '', entry.incomplete ? 'Incomplete document' : '', entry.xmlTruncated ? 'Truncated XML' : '',
+      runStatusWords[entry.outcome.status], entry.partialExecution ? 'Partial execution' : '', entry.incomplete ? 'Incomplete document' : '', entry.xmlTruncated ? 'Truncated XML' : '',
       `Batch ${entry.batchNumber || 'unavailable'}, repetition ${entry.iteration}`, entry.context.file ?? entry.context.name,
       `${entry.context.server ?? 'Server unavailable'} / ${entry.context.database}`, new Date(entry.context.startedAt).toLocaleString(), `Source ${entry.sourceKey}`].filter(Boolean).join(' · ') })
 }

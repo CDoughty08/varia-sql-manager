@@ -402,7 +402,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     this.releasePreview(id)
     const view = this.view(id)
     if (view && view.preview?.status === 'loading') {
-      this.set(id, { ...view, preview: { status: 'error', message: 'Preview cancelled.' } })
+      this.set(id, { ...view, preview: { status: 'error', message: 'Preview canceled.' } })
     }
   }
 

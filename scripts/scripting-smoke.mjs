@@ -361,7 +361,7 @@ try {
   await scriptStatus().getByRole('button', { name: 'Cancel scripting', exact: true }).focus()
   await page.keyboard.press('Enter')
   await expect.poll(stubCancels).toEqual([slow.requestId])
-  await expect(scriptStatus()).toHaveText('Scripting cancelled.')
+  await expect(scriptStatus()).toHaveText('Scripting canceled.')
   await expect(explorerTree(page)).toBeFocused()
   await expect(tabs()).toHaveCount(opened)
   await expect(commandBanner()).toHaveCount(0)

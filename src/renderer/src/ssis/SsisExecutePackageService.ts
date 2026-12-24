@@ -822,7 +822,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     // Publishing can synchronously trigger a disconnect, cancellation or window close.
     if (this.blocked() || !this.bound(state) || this.execRequests.get(id) !== requestId || this.get(id)?.cancelRequested
       || this.live(connectionId)?.generation !== launch.generation) {
-      this.finishRefusal(launch, { code: 'CANCELLED', message: 'The start request was cancelled before sending.', retryable: true })
+      this.finishRefusal(launch, { code: 'CANCELLED', message: 'The start request was canceled before sending.', retryable: true })
       return
     }
     try {

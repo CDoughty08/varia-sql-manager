@@ -248,7 +248,7 @@ describe('New Database as a document', () => {
     const running = newDatabase.create(id)
     newDatabase.stop(id)
     expect(api.cancelObjectActions.mock.calls.at(-1)?.[0]).toEqual([executes()[0].requestId])
-    answer.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })
+    answer.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
     expect(await running).toBe(false)
     expect(state()).toMatchObject({ phase: 'ready', error: { code: 'CANCELLED', message: newDatabaseMessages.stopped } })
   })

@@ -724,11 +724,11 @@ export default function ExecuteSqlEditor({
         <span>Open Native SSIS Editor (WinForms)…</span>
       </button>}
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
     </div>
   </div>
 }

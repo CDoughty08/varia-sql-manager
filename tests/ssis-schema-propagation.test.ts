@@ -1,4 +1,6 @@
-import { createElement } from 'react'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -439,5 +441,38 @@ describe('SSIS Studio Downstream Schema Propagation (PR 7A)', () => {
     }))
     expect(singleDrawerHtml).toContain('1 warning')
     expect(singleDrawerHtml).not.toContain('1 warnings')
+  })
+  it.each([true, false])('keeps the focus in the drawer while it asks about hidden changes and goes back (some shown: %s)', async shown => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    const sample = makeSamplePlan(), first = sample.changes[0]!
+    const plan: SsisSchemaPropagationPlanDto = { ...sample, changes: [first, { ...first, changeId: 'second', severity: 'warning' }] }
+    const onApply = vi.fn(), host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => root.render(createElement(SchemaPropagationDrawer, { plan, applying: false, error: '', onApply, onClose: () => {}, onFocusComponent: () => {} })))
+    const button = (name: RegExp) => [...host.querySelectorAll('button')].find(item => name.test(item.textContent ?? ''))!
+    const click = (name: RegExp) => act(async () => { const target = button(name); target.focus(); target.click() })
+    try {
+      await click(/^Warnings?\b/)
+      const box = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+      if (shown) await act(async () => box.click())
+      await click(/^Apply Selected/)
+      expect([!!button(/^Apply Visible Only/), document.activeElement?.textContent]).toEqual([shown, 'Back'])
+      // The second click of a double-click lands on whatever took the button's place.
+      for (const name of [/^Apply Visible Only/, /^Confirm Apply All/]) await act(async () => { button(name)?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })) })
+      expect(onApply).not.toHaveBeenCalled()
+      await click(/^Back$/)
+      expect(document.activeElement).toBe(button(/^Apply Selected/))
+      // A check box that takes the question back keeps the focus.
+      await click(/^Apply Selected/)
+      await act(async () => { box.focus(); box.click() })
+      expect([button(/^Back$/), document.activeElement]).toEqual([undefined, box])
+      expect(onApply).not.toHaveBeenCalled()
+      if (!shown) return
+      await act(async () => box.click())
+      await click(/^Apply Selected/)
+      await click(/^Confirm Apply All/)
+      expect(onApply.mock.calls).toEqual([[[first.changeId, 'second']]])
+    } finally { await act(async () => root.unmount()); host.remove() }
   })
 })

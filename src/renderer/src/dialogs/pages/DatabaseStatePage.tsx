@@ -7,6 +7,7 @@ import type { StatusTone } from '../../../../shared/theme/tones'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import StatusPill from '../../kit/StatusPill'
+import Summary from '../../kit/Summary'
 import type { TakeOfflineDraft } from '../definitions'
 import type { PageProps } from '../ObjectDialog'
 import type { OpenObjectDialog } from '../ObjectDialogService'
@@ -68,7 +69,7 @@ function SessionText({ value }: { value: string | undefined }) {
 export function SessionsDisclosure({ model, name, defaultOpen }: { model: DatabaseStateModel; name: string; defaultOpen: boolean }) {
   if (model.sessionList.length === 0) return null
   return <details className="object-dialog-sessions" open={defaultOpen}>
-    <summary><Icon name="chevron-right" className="object-dialog-twisty" />Sessions in <bdi>{name}</bdi> ({(model.sessions ?? 0).toLocaleString('en-US')})</summary>
+    <Summary>Sessions in <bdi>{name}</bdi> ({(model.sessions ?? 0).toLocaleString('en-US')})</Summary>
     <table className="object-dialog-grid" role="grid" aria-label="Sessions">
       <thead><tr><th scope="col" className="object-dialog-col-session">Session</th><th scope="col">Login</th><th scope="col">Program</th><th scope="col">Host</th>
         <th scope="col" className="object-dialog-col-count">Open transactions</th></tr></thead>

@@ -286,7 +286,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
       <div className="object-diff-toolbar" role="toolbar" aria-label="Object diff actions">
         <div className="object-diff-toolbar-status">
           {busy && <StatusPill size="small" tone="running" label={view.refreshing ? 'Refreshing…' : 'Loading…'} />}
-          {!busy && view.status === 'cancelled' && <StatusPill size="small" tone="neutral" label="Cancelled" />}
+          {!busy && view.status === 'cancelled' && <StatusPill size="small" tone="neutral" label="Canceled" />}
           {!busy && view.status === 'error' && <StatusPill size="small" tone="critical" label="Failed" />}
           {!busy && !hasErrorSide && summary && (
             summary.identical
@@ -393,7 +393,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
           <div className="object-diff-empty">
             <EmptyState
               icon="git-compare"
-              title="Cancelled — no bytes billed"
+              title="Canceled — no bytes billed"
               detail="No billed BigQuery queries were executed. You can retry when ready."
               actions={[{ label: 'Retry', primary: true, run: () => void objectDiff.refresh(documentId) }]}
             />

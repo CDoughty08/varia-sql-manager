@@ -10,7 +10,7 @@ export const derivedLimits = { parallel: 4, retryMs: [1_000, 4_000, 16_000] } as
  *  ran. */
 const refusedBeforeRunning: ReadonlySet<string> = new Set(['BUSY', 'TOO_MANY_REQUESTS'])
 
-const abortError = () => new DOMException('The work was cancelled.', 'AbortError')
+const abortError = () => new DOMException('The work was canceled.', 'AbortError')
 
 /**
  * At most `derivedLimits.parallel` builds run at once across the workbench and

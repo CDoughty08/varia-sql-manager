@@ -82,7 +82,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
     private const long MaxSafeInteger = 9_007_199_254_740_991;
-    private const string CancelledSentence = "The script was cancelled. Remaining batches were not executed.";
+    private const string CancelledSentence = "The script was canceled. Remaining batches were not executed.";
     private const string TimedOutSentence = "The script exceeded its execution timeout. Remaining batches were not executed.";
     /// <summary>SSMS's query-window defaults, run when a tab's session opens. SqlClient's login already sets all but two
     /// (ARITHABORT is OFF and TEXTSIZE -1), but a server's 'user options' can change them, so each is set explicitly. With
@@ -4313,7 +4313,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal const string LostRolledBack = "The SQL session was lost, so SQL Server rolled back its transaction.";
     internal const string LostNothingCommitted = LostRolledBack + " Nothing was committed.";
     internal const string LostWhileCommitting = "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again.";
-    internal const string LostAfterUnfinishedCommit = "The SQL session was lost after a commit that did not finish (it was cancelled or timed out), so it is not known whether that commit took effect. Check the data before running the work again.";
+    internal const string LostAfterUnfinishedCommit = "The SQL session was lost after a commit that did not finish (it was canceled or timed out), so it is not known whether that commit took effect. Check the data before running the work again.";
 
     /// <summary>What a lost session's answer says became of its transaction: SQL Server rolled back what was open, unless a
     /// commit was running (<paramref name="committing"/>) or one sent earlier never answered (<see cref="QuerySession.CommitInDoubt"/>).
@@ -4342,7 +4342,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var cancelJob = args.CancelJob == true;
         // A tab holding a job gets a job answer only: it is asked in the first box, never about its transaction.
         if (keepJob && cancelJob || (keepJob || cancelJob) && args.Transaction is not null)
-            throw new RequestException("INVALID_PARAMS", "A job is left running or cancelled, and its transaction is not asked about.");
+            throw new RequestException("INVALID_PARAMS", "A job is left running or canceled, and its transaction is not asked about.");
         // A re-attach outside the tab's session is in no session the close below sees: it stops following its job (which
         // belongs to another session, or to none), and only Cancel the job cancels it.
         foreach (var query in queries.Values.Where(query => query.SessionId == args.SessionId && query.ReadsOutside))
@@ -4357,7 +4357,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             return await bigQuery.CloseAsync(args.SessionId, args.Transaction, args.AbortOnRefusedCommit ?? true, token, keepJob, cancelJob);
         }
         if ((keepJob || cancelJob) && sessions.ContainsKey(args.SessionId))
-            throw new RequestException("UNSUPPORTED_PROVIDER", "Leaving a job running and cancelling a job apply only to BigQuery queries.");
+            throw new RequestException("UNSUPPORTED_PROVIDER", "Leaving a job running and canceling a job apply only to BigQuery queries.");
         // A rollback is the close itself: SQL Server rolls back what a closed session left open, on its own time. An explicit
         // ROLLBACK would hold this request until the rollback finished, since an attention waits for it too.
         if (args.Transaction == "commit" && sessions.TryGetValue(args.SessionId, out var open)) await CommitAsync(args.SessionId, open, token);

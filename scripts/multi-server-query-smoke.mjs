@@ -391,7 +391,7 @@ try {
 
   // Layer 2 Read-Only Guard blocks DELETE with zero IPC sent and logs READ_ONLY_VIOLATION.
   const callsBeforeBlocked = await application.evaluate(() => globalThis.__multiSmokeCalls.length)
-  await setEditorValue("DELETE FROM dbo.Orders WHERE Status = 'Cancelled';", sqlPane)
+  await setEditorValue("DELETE FROM dbo.Orders WHERE Status = 'Canceled';", sqlPane)
   const guardStrip = crossEngineGuardStrip(sqlPane)
   await expect(guardStrip).toBeVisible()
   await expect(guardStrip).toContainText('Read-only guard')

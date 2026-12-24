@@ -64,11 +64,11 @@ function buildsView(operation: ResultOperation, tabId: string, entry?: EntryKey)
 }
 
 const nouns: Readonly<Record<OperationKind, { readonly doing: string; readonly done: string; readonly cancelled: string }>> = {
-  sort: { doing: 'Sorting', done: 'Sorted', cancelled: 'Sort cancelled. The grid kept its previous order.' },
-  filter: { doing: 'Filtering', done: 'Filtered', cancelled: 'Filter cancelled. The grid kept its previous rows.' },
-  profile: { doing: 'Profiling', done: 'Profiled', cancelled: 'Profile cancelled.' },
-  pivot: { doing: 'Building Pivot of', done: 'Pivot built', cancelled: 'Pivot cancelled.' },
-  compare: { doing: 'Comparing', done: 'Compared', cancelled: 'Comparison cancelled.' }
+  sort: { doing: 'Sorting', done: 'Sorted', cancelled: 'Sort canceled. The grid kept its previous order.' },
+  filter: { doing: 'Filtering', done: 'Filtered', cancelled: 'Filter canceled. The grid kept its previous rows.' },
+  profile: { doing: 'Profiling', done: 'Profiled', cancelled: 'Profile canceled.' },
+  pivot: { doing: 'Building Pivot of', done: 'Pivot built', cancelled: 'Pivot canceled.' },
+  compare: { doing: 'Comparing', done: 'Compared', cancelled: 'Comparison canceled.' }
 }
 
 /** The words the toolbar uses for an operation kind. */

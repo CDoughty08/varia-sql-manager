@@ -65,7 +65,7 @@ function jobBadge(status: JobCardStatus | undefined, cacheHit: boolean | undefin
     case 'timedOut': return { tone: 'critical', icon: 'watch', label: 'Job timed out' }
     case 'commitInDoubt': return { tone: 'critical', icon: 'error', label: 'Commit in doubt' }
     case 'lost': return { tone: 'critical', icon: 'error', label: 'Backend stopped' }
-    case 'cancelled': return { tone: 'warning', icon: 'debug-stop', label: 'Job cancelled' }
+    case 'cancelled': return { tone: 'warning', icon: 'debug-stop', label: 'Job canceled' }
     case 'rolledBack': return { tone: 'warning', icon: 'warning', label: 'Rolled back' }
     case 'completedWithErrors': return { tone: 'warning', icon: 'warning', label: 'Completed with errors' }
     case 'detached': return { tone: 'warning', icon: 'warning', label: 'Left running' }

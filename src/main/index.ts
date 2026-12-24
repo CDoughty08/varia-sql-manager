@@ -420,7 +420,7 @@ async function cancelRecordedJobs(records: readonly JobRecord[]): Promise<Record
         const result = cancelJobsResultSchema.parse(await backend.request('bigquery.cancelJobs', { ...params, project, jobs: chunk.map(record => ({ jobId: record.jobId, ...record.location ? { location: record.location } : {} })), credential }))
         jobs.push(...result.jobs)
       } catch (error) {
-        const message = error instanceof Error ? error.message.slice(0, 1000) : 'The jobs could not be cancelled.'
+        const message = error instanceof Error ? error.message.slice(0, 1000) : 'The jobs could not be canceled.'
         for (const record of chunk) jobs.push({ jobId: record.jobId, cancelled: false, error: message })
       }
     }
@@ -1956,13 +1956,13 @@ app.whenReady().then(async () => {
       if (failed.length) {
         const error = cancel.jobs.find(job => !job.cancelled && job.error)?.error
         const { response: anyway } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
-          type: 'warning', title: 'Delete connection', message: failed.length === 1 ? 'A BigQuery job could not be cancelled.' : `${failed.length} BigQuery jobs could not be cancelled.`,
-          detail: `${listedIds(failed)}${error ? `\n\n${error}` : ''}\n\nDelete Anyway leaves ${failed.length === 1 ? 'it' : 'them'} to BigQuery's job history, where ${failed.length === 1 ? 'it' : 'they'} can be cancelled.`,
+          type: 'warning', title: 'Delete connection', message: failed.length === 1 ? 'A BigQuery job could not be canceled.' : `${failed.length} BigQuery jobs could not be canceled.`,
+          detail: `${listedIds(failed)}${error ? `\n\n${error}` : ''}\n\nDelete Anyway leaves ${failed.length === 1 ? 'it' : 'them'} to BigQuery's job history, where ${failed.length === 1 ? 'it' : 'they'} can be canceled.`,
           buttons: ['Delete Anyway', 'Keep Connection'], defaultId: 1, cancelId: 1, noLink: true, signal
         }), { response: 1, checkboxChecked: false }, true)
-        if (anyway !== 0) throw new Error(`The connection was kept: BigQuery job ${failed.slice(0, 5).join(', ')} could not be cancelled.${notes.length ? ` ${notes.slice(0, 5).join(' ')}` : ''}`)
+        if (anyway !== 0) throw new Error(`The connection was kept: BigQuery job ${failed.slice(0, 5).join(', ')} could not be canceled.${notes.length ? ` ${notes.slice(0, 5).join(' ')}` : ''}`)
       }
-      if (notes.length) await pageDialog((window, signal) => dialog.showMessageBox(window, { type: 'info', title: 'Delete connection', message: 'What became of the cancelled BigQuery jobs:', detail: [...notes.slice(0, 10), ...notes.length > 10 ? [`… and ${notes.length - 10} more`] : []].join('\n\n'), buttons: ['OK'], noLink: true, signal }), { response: 0, checkboxChecked: false }, true)
+      if (notes.length) await pageDialog((window, signal) => dialog.showMessageBox(window, { type: 'info', title: 'Delete connection', message: 'What became of the canceled BigQuery jobs:', detail: [...notes.slice(0, 10), ...notes.length > 10 ? [`… and ${notes.length - 10} more`] : []].join('\n\n'), buttons: ['OK'], noLink: true, signal }), { response: 0, checkboxChecked: false }, true)
     }
     // The records go only once the profile is gone: a failed remove keeps the profile that can still cancel them.
     const removed = await library.remove(id)

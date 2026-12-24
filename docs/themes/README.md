@@ -143,7 +143,8 @@ take effect when those features ship.
 The `charts.*` keys (VS Code's names) color live charts: labels and legends (`charts.foreground`), grid lines
 (`charts.lines`), series (`charts.blue`, `charts.orange`, `charts.green`, `charts.yellow`, `charts.purple` in that order,
 the `chart1` to `chart5` slots) and a stacked chart's "Other" (`charts.gray`). `charts.red` is a status color (a failed
-execution, say), never a series color. Series colors are checked at 3:1 and chart text at 4.5:1 against the editor,
+execution, say), never a series color, and `charts.succeeded` is a succeeded run in the SQL Server Agent and SSIS run
+histories. Series colors are checked at 3:1 and chart text at 4.5:1 against the editor,
 panel, widget and tile backgrounds. Under Windows High Contrast and other forced colors, charts use system colors and
 tell series apart by dashes.
 
@@ -224,6 +225,9 @@ bidirectional-text characters are removed from names, and the window chrome only
   built-ins to the design language: graphite neutrals, one accent hue with status colors far from it, chart colors that
   stay apart for protanopia, deuteranopia and tritanopia and reach 3:1 on the editor, widget and panel backgrounds, NULL
   as muted italics, and a status bar tinted only while a query runs or the backend is down.
+- Text comparisons tint added and removed lines through Monaco's `diffEditor.*` keys, in the results comparison's green and
+  red but fainter: Monaco lays the text tint over the line tint, and comments must keep 4.5:1 on both together. The
+  stronger `diffEditorOverview.*` colors mark the kind where no text sits: the margin's bar and signs, and the overview ruler.
 - Every key default names a slot or another key; no key has a literal default, so a theme recolors everything,
   the docking compass included.
 - State is drawn with the states kit in `src/renderer/src/kit` (empty states, inline errors with Copy details, loading
@@ -261,7 +265,29 @@ bidirectional-text characters are removed from names, and the window chrome only
   and buttons `ui-button`. They share focus, disabled treatment and the control height token. Use
   `data-control-size="dense"` for fields and actions in dense rows, and `data-control-variant="secondary"` for an
   outlined button. Use `primary` for the main action and `icon-button` with a named icon-only action. The containing
-  layout supplies widths, label placement and space for long text.
+  layout supplies widths, label placement and space for long text. Check boxes and radio buttons take the accent from
+  `body`, text links are `link-button`, and a list whose rows stay in view is `kit/ListBox.tsx`: Chromium draws the
+  selection of a native `select` with several rows in its own blue.
+- Dialog headings, bodies and footers start `--varia-space-4` from the edge. Give a dialog's width in a
+  `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width. In every group of actions the
+  button that acts comes first and the one that backs out (**Cancel**, **Close**, **Back** or **Keep Editing**) last; give
+  it `data-autofocus` where a popover should start on it. A dialog over another dims the page by a third of the scrim more, not by a second whole one.
+- The headings of groups inside a page, document or editor share one rule in `styles.css`, in sentence case: add the
+  selector there. Capitals are for the headers of menus and pickers, for tags and for pills. The heading of a `<details>` is
+  `kit/Summary.tsx`, which draws the chevron.
+- The interface uses US spelling (**Canceled**, **color**) and an ellipsis character (…) for a command that asks for more
+  and for work under way. `tests/ui-source.test.ts` checks both, the button order and the disclosures.
+- Focus is one 2 px ring in `focusBorder`, drawn inside a control's edge, where no bar, list or pane can cut it. It lies
+  outside only where a ring inside would touch what it surrounds (check boxes, sliders, color swatches, disclosures,
+  plain text and links, chart plots and their bars, notifications) or vanish in the accent (a `primary` button): the rule
+  for shared controls at the top of `styles.css` lists those buttons, so add a new one there. The current row or cell
+  inside a focused list or grid has a 1 px outline. A selected or pressed
+  state drawn with a fill, border or shadow also needs a rule under forced colors, which repaint them: add its selector to
+  the list at the end of `styles.css`, which gives it `Highlight` with `HighlightText`, or an outline where what is inside
+  has states or colors of its own. A color key keeps its color with `forced-color-adjust: none`.
+  `tests/control-styles.test.ts` checks the ring and finds states without such a rule. A chosen color swatch shows a check
+  mark, or a neutral ring where a mark would not stand out, so it cannot be taken for the focused one. Editors use Monaco's
+  own high-contrast themes under forced colors.
 - Icons come from the registry in `src/shared/icons.ts` ([`icons.md`](../icons.md)): codicons, plus Varia's own stroke
   icons for database objects, drawn on the 16 px grid. Catalogues name icons by registry id, the renderer draws them
   only through `Icon.tsx` (or `codiconClass` where Monaco takes a class), and icons take their color from theme keys

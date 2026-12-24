@@ -119,7 +119,7 @@ describe('PivotService', () => {
     const table = keyAt(results, 't1', 1)
     pivot.open('t1', table)
     pivot.setDraft('t1', { rows: [0], values: [{ aggregate: 'count' }] })
-    vi.mocked(second.pivot).mockImplementationOnce((_spec, o) => new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('Cancelled')))))
+    vi.mocked(second.pivot).mockImplementationOnce((_spec, o) => new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('Canceled')))))
     const built = pivot.run('t1')
     await settle()
     vi.mocked(second.pivot).mock.lastCall![1]!.onProgress!('aggregate', 60)
@@ -128,7 +128,7 @@ describe('PivotService', () => {
     results.operations.cancel('t1')
     await built
     await settle()
-    expect(results.operations.getSnapshot().t1).toMatchObject({ items: [], notice: 'Pivot cancelled.' })
+    expect(results.operations.getSnapshot().t1).toMatchObject({ items: [], notice: 'Pivot canceled.' })
     expect(results.getSnapshot().t1.sets).toHaveLength(3)
   })
   it("closes the builder once its tab's results are gone, as the Compare popover does, and keeps its drafts for the next Pivot…", async () => {
@@ -241,7 +241,7 @@ describe('PivotService', () => {
     const [, second] = run(2, { names: { 0: 'Totals', 1: 'Totals' } })
     pivot.open('t1', keyAt(results, 't1', 1))
     pivot.setDraft('t1', { rows: [0], values: [{ aggregate: 'count' }] })
-    vi.mocked(second.pivot).mockImplementationOnce((_spec, o) => new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('Cancelled')))))
+    vi.mocked(second.pivot).mockImplementationOnce((_spec, o) => new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('Canceled')))))
     const built = pivot.run('t1')
     await settle()
     expect(results.operations.getSnapshot().t1?.items).toMatchObject([{ kind: 'pivot', target: 'Totals (Result 2)' }])
@@ -406,10 +406,10 @@ describe('PivotService', () => {
     await pivoting
     expect(results.getSnapshot().t1.groups[0].pivot).toBe(kept)
     expect(client.released()).toEqual([831])
-    expect(pivot.getSnapshot().tabs.t1).toMatchObject({ running: false, error: 'Building was cancelled, so Pivot of Result 1 still shows its last build.' })
+    expect(pivot.getSnapshot().tabs.t1).toMatchObject({ running: false, error: 'Building was canceled, so Pivot of Result 1 still shows its last build.' })
     // Cancelling a group's first build says nothing: there is no Pivot to keep.
     results.removeEntry('t1', kept.key)
-    vi.mocked(first.pivot).mockImplementationOnce((_spec, o) => new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new ResultError('CANCELLED', 'Cancelled.')))))
+    vi.mocked(first.pivot).mockImplementationOnce((_spec, o) => new Promise((_resolve, reject) => o?.signal?.addEventListener('abort', () => reject(new ResultError('CANCELLED', 'Canceled.')))))
     const firstBuild = pivot.run('t1')
     pivot.cancel('t1')
     await firstBuild
@@ -1240,7 +1240,7 @@ describe('an out-of-date Pivot and Update', () => {
     await updating
     expect(results.getSnapshot().t1.groups[0].pivot).toBe(kept)
     expect(client.released()).toEqual([911])
-    expect(results.getSnapshot().t1.jobNotice).toBe('Building was cancelled, so Pivot of Result 1 still shows its last build.')
+    expect(results.getSnapshot().t1.jobNotice).toBe('Building was canceled, so Pivot of Result 1 still shows its last build.')
     expect(pivot.getSnapshot().building).toEqual({})
     // Still out of date: Update stays offered.
     expect(pivotOutOfDate(results.getSnapshot().t1, results.getSnapshot().t1.groups[0])).toBe(true)
@@ -1768,7 +1768,7 @@ describe("a Pivot following its Table's filters", () => {
     expect(f.group().pivot).toBe(kept)
     expect(f.stale()).toBe(true)
     expect(f.client.released()).toContain(911)
-    expect(f.results.getSnapshot().t1.jobNotice).toBe('Building was cancelled, so Pivot of Result 1 still shows its last build.')
+    expect(f.results.getSnapshot().t1.jobNotice).toBe('Building was canceled, so Pivot of Result 1 still shows its last build.')
     f.results.setCollapsed('t1', new Set([kept.key]))
     f.results.setCollapsed('t1', new Set())
     await wait()
@@ -1874,7 +1874,7 @@ describe("a Pivot following its Table's filters", () => {
     await wait()
     expect(f5.pivot).not.toHaveBeenCalled()
     expect(f.stale()).toBe(true)
-    expect(f.results.getSnapshot().t1.jobNotice).toBe('Building was cancelled, so Pivot of Result 1 still shows its last build.')
+    expect(f.results.getSnapshot().t1.jobNotice).toBe('Building was canceled, so Pivot of Result 1 still shows its last build.')
   })
 
   it("keeps a failed Build Pivot's reason when the Pivot then follows the filters from its own recipe, and marks a followed build", async () => {

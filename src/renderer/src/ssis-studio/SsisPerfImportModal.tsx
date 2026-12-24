@@ -325,7 +325,7 @@ export default function SsisPerfImportModal({
               </select> : <input
                 type="text"
                 aria-label="SSISDB folder"
-                placeholder={catalogLoading ? 'Loading folders...' : 'Folder name'}
+                placeholder={catalogLoading ? 'Loading folders…' : 'Folder name'}
                 value={folderName}
                 onChange={event => setFolderName(event.target.value)}
               />}
@@ -373,7 +373,7 @@ export default function SsisPerfImportModal({
               onClick={() => { void handleLoadRuns() }}
             >
               <Icon name={runsLoading ? 'loading' : 'refresh'} spin={runsLoading} />
-              <span>{runsLoading ? 'Loading Runs...' : 'Fetch Recent Runs'}</span>
+              <span>{runsLoading ? 'Loading Runs…' : 'Fetch Recent Runs'}</span>
             </button>
             {runsLoadedOnce && <span className="ssis-perf-count-hint">
               {runs.length} {runs.length === 1 ? 'execution' : 'executions'} found{runsTruncated ? ' (showing newest)' : ''}
@@ -422,9 +422,6 @@ export default function SsisPerfImportModal({
 
       <div className="connection-footer dialog-footer">
         <div className="dialog-footer-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={guardedClose}>
-          Cancel
-        </button>
         <button
           type="button"
           className="ui-button primary"
@@ -432,7 +429,10 @@ export default function SsisPerfImportModal({
           onClick={() => { void handleImport() }}
         >
           <Icon name={importing ? 'loading' : 'graph-line'} spin={importing} />
-          <span>{importing ? 'Importing...' : 'Import & Overlay Heat Map'}</span>
+          <span>{importing ? 'Importing…' : 'Import & Overlay Heat Map'}</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={guardedClose}>
+          Cancel
         </button>
       </div>
     </div>

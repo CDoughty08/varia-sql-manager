@@ -86,6 +86,9 @@ editorWhitespace.foreground #9298a480 #5c637080|editorBookmark.foreground #8f9cf
 editorBracketHighlight.foreground2 #cd9ff0 #8338b4|editorBracketHighlight.foreground3 #74b4ef #1d68ad
 editorBracketHighlight.foreground4 #dcc06a #7a5c00|editorBracketHighlight.foreground5 #cd9ff0 #8338b4
 editorBracketHighlight.foreground6 #74b4ef #1d68ad|editorBracketHighlight.unexpectedBracket.foreground #f39a9a #b42229
+diffEditor.insertedLineBackground #6fbf8a0a #2e7d4f0a|diffEditor.insertedTextBackground #6fbf8a0f #2e7d4f0f
+diffEditor.removedLineBackground #e667670a #c42b3c0a|diffEditor.removedTextBackground #e667670f #c42b3c0f
+diffEditorOverview.insertedForeground #74d19c #146f3b|diffEditorOverview.removedForeground #f39a9a #b42229
 editorWidget.background #1d2026 #ffffff|editorWidget.foreground #d9dce3 #1c1f26|editorWidget.border #3a404d #d4d8df
 emptyState.foreground #9298a4 #5c6370|emptyState.titleForeground #a3a9b5 #4d5461|emptyState.iconForeground #7f869499 #6b728099
 panel.background #16181d #ffffff|panel.border #262a31 #e3e6eb|panelTitle.background #16181d #ffffff|panelTitle.activeForeground #f5f6f8 #0a0c10
@@ -128,7 +131,7 @@ connection.red #e66767 #c42b3c|connection.orange #e09358 #b45309
 connection.yellow #d8bf5e #8f6b00|connection.green #6fbf8a #2e7d4f|connection.blue #6ea4ea #2563a8|connection.purple #ab95ea #7a4bbf
 connection.default #8d939f #6b7280|connection.favoriteForeground #d8bf5e #8f6b00
 charts.foreground #a3a9b5 #4d5461|charts.lines #262a31 #e3e6eb|charts.canvasDots #2e323a #d4d8df|charts.blue #3987e5 #2a78d6|charts.orange #d95926 #d4581f|charts.green #199e70 #12936a
-charts.yellow #c98500 #a87200|charts.purple #9085e9 #6250d6|charts.red #f39a9a #b42229|charts.gray #8d939f #6b7280`
+charts.yellow #c98500 #a87200|charts.purple #9085e9 #6250d6|charts.red #f39a9a #b42229|charts.succeeded #8f9cff #4453d0|charts.gray #8d939f #6b7280`
 const specSyntax = { keyword: ['#93a4ff', '#3442c2'], operator: ['#9ea6b4', '#575e6b'], predefined: ['#d4a9f2', '#8338b4'], string: ['#9fd4a9', '#2c7440'],
   number: ['#e8b97d', '#965700'], comment: ['#868e9b', '#636a76'], identifier: ['#d9dce3', '#1c1f26'], delimiter: ['#9ea6b4', '#575e6b'] }
 
@@ -156,10 +159,10 @@ describe('built-in themes', () => {
       await expect(JSON.stringify(result.theme, null, 2) + '\n').toMatchFileSnapshot(`fixtures/themes/varia-${type}.resolved.json`)
     }
   })
-  it('have 106 slots, 360 keys and 16 scopes, with an acyclic and complete reference graph', () => {
+  it('have 106 slots, 367 keys and 16 scopes, with an acyclic and complete reference graph', () => {
     expect(paletteSlots).toHaveLength(106)
-    expect(colorKeys).toHaveLength(360)
-    expect(new Set(colorKeys).size).toBe(360)
+    expect(colorKeys).toHaveLength(367)
+    expect(new Set(colorKeys).size).toBe(367)
     expect(sqlScopes).toHaveLength(16)
     expect([...colorKeyOrder].sort()).toEqual([...colorKeys].sort())
     for (const key of colorKeys) {
@@ -174,7 +177,7 @@ describe('built-in themes', () => {
       expect(key.includes('-'), key).toBe(false)
       expect(cssVariable(key)).toBe('--varia-' + key.split('.').join('-'))
     }
-    expect(new Set(colorKeys.map(cssVariable)).size).toBe(360)
+    expect(new Set(colorKeys.map(cssVariable)).size).toBe(367)
     for (const value of Object.values(syntaxDefaults)) expect(isPaletteSlot(value!.slice(1))).toBe(true)
     for (const type of types) for (const slot of paletteSlots) {
       const value = builtinPalettes[type][slot]
@@ -276,7 +279,7 @@ describe('theme resolution', () => {
     for (const type of types) {
       const theme = resolveBuiltin(type)
       expect(isResolvedTheme(theme)).toBe(true)
-      expect(Object.keys(theme.colors)).toHaveLength(360)
+      expect(Object.keys(theme.colors)).toHaveLength(367)
       for (const key of colorKeys) expect(theme.colors[key]).toMatch(/^#[0-9a-f]{6}([0-9a-f]{2})?$/)
       for (const scope of sqlScopes) expect(theme.syntax[scope].foreground).toMatch(/^#[0-9a-f]{6}$/)
     }

@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -243,8 +243,13 @@ try {
       await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('diagnostics.sqlplan')
       // A saved plan owns its whole document area. Query shortcuts leave that document in place.
       await expect(outputPane(page)).toHaveCount(0)
-      await page.keyboard.press(`${mod}+r`)
-      await page.keyboard.press('F6')
+      // Each says why, in a notification that would lie over the end of the plan's properties read below.
+      const queryRequired = toasts(page).filter({ hasText: 'Open a query first.' })
+      for (const key of [`${mod}+r`, 'F6']) {
+        await page.keyboard.press(key)
+        await queryRequired.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+        await expect(queryRequired).toHaveCount(0)
+      }
       await expect(outputPane(page)).toHaveCount(0)
       await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('diagnostics.sqlplan')
       const viewer = planViewer(page), properties = viewer.getByRole('complementary', { name: 'Plan properties' })

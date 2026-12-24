@@ -452,7 +452,7 @@ internal static class SsisActionChecks
         check(new[] { during, failed, rejected, noReturn }.All(result =>
                 result is { ExecutionId: 77, StartDisposition: SsisStartDisposition.Unknown, Error.Retryable: false }
                 && !result.Error.Message.Contains("was not started", StringComparison.Ordinal)
-                && !result.Error.Message.Contains("cancelled that statement", StringComparison.Ordinal)
+                && !result.Error.Message.Contains("canceled that statement", StringComparison.Ordinal)
                 && !JsonSerializer.Serialize(result, Json).Contains("secret", StringComparison.Ordinal))
             && during.Error?.Code == "CANCELLED"
             && JsonSerializer.Serialize(during, Json).Contains("\"startDisposition\":\"unknown\"", StringComparison.Ordinal),

@@ -569,13 +569,13 @@ export class ResultsWorkerCore {
     else if (body.method === 'findRows') this.send({ t: 'findRows', rid, generation, resultId, ids: [...body.ids], ...viewId })
     else if (body.method === 'diffSeek') this.send('partnerOf' in body ? { t: 'diffSeek', rid, generation, resultId, partnerOf: body.partnerOf, ...viewId } : { t: 'diffSeek', rid, generation, resultId, from: body.from, direction: body.direction, ...viewId })
     else if (body.method === 'pivot') {
-      this.diffs.set(rid, { generation, cancelled: false, cancelledText: 'The pivot was cancelled.' })
+      this.diffs.set(rid, { generation, cancelled: false, cancelledText: 'The pivot was canceled.' })
       this.send({
         t: 'pivot', rid, generation, resultId, rows: [...body.rows], ...(body.column === undefined ? {} : { column: body.column }),
         values: body.values.map(value => value.column === undefined ? { aggregate: 'count' as const } : { aggregate: value.aggregate, column: value.column }), ...viewId
       })
     } else {
-      this.diffs.set(rid, { generation, cancelled: false, cancelledText: 'The comparison was cancelled.' })
+      this.diffs.set(rid, { generation, cancelled: false, cancelledText: 'The comparison was canceled.' })
       this.send({
         t: 'diff', rid, generation, resultId, right: body.right, exact: body.exact, context: body.context, ...body.match ? { match: body.match } : {},
         ...body.layout ? { layout: body.layout } : {}, ...body.replaces === undefined ? {} : { replaces: body.replaces },
@@ -805,7 +805,7 @@ export class ResultsWorkerCore {
         const close = this.allocate()
         this.orphanCloses.add(close)
         this.send({ t: 'viewClose', rid: close, generation: sort.key.generation, resultId: sort.key.resultId, viewIds: [view.viewId] })
-        return this.error(sort.id, 'CANCELLED', 'The sort was cancelled.')
+        return this.error(sort.id, 'CANCELLED', 'The sort was canceled.')
       }
       this.post({ type: 'view', id: sort.id, viewId: view.viewId, rows: view.rows, baseRows: view.baseRows, complete: view.complete, approximate: view.approximate, ...(view.filters ? { filters: view.filters } : {}) })
       return
@@ -864,7 +864,7 @@ export class ResultsWorkerCore {
         const close = this.allocate()
         this.orphanCloses.add(close)
         this.send({ t: 'close', rid: close, generation: combine.generation, resultIds: [combined.descriptor.resultId] })
-        return this.error(combine.id, 'CANCELLED', 'The combine was cancelled.')
+        return this.error(combine.id, 'CANCELLED', 'The combine was canceled.')
       }
       this.post({ type: 'combined', id: combine.id, result: combined })
       return

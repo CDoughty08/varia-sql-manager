@@ -276,7 +276,7 @@ describe('View Dependencies service and request', () => {
     expect(service.current).toMatchObject({ id: dialog, selected: child!.node.id, direction: 'usedBy', disconnecting: true })
     expect(service.current?.lost).not.toBe(true)
     expect(service.current?.rows.map(row => row.node.label)).toEqual(['dbo.Orders', 'dbo.OrderSummary', 'dbo.Customers'])
-    expect(service.node(child!.node.id)).toMatchObject({ load: 'error', error: 'The read was cancelled while the server was disconnecting.' })
+    expect(service.node(child!.node.id)).toMatchObject({ load: 'error', error: 'The read was canceled while the server was disconnecting.' })
     const paused = service.current
     service.open(rootNode)
     service.expand(other!.node.id)

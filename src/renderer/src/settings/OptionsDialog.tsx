@@ -838,7 +838,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
               const hasMod = unsavedList.some(def => def.page === row.page.id) || (row.page.id === 'environment.general' && unsavedTheme) || (row.page.id === shortcutsPage && stagedShortcuts > 0)
               return <li key={row.page.id} role="treeitem" aria-label={row.page.title} aria-level={row.level} aria-expanded={row.expandable ? row.expanded : undefined} aria-selected={!showingUnified && row.page.id === page}
                 tabIndex={row.page.id === focusId ? 0 : -1} data-page={row.page.id} data-count={count ? String(count) : undefined} data-modified={hasMod || undefined}
-                style={{ paddingLeft: 4 + (row.level - 1) * 14 }}
+                style={{ paddingLeft: 12 + (row.level - 1) * 14 }}
                 onClick={() => showPage(row.page.id, row.page.id)} onFocus={() => setTreeFocus(row.page.id)}>
                 <span className="options-twisty">{row.expandable && <Icon name="chevron-right" />}</span>{highlight(row.page.title)}
               </li>
