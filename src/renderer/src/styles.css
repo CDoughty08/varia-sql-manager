@@ -1547,7 +1547,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .bigquery-session-foot { display: flex; justify-content: flex-end; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-menu-separatorBackground); }
 @container (max-width: 800px) { .bigquery-session-chip-label { display: none; } }
 /* Both words beside the scope label's room would cut the estimate. */
-@container query-bar (max-width: 980px) { .bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label { display: none; } }
+@container query-bar (max-width: 1100px) { .bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label { display: none; } }
 @container (max-width: 560px) {
   .query-bar[data-bigquery] .query-connection :is(select.ui-field, .query-session-override) { min-width: var(--varia-control); }
 }

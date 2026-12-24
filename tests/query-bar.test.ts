@@ -472,7 +472,7 @@ describe('query bar', () => {
     const roomless = (at: string, own: (selector: string) => boolean) => rules.filter(rule => rule.at.join(' ') === at && own(rule.selector)).map(rule => rule.declarations.map(item => `${item.property}: ${item.value}`).join('; '))
     expect(roomless('@container query-bar (max-width: 860px)', selector => selector.startsWith(crowded))).toEqual(roomless('@container query-bar (max-width: 700px)', () => true))
     expect(roomless('@container query-bar (max-width: 860px)', selector => !selector.startsWith(crowded))).toEqual([])
-    expect(value('.bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label', 'display', ['@container query-bar (max-width: 980px)'])).toBe('none')
+    expect(value('.bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label', 'display', ['@container query-bar (max-width: 1100px)'])).toBe('none')
     // A BigQuery estimate, which shortens for it, stands between them, so no button is after what changes its width.
     const estimate = '.query-bar :is(.bigquery-cost-chip, .bigquery-cost-group)'
     expect(rules.filter(rule => /\.query-bar|\.query-scope|bigquery-cost/.test(rule.selector) && !rule.selector.startsWith(crowded)).flatMap(rule => rule.declarations.filter(item => item.property === 'order').map(item => [rule.at.join(' '), rule.selector, item.value])))

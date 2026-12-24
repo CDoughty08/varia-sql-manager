@@ -523,7 +523,7 @@ try {
     await setQuery(parameterQuery)
     await expect(queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ })).toBeVisible({ timeout: 20000 })
     await expect(queryBar(page).getByRole('status', { name: /^Estimate: Set parameters/ })).toBeVisible({ timeout: 20000 })
-    if (!await queryTransactionChip(page).count()) expect(await queryEstimateCutWidths(page, '≈ 10.00 MiB · < $0.01', [760, 1020])).toEqual([])
+    if (!await queryTransactionChip(page).count()) expect(await queryEstimateCutWidths(page, '≈ 10.00 MiB · < $0.01', [760, 1200])).toEqual([])
     const starts = []
     for (const width of [1120, 1240]) {
       await resizeContent(app, page, width, 700)
