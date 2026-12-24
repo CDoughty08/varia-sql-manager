@@ -135,6 +135,8 @@ jobs:
     # Room for every timed step below (tests/ci-workflow.test.ts) plus the setup before them.
     timeout-minutes: 60
     env:
+      # The Checks run the .NET analyzers; building the same sources again without them saves seconds here.
+      RunAnalyzers: 'false'
       VARIA_TEST_SQL_SERVER: localhost
       VARIA_TEST_SQL_USER: sa
       # A fixed development password is fine here: the container is created for this job, holds no data, and is discarded with the runner.
@@ -243,6 +245,8 @@ jobs:
     # Room for every timed step below (tests/ci-workflow.test.ts) plus the setup before them.
     timeout-minutes: 75
     env:
+      # The Checks run the .NET analyzers; building the same sources again without them saves seconds here.
+      RunAnalyzers: 'false'
       VARIA_TEST_SQL_SERVER: localhost
       VARIA_TEST_SQL_USER: sa
       VARIA_TEST_SQL_PASSWORD: 'Varia_Dev_Pw1!'
@@ -337,6 +341,9 @@ jobs:
     runs-on: windows-latest
     # Room for every timed step below (tests/ci-workflow.test.ts) plus the setup before them.
     timeout-minutes: 45
+    env:
+      # The Checks run the .NET analyzers; building the same sources again without them saves seconds here.
+      RunAnalyzers: 'false'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -375,6 +382,8 @@ jobs:
     # Room for every timed step below (tests/ci-workflow.test.ts) plus the setup before them.
     timeout-minutes: 55
     env:
+      # The Checks run the .NET analyzers; building the same sources again without them saves seconds here.
+      RunAnalyzers: 'false'
       VARIA_TEST_SQL_SERVER: localhost
       VARIA_TEST_SQL_USER: sa
       VARIA_TEST_SQL_PASSWORD: 'Varia_Dev_Pw1!'
@@ -395,20 +404,23 @@ jobs:
           cache: true
           cache-dependency-path: backend/**/packages.lock.json
       - run: npm ci --no-audit --no-fund
-      - name: Build the app and the Release backend
+      - name: Build the app, the Release backend and the published ReadyToRun backend
+        # The publish is as package.yml does it for a release, so the node bench can check it is precompiled and time its
+        # start. It runs beside the build from a source tree of its own, as two builds cannot share one tree's obj folders.
         id: build
-        timeout-minutes: 10
-        run: npm run build:smoke
+        timeout-minutes: 12
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/bench-source"
+          (cd "$RUNNER_TEMP/bench-source" && dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r linux-x64 --self-contained true -p:RestoreLockedMode=true -o "$GITHUB_WORKSPACE/artifacts/bench-backend") > "$RUNNER_TEMP/bench-publish.log" 2>&1 &
+          publish=$!
+          npm run build:smoke
+          wait "$publish" || { cat "$RUNNER_TEMP/bench-publish.log"; exit 1; }
       - name: Prepare the Electron sandbox and display
         id: display
         timeout-minutes: 5
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           command -v xvfb-run || { sudo apt-get update && sudo apt-get install -y xvfb; }
-      - name: Publish the ReadyToRun backend
-        # As package.yml publishes it for a release, so the node bench can check it is precompiled and time its start.
-        timeout-minutes: 5
-        run: dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r linux-x64 --self-contained true -p:RestoreLockedMode=true -o artifacts/bench-backend
       - name: Wait for SQL Server container
         timeout-minutes: 4
         run: node scripts/ci-docker.mjs wait-sql --name varia-sql

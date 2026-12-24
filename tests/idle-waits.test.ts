@@ -203,9 +203,9 @@ describe('idle waits', () => {
       expect(gated(winLayout, 'Release build (SSIS remote host)').sort(), `win32 ${cpus}`).toEqual(['Offline SSIS remote host checks'])
       expect(gated(winLayout, 'Release build (SSIS host)').sort(), `win32 ${cpus}`).toEqual(['Offline SSIS host checks'])
     }
-    // Two chains: the build moved behind the .NET lanes balances them (vitest is the longest lane).
-    expect(plan({ cpus: 4, platform: 'linux' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, 'electron-vite build'] }] })
-    expect(plan({ cpus: 4, platform: 'win32' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, { gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }, 'electron-vite build'] }] })
+    // Two lanes: the type check and the build run behind the .NET lanes, as vitest is the longest lane.
+    expect(plan({ cpus: 4, platform: 'linux' })).toEqual({ all: ['vitest', { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, 'Type check', 'electron-vite build'] }] })
+    expect(plan({ cpus: 4, platform: 'win32' })).toEqual({ all: ['vitest', { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, { gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }, 'Type check', 'electron-vite build'] }] })
     expect(order(plan({ cpus: 4, build: true, platform: 'linux' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS runner', 'Release backend', 'Release script lang host', 'electron-vite build'])
     expect(order(plan({ cpus: 4, build: true, platform: 'win32' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS host', 'Release SSIS runner', 'Release backend', 'Release script lang host', 'electron-vite build'])
     // Varia.Backend, Varia.Ssis.ScriptSdk, and Varia.Ssis.Runner share Varia.Ssis.Core / ScriptSdk and must stay sequenced inside build:smoke.

@@ -139,6 +139,14 @@ describe('CI workflow', () => {
     expect(later.length).toBeGreaterThan(0)
     for (const step of later) expect(step.if, step.name).toMatch(/\(success\(\) \|\| failure\(\)\) && steps\.build\.outcome == 'success' && steps\.display\.outcome == 'success'/)
   })
+  it('runs the .NET analyzers in the Checks only', () => {
+    const yaml = readFileSync('.github/workflows/ci.yml', 'utf8')
+    for (const [name, lines] of yaml.slice(yaml.indexOf('\njobs:')).split(/\n {2}(?=[a-z][\w-]*:\n)/).slice(1).map(job => [job.slice(0, job.indexOf(':')), job] as const)) {
+      if (!/build:smoke|dotnet build/.test(lines)) continue
+      expect(lines.includes("\n      RunAnalyzers: 'false'\n"), name).toBe(true)
+    }
+    expect(yaml.slice(yaml.indexOf('\n  check:\n'), yaml.indexOf('\n  live:\n'))).not.toContain('RunAnalyzers')
+  })
   it("leaves every job room for its timed steps, so a step's own limit is the one that ends it", () => {
     for (const [name, job] of own) {
       const steps = job.steps.reduce((total, step) => total + (step.timeout ?? 0), 0)

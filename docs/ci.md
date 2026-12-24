@@ -136,11 +136,16 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   while its longest job took 10; the median job waited 16 min for a runner (up to 50). Several agent sessions push at
   once, so every job and slot-minute a push adds delays every other run. **Removing whole jobs beats shaving steps.**
 - Packaging runs only for PRs that touch it: packaging every PR had caught nothing CI missed in 232 runs.
-- Main on 2026-11-11 (3 runs, `--workflow ci.yml --workflow release.yml --branch main`): CI 10.8 min wall, 47 Linux +
-  26 Windows + 5 macOS runner-minutes; packaging 14.1 min, 3 + 14 + 4. That was before the fourth Windows smoke shard,
-  which adds one job's setup and `build:smoke` (a few Windows runner-minutes); the next baseline replaces these figures.
-- In `npm run check` on CI the critical path is the vitest chain on Linux, which shares 3 or 4 vCPUs with the .NET chain;
-  speeding up vitest under that contention is the next gain there. On macOS and Windows, which skip typechecking, the
+- Baseline, 2026-12-24 (25 successful runs, `--workflow ci.yml`): 11.9 min wall, 67 Linux + 39 Windows + 9 macOS
+  runner-minutes. PR jobs, p50/p90 min: Benchmarks 10.5/13.1, Smoke Windows 10.5/11.9 and Linux 9.7/11.2, Check Linux
+  9.7/13.7 and Windows 8.1/9.5, Live 8.8/9.7 and 7.8/8.9. Packaging takes 14.1 min: 3 + 14 + 4 runner-minutes.
+- One run's job times say little: the same job took 30% longer on one runner than on another the same day. To compare two
+  `npm run check` layouts, run both at once on one Linux machine, each under `taskset` on 4 CPUs of its own with
+  `CI=true`, then swap the CPUs. Starting vitest beside the .NET lanes rather than after tsc took 454 against 477 s and
+  365 against 382 s that way.
+- The benchmarks' setup (`build:smoke` and the ReadyToRun publish) takes about 2 min side by side, 3 one after the other.
+- In `npm run check` on CI the critical path on Linux is vitest, which shares 4 vCPUs with the .NET chain; speeding up
+  vitest under that contention is the next gain there. On macOS and Windows, which skip typechecking, the
   electron-vite build and the pure-managed suites, it is the .NET chain: the Release build, then the offline checks (134
   to 279 s with the current weights in December 2026).
 - Most of an offline .NET run used to be waiting, not work (`VARIA_TEST_SLOW_MS=300` found about 64 s of 75.6 s in
@@ -149,10 +154,11 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 ## Mechanisms in place
 
 - `scripts/check.mjs` runs tsc, the electron-vite build, vitest, and the .NET build followed by the offline checks and the
-  Release-backend vitest files as concurrent lanes: all at once with 8 or more CPUs, two chains side by side on CI's 3 and
-  4 vCPU runners (all at once starved macOS until time-bounded tests failed). On CI runners with fewer than 8 CPUs,
+  Release-backend vitest files as concurrent lanes: all at once with 8 or more CPUs, vitest beside one chain of the rest on
+  CI's 3 and 4 vCPU runners (all at once starved macOS until time-bounded tests failed). On CI runners with fewer than 8 CPUs,
   `VITEST_MAX_WORKERS` is capped (`Math.ceil(cpus / 2)`, capped below `cpus`) so vitest and the .NET lanes do not
-  oversubscribe the runner. The electron-vite build runs after the .NET chain, not after vitest. Windows and macOS `Check`
+  oversubscribe the runner. The type check and the electron-vite build run after
+  the .NET lanes, not before vitest, as vitest is the longest lane. Windows and macOS `Check`
   skip tsc and electron-vite build (`VARIA_CHECK_SKIP=typecheck,build`) and run the OS-sensitive scope (`VARIA_CHECK_SCOPE=os`):
   all OS/main/FS/scripts/process/sidecar Vitest files (`scripts/vitest-scope.mjs`) and all OS/FS/ICU/process/crypto/network
   offline .NET suites (`OfflineSuites.PureManaged` + packed pass run on Linux and locally). Linux `Check` runs 100% of every
@@ -186,6 +192,10 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - `scripts/fixtures/explorer-tree.mjs` (`findExplorerRow`) checks rendered rows synchronously and scans virtualized overflowed
   trees immediately instead of waiting 2 s before scrolling, saving over 5 runner-minutes per PR in `object-actions-smoke`
   and `explorer-smoke`.
+- The .NET analyzers run in `Check` only. The live, smoke and benchmark jobs set `RunAnalyzers=false`, which MSBuild reads
+  from the environment: each builds the same sources again only to run them.
+- `bench-linux` publishes its ReadyToRun backend beside `build:smoke`, from a git worktree of its own, because two builds
+  cannot share one tree's `obj` folders.
 - `npm run build:smoke` prepares Electron in parallel with the Release backend and electron-vite builds
   (`scripts/check.mjs --build`).
 - Linux jobs that need SQL Server (`live`, `smoke-linux`, `bench-linux`) start the Docker pull and container boot detached
@@ -215,9 +225,8 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 Savings are estimates checked against CI logs. "Owner" marks changes that contradict a rule
 in CLAUDE.md, which the owner decides.
 
-1. **Refresh `suiteSeconds` after the `explorer-tree.mjs` fix and consider consolidating tiny smoke suites** (S). With
-   the 2 s pre-scroll wait removed, `object-actions-smoke` and `explorer-smoke` drop sharply; re-measure via CI logs and
-   rebalance `scripts/smoke-shards.mjs`. Merging sibling 5–12 s suites removes ~3–5 s of Electron cold-start/close per merge.
+1. **Consolidate tiny smoke suites** (S). Merging sibling 5–12 s suites removes ~3–5 s of Electron cold-start/close per
+   merge.
 2. **Split `ScriptingLiveChecks` (145 s) in Live group 1** (M). It is 66% of Live group 1; splitting it lets all three
    live groups drop under 200 s.
 3. **Shorten the heaviest OS-scope suites** (S to M each). On macOS and Windows the offline checks are on Check's
@@ -244,7 +253,7 @@ Considered and rejected (do not re-propose without new numbers):
   throttle of non-pooled opens: under `offline-stress.mjs`, 5 to 7 of 15 copies crashed with "Timeout attempting to open
   the connection". The checks assert only that the failure is retryable, which both forms are.
 - **One shard per OS.** Makes 12 to 13 min jobs and smoke the critical path; three shards per platform keep every shard
-  within the 420-second shard budget (about 1,215 s on Linux, 1,197 s on Windows).
+  within the 480-second shard budget (about 1,363 s on Linux, 1,349 s on Windows).
 - **Build once and fan out artifacts.** Needs `needs:` and adds 1 to 3 min of serial wall time before the smoke shards,
   the critical path, to save about 2 runner-min.
 - **Caching `node_modules` or the Electron download.** `npm ci` from the npm cache takes 4 to 8 s on Linux; the 637 MB tree
@@ -312,7 +321,7 @@ Considered and rejected (do not re-propose without new numbers):
   smoke. A check more than 10 s slower on Windows usually runs out a timeout.
 - **Keep the tables current.** After adding or changing a smoke or live suite, copy its CI seconds (each shard's
   summary, each `Live suite name: n s` line) into `suiteSeconds` (Linux and Windows) or `LiveGroups.Suites`. Both budget
-  checks trust those tables: each smoke shard has 420 s (`shardBudgetSeconds`) and each live group has 360 s
+  checks trust those tables: each smoke shard has 480 s (`shardBudgetSeconds`) and each live group has 360 s
   (`LiveGroups.BudgetSeconds`), and the per-suite watchdog (four times the weight, at least 300 s) rises with a weight.
   When a run skipped a suite (no SQL endpoint), keep its existing weight.
 - **Write down the numbers.** A CI change records before and after numbers from `scripts/ci-timings.mjs`
