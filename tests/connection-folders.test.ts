@@ -996,6 +996,21 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       const cancelCreate = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel')!
       await act(async () => cancelCreate.click())
 
+      // Renaming a folder to a name another has is refused the same way, under the field.
+      act(() => { workbench.connectionFolders.createFolder('Reports') })
+      const renameBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Rename folder Reports"]')!
+      await act(async () => renameBtn.click())
+      const renameInput = host.querySelector<HTMLInputElement>('input[aria-label="Rename folder Reports"]')!
+      await act(async () => { setNativeValue(renameInput, 'production') })
+      await act(async () => renameInput.closest('.connect-folder-rename')!.querySelector<HTMLButtonElement>('.primary')!.click())
+      const renameRefusal = renameInput.closest('.connect-folder-rename')!.querySelector('[role="alert"]')!
+      expect([renameRefusal.textContent, renameRefusal.getAttribute('data-tone')]).toEqual(['A folder with this name already exists.', 'warning'])
+      expect([renameInput.getAttribute('aria-describedby'), renameInput.getAttribute('aria-invalid')]).toEqual([renameRefusal.id, 'true'])
+      expect(workbench.connectionFolders.getSnapshot().folders.map(f => f.name)).toEqual(['Production', 'Reports'])
+      const cancelRename = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel')!
+      await act(async () => cancelRename.click())
+      act(() => { workbench.connectionFolders.deleteFolder(workbench.connectionFolders.getSnapshot().folders[1]!.id) })
+
       // 2. Typing a new unsaved server and choosing a folder keeps it in draft (NOT persisted yet!)
       const serverInput = host.querySelector<HTMLInputElement>('#connect-server')!
       await act(async () => { setNativeValue(serverInput, 'draft-only-server') })
@@ -1260,6 +1275,39 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
         expect(fixture.api.cancelConnectionRequests).toHaveBeenCalledTimes(choice === 'cancel' ? 0 : 1)
       }
       release()
+    } finally {
+      fixture.dispose()
+    }
+  })
+
+  it.each(['keep-tabs', 'close-query-tabs'] as const)('disconnects every server of a folder whose queries are open: %s', async choice => {
+    const fixture = workbenchFixture({ startupReady: Promise.resolve() })
+    const uuid = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
+    try {
+      await fixture.settings.load()
+      fixture.api.push(readyBackend(1))
+      await fixture.commands.execute('explorer.groupConnectionsByFolder', undefined, 'api')
+      fixture.connectionFolders.createFolder('Batch', folderAId)
+      const auth = { principal: { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' } }
+      const queries = [1, 2, 3].map(value => {
+        const options = { server: `srv-${value}`, database: 'master', authentication: 'windows' as const, trustServerCertificate: true }, targetId = uuid(value), connectionId = uuid(value + 10)
+        fixture.connections.accept({ id: connectionId, targetId, server: options.server, database: 'master', serverVersion: '16.0', generation: 1, authentication: auth }, options, targetId, auth, fixture.connections.beginConnect(options, 1, targetId)!)
+        fixture.connectionFolders.assignConnection(connectionFolderMemberKey({ options }), folderAId)
+        const query = fixture.documents.create(`${options.server}.sql`, 'SELECT 1', 'master', connectionId)
+        fixture.documents.update(query.id, { targetId })
+        return query.id
+      })
+      const node = fixture.explorer.menuNode(fixture.explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'connectionFolder')!.id)!
+      const disconnecting = fixture.commands.execute('explorer.disconnectFolder', { target: { kind: 'explorer', node } }, 'api')
+      await vi.waitFor(() => expect(fixture.disconnectPrompts.getSnapshot()).toBeDefined())
+      const asked = fixture.disconnectPrompts.getSnapshot()!
+      fixture.disconnectPrompts.answer(asked.promptId, choice)
+      await disconnecting
+      // The first server's tabs changed when it left: the others' review is still good.
+      expect([1, 2, 3].map(value => fixture.connectionTargets.get(uuid(value))?.lifecycle.state)).toEqual(['disconnected', 'disconnected', 'disconnected'])
+      expect(fixture.notifications.getSnapshot().visible.filter(item => item.severity !== 'info')).toEqual([])
+      expect(queries.map(query => fixture.documents.get(query) && 'open')).toEqual(queries.map(() => choice === 'keep-tabs' ? 'open' : undefined))
+      expect(queries.map(query => fixture.documents.get(query)?.connectionId)).toEqual([undefined, undefined, undefined])
     } finally {
       fixture.dispose()
     }

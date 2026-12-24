@@ -197,6 +197,13 @@ describe('H34: App & DockWorkspace isolate unrelated store emissions and resize 
     // Child slices (Toasts / DocumentTab / GlobalErrorBanners) updated without re-rendering App root.
     expect(mounted.host.textContent).toContain('Toast 9')
     expect(appRenders).toBe(baseline)
+
+    // The status bar's bell goes with the last toast: the focus it had is the active document's, not the page's.
+    const focusActive = vi.spyOn(f.documents, 'focusActive').mockImplementation(() => {})
+    act(() => { mounted.host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await act(async () => { while (f.notifications.getSnapshot().visible.length) f.notifications.dismiss(f.notifications.getSnapshot().visible[0]!.id) })
+    expect(mounted.host.querySelector('.notification-bell')).toBeNull()
+    expect(focusActive).toHaveBeenCalledOnce()
   })
 
   it('skips re-rendering DockWorkspace on theme/shell unrelated emissions and on memoized identical pane slots', async () => {

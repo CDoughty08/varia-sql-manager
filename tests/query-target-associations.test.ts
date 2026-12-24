@@ -76,6 +76,24 @@ describe('exact query target associations', () => {
     await targets.changeConnection(server.id, undefined)
     expect(notice(server)).toBe('restarted')
   })
+  it('still names it when the server comes back merged into an equal one, or on a replaced connection', () => {
+    const { documents, targets, handle } = fixture()
+    const notices = [['disconnected', 'disconnected'], ['lost', 'lost'], [undefined, 'restarted']] as const
+    const merged = notices.map(([sessionNotice]) => {
+      const query = documents.create('merged.sql', '', 'Orders')
+      documents.update(query.id, { targetId: id(2), attachWanted: true, sessionNotice })
+      return query
+    })
+    targets.coalesceTarget(id(2), id(1), handle)
+    expect(merged.map(query => documents.get(query.id))).toEqual(notices.map(([, sessionNotice]) => expect.objectContaining({ targetId: id(1), connectionId: handle, sessionNotice })))
+    const replaced = notices.map(([sessionNotice]) => {
+      const query = documents.create('replaced.sql', '', 'Orders')
+      documents.update(query.id, { connectionId: id(30), sessionNotice })
+      return query
+    })
+    targets.retarget(id(30), handle)
+    expect(replaced.map(query => documents.get(query.id))).toEqual(notices.map(([, sessionNotice]) => expect.objectContaining({ connectionId: handle, sessionNotice })))
+  })
   it('never infers an association or remembered database from a matching legacy server name', async () => {
     const { documents, targets, connections, handle } = fixture()
     const query = documents.create('legacy.sql', '', 'OldDatabase')

@@ -3,12 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import ConnectDialog from '../src/renderer/src/ConnectDialog'
+import type { ConnectIncomingRequest } from '../src/renderer/src/connect-form'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ConnectionLibrary } from '../src/shared/connections'
 import type { BigQueryConnectionOptions, ProviderConnectionOptions, VariaApi } from '../src/shared/contracts'
 import type { BigQueryConnectionProfile, BigQueryProfileInput } from '../src/shared/bigquery-connections'
-import { connectionDefaults } from '../src/shared/connections'
+import { connectionDefaults, connectionKey } from '../src/shared/connections'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -25,7 +26,7 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
   const api = {
     loadConnectionLibrary: vi.fn<VariaApi['loadConnectionLibrary']>(async () => ({ ok: true, value: { library: sql, savedPasswords: [], windowsIdentity: 'DOMAIN\\reader', passwordStorage: { available: true }, bigQuery: { profiles: bigQuery } } })),
     saveConnectionProfile: vi.fn<VariaApi['saveConnectionProfile']>(async value => {
-      const input = value as BigQueryProfileInput, existing = bigQuery.find(profile => profile.id === input.id)
+      const input = value as BigQueryProfileInput, existing = bigQuery.find(profile => input.id ? profile.id === input.id : connectionKey(profile.options) === connectionKey(input.options))
       const saved: BigQueryConnectionProfile = { id: existing?.id ?? id(70), options: input.options, favorite: input.favorite ?? existing?.favorite ?? false, ...input.saved ? { saved: true } : {}, autoReconnect: input.autoReconnect }
       bigQuery = existing ? bigQuery.map(profile => profile === existing ? saved : profile) : [...bigQuery, saved]
       return { ok: true, value: { library: sql, savedPasswords: [], bigQuery: { profiles: bigQuery } } }
@@ -49,7 +50,8 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
   const onConnected = vi.fn<ComponentProps<typeof ConnectDialog>['onConnected']>(async () => {}), onClose = vi.fn()
   const theme = { ...workbench.theme, getSnapshot: () => workbench.theme.state, subscribe: () => () => {}, accent: (color?: string) => color }
   const renderer = { ...workbench, platform: 'win32', theme } as unknown as Workbench
-  await act(async () => root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement(ConnectDialog, { initial: setup.initial ?? connectionDefaults('win32'), initialEngine: setup.initialEngine, onConnected, onClose }) })))
+  const render = (incomingRequest?: ConnectIncomingRequest) => act(async () => root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement(ConnectDialog, { initial: setup.initial ?? connectionDefaults('win32'), initialEngine: setup.initialEngine, incomingRequest, onConnected, onClose }) })))
+  await render()
   cleanups.push(() => {
     act(() => root.unmount()); workbench.dispose(); host.remove()
     if (original) Object.defineProperty(window, 'varia', original)
@@ -72,7 +74,7 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
   }
   const serverType = () => $<HTMLButtonElement>('#connect-server-type [aria-checked="true"]')?.dataset.value
   const setServerType = async (type: 'sqlserver' | 'bigquery') => { await act(async () => $<HTMLButtonElement>(`#connect-server-type [data-value="${type}"]`)!.click()) }
-  return { ...workbench, host, $, button, click, set, serverType, setServerType, api, connect: workbench.api.connect, onConnected, onClose, library: () => bigQuery, text: () => document.body.textContent ?? '' }
+  return { ...workbench, host, request: render, $, button, click, set, serverType, setServerType, api, connect: workbench.api.connect, onConnected, onClose, library: () => bigQuery, text: () => document.body.textContent ?? '' }
 }
 
 describe('Connect dialog: BigQuery', () => {
@@ -262,7 +264,7 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.api.discoverDatabases).toHaveBeenLastCalledWith({ provider: 'bigquery', project: 'varia-beta', authentication: 'gcloud' }, expect.objectContaining({ requestId: expect.any(String) }))
     await vi.waitFor(() => expect([...view.host.querySelectorAll('#bq-datasets option')].map(option => (option as HTMLOptionElement).value)).toEqual(['sales', 'staging']))
     await view.set('#connect-bq-dataset', 'sales')
-    expect(view.host.textContent).toContain('sales is in EU.')
+    expect(view.host.textContent).toContain('2 datasets available. This dataset is in EU.')
   })
 
   it('connects through the connection owner with BigQuery\'s options and no password, then hands the receipt on', async () => {
@@ -308,6 +310,72 @@ describe('Connect dialog: BigQuery', () => {
     await view.click('Remove saved varia-alpha')
     expect(view.api.removeConnectionProfile).toHaveBeenCalledWith(profile.id)
     expect(view.library()).toEqual([])
+  })
+
+  it("keeps a saved label with its project, and takes a Reconnect request's own", async () => {
+    const saved = (value: number, project: string, displayName: string): BigQueryConnectionProfile => ({ id: id(value), options: { provider: 'bigquery', project, authentication: 'gcloud', displayName }, favorite: true, autoReconnect: 'inherit' })
+    const view = await mount({ bigQuery: [saved(1, 'varia-alpha', 'Alpha'), saved(2, 'varia-beta', 'Beta'), { ...saved(3, 'varia-alpha', 'Alpha sales'), options: { ...saved(3, 'varia-alpha', 'Alpha sales').options, dataset: 'sales' } }], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    const name = () => view.$<HTMLInputElement>('#connect-name')!.value
+    const names = () => view.library().map(profile => profile.options.displayName)
+    await view.set('#connect-bq-project', 'varia-alpha')
+    await view.set('#connect-name', 'New alpha')
+    // Closing asks about the entry the settings typed by hand name.
+    await view.click('Cancel')
+    expect(document.body.querySelector('.sub-dialog')?.textContent).toContain('Save changes to Alpha?')
+    await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(item => item.textContent === 'Cancel')!.click())
+    const row = [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.querySelector('strong')?.textContent === 'Alpha')!
+    await act(async () => row.click())
+    await view.set('#connect-name', 'New alpha')
+    await view.click('Save')
+    await view.set('#connect-bq-dataset', 'sales')
+    expect(name()).toBe('Alpha sales')
+    await view.click('Save')
+    await view.set('#connect-bq-dataset', '')
+    await view.set('#connect-bq-project', 'varia-beta')
+    expect(name()).toBe('Beta')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect(name()).toBe('New alpha')
+    expect(names()).toEqual(['New alpha', 'Beta', 'Alpha sales'])
+    // A Reconnect request is another connection's form, whatever was edited here for the same project.
+    await view.set('#connect-name', 'Edited')
+    await view.request({ seq: 1, kind: 'reconnect', reconnecting: id(90), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName: 'On the server' } })
+    await view.click("Don't Save")
+    expect(name()).toBe('On the server')
+    await view.set('#connect-bq-project', 'varia-beta')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect(name()).toBe('On the server')
+  })
+
+  it('has a line for what each list says, tall enough for all of it, and warns when one is refused or cannot load', async () => {
+    const view = await mount({ initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    const row = (field: string) => view.$(field)!.closest('.property-row')!.nextElementSibling!
+    const note = (field: string) => { const item = row(field).querySelector('.field-note')!; return [item.textContent, item.getAttribute('data-tone'), !!item.querySelector('[data-icon="warning"]')] }
+    const room = (field: string) => [...row(field).querySelectorAll('.connect-note-space > [data-note]')].map(item => item.getAttribute('data-note'))
+    const fields = ['#connect-bq-project', '#connect-bq-dataset']
+    for (const field of fields) expect([row(field).className, note(field)]).toEqual(['property-row connect-note-row', ['', null, false]])
+    await view.set('#connect-bq-project', 'BAD Project!')
+    expect(note('#connect-bq-project')).toEqual(['Enter a Google Cloud project id.', 'warning', true])
+    expect(view.$('#connect-bq-project')!.getAttribute('aria-describedby')).toBe(row('#connect-bq-project').querySelector('.field-note')!.id)
+    expect(room('#connect-bq-project')).toContain('Enter a Google Cloud project id.')
+    await view.set('#connect-bq-project', 'varia-alpha')
+    view.api.bigQueryProjects.mockResolvedValueOnce({ ok: true, value: { projects: [] } })
+    await view.click('Load projects')
+    expect(note('#connect-bq-project').slice(1)).toEqual([null, false])
+    expect(room('#connect-bq-project')).toContain(note('#connect-bq-project')[0])
+    view.api.bigQueryProjects.mockResolvedValueOnce({ ok: false, error: 'Access denied.' })
+    await view.click('Load projects')
+    expect(note('#connect-bq-project')).toEqual(['Could not load projects: Access denied. You can type a project id.', 'warning', true])
+    view.api.discoverDatabases.mockResolvedValueOnce({ ok: true, value: [] })
+    await view.click('Load datasets')
+    expect(note('#connect-bq-dataset').slice(1)).toEqual([null, false])
+    expect(room('#connect-bq-dataset')).toContain(note('#connect-bq-dataset')[0])
+    view.api.discoverDatabases.mockResolvedValueOnce({ ok: false, error: 'Access denied.' })
+    await view.click('Load datasets')
+    expect(note('#connect-bq-dataset')).toEqual(['Could not load datasets: Access denied. You can type a dataset name.', 'warning', true])
+    // The same failure where Browse lists the projects.
+    view.api.bigQueryProjects.mockResolvedValueOnce({ ok: false, error: 'Access denied.' })
+    await view.click('Browse')
+    expect(view.host.querySelector('#connection-sources .field-note[data-tone="warning"]')?.textContent).toContain('Could not load projects')
   })
 
   it('asks before closing a new BigQuery connection that was filled in and never saved', async () => {

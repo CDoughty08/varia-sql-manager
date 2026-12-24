@@ -5,6 +5,7 @@ import { bigQueryAuthenticationLabels, bigQueryKeyFileLabels } from '../../share
 import { bigQueryLimits } from '../../shared/connections'
 import { z } from 'zod'
 import Icon from './Icon'
+import { LoadStatus, noLoadNote, NoteSpace, type LoadNote, type RoomFor } from './connect-notes'
 import { advancedCostPrompt, advancedCostThreshold, parseCostThreshold, shownCostThreshold, bigQueryCredentialReady, bigQueryFormOptions, bigQueryReady, byteUnits, joinBytes, mergeProjects, projectError, splitBytes, type ByteUnit } from './bigquery-connect-form'
 
 /** Location's choices: Automatic (the dataset's), the multi-regions, then common regions. Any other a profile names is
@@ -13,6 +14,16 @@ export const bigQueryLocations = ['US', 'EU', 'us-central1', 'us-east1', 'us-eas
   'europe-west1', 'europe-west2', 'europe-west3', 'europe-west4', 'europe-north1', 'asia-east1', 'asia-northeast1', 'asia-south1', 'asia-southeast1', 'australia-southeast1'] as const
 /** projects.list pages Load projects reads at most (1,000 projects each). */
 const maxProjectPages = 10
+const projectsLoading = 'Loading projects…'
+const noProjects = 'This account sees no projects. You can type a project id.'
+const firstProjects = (count: number) => `The first ${count} projects are listed. You can type another id.`
+const datasetsLoading = 'Loading datasets…'
+const noDatasets = 'This account sees no datasets here. You can type a name.'
+const datasetsListed = (count: number) => `${count} ${count === 1 ? 'dataset' : 'datasets'} available.`
+const datasetPlace = (location: string) => `This dataset is in ${location}.`
+/** The room each field's line keeps; only a failure's words need more. */
+const projectNotes: readonly RoomFor[] = [projectsLoading, noProjects, firstProjects(maxProjectPages * 1000), [projectError('-')!, 'icon']]
+const datasetNotes: readonly RoomFor[] = [datasetsLoading, noDatasets, `${datasetsListed(1000)} ${datasetPlace([...bigQueryLocations].sort((a, b) => b.length - a.length)[0])}`]
 
 /** The account line: who Google will sign in as, before connecting (bigquery.account). */
 export type AccountState = { state: 'idle' } | { state: 'checking' } | { state: 'ok'; account: BigQueryAccount } | { state: 'failed'; error: string }
@@ -32,10 +43,10 @@ export function useBigQueryLists(options: BigQueryConnectionOptions, alive: { re
   const [account, setAccount] = useState<AccountState>({ state: 'idle' })
   const [projects, setProjects] = useState<BigQueryProject[]>([])
   const [projectsBusy, setProjectsBusy] = useState(false)
-  const [projectsNote, setProjectsNote] = useState('')
+  const [projectsNote, setProjectsNote] = useState<LoadNote>(noLoadNote)
   const [datasets, setDatasets] = useState<DatabaseInfo[]>([])
   const [datasetsBusy, setDatasetsBusy] = useState(false)
-  const [datasetsNote, setDatasetsNote] = useState('')
+  const [datasetsNote, setDatasetsNote] = useState<LoadNote>(noLoadNote)
   const [datasetsDetails, setDatasetsDetails] = useState<ErrorDetails>()
   const accountRequest = useRef(0), projectsRequest = useRef(0), datasetsRequest = useRef(0)
   const datasetsId = useRef<string | undefined>(undefined)
@@ -65,51 +76,51 @@ export function useBigQueryLists(options: BigQueryConnectionOptions, alive: { re
   async function loadProjects() {
     const from = current.current, request = ++projectsRequest.current
     if (!bigQueryCredentialReady(from)) return
-    setProjectsBusy(true); setProjectsNote('')
+    setProjectsBusy(true); setProjectsNote(noLoadNote)
     try {
       let listed: BigQueryProject[] = [], pageToken: string | undefined, pages = 0
       do {
         const result = await window.varia.bigQueryProjects({ ...credential(from), ...pageToken ? { pageToken } : {} })
         if (!alive.current || request !== projectsRequest.current) return
         // The failure's note stays: no summary of the pages listed before it replaces it.
-        if (!result.ok) { setProjectsNote('Could not load projects: ' + result.error + ' You can type a project id.'); return }
+        if (!result.ok) { setProjectsNote({ text: 'Could not load projects: ' + result.error + ' You can type a project id.', failed: true }); return }
         listed = mergeProjects(listed, result.value.projects)
         setProjects(listed)
         pageToken = result.value.nextPageToken
       } while (pageToken && ++pages < maxProjectPages)
-      if (alive.current && request === projectsRequest.current && listed.length) setProjectsNote(pageToken ? `The first ${listed.length} projects are listed. Type a project id to use another.` : '')
-      else if (alive.current && request === projectsRequest.current && !pageToken) setProjectsNote(current => current || 'This account sees no projects. You can type a project id.')
+      if (alive.current && request === projectsRequest.current && listed.length) setProjectsNote(pageToken ? { text: firstProjects(listed.length) } : noLoadNote)
+      else if (alive.current && request === projectsRequest.current && !pageToken) setProjectsNote({ text: noProjects })
     } catch (reason) {
-      if (alive.current && request === projectsRequest.current) setProjectsNote('Could not load projects: ' + (reason instanceof Error ? reason.message : 'the request failed.') + ' You can type a project id.')
+      if (alive.current && request === projectsRequest.current) setProjectsNote({ text: 'Could not load projects: ' + (reason instanceof Error ? reason.message : 'the request failed.') + ' You can type a project id.', failed: true })
     } finally { if (alive.current && request === projectsRequest.current) setProjectsBusy(false) }
   }
   async function loadDatasets() {
     const from = current.current
     if (datasetsBusy || !bigQueryReady(from)) return
     let options: BigQueryConnectionOptions
-    try { options = bigQueryFormOptions({ ...from, displayName: undefined, color: undefined, environment: undefined }) } catch (reason) { setDatasetsNote(reason instanceof Error ? reason.message : 'Check the connection settings.'); return }
+    try { options = bigQueryFormOptions({ ...from, displayName: undefined, color: undefined, environment: undefined }) } catch (reason) { setDatasetsNote({ text: reason instanceof Error ? reason.message : 'Check the connection settings.', failed: true }); return }
     const key = datasetsKey(from), request = ++datasetsRequest.current, requestId = crypto.randomUUID()
     datasetsId.current = requestId
-    setDatasetsBusy(true); setDatasetsNote(''); setDatasetsDetails(undefined)
+    setDatasetsBusy(true); setDatasetsNote(noLoadNote); setDatasetsDetails(undefined)
     try {
       const result = await window.varia.discoverDatabases(options, { requestId })
       if (!alive.current || request !== datasetsRequest.current) return
       datasetsLoaded.current = key
-      if (!result.ok) { setDatasetsNote('Could not load datasets: ' + result.error + ' You can type a dataset name.'); setDatasetsDetails(result.details); return }
+      if (!result.ok) { setDatasetsNote({ text: 'Could not load datasets: ' + result.error + ' You can type a dataset name.', failed: true }); setDatasetsDetails(result.details); return }
       setDatasets(result.value)
-      setDatasetsNote(result.value.length ? `${result.value.length} ${result.value.length === 1 ? 'dataset' : 'datasets'} available.` : 'This project has no datasets this account can see. You can still type a dataset name.')
+      setDatasetsNote({ text: result.value.length ? datasetsListed(result.value.length) : noDatasets })
     } catch (reason) {
-      if (alive.current && request === datasetsRequest.current) { datasetsLoaded.current = key; setDatasetsNote('Could not load datasets: ' + (reason instanceof Error ? reason.message : 'the request failed.')) }
+      if (alive.current && request === datasetsRequest.current) { datasetsLoaded.current = key; setDatasetsNote({ text: 'Could not load datasets: ' + (reason instanceof Error ? reason.message : 'the request failed.') + ' You can type a dataset name.', failed: true }) }
     } finally {
       if (datasetsId.current === requestId) datasetsId.current = undefined
       if (alive.current && request === datasetsRequest.current) setDatasetsBusy(false)
     }
   }
   /** Test Connection's answer is the project's datasets too. */
-  function showDatasets(values: DatabaseInfo[]) { datasetsRequest.current++; cancelDatasets(); datasetsLoaded.current = datasetsKey(current.current); setDatasets(values); setDatasetsNote(''); setDatasetsDetails(undefined); setDatasetsBusy(false) }
+  function showDatasets(values: DatabaseInfo[]) { datasetsRequest.current++; cancelDatasets(); datasetsLoaded.current = datasetsKey(current.current); setDatasets(values); setDatasetsNote(noLoadNote); setDatasetsDetails(undefined); setDatasetsBusy(false) }
   // A new credential is another account: its line is read again, and what the old one listed goes.
   useEffect(() => {
-    projectsRequest.current++; setProjects([]); setProjectsNote(''); setProjectsBusy(false)
+    projectsRequest.current++; setProjects([]); setProjectsNote(noLoadNote); setProjectsBusy(false)
     return () => { accountRequest.current++ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [credentialKey])
@@ -121,7 +132,7 @@ export function useBigQueryLists(options: BigQueryConnectionOptions, alive: { re
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [credentialKey, shown])
   useEffect(() => {
-    datasetsRequest.current++; cancelDatasets(); datasetsLoaded.current = ''; setDatasets([]); setDatasetsNote(''); setDatasetsDetails(undefined); setDatasetsBusy(false)
+    datasetsRequest.current++; cancelDatasets(); datasetsLoaded.current = ''; setDatasets([]); setDatasetsNote(noLoadNote); setDatasetsDetails(undefined); setDatasetsBusy(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [credentialKey, options.project, options.location])
   useEffect(() => () => { accountRequest.current++; projectsRequest.current++; datasetsRequest.current++; cancelDatasets() }, [])
@@ -173,10 +184,10 @@ export function BigQueryConnectFields({ options, keyFileName, locked, lists, onC
             : account.state === 'failed' ? <p className="field-note" data-tone="warning"><Icon name="warning" />{account.error} <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void lists.checkAccount()}>Check again</button></p> : null}
     </div></div>
     <div className="property-row"><label htmlFor="connect-bq-project">Project</label><div className="property-input-action"><input className="ui-field" id="connect-bq-project" list="bq-projects" required maxLength={bigQueryLimits.project} disabled={locked} value={options.project} placeholder="Billing project id" spellCheck={false} autoComplete="off" {...projectProblem ? { 'aria-invalid': true, 'aria-describedby': 'connect-bq-project-note' } : {}} onChange={event => onChange({ project: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label="Load projects" title="Load the projects this account can see" disabled={locked || lists.projectsBusy || !ready} onClick={() => void lists.loadProjects()}><Icon name={lists.projectsBusy ? 'loading' : 'refresh'} spin={lists.projectsBusy} /></button></div><datalist id="bq-projects">{lists.projects.map(project => <option key={project.id} value={project.id} label={project.friendlyName} />)}</datalist></div>
-    <div className="property-row connect-note-row"><span /><p className="field-note" id="connect-bq-project-note" role="status">{projectProblem ?? (lists.projectsBusy ? 'Loading projects…' : lists.projectsNote)}</p></div>
+    <div className="property-row connect-note-row"><span /><NoteSpace notes={projectNotes}><LoadStatus id="connect-bq-project-note" note={projectProblem ? { text: projectProblem, failed: true } : lists.projectsBusy ? { text: projectsLoading } : lists.projectsNote} /></NoteSpace></div>
     <div className="property-row"><label htmlFor="connect-bq-location">Location</label><select className="ui-field" id="connect-bq-location" value={options.location ?? ''} disabled={locked} onChange={event => onChange({ location: event.target.value || undefined })}><option value="">Automatic (from the dataset)</option>{locations.map(location => <option key={location} value={location}>{location}</option>)}</select></div>
     <div className="property-row"><label htmlFor="connect-bq-dataset">Default dataset</label><div className="property-input-action"><input className="ui-field" id="connect-bq-dataset" list="bq-datasets" maxLength={bigQueryLimits.dataset} disabled={locked} value={options.dataset ?? ''} placeholder="<none>" spellCheck={false} autoComplete="off" onFocus={() => { if (!lists.datasetsCurrent()) void lists.loadDatasets() }} onChange={event => onChange({ dataset: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label="Load datasets" title="Load this project's datasets" disabled={locked || lists.datasetsBusy || !bigQueryReady(options)} onClick={() => void lists.loadDatasets()}><Icon name={lists.datasetsBusy ? 'loading' : 'refresh'} spin={lists.datasetsBusy} /></button></div><datalist id="bq-datasets">{lists.datasets.map(value => <option key={value.name} value={value.name} label={value.location} />)}</datalist></div>
-    <div className="property-row connect-note-row"><span /><p className="field-note" role="status">{lists.datasetsBusy ? 'Loading datasets…' : [lists.datasetsNote, dataset?.location && !options.location ? `${dataset.name} is in ${dataset.location}.` : ''].filter(Boolean).join(' ')}</p></div>
+    <div className="property-row connect-note-row"><span /><NoteSpace notes={datasetNotes}><LoadStatus note={lists.datasetsBusy ? { text: datasetsLoading } : dataset?.location && !options.location ? { ...lists.datasetsNote, text: [lists.datasetsNote.text, datasetPlace(dataset.location)].filter(Boolean).join(' ') } : lists.datasetsNote} /></NoteSpace></div>
   </>
 }
 

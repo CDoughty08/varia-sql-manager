@@ -506,8 +506,8 @@ describe('saving connection details', () => {
   it('applies only the changed labels when a save without an id updates the entry with these settings', async () => {
     const first = profile('First', 1, 'off'), other = { ...profile('Other', 2, 'off'), options: { ...first.options, database: 'OtherDb', displayName: 'Other' } }
     const view = await mount(undefined, { profiles: [first, other], initial: first.options, beforeRender: live(other.options, { ...detailsOf(other.options, 'off'), environment: 'Staging' }) })
-    await pick(view, '#connect-name', 'Renamed other')
     await pick(view, '#connect-database', 'OtherDb')
+    await pick(view, '#connect-name', 'Renamed other')
     await act(async () => view.button('Save').click())
     expect(view.saveConnectionProfile.mock.calls.at(-1)?.[0].id).toBeUndefined()
     expect(view.connections.get(id(50))).toMatchObject({ displayName: 'Renamed other', environment: 'Staging' })
@@ -829,6 +829,13 @@ describe('Save and Test Connection', () => {
     await act(async () => view.button('Load databases').click())
     const databases = [...view.host.querySelectorAll('.connect-note-space')].find(item => item.textContent?.includes('No databases are visible'))!
     expect([...databases.querySelectorAll('[data-note]')].map(item => item.getAttribute('data-note'))).toContain(databases.querySelector('.field-note')!.textContent)
+    // A list that did not load is a warning beside the field, in the same line.
+    const note = () => databases.querySelector('.field-note')!
+    expect([note().getAttribute('data-tone'), note().querySelector('[data-icon]')]).toEqual([null, null])
+    discover({ ok: false, error: 'Login failed.', code: 'SQL_ERROR' })
+    await act(async () => view.button('Load databases').click())
+    expect(note().textContent).toBe('Could not load databases: Login failed. You can enter a database name manually.')
+    expect([note().getAttribute('data-tone'), note().querySelector('[data-icon="warning"]') !== null]).toEqual(['warning', true])
     // The room is not read out, and says nothing to anyone.
     expect([...view.host.querySelectorAll('[data-note]')].filter(item => item.getAttribute('aria-hidden') !== 'true' || item.textContent)).toEqual([])
   })
@@ -1235,6 +1242,69 @@ describe('a server typed by hand that a saved connection already names', () => {
     }
   })
 
+  it.each(['saved', 'not saved'] as const)("leaves a label set for one saved connection there when the settings name another, %s", async how => {
+    const view = await mount(undefined, { profiles: [dev(), ledger()], initial: blank() })
+    const rows = () => view.profiles().map(value => [value.options.displayName, value.options.environment])
+    await view.choose('Dev DB')
+    const base = shown(view)
+    await pick(view, '#connect-name', 'Dev renamed')
+    await pick(view, '#connect-environment', 'Staging')
+    await view.preference('on')
+    const mine = shown(view)
+    if (how === 'saved') await act(async () => view.button('Save').click())
+    const kept = rows()[0]
+    expect(kept).toEqual(how === 'saved' ? ['Dev renamed', 'Staging'] : ['Dev DB', 'Development'])
+    await pick(view, '#connect-database', 'Sales')
+    expect(shown(view).filter((_, index) => index !== 1)).toEqual(['Production Ledger', 'Production', false, 'on'])
+    await act(async () => view.button('Cancel').click())
+    expect(prompt()).toBeNull()
+    // Settings no entry has, reached through that one, and the first entry's own again have the label as it was left.
+    for (const database of ['Sales 2', 'Sales', 'Dev']) await pick(view, '#connect-database', database)
+    expect(shown(view)).toEqual(mine)
+    expect(mine).not.toEqual(base)
+    await pick(view, '#connect-database', 'Sales')
+    await act(async () => view.button('Connect').click())
+    expect(view.api.connect.mock.calls[0]?.[0]).toMatchObject({ displayName: 'Production Ledger', environment: 'Production' })
+    expect(view.api.connect.mock.calls[0]?.[1]).not.toHaveProperty('setsEnvironment')
+    expect(view.onConnected.mock.calls[0]?.[6]).toEqual([])
+    await act(async () => view.button('Save').click())
+    expect(rows()).toEqual([kept, ['Production Ledger', 'Production']])
+  })
+
+  it.each(['Save', 'Connect'] as const)('shows the label %s wrote when another saved server was typed on the way back to it', async action => {
+    const a = entry(1, 'sql-a', '', { displayName: 'Prod A', color: '#111111' }), b = entry(2, 'sql-b', '', { displayName: 'Prod B' })
+    const view = await mount(undefined, { profiles: [a, b], initial: blank() })
+    await view.choose('Prod A')
+    await pick(view, '#connect-name', 'New A')
+    await view.preference('on')
+    // A connection that could not open its tab leaves the dialog there, its labels in History.
+    view.onConnected.mockRejectedValueOnce(new Error('Not opened.'))
+    await act(async () => view.button(action).click())
+    const mine = shown(view)
+    await pick(view, '#connect-server', 'sql-b')
+    expect(name(view)).toBe('Prod B')
+    await pick(view, '#connect-server', 'sql-a')
+    expect(shown(view)).toEqual(mine)
+    await act(async () => view.button('Save').click())
+    expect(view.profiles().map(value => [value.options.displayName, value.autoReconnect])).toEqual([['New A', 'on'], ['Prod B', 'off']])
+  })
+
+  it('gives a name typed before any server to the first saved one typed, and to no other', async () => {
+    const servers = [entry(1, 'sql-1', '', { displayName: 'One' }), entry(2, 'sql-10', '', { displayName: 'Ten' }), entry(3, 'sql-2', '', { displayName: 'Two' })]
+    for (const save of [true, false]) {
+      const view = await mount(undefined, { profiles: servers, initial: blank() })
+      await pick(view, '#connect-name', 'Mine')
+      // On the way to the server meant, the text is another saved one's name.
+      for (const server of ['sql-1', 'sql-10']) await pick(view, '#connect-server', server)
+      expect(name(view)).toBe('Mine')
+      if (save) await act(async () => view.button('Save').click())
+      await pick(view, '#connect-server', 'sql-2')
+      expect(name(view)).toBe('Two')
+      await act(async () => view.button('Save').click())
+      expect(view.profiles().map(value => value.options.displayName)).toEqual(['One', save ? 'Mine' : 'Ten', 'Two'])
+    }
+  })
+
   it('drops the labels it filled in with the server, also after another label was edited', async () => {
     const view = await mount(undefined, { profiles: [labelled()], initial: blank() })
     await pick(view, '#connect-server', 'sql-prod')
@@ -1267,7 +1337,11 @@ describe('the lines kept for notes', () => {
     const rows = () => [...view.host.querySelectorAll('.connect-form-scroll [role="tabpanel"]:not([hidden]) .property-row, .connect-form-scroll .property-grid:not([hidden]) .property-row')].map(row => row.className)
     const before = rows()
     expect(before.filter(name => name.includes('connect-note-row')).length).toBeGreaterThanOrEqual(2)
+    // The field is as wide before its text can be shown: the button is there, off.
+    const eye = () => view.button('Show password')
+    expect([eye().disabled, eye().parentElement!.contains(view.host.querySelector('#connect-password'))]).toEqual([true, true])
     await pick(view, '#connect-password', 'typed')
+    expect(eye().disabled).toBe(false)
     expect(rows()).toEqual(before)
     const note = view.host.querySelector('#connect-password-save-note')!
     expect(note.textContent).not.toBe('')

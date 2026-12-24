@@ -13,6 +13,7 @@ import { DeadlockService } from '../src/renderer/src/deadlocks/DeadlockService'
 import RecentDeadlocksDocument from '../src/renderer/src/deadlocks/RecentDeadlocksDocument'
 import { deadlocksGetResultSchema, type DeadlocksGetResult, type DeadlocksListResult } from '../src/shared/deadlocks/schema'
 import { liveErrorCodes } from '../src/shared/live/schema'
+import { documentFixture } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const sampleDeadlockXml = `<deadlock-list>
@@ -324,6 +325,18 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
 
     service.dispose()
     notifications.dispose()
+  })
+
+  it('takes the focus given to its tab', () => {
+    const { documents } = documentFixture(), focus = vi.fn(), listeners = { getSnapshot: () => [], subscribe: () => () => {} }
+    const service = new DeadlockService(documents, listeners as never, {} as never, undefined, undefined, focus)
+    const tab = documents.openCustom('deadlocks', 'Deadlocks', 'c1', '')
+    documents.activate(tab.id)
+    focus.mockClear()
+    documents.focusActive()
+    expect(focus).toHaveBeenCalledExactlyOnceWith(tab.id)
+    service.dispose()
+    documents.dispose()
   })
 
   it('follows its server to a new connection, and never to another server', async () => {

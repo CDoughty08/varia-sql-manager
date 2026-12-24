@@ -23,39 +23,78 @@ export const labelPlace = (server: string) => server.trim().toLowerCase()
 export const entryLabels = (profile: { readonly options: FormLabels; readonly autoReconnect?: ConnectionDetails['autoReconnect'] } | undefined): FormLabels | undefined => profile && { ...profile.options, autoReconnect: profile.autoReconnect ?? 'inherit' }
 const same = (field: FormLabel, a: unknown, b: unknown) => field === 'autoReconnect' ? (a ?? 'inherit') === (b ?? 'inherit') : (a || undefined) === (b || undefined)
 
+/** A label the user set or cleared, and the connection it is for. */
+interface LabelEdit {
+  /** The server or project it was set at. */
+  place: string
+  /** The settings it was set for; undefined while they name no saved entry, so the first one they come to name takes it. */
+  key: string | undefined
+  /** Set before any server was chosen: for the first saved connection typed. */
+  unplaced?: boolean
+  /** It was unplaced, and that connection has it now. */
+  settled?: boolean
+  /** What it says, while the form shows another saved entry's instead. */
+  aside?: { readonly value: FormLabels[FormLabel] }
+}
+
 /**
- * Whose labels the Connect form shows. A label the user set or cleared stays while the form is at that server, so it never
- * reaches another saved connection; every other label is the one saved for the settings the form names now, whatever it
- * named before. So a label nobody chose is never written over a saved one.
+ * Whose labels the Connect form shows. A label the user set or cleared is for one connection: the saved entry the form
+ * named then, else the first it comes to name at that server. It stays while the form names that entry or none, so it
+ * never reaches another saved connection; every other label is the one saved for the settings the form names now, whatever
+ * it named before. Once saved, a label is the entry's, no longer an edit (`begin`).
  */
 export class ConnectLabels {
-  /** The place each label was set or cleared for; '' when no server had been chosen yet. */
-  private readonly edited = new Map<FormLabel, string>()
+  private readonly edited = new Map<FormLabel, LabelEdit>()
   /** Where the environment shown was taken from. */
   private environmentPlace: string | undefined
+  private now: FormNow | undefined
   constructor(private beginning: FormBeginning) { this.environmentPlace = beginning.place }
-  /** Another connection's form: no label in it is the user's yet. */
+  /** Another connection's form, or this one just saved: no label in it is an edit yet. */
   begin(beginning: FormBeginning): void { this.beginning = beginning; this.environmentPlace = beginning.place; this.edited.clear() }
   /** `unchosen`: the form still shows the server it starts with, so the label is for whichever one comes next. */
   edit(fields: readonly FormLabel[], place: string, unchosen = false): void {
-    // An environment never carries over: a production server must not show a label meant for another.
-    for (const field of fields) this.edited.set(field, unchosen && field !== 'environment' ? '' : place)
+    for (const field of fields) {
+      // An environment never carries over: a production server must not show a label meant for another.
+      const unplaced = (unchosen || place === '') && field !== 'environment'
+      this.edited.set(field, { place, key: unplaced || this.now?.recorded ? this.now?.key : undefined, unplaced })
+    }
   }
   forget(field: FormLabel): void { this.edited.delete(field) }
-  owns(field: FormLabel, place: string): boolean { return this.edited.get(field) === place }
+  /** The label shown is the user's own, not a saved entry's. */
+  isEdit(field: FormLabel): boolean { const edit = this.edited.get(field); return !!edit && !edit.aside }
+  owns(field: FormLabel, place: string): boolean { return this.isEdit(field) && this.edited.get(field)!.place === place }
   /** The labels to change now that the form is at `now`. */
   follow(form: FormLabels, now: FormNow): FormLabels {
+    this.now = now
     const patch: FormLabels = {}
-    for (const field of formLabels) {
-      const owner = this.edited.get(field)
-      if (owner !== undefined && (owner === now.place || !now.recorded || owner === '' && field !== 'environment')) continue
-      this.edited.delete(field)
-      const value = this.shown(field, form, now)
+    const show = (field: FormLabel, value: FormLabels[FormLabel]) => {
       if (!same(field, value, form[field])) Object.assign(patch, { [field]: field === 'autoReconnect' ? value ?? 'inherit' : value })
+    }
+    for (const field of formLabels) {
+      const edit = this.edited.get(field)
+      if (edit && this.belongs(edit, now)) {
+        if (edit.aside) { show(field, edit.aside.value); edit.aside = undefined }
+        continue
+      }
+      // At the same server the form may only be passing this entry, as a longer database name is typed; at another it is gone.
+      if (edit && edit.place === now.place) edit.aside ??= { value: form[field] }
+      else this.edited.delete(field)
+      show(field, this.shown(field, form, now))
     }
     if (now.recorded || now.place === this.beginning.place) this.environmentPlace = now.place
     else if (this.environmentPlace !== now.place) this.environmentPlace = undefined
     return patch
+  }
+  /** Whether the settings the form names now are the ones this label is for. */
+  private belongs(edit: LabelEdit, now: FormNow): boolean {
+    const here = edit.place === now.place
+    if (!now.recorded) return here || !edit.aside
+    if (edit.unplaced && edit.key === now.key) return true
+    // A server saved under a name this one starts with was only passed while typing it.
+    const typedOn = edit.settled && !here && now.place.startsWith(edit.place)
+    if (edit.unplaced || typedOn) Object.assign(edit, { place: now.place, key: now.key, unplaced: false, settled: true })
+    else if (here) edit.key ??= now.key
+    return edit.place === now.place && edit.key === now.key
   }
   private shown(field: FormLabel, form: FormLabels, now: FormNow): FormLabels[FormLabel] {
     const { key, place, labels } = this.beginning, here = place === now.place

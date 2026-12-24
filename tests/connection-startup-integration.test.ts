@@ -129,9 +129,11 @@ describe('workbench startup connection owner', () => {
     } finally { value.dispose() }
   })
 
-  it.each(['the automatic pass', 'Reconnect All', 'Connect Folder'] as const)('brings open pages back with the server only when the user asks: %s', async by => {
+  it.each(['the automatic pass', 'Reconnect All', 'Reconnect All onto an equal server', 'Connect Folder'] as const)('brings open pages back with the server only when the user asks: %s', async by => {
     const record = target()
-    const value = fixture([])
+    // Main may prove the server is another one Explorer already has: its pages move there.
+    const equal = by === 'Reconnect All onto an equal server' ? id(2) : undefined
+    const value = fixture(equal ? [{ ...record, id: equal, resumeWanted: false }] : [])
     try {
       value.api.push(readyBackend(1))
       const authentication = { principal: record.expectedPrincipal!, credential: record.credential }
@@ -141,13 +143,14 @@ describe('workbench startup connection owner', () => {
       value.api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'exit', connections: 1, queries: 0 } })
       value.api.push(readyBackend(2))
       expect(value.queryStore.getSnapshot().documents[store]).toMatchObject({ connectionId: id(40), disconnected: true })
-      value.api.connect.mockImplementation(async (_options, context) => ({ ok: true, value: { id: id(50), targetId: context!.targetId, generation: 2, server: 'server.example', database: 'master', serverVersion: '17', authentication } }))
-      if (by === 'the automatic pass') { await value.settings.load(); value.ready.resolve(); await Promise.resolve() } else if (by === 'Reconnect All') expect(value.binding.scheduler.reconnectAll(2)).toBe(1)
+      value.api.connect.mockImplementation(async (_options, context) => ({ ok: true, value: { id: id(50), targetId: equal ?? context!.targetId, generation: 2, server: 'server.example', database: 'master', serverVersion: '17', authentication } }))
+      if (by === 'the automatic pass') { await value.settings.load(); value.ready.resolve(); await Promise.resolve() } else if (by !== 'Connect Folder') expect(value.binding.scheduler.reconnectAll(2)).toBe(1)
       else expect(value.binding.scheduler.reconnectTargets(2, [record.id])).toBe(1)
       await value.binding.scheduler.whenIdle()
       expect(value.api.connect).toHaveBeenCalledTimes(1)
       const back = by !== 'the automatic pass'
       for (const [page, name] of [[monitor, 'Activity Monitor'], [store, 'Query Store'], [deadlocks, 'Recent Deadlocks']] as const) expect(value.documents.get(page)?.connectionId === id(50), name).toBe(back)
+      if (equal) expect(value.documents.get(monitor)?.targetId).toBe(equal)
       expect(value.queryStore.getSnapshot().documents[store]).toMatchObject(back ? { connectionId: id(50), disconnected: false } : { connectionId: id(40), disconnected: true })
       expect(value.deadlocks.get(deadlocks)?.connectionId).toBe(back ? id(50) : id(40))
       // Opening the page again shows the one that came back, not a second beside it.
