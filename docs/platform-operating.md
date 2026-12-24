@@ -65,8 +65,9 @@ Set it on the environment, the job or a single start.
   level, a text and named values. What a program prints is kept too.
 - **The log screen** searches across executions by time, job, step, level and text. Without *See row data*, SQL, error texts
   and your own messages stay hidden.
-- **Size and cleanup.** Lines are kept in PostgreSQL, one table per day. The suggested limits, which you can change, are
-  30 days and 10 MB per execution. Past that size only warnings and errors are kept, and one line says so.
+- **Size and cleanup.** Lines are kept in PostgreSQL, one table per day. The suggested limits, which you [can
+  change](platform-events.md#cleanup-and-size-limits), are 30 days and 10 MB per execution. Past that size only warnings
+  and errors are kept, and one line says so.
 - **Passwords.** The worker replaces every password it was given with `***` before a line leaves it. A Script that
   fetches its own calls `log.Hide(value)`. One that was cut in two or reshaped can still get through.
 
@@ -205,8 +206,9 @@ backup has every file that its database names. A list with each file's hash is w
 does not count.
 
 **How often:** every night and before each update, to another machine or S3-compatible storage. You can make it every
-hour. An alert opens if one is missed. It is encrypted with the server key, because logs and input values in it
-would otherwise be readable.
+hour. Backups older than 30 days are removed, unless you [change that](platform-events.md#cleanup-and-size-limits). An
+alert opens if one is missed. It is encrypted with the server key, because logs and input values in it would otherwise be
+readable.
 
 **A test runs by itself every week.** It loads the newest backup into an empty database, checks every file, and
 removes it again.

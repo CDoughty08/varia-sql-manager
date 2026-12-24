@@ -76,9 +76,9 @@ Every night Varia deletes the files of each version, unless:
 - it arrived in the last 30 days, waits for approval, or is the newest one accepted here
 - someone pressed **Keep**
 
-You can change both numbers. A page lists what goes tonight, and why the rest stays. Near the size limit an alert opens.
-At the limit new files are refused, and nothing in use is deleted. [Stages](platform-proposal.md#growing) have their
-own limit, so loads carry on.
+You can change both numbers and the [size limit](platform-events.md#cleanup-and-size-limits). A page lists what goes
+tonight, and why the rest stays. Near the size limit an alert opens. At the limit new files are refused, and nothing in
+use is deleted. [Stages](platform-proposal.md#growing) have their own limit, so loads carry on.
 
 **Tested in a model:** in 200,000 random runs with 4.4 million starts, most of them during a cleanup, nothing in use was
 lost. Both the start and the cleanup must lock the version first, and only then look whether it is in use.

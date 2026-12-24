@@ -125,8 +125,9 @@ days. Every retry gets a new one. The job's own automatic retry uses the deploye
 **How long.** A retry needs the Stages, which are encrypted copies of your data. Each job sets how long to keep them after
 the last execution in the chain fails or is stopped. The default is 24 hours, which suits a nightly load, and a job that
 fails on Friday night may need longer. The failure alert and the execution both show until when. Once the work has
-succeeded or can no longer be retried, the Stages are deleted, unless you keep them. An alert warns before a half-finished
-load reaches that time. After it, you can still retry from the top.
+succeeded or can no longer be retried, the Stages are deleted, unless you keep them. They also have a [size
+limit](platform-events.md#cleanup-and-size-limits). An alert warns before a half-finished load reaches that time. After
+it, you can still retry from the top.
 
 ## Which button runs it again?
 

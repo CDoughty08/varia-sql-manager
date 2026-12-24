@@ -463,17 +463,57 @@ Calls, texts and larger rotas stay with outside on-call tools, reached through a
 Attempts include each [permission to commit](platform-recovery.md) and its result. Values that must outlive an execution
 are [your graph's own data](platform-executions.md#keeping-a-value-between-executions).
 
-**A result above 1 MB moves to file storage.** You can change the limit for an environment or a step, and the graph gets
-the same value either way. A higher limit makes PostgreSQL and its backups grow, and PostgreSQL holds [at most 1
+**A result above 1 MB moves to file storage.** You can change that size for an environment or a step, and the graph gets
+the same value either way. A higher one makes PostgreSQL and its backups grow, and PostgreSQL holds [at most 1
 GB](https://www.postgresql.org/docs/current/limits.html) in one field. Rows belong in a Stage, not in a result.
-
-**History is cleaned up from the first day.** The suggested limits are 30 days for detailed logs and a year for
-execution records, per environment. Rune always keeps each job's last success and last failure, and whatever a retry, an
-open alert, a release in use or a waiting start still needs. The list of data windows that have been loaded is never
-cleaned up. An alert opens if the cleanup fails or falls behind.
 
 PostgreSQL and SQLite sit behind the same interface and the same tests. The SQLite file lives in local application data,
 never in the repository or a synced folder.
+
+### Cleanup and size limits
+
+Cleanup runs every night from the first day. These are the values it starts with, and you can change every one:
+
+| What | Kept for | Size limit | When the limit is reached |
+| --- | --- | --- | --- |
+| Execution records | 1 year | None | |
+| [Detailed logs](platform-operating.md#step-logs) | 30 days | 10 MB per execution | Only warnings and errors are kept |
+| Large results | 30 days | 50 GB | The oldest go first, then steps wait |
+| Event bodies | 30 days | 10 GB | The oldest go first, then the sender is told to try again later |
+| Captured rows | 30 days | 10 GB | The oldest go first, then new rows are not captured. The execution carries on and says so |
+| [Stages](platform-executions.md#retry) | 24 hours after the last failure | 50 GB | Steps that write a Stage wait |
+| [Built files](platform-builds.md#what-is-deleted) | 30 days, and the last 3 versions on each machine | 100 GB | New files are refused |
+| [Backups](platform-operating.md#backup-and-restore) | 30 days | None | |
+| Audit record | Until an administrator removes it | None | |
+
+| Also a setting | Starts as |
+| --- | --- |
+| When cleanup runs | 04:30 every night |
+| Alert when something nears its size limit | At 80% |
+| Alert when the server's disk is nearly full | Under 10% free |
+| Remove the oldest before their time when a limit is reached | On |
+| When there is still no room, a step | Waits. It can fail instead |
+| Remove leftover files | After 1 day |
+
+- **Where you set them.** Times are set for an environment, and a job can have its own. Size limits are set for the
+  server, because its environments share one disk. A time can be *for ever* and a size limit *none*. Setup suggests lower
+  limits if the disk is small. Before you save a shorter time or a lower limit, the screen shows what the next cleanup
+  would remove.
+- **What is still needed always stays.** That is each job's last success and last failure, and whatever a running or
+  waiting execution, a possible retry, an open alert or a release in use needs. The list of data windows that have been
+  loaded stays too. This is the one rule you cannot switch off.
+- **After the content of a large result has gone,** the execution still shows that the result existed and how big it was.
+  **Run part of it again** and **Deliver again** are not offered where they would need content that has gone, and the
+  screen says why. A backup keeps its copy until that backup is removed.
+- **Finished work is never repeated for lack of room.** A step that has already run saves its result, even past the limit.
+  The steps that wait are those whose last result was large.
+- **Not every sender tries again** when a webhook is refused, so act on the alert that opens before the limit.
+- **Leftover files.** If a worker dies between writing a file and saving the row that points to it, nothing uses that file.
+  Cleanup removes it once it is old enough and the attempt that wrote it has ended. Cleanup itself deletes the row's
+  pointer first and then the file, so a crash there leaves only another leftover.
+- **An alert opens** if cleanup fails or falls behind. The Storage tab of the capacity page shows the use, limit, time and
+  growth of each kind.
+- **On a laptop** the same rules apply to its own files. Cleanup runs when Varia starts, at most once a day.
 
 ## Bad rows
 

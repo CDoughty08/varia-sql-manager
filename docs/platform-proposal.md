@@ -1,8 +1,8 @@
 # Varia Platform proposal
 
-Status: for discussion. Nothing here is built. *Varia* is the whole product, and *Rune* is its
-new part, which builds and runs workflows.
-[platform-walkthrough.html](platform-walkthrough.html) is a clickable mock-up of the example used throughout.
+Status: for discussion. Nothing here is built. *Varia* is the whole product, and *Rune* is its new part, which builds and
+runs workflows. [platform-mock](platform-mock/README.md) is a clickable mock of every screen. Open
+[index.html](platform-mock/index.html) in a browser.
 
 These areas have their own page:
 
@@ -508,12 +508,12 @@ you [edit and run that step again](platform-designer.md#changing-code-while-paus
 off. A worker set up for Production also has debugging switched off on its own machine. To allow it, an administrator
 switches it on in both places.
 
-Captures, Stages and previews are copies of production data, extra columns included. They are encrypted, expire on
-schedule and need the *See row data* right. A file or table where your graph puts bad rows is your own. Rune does not
-encrypt it, clean it up or control who opens it, so choose its columns and its folder with care. Moving a capture, Stage
-or preview to another environment counts as an export. You mark a column as *masked* on its source, and an export replaces
-its values. The mark stays with the column through every Blueprint, as an extra column too, and anything a step works out
-from a masked column is masked as well.
+Captures, Stages and previews are copies of production data, extra columns included. They are encrypted, [expire on
+schedule](platform-events.md#cleanup-and-size-limits) and need the *See row data* right. A file or table where your graph
+puts bad rows is your own. Rune does not encrypt it, clean it up or control who opens it, so choose its columns and its
+folder with care. Moving a capture, Stage or preview to another environment counts as an export. You mark a column as
+*masked* on its source, and an export replaces its values. The mark stays with the column through every Blueprint, as an
+extra column too, and anything a step works out from a masked column is masked as well.
 
 ## The engine
 
@@ -640,9 +640,10 @@ After that, add only what is short, in any order.
 - **Workers call out to the server and never touch PostgreSQL**, even on the first server, so a second worker is one
   copied command. The command carries a single-use token that expires, and any worker can be revoked.
 - **Setup is not finished** until a backup has left the machine and been test-restored.
-- **Stage data goes to shared storage**, at first a folder on the server that workers reach through the server. A
-  restart point on a worker's own disk would die with it. The folder has a size limit, so that it cannot fill the disk
-  PostgreSQL uses. Close to the limit an alert opens, and steps that write a Stage wait.
+- **Stage data goes to shared storage**, at first a folder on the server that workers reach through the server. A restart
+  point on a worker's own disk would die with it. The folder has a [size
+  limit](platform-events.md#cleanup-and-size-limits), so that it cannot fill the disk PostgreSQL uses. Close to the limit
+  an alert opens, and steps that write a Stage wait.
 - **Upgrading Rune never changes a release.** Bundles record their engine's main version, and workers keep main versions
   side by side, so an execution waiting three days for approval finishes on the one it started with. The server page
   shows what uses each version, and removes one only when nothing does.
