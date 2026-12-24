@@ -32,8 +32,8 @@ export interface QueryDocument {
   readonly includeLivePlan?: boolean
   readonly includeClientStatistics?: boolean
   readonly file?: SqlFile
-  /** The query's session ended without the user ending it (a Reconnect after the backend restarted, or a session found
-   *  lost); its next execution says so before its own messages. */
+  /** Why the query's last session ended (the backend restarted, the session was found lost, or the user disconnected);
+   *  its next execution says so before its own messages. */
   readonly sessionNotice?: SessionNotice
   /** Set while the user has renamed the tab (Rename Tab): the name it would show otherwise, its file's name once saved.
    *  `name` is then the user's name, which every prompt and Save As's suggested file name use. */

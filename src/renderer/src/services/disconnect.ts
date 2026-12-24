@@ -70,13 +70,14 @@ const sameMultiTargets = (a?: readonly DisconnectMultiTarget[], b?: readonly Dis
       && target.provider === other.provider && target.attachWanted === other.attachWanted
   })
 }
-const sameDocuments = (a: readonly DisconnectDocument[], b: readonly DisconnectDocument[]) => {
+/** `settled`: their runs were cancelled since, and one that settles names the database it was in. */
+const sameDocuments = (a: readonly DisconnectDocument[], b: readonly DisconnectDocument[], settled = false) => {
   if (a.length !== b.length) return false
   const current = new Map(b.map(document => [document.id, document]))
   return a.every(document => {
     const next = current.get(document.id)
     // Compare executionVersion (never `running` or `runningConnectionIds`, which cancelSessions intentionally clears before validate).
-    return !!next && document.targetId === next.targetId && document.connectionId === next.connectionId && document.database === next.database &&
+    return !!next && document.targetId === next.targetId && document.connectionId === next.connectionId && (settled || document.database === next.database) &&
       document.name === next.name && document.revision === next.revision && document.dirty === next.dirty && document.query === next.query &&
       document.multiMode === next.multiMode && sameMultiTargets(document.multiTargets, next.multiTargets) &&
       (document.executionVersion ?? 0) === (next.executionVersion ?? 0)
@@ -141,8 +142,8 @@ class Leaving {
   /** Its single-server queries (never multi-target tabs, which stay open and only detach this target). */
   get queries(): readonly DisconnectDocument[] { return this.approved.filter(document => this.queryIds.has(document.id)) }
   unchanged(): boolean { return sameDocuments(this.approved, this.attached()) }
-  /** The queries a close was approved for are as they were then, text included. */
-  sameQueries(): boolean { return sameDocuments(this.queries, this.attached().filter(document => this.queryIds.has(document.id))) }
+  /** The queries a close was approved for are as the user left them then, text included. */
+  sameQueries(): boolean { return sameDocuments(this.queries, this.attached().filter(document => this.queryIds.has(document.id)), true) }
   /**
    * Nothing was executed on it since the review. Once the last question is answered and sessions end, only that can stop the
    * disconnect: typing, or a query opened meanwhile, loses nothing by it, and another target leaving changes shared tabs.

@@ -114,13 +114,16 @@ describe('BackendBanner single-crash Copy details', () => {
     // The dot shows the notice's severity.
     await act(async () => { api.push({ status: 'unresponsive', generation: 2, silentMs: 15_000 }) })
     expect([popover()?.dataset.tone, chip()?.querySelector('.status-dot')?.className]).toEqual(['warning', 'status-dot warning'])
+    // Another state's notice is another one: a focus on this one's button does not pass to a button that does something else.
+    act(() => { button('Restart now').focus() })
     await act(async () => { api.push({ status: 'failed', reason: 'crashLoop', message: 'm', details: 'd' }) })
+    expect([document.activeElement, !!button('Restart SQL Backend')]).toEqual([editor, true])
     expect([popover()?.dataset.tone, chip()?.querySelector('.status-dot')?.className]).toEqual(['error', 'status-dot error'])
   })
 
   it('gives the focus back when the page in front takes none of its own, as Query Store', async () => {
     const layer = document.createElement('div'), banner = document.body.appendChild(document.createElement('button'))
-    layer.innerHTML = '<div class="dv-tab" tabindex="0"><span data-tab-id="store"></span></div><button hidden style="display: none"></button><button id="row"></button><textarea></textarea>'
+    layer.innerHTML = '<button id="first"></button><div class="dv-tab" tabindex="0"><span data-tab-id="store"></span></div><button hidden style="display: none"></button><button id="row"></button><textarea></textarea>'
     document.body.append(layer)
     cleanups.push(() => { layer.remove(); banner.remove() })
     const tab = layer.querySelector<HTMLElement>('.dv-tab')!, row = layer.querySelector<HTMLElement>('#row')!, editor = layer.querySelector('textarea')!

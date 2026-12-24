@@ -4,8 +4,8 @@ import type { Disposable } from '../core/types'
 import type { ConnectionService } from './connections'
 import { isLiveConnection } from './connection-availability'
 
-/** Losses the user has not dismissed yet, added up. `unexpected` when any of them was not a manual restart; `recovered`
- *  once every connection they took is live again or gone from Object Explorer. */
+/** Losses the user has not dismissed yet, added up until every connection they took is live again or gone from Object
+ *  Explorer (`recovered`). `unexpected` when any of them was not a manual restart. */
 export interface BackendNotice { readonly unexpected: boolean; readonly connections: number; readonly queries: number; readonly details?: string; readonly recovered?: true }
 export interface BackendSnapshot { readonly state: BackendState; readonly notice?: BackendNotice }
 type BackendApi = Pick<VariaApi, 'getBackendState' | 'onBackendState' | 'restartBackend'>
@@ -51,11 +51,13 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
       // A reload replaced the page that owned those connections, and a manual restart that closed nothing needs no note.
       if (lost.reason !== 'reload' && (lost.reason !== 'manual' || lost.connections > 0 || lost.queries > 0)) {
         noticed = true
-        const details = (state.status === 'restarting' || state.status === 'failed' ? state.details : undefined) ?? notice?.details
+        // One whose connections are all back is settled: the next loss is news of its own.
+        const waiting = notice?.recovered ? undefined : notice
+        const details = (state.status === 'restarting' || state.status === 'failed' ? state.details : undefined) ?? waiting?.details
         notice = {
-          unexpected: !!notice?.unexpected || lost.reason !== 'manual',
-          connections: (notice?.connections ?? 0) + lost.connections,
-          queries: (notice?.queries ?? 0) + lost.queries,
+          unexpected: !!waiting?.unexpected || lost.reason !== 'manual',
+          connections: (waiting?.connections ?? 0) + lost.connections,
+          queries: (waiting?.queries ?? 0) + lost.queries,
           ...(details ? { details } : {})
         }
       }

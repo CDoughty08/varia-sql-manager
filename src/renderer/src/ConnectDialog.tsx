@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from 'react-dom'
 import type { AdvancedConnectionOptions, ApiResult, BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, DatabaseInfo, DiscoveredServer, ErrorDetails, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
-import { changedConnectionDetails, type ConnectionDetailField, type ConnectionDetails } from '../../shared/connection-targets'
+import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
 import { detailsOf, type ConnectionAttempt } from './services/connections'
 import type { ReconnectFailure } from './services/startup-reconnect'
 import { liveGeneration } from './services/backend'
@@ -400,10 +400,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const [pasteInput, setPasteInput] = useState('')
   // What Cancel or an incoming target switch asks about (Save / Don't Save / Cancel): unsaved edits to a saved entry, or (no target) a new connection.
   const [confirmClose, setConfirmClose] = useState<{ target?: ConnectionProfile; bigQueryTarget?: BigQueryConnectionProfile; type: ProviderId; next: 'close' | ConnectIncomingRequest }>()
-  // The user changed the form since it was opened, chosen, saved or reset; and, of that, Name, Color, Environment or
-  // Reconnect on startup, which Connect then applies to a reused Explorer connection without asking again.
+  // The user changed the form since it was opened, chosen, saved, reset or pointed at another server.
   const edited = useRef(false)
-  const detailFields = useRef(new Set<ConnectionDetailField>())
   // The saved entry the form named, and the form itself, just before the first edit since it was opened, chosen, saved,
   // reset or pointed at another server.
   const editBase = useRef<string | undefined>(undefined)
@@ -758,7 +756,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   function changeServer(server: string, patch: Partial<ConnectionOptions> = {}) {
     setSelectedId(undefined)
     update({ server, ...patch })
-    // Edits so far described another server: neither Cancel nor Connect may carry them to this one's entry.
+    // Edits so far described another server: neither Cancel nor Connect may carry them to this one's entry. The labels know
+    // for themselves which connection they are for.
     startAfresh()
   }
   function markEdited() {
@@ -768,7 +767,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   /** The form now matches what was opened, chosen, saved or reset: closing it loses nothing. */
   function settle(from: ConnectionOptions, reconnect: ConnectionDetails['autoReconnect']) { pristine.current = shape(from, reconnect); touched.current = false }
-  function startAfresh() { edited.current = false; detailFields.current = new Set(); editBase.current = undefined; baseline.current = undefined }
+  function startAfresh() { edited.current = false; editBase.current = undefined; baseline.current = undefined }
   /** The saved entry the edits concern: the chosen row, else the starting entry while its settings stand, else (when
    *  editing began on none) the one the form names. Cancel asks about it and Save writes to it. */
   function editedEntry(from: ConnectionOptions = currentOptions.current): ConnectionProfile | undefined { return selected ?? (editBase.current ? baseEntry(from) : entry) }
@@ -793,7 +792,6 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     clearOutcome()
   }
   function editDetails(patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment' | 'readOnly'>>) {
-    for (const field of Object.keys(patch) as (keyof typeof patch)[]) detailFields.current.add(field)
     ownLabels(Object.keys(patch) as FormLabel[])
     update(patch)
   }
@@ -1048,9 +1046,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     }
     const form = shape(options, autoReconnect)
     if (target) {
-      if (!edited.current || !baseline.current) return undefined
-      // Only what the user changed counts (a form that began unlike the entry is not an edit of it).
-      if (!sqlAdvancedError && form === shape(baseline.current.options, baseline.current.autoReconnect)) return undefined
+      // Only what the user changed counts (a form that began unlike the entry is not an edit of it): since the server was
+      // typed, or a label set before it that is this entry's now.
+      const changed = edited.current && !!baseline.current && (!!sqlAdvancedError || form !== shape(baseline.current.options, baseline.current.autoReconnect))
+      if (!changed && !labelsOf.changed({ ...options, autoReconnect }).length) return undefined
       return !sqlAdvancedError && form === shape(target.options, target.autoReconnect ?? 'inherit') ? undefined : { target }
     }
     // Settings another saved entry already has are not new; Save must be available (library loaded, a server, authentication ready); a label Save then refuses keeps the prompt open with its error.
@@ -1326,7 +1325,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         showLibrary(value)
         connectionFolders.pruneAssignments(validFolderMemberKeys(value.library.profiles, value.bigQuery?.profiles ?? bigQueryLibrary.profiles))
         if (selectedId === profile.id) { setSelectedId(undefined); setSqlFolderDraft(undefined) }
-        if (editing) { startAfresh(); settle(currentOptions.current, autoReconnect) }
+        if (editing) { startAfresh(); labelsOf.settle(); settle(currentOptions.current, autoReconnect) }
         setLastRemoved({ kind: 'sql', profile, hadPassword, ...removedFolderId ? { folderId: removedFolderId } : {} })
         setNotice(`Removed ${profile.options.displayName || profile.options.server}.`)
       }
@@ -1521,9 +1520,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!alive.current) return false
       // Main says which label the entry kept when the form had none (the history had not loaded yet).
       // Main's reuse of a live connection records no labels in History: details edited here are saved by id, keeping recency.
-      // Labels typed back to where they began are not a choice to replace the connection's own.
-      // Only labels the user edited and left unlike where editing began: an entry's label filled in later is not theirs.
-      const changedDetails = baseline.current ? changedConnectionDetails(detailsFrom(baseline.current.options, baseline.current.autoReconnect), detailsFrom(labelled, autoReconnect)).filter(field => detailFields.current.has(field) && labelsOf.isEdit(field)) : []
+      // Only labels the user set or cleared for this connection, which Connect then applies to a reused Explorer connection
+      // without asking again. One typed back to what the form showed is not a choice to replace the connection's own.
+      const changedDetails: readonly ConnectionDetailField[] = labelsOf.changed(detailsFrom(labelled, autoReconnect))
       // The entry this connect is recorded in: the chosen or starting one while it still has these settings, else (as main
       // chooses) the first with them. It takes only the changed labels and keeps its others.
       const owner = named && entryKey(named.options) === entryKey(labelled) ? named : library.profiles.find(profile => entryKey(profile.options) === entryKey(labelled))
@@ -2313,7 +2312,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                     </div>
                     <div className="property-row"><label htmlFor="connect-environment">Environment</label><EnvironmentField id="connect-environment" controlClassName="ui-field" value={labelled.environment} disabled={locked} onChange={environment => labelEdit({ environment })} /></div>
                     {foldersState.folders.length > 0 && <div className="property-row"><label htmlFor="connect-folder">Folder</label><select className="ui-field" id="connect-folder" disabled={locked || !activeMemberKey} value={activeFolderId} onChange={event => { const nextFolder = event.target.value; clearOutcome(); if (isBigQuery) setBigQueryFolderDraft(nextFolder); else setSqlFolderDraft(nextFolder) }}><option value="">None (Ungrouped)</option>{foldersState.folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></div>}
-                    <div className="property-row"><label htmlFor="connect-auto-reconnect">Reconnect on startup</label><select className="ui-field" id="connect-auto-reconnect" disabled={locked} value={isBigQuery ? bigQueryReconnect : autoReconnect} onChange={event => { const value = event.target.value as ConnectionDetails['autoReconnect']; if (isBigQuery) { bigQueryLabelsOf.edit(['autoReconnect'], labelPlace(bigQuery.project)); bigQueryUpdate({}); setBigQueryReconnect(value) } else { ownLabels(['autoReconnect']); markEdited(); clearOutcome(); detailFields.current.add('autoReconnect'); setAutoReconnect(value) } }}><option value="inherit">Use global default</option><option value="on">On</option><option value="off">Off</option></select></div>
+                    <div className="property-row"><label htmlFor="connect-auto-reconnect">Reconnect on startup</label><select className="ui-field" id="connect-auto-reconnect" disabled={locked} value={isBigQuery ? bigQueryReconnect : autoReconnect} onChange={event => { const value = event.target.value as ConnectionDetails['autoReconnect']; if (isBigQuery) { bigQueryLabelsOf.edit(['autoReconnect'], labelPlace(bigQuery.project)); bigQueryUpdate({}); setBigQueryReconnect(value) } else { ownLabels(['autoReconnect']); markEdited(); clearOutcome(); setAutoReconnect(value) } }}><option value="inherit">Use global default</option><option value="on">On</option><option value="off">Off</option></select></div>
                     <div className="property-row"><span /><label className="checkbox-label" htmlFor="connect-read-only"><input id="connect-read-only" type="checkbox" disabled={locked} checked={!!labelled.readOnly} onChange={event => labelEdit({ readOnly: event.target.checked })} /><span>Open tabs read-only by default</span></label></div>
                   </div>
                 </fieldset>

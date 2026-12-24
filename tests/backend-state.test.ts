@@ -73,16 +73,16 @@ describe('BackendStateService', () => {
     const options = { server: 'a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
     const recovered = () => service.getSnapshot().notice?.recovered
     for (const server of ['server-a', 'server-b']) connections.add(connectionInfo(server, 1), options)
-    service.receive(restarting(1, 'crash', 2))
+    service.receive({ ...restarting(1, 'crash', 2, 1), details: 'boom' } as BackendState)
     service.receive(readyBackend(2))
     connections.replace('server-a', connectionInfo('server-a2', 2), options)
     expect(recovered()).toBeUndefined()
     connections.remove('server-b')
     expect(recovered()).toBe(true)
     expect(noticeText(service.getSnapshot().notice!)).toMatch(/nothing was re-run\. These connections no longer need reconnecting\.$/)
-    // The next loss is news again.
-    service.receive(restarting(2, 'crash', 1))
-    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 3, queries: 0 })
+    // The next loss is news of its own: those counted before are all settled, their cause and details with them.
+    service.receive(restarting(2, 'manual', 1))
+    expect(service.getSnapshot().notice).toEqual({ unexpected: false, connections: 1, queries: 0 })
   })
   it('keeps waiting for a target whose reconnect is running or failed', () => {
     const connections = new ConnectionService(), service = new BackendStateService(backendApi(), connections)

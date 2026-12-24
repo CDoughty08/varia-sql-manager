@@ -21,12 +21,17 @@ export interface FormNow extends FormSettings {
 export const labelPlace = (server: string) => server.trim().toLowerCase()
 /** A saved entry's labels. */
 export const entryLabels = (profile: { readonly options: FormLabels; readonly autoReconnect?: ConnectionDetails['autoReconnect'] } | undefined): FormLabels | undefined => profile && { ...profile.options, autoReconnect: profile.autoReconnect ?? 'inherit' }
-const same = (field: FormLabel, a: unknown, b: unknown) => field === 'autoReconnect' ? (a ?? 'inherit') === (b ?? 'inherit') : (a || undefined) === (b || undefined)
+const same = (field: FormLabel, a: FormLabels[FormLabel], b: FormLabels[FormLabel]) => {
+  const plain = (value: FormLabels[FormLabel]) => field === 'autoReconnect' ? value ?? 'inherit' : field === 'color' && value ? String(value).toLowerCase() : value || undefined
+  return plain(a) === plain(b)
+}
 
 /** A label the user set or cleared, and the connection it is for. */
 interface LabelEdit {
   /** The server or project it was set at. */
   place: string
+  /** What the form showed instead before it was set, or shows for the entry it was then given to. */
+  from: FormLabels[FormLabel]
   /** The settings it was set for; undefined while they name no saved entry, so the first one they come to name takes it. */
   key: string | undefined
   /** Set before any server was chosen: for the first saved connection typed. */
@@ -48,21 +53,30 @@ export class ConnectLabels {
   /** Where the environment shown was taken from. */
   private environmentPlace: string | undefined
   private now: FormNow | undefined
-  constructor(private beginning: FormBeginning) { this.environmentPlace = beginning.place }
+  /** The labels as the form last showed them. */
+  private form: FormLabels
+  constructor(private beginning: FormBeginning) { this.environmentPlace = beginning.place; this.form = beginning.labels }
   /** Another connection's form, or this one just saved: no label in it is an edit yet. */
-  begin(beginning: FormBeginning): void { this.beginning = beginning; this.environmentPlace = beginning.place; this.edited.clear() }
+  begin(beginning: FormBeginning): void { this.beginning = beginning; this.environmentPlace = beginning.place; this.form = beginning.labels; this.edited.clear() }
   /** `unchosen`: the form still shows the server it starts with, so the label is for whichever one comes next. */
   edit(fields: readonly FormLabel[], place: string, unchosen = false): void {
     for (const field of fields) {
       // An environment never carries over: a production server must not show a label meant for another.
-      const unplaced = (unchosen || place === '') && field !== 'environment'
-      this.edited.set(field, { place, key: unplaced || this.now?.recorded ? this.now?.key : undefined, unplaced })
+      const unplaced = (unchosen || place === '') && field !== 'environment', before = this.edited.get(field)
+      const from = before && !before.aside && before.place === place ? before.from : this.form[field]
+      this.edited.set(field, { place, from, key: unplaced || this.now?.recorded ? this.now?.key : undefined, unplaced })
     }
   }
   forget(field: FormLabel): void { this.edited.delete(field) }
-  /** The label shown is the user's own, not a saved entry's. */
-  isEdit(field: FormLabel): boolean { const edit = this.edited.get(field); return !!edit && !edit.aside }
-  owns(field: FormLabel, place: string): boolean { return this.isEdit(field) && this.edited.get(field)!.place === place }
+  /** The entry they were changed on was removed: the labels stay as they are, with nothing left to save. */
+  settle(): void { for (const [field, edit] of this.edited) edit.from = edit.aside ? edit.aside.value : this.form[field] }
+  /** The label shown is the user's own for the server or project at `place`, not a saved entry's. */
+  owns(field: FormLabel, place: string): boolean { const edit = this.edited.get(field); return !!edit && !edit.aside && edit.place === place }
+  /** The labels in `form` the user changed for the connection it names, a saved entry's they cleared or a label set before
+   *  its server included. One set for another server, or back as it was, is not among them. */
+  changed(form: FormLabels): FormLabel[] {
+    return formLabels.filter(field => this.owns(field, this.now?.place ?? this.beginning.place) && !same(field, form[field], this.edited.get(field)!.from))
+  }
   /** The labels to change now that the form is at `now`. */
   follow(form: FormLabels, now: FormNow): FormLabels {
     this.now = now
@@ -72,7 +86,7 @@ export class ConnectLabels {
     }
     for (const field of formLabels) {
       const edit = this.edited.get(field)
-      if (edit && this.belongs(edit, now)) {
+      if (edit && this.belongs(field, edit, form, now)) {
         if (edit.aside) { show(field, edit.aside.value); edit.aside = undefined }
         continue
       }
@@ -83,17 +97,18 @@ export class ConnectLabels {
     }
     if (now.recorded || now.place === this.beginning.place) this.environmentPlace = now.place
     else if (this.environmentPlace !== now.place) this.environmentPlace = undefined
+    this.form = { ...form, ...patch }
     return patch
   }
   /** Whether the settings the form names now are the ones this label is for. */
-  private belongs(edit: LabelEdit, now: FormNow): boolean {
-    const here = edit.place === now.place
+  private belongs(field: FormLabel, edit: LabelEdit, form: FormLabels, now: FormNow): boolean {
+    const here = edit.place === now.place, entry = () => this.shown(field, form, now)
     if (!now.recorded) return here || !edit.aside
     if (edit.unplaced && edit.key === now.key) return true
     // A server saved under a name this one starts with was only passed while typing it.
     const typedOn = edit.settled && !here && now.place.startsWith(edit.place)
-    if (edit.unplaced || typedOn) Object.assign(edit, { place: now.place, key: now.key, unplaced: false, settled: true })
-    else if (here) edit.key ??= now.key
+    if (edit.unplaced || typedOn) Object.assign(edit, { place: now.place, key: now.key, from: entry(), unplaced: false, settled: true })
+    else if (here && edit.key === undefined) Object.assign(edit, { key: now.key, from: entry() })
     return edit.place === now.place && edit.key === now.key
   }
   private shown(field: FormLabel, form: FormLabels, now: FormNow): FormLabels[FormLabel] {

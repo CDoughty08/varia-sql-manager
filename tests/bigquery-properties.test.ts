@@ -376,8 +376,11 @@ describe('BigQueryPropertiesService', () => {
     expect(api.bigQueryProperties).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'bq-2', name: 'orders' }))
     replies.at(-1)!.resolve({ ok: true, value: richTableProps })
     await vi.waitFor(() => expect(service.view(id)?.value).toEqual(richTableProps))
+    // Its project turned out to be one that is open already: the tab is that target's now.
+    expect([service.coalesceTarget(id, 'target-2', 'target-3'), service.coalesceTarget(id, 'target-1', 'target-3')]).toEqual([false, true])
+    expect([service.canFollowTarget(id, 'target-1'), service.canFollowTarget(id, 'target-3')]).toEqual([false, true])
     service.closed(id)
-    expect(service.canFollowTarget(id, 'target-1')).toBe(false)
+    expect(service.canFollowTarget(id, 'target-3')).toBe(false)
     service.dispose()
   })
 

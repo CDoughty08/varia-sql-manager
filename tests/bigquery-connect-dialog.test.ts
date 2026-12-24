@@ -388,6 +388,21 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.library().map(profile => [profile.options.displayName, profile.options.location])).toEqual([['First', undefined], ['Second', 'EU']])
   })
 
+  it('asks before Cancel drops a name typed before its project, or a filled-in one cleared after it', async () => {
+    const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName: 'Alpha' }, favorite: true }
+    for (const [name, first] of [['Mine', true], ['', false]] as const) {
+      const view = await mount({ bigQuery: [saved], initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+      if (first) await view.set('#connect-name', name)
+      await view.set('#connect-bq-project', 'varia-alpha')
+      expect(view.$<HTMLInputElement>('#connect-name')!.value).toBe(first ? name : 'Alpha')
+      if (!first) await view.set('#connect-name', name)
+      await view.click('Cancel')
+      expect(document.body.querySelector('.sub-dialog')?.textContent).toContain('Save changes to Alpha?')
+      expect(view.onClose).not.toHaveBeenCalled()
+      await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(item => item.textContent === 'Cancel')!.click())
+    }
+  })
+
   it('forgets a label edited before Reset', async () => {
     const saved: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud', displayName: 'Alpha' }, favorite: true }
     const view = await mount({ bigQuery: [saved] })

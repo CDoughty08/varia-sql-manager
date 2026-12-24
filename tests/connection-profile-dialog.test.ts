@@ -1050,6 +1050,15 @@ describe('Save and Test Connection', () => {
     const invalid = () => [...panel.querySelectorAll('[aria-invalid="true"]')].map(item => [item.id, item.getAttribute('aria-describedby')])
     const noteRow = () => panel.querySelector('.connect-note-row')
     expect([notes(), !!noteRow()]).toEqual([[], true])
+    // Each field is as wide before its text can be shown: its button is there, off.
+    const eyes = () => ['new', 'confirm'].map(name => view.button(`Show ${name} password`).disabled)
+    expect(eyes()).toEqual([true, true])
+    await setValue('#connect-new-password', 'N')
+    expect(eyes()).toEqual([false, true])
+    await setValue('#connect-new-password', '')
+    await setValue('#connect-confirm-password', 'N')
+    expect(eyes()).toEqual([true, false])
+    await setValue('#connect-confirm-password', '')
     await enter('new')
     expect([notes(), invalid(), document.activeElement?.id]).toEqual([['Enter a new password.'], [['connect-new-password', 'connect-change-password-note']], 'connect-new-password'])
     await setValue('#connect-new-password', 'New#Strong1')
@@ -1175,7 +1184,10 @@ describe('Save and Test Connection', () => {
     expect(document.activeElement).toBe(currentInput)
     expect(view.host.querySelector('.connect-change-password')?.textContent).not.toContain('Using the saved password as the current password.')
     // Entering current password + updated Database Name merges Database Name and succeeds.
+    const eye = () => view.button('Show current password').disabled
+    expect(eye()).toBe(true)
     await setValue('#connect-current-password', 'TypedCurrent#1')
+    expect(eye()).toBe(false)
     await setValue('#connect-database', 'Sales')
     view.api.changePassword.mockResolvedValueOnce({ ok: true, value: { changed: true, historyWarning: 'Password changed, but the saved password could not be updated.' } })
     const connecting = deferred<Awaited<ReturnType<typeof view.api.connect>>>()
@@ -1445,6 +1457,46 @@ describe('a server typed by hand that a saved connection already names', () => {
     }
   })
 
+  it('asks before Cancel drops a name typed before its server, as one typed after it, and Connect counts it', async () => {
+    for (const first of [true, false]) {
+      const view = await mount(undefined, { profiles: [labelled()], initial: blank() })
+      const steps = [() => pick(view, '#connect-name', 'Mine'), () => pick(view, '#connect-server', 'sql-prod')]
+      for (const step of first ? steps : steps.reverse()) await step()
+      await act(async () => view.button('Cancel').click())
+      expect(prompt()?.textContent).toContain('Save changes to Sales production?')
+      expect(view.closed).not.toHaveBeenCalled()
+      await act(async () => promptButton('Cancel').click())
+      await act(async () => view.button('Connect').click())
+      expect(view.onConnected.mock.calls[0]?.[6]).toEqual(['displayName'])
+      // The entry's own name typed first changes nothing.
+      const same = await mount(undefined, { profiles: [labelled()], initial: blank() })
+      await pick(same, '#connect-name', 'Sales production')
+      await pick(same, '#connect-server', 'sql-prod')
+      await act(async () => same.button('Cancel').click())
+      expect(prompt()).toBeNull()
+      await act(async () => same.button('Connect').click())
+      expect(same.onConnected.mock.calls[0]?.[6]).toEqual([])
+    }
+  })
+
+  it.each(['database first', 'server first'] as const)('counts a label cleared after the form filled it in as a change, %s', async order => {
+    const cleared = {
+      displayName: (view: Awaited<ReturnType<typeof mount>>) => pick(view, '#connect-name', ''),
+      environment: (view: Awaited<ReturnType<typeof mount>>) => pick(view, '#connect-environment', ''),
+      readOnly: (view: Awaited<ReturnType<typeof mount>>) => act(async () => field<HTMLInputElement>(view, '#connect-read-only').click())
+    }
+    for (const [label, clear] of Object.entries(cleared)) {
+      const saved = labelled(), view = await mount(undefined, { profiles: [{ ...saved, options: { ...saved.options, database: 'Ledger' } }], initial: blank() })
+      const steps = [() => pick(view, '#connect-server', 'sql-prod'), async () => { for (const text of ['Ledge', 'Ledger']) await pick(view, '#connect-database', text) }]
+      for (const step of order === 'server first' ? steps : steps.reverse()) await step()
+      expect(name(view)).toBe('Sales production')
+      await clear(view)
+      await act(async () => view.button('Connect').click())
+      expect(view.onConnected.mock.calls[0]?.[6]).toEqual([label])
+      expect(view.saveConnectionProfile).toHaveBeenCalledOnce()
+    }
+  })
+
   it('drops the labels it filled in with the server, also after another label was edited', async () => {
     const view = await mount(undefined, { profiles: [labelled()], initial: blank() })
     await pick(view, '#connect-server', 'sql-prod')
@@ -1554,8 +1606,9 @@ describe('closing with a new, unsaved connection', () => {
     expect(view.closed).toHaveBeenCalledOnce()
   })
 
-  it('does not offer to save back an entry the user removed while editing it', async () => {
-    const view = await mount()
+  it.each(['its settings alone', 'an alias'] as const)('does not offer to save back an entry the user removed while editing it, with %s', async how => {
+    const removed = profile('Off profile', 1, 'off'), alias = { ...profile('Alias', 5), options: { ...removed.options, displayName: 'Alias' } }
+    const view = await mount(undefined, { profiles: [removed, ...how === 'an alias' ? [alias] : []] })
     await view.choose('Off profile')
     await type(view, '#connect-name', 'Edited')
     const remaining = view.profiles().filter(value => value.options.displayName !== 'Off profile')

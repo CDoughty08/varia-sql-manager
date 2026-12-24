@@ -238,18 +238,16 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   before the last answer. Save and transaction choices finish before cancellation, session completion or teardown;
   revisions, associations, management blockers and generations are revalidated until the last answer. From then on only
   a new execution, a blocker or a changed connection stops it, since a session that ended cannot come back; a query
-  edited since keeps its server's tabs open instead of closing them. Connects still running (a target's own, Connect
-  Folder's) are canceled inside the document task, before the first teardown: one that has answered is adopted as soon
-  as the task ends. A failed save, cancel, commit or disconnect closes no tab, and completed session changes are
-  reported, not called undone. Close Query Tabs closes only after successful teardown, through normal close events; Keep
-  Tabs keeps output and immutable `QueryState.provenance`. Custom providers bind through `CustomDocumentTargets`, accept
-  only explicit `canFollowTarget` identity, reject replies from replaced handles, and keep drafts with dependent
-  operations disabled. A failed native disconnect restores the prior resume preference. New work needs a connected
-  lifecycle; a disconnecting handle may be inspected for transaction teardown, and cached database lists stay for
-  rollback without new metadata reads.
-
-## Query editor and language services
-
+  edited since keeps its server's tabs open instead of closing them (what its own canceled run leaves in it, a database
+  or a session notice, is no edit). Connects still running (a target's own, Connect Folder's) are canceled inside the
+  document task, before the first teardown: one that has answered is adopted as soon as the task ends. A failed save,
+  cancel, commit or disconnect closes no tab, and completed session changes are reported, not called undone. Close Query
+  Tabs closes only after successful teardown, through normal close events; Keep Tabs keeps output and immutable
+  `QueryState.provenance`. Custom providers bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget`
+  identity, reject replies from replaced handles, and keep drafts with dependent operations disabled. A failed native
+  disconnect restores the prior resume preference. New work needs a connected lifecycle; a disconnecting handle may be
+  inspected for transaction teardown, and cached database lists stay for rollback without new metadata reads.  ## Query
+  editor and language services
 - Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are cancelled before their text models are released.
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed

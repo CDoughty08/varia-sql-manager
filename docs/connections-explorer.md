@@ -193,8 +193,9 @@ default), as choosing it from the list does, so Connect and Cancel do not ask ab
 follow whichever saved connection the settings name, a chosen one whose database you edit included, and typing another
 server takes them away. A label you set or cleared yourself is for the saved connection the settings named then, or the
 first one they come to name on that server: it stays as you left it for that one and for settings not saved yet, while
-another saved connection shows its own. One set before any server was typed is for the first saved one you type. Save
-makes the labels that connection's, so nothing set before it follows you to another.
+another saved connection shows its own. One set before any server was typed is for the first saved one you type. Cancel
+asks about it, and Connect saves it, as for one set after. Save makes the labels that connection's, so nothing set
+before it follows you to another.
 
 An Advanced value out of range turns off Connect, Save, Test Connection, Add favorite and Register server. A line above the
 buttons says which value and what it may be, on every tab, and so does the tooltip of each button it turns off. A folder name that cannot be used says why under its field.

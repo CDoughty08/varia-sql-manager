@@ -104,6 +104,17 @@ describe('UI alignment', () => {
     expect(rule('.about-update-action')).toContain('margin-top: auto;')
   })
 
+  // A notice makes the backend's segment a button with an icon, both wider than the plain segment with its dot.
+  it('gives the backend segment the same place with a notice as without', () => {
+    expect(rule('.state-chip-trigger')).toMatch(/padding: 0 var\(--varia-space-1\);/)
+    expect(rule('.status-bar > .backend-status.state-chip-trigger')).toContain('margin-inline: calc(-1 * var(--varia-space-1));')
+    // The 12 px icon and its 2 px gap take as much as the 6 px dot and the plain segment's 8 px.
+    expect(rule('.status-dot, .dirty-dot')).toContain('flex: 0 0 6px;')
+    expect(rule('.status-bar > .backend-status')).toContain('gap: 8px;')
+    expect(rule('.state-chip-trigger .codicon')).toContain('font-size: var(--varia-glyph-sm);')
+    expect(rule('.status-bar > .backend-status.notice')).toContain('gap: var(--varia-space-0);')
+  })
+
   // Buttons default to nowrap, so the target's description widened the menu and drew a horizontal scrollbar.
   it('wraps Execution Target descriptions inside the menu', () => {
     expect(rule('.ssis-port-target-option')).toContain('white-space: normal;')

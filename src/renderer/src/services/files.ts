@@ -349,9 +349,13 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     this.validateQueryClose(plan)
     return plan
   }
-  /** Identity catches database/target/name/file/dirty changes as well as edits that Monaco's revision catches. */
+  /** What the user approved: this text, under this name and file, on this connection. Not the document object: a run that
+   *  settles once it is cancelled updates its document too (the database it was in, a notice it could not show). */
   validateQueryClose(plan: PreparedQueryClose): void {
-    if (this.disposed || plan.documents.some(({ document, revision }) => this.documents.get(document.id) !== document || this.documents.editRevision(document.id) !== revision))
+    if (this.disposed || plan.documents.some(({ document, revision }) => {
+      const now = this.documents.get(document.id)
+      return !now || now.name !== document.name || now.file !== document.file || now.targetId !== document.targetId || now.connectionId !== document.connectionId || this.documents.editRevision(document.id) !== revision
+    }))
       throw new Error('A query changed while confirming disconnect. Review the latest changes before disconnecting.')
   }
   /** After transport teardown, close locally through DocumentService's normal events, then release unclaimed files. */

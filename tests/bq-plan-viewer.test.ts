@@ -694,8 +694,11 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     move('next')
     expect(service.get(tab)?.connectionId).toBe('next')
     expect(service.open({ connectionId: 'next', jobId: 'job_1', location: 'US' })).toBe(tab)
+    // Its project turned out to be one that is open already: the tab is that target's now.
+    expect([service.coalesceTarget(tab, 'target-2', 'target-3'), service.coalesceTarget(tab, 'target-1', 'target-3')]).toEqual([false, true])
+    expect([service.canFollowTarget(tab, 'target-1'), service.canFollowTarget(tab, 'target-3')]).toEqual([false, true])
     service.closed(tab)
-    expect(service.canFollowTarget(tab, 'target-1')).toBe(false)
+    expect(service.canFollowTarget(tab, 'target-3')).toBe(false)
   })
 
   it('delegates BigQueryPlanService.focus to its focus handler and exposes availableViews / hasBigQueryPlan accurately', () => {

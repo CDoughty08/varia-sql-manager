@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { DisconnectCoordinator, type DisconnectDocument, type DisconnectHost } from '../src/renderer/src/services/disconnect'
-import { deferred } from './fixtures/documents'
+import type { ApiResult, QueryResult } from '../src/shared/contracts'
+import { deferred, type TestModel } from './fixtures/documents'
+import { connectionInfo, connectionOptions, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 function fixture() {
@@ -460,5 +462,41 @@ describe('server disconnect coordinator', () => {
       expect((await late).get(id(1))).toBe(await first)
       expect(called).toHaveLength(3)
     })
+  })
+})
+
+describe('Close Query Tabs with a query still running, through the services that own it', () => {
+  it.each(['a summary naming another database', 'no summary, so its notice comes back', 'an edit meanwhile'] as const)('its cancelled run ends with %s', async outcome => {
+    const f = workbenchFixture(), run = deferred<ApiResult<QueryResult>>(), handle = id(50)
+    try {
+      f.api.push(readyBackend(1))
+      f.connections.accept(connectionInfo(handle), connectionOptions, id(1), { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } }, f.connections.beginConnect(connectionOptions, 1, id(1))!)
+      const tab = f.documents.create('running.sql', 'WAITFOR DELAY 1', 'Sales', handle)
+      // Its first run after a reconnect has something to say, and says it once the run has a session.
+      f.documents.update(tab.id, { sessionNotice: 'restarted' })
+      f.api.confirmClose.mockResolvedValue({ ok: true, value: 'discard' })
+      f.api.confirmSessions.mockResolvedValue({ ok: true, value: 'proceed' })
+      f.api.execute.mockReturnValueOnce(run.promise)
+      f.api.cancel.mockImplementationOnce(async () => {
+        if (outcome === 'an edit meanwhile') (f.documents.getModel(tab.id) as unknown as TestModel).edit('SELECT 2')
+        run.resolve(outcome === 'no summary, so its notice comes back' ? { ok: false, error: 'Canceled.', code: 'CANCELLED' } : { ok: true, value: { ...queryOutput, status: 'cancelled', database: 'Accounts' } })
+        return { ok: true, value: { cancelled: true } }
+      })
+      const running = f.queries.execute(tab.id)
+      await vi.waitFor(() => expect(f.api.execute).toHaveBeenCalled())
+      const disconnecting = f.disconnectCoordinator.disconnect(id(1))
+      await vi.waitFor(() => expect(f.disconnectPrompts.getSnapshot()).toBeDefined())
+      f.disconnectPrompts.answer(f.disconnectPrompts.getSnapshot()!.promptId, 'close-query-tabs')
+      const result = await disconnecting
+      await running
+      if (outcome === 'an edit meanwhile') {
+        expect(result).toMatchObject({ status: 'disconnected', closed: [], warning: expect.stringContaining('all query tabs stayed open') })
+        expect(f.documents.get(tab.id)).toBeDefined()
+      } else {
+        expect(result).toEqual({ status: 'disconnected', closed: [tab.id], removed: false })
+        expect(f.documents.get(tab.id)).toBeUndefined()
+      }
+      expect(f.api.disconnect).toHaveBeenCalledExactlyOnceWith(handle)
+    } finally { f.dispose() }
   })
 })
