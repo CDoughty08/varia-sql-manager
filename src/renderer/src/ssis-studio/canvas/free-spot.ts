@@ -60,3 +60,36 @@ export function nearestFreeOffset(dropped: readonly Rect[], placed: readonly Rec
   }
   return best ? { x: best.x, y: best.y } : stay
 }
+
+/** A card goes round what is in its way when that is at most this much further than pushing it along. */
+const DETOUR = 48
+
+/**
+ * Where cards go when some of them (`grown`, containers after a drop) have become larger: a grown card stays, a card it now
+ * meets takes a spot near its own that is free of all others, or pushes on the cards behind it where that spot is far, as in
+ * a column. Every other card stays. Returns the moved cards; `inner` is the top left corner of the container they are in.
+ */
+export function makeRoomFor(grown: ReadonlySet<string>, cards: ReadonlyMap<string, Rect>, spacing: CardSpacing, inner?: Offset): ReadonlyMap<string, Offset> {
+  const waiting = new Map([...cards].sort(([, a], [, b]) => a.y - b.y || a.x - b.x))
+  const settled: Rect[] = []
+  const moves = new Map<string, Offset>()
+  const inTheWay = (card: Rect) => settled.some(other => {
+    const close = cardsTooClose(card, other, spacing)
+    return close.vertically || close.horizontally
+  })
+  for (;;) {
+    const met = [...waiting].filter(([, card]) => inTheWay(card)).map(([id]) => id)
+    const id = met[0] ?? [...waiting.keys()].find(key => grown.has(key))
+    if (id === undefined) return moves
+    const card = waiting.get(id)!
+    waiting.delete(id)
+    let move: Offset = { x: 0, y: 0 }
+    if (met.length > 0) {
+      const push = nearestFreeOffset([card], settled, spacing, inner)
+      const around = nearestFreeOffset([card], [...settled, ...[...waiting].filter(([other]) => !met.includes(other)).map(([, other]) => other)], spacing, inner)
+      move = Math.hypot(around.x, around.y) <= Math.hypot(push.x, push.y) + DETOUR ? around : push
+      moves.set(id, move)
+    }
+    settled.push({ ...card, x: card.x + move.x, y: card.y + move.y })
+  }
+}

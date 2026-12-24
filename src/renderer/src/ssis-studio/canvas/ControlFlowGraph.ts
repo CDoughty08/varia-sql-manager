@@ -18,7 +18,7 @@ import {
 } from '../../../../shared/ssis-studio/graph.ts'
 import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions.ts'
 import type { Rect } from '../../plans/geometry'
-import { cardsTooClose, nearestFreeOffset, type CardSpacing } from './free-spot.ts'
+import { cardsTooClose, makeRoomFor, nearestFreeOffset, type CardSpacing } from './free-spot.ts'
 
 export const TASK_WIDTH = 228
 export const TASK_HEIGHT = 64
@@ -1238,6 +1238,14 @@ function translateSaved(exec: SsisExecutableDto, dx: number, dy: number, nodes: 
   for (const child of exec.executables) translateSaved(child, dx, dy, nodes)
 }
 
+/** Saves nodes that have no position of their own yet, which an automatic layout places, where `was` drew them. */
+function saveWhereDrawn(was: ControlFlowScene, automatic: readonly PlacedControlFlowNode[], nodes: Record<string, SsisNodeGeometryDto>): void {
+  for (const { id, x, y, width, height, executable } of automatic) {
+    const shift = was.shifts.get(id) ?? { x: 0, y: 0 }
+    nodes[layoutKeyOf(executable)] = { x: x - shift.x, y: y - shift.y, width, height }
+  }
+}
+
 /**
  * Keeps nodes where `was` drew them. Separating compact cards starts from their saved positions and an automatic layout
  * makes room for new nodes, so a change can move nodes it is not about; one that would move is saved where it stood.
@@ -1256,7 +1264,7 @@ function holdNodesInPlace(was: ControlFlowScene, after: GraphScopeState, held: r
     const node = next.nodeById.get(stood.id)
     return node && (node.x !== stood.x || node.y !== stood.y)
   })) {
-    for (const { id, x, y, width, height, executable } of automatic) nodes[layoutKeyOf(executable)] = { x: x - wasShift(id).x, y: y - wasShift(id).y, width, height }
+    saveWhereDrawn(was, automatic, nodes)
     changed = true
     next = build()
   }
@@ -1271,8 +1279,10 @@ function holdNodesInPlace(was: ControlFlowScene, after: GraphScopeState, held: r
       const shift = (id && next.shifts.get(id)) || none
       return { x: shift.x + appliedTo(id).x - wasShift(id).x, y: shift.y + appliedTo(id).y - wasShift(id).y }
     }
-    for (const { id, parentId, executable } of held) {
-      if (!next.nodeById.has(id)) continue
+    for (const { id, parentId } of held) {
+      // As it is now: with what was dropped into it, without what left it.
+      const executable = next.nodeById.get(id)?.executable
+      if (!executable) continue
       const own = strayed(id), container = strayed(parentId)
       if (own.x === container.x && own.y === container.y) continue
       const dx = appliedTo(parentId).x + wasShift(id).x - wasShift(parentId).x - appliedTo(id).x
@@ -1291,8 +1301,8 @@ function holdNodesInPlace(was: ControlFlowScene, after: GraphScopeState, held: r
 
 /**
  * Finishes a drop: the dropped nodes move to the nearest free spot of their container (or the package), and all others stay
- * where `before` drew them, also those the dropped nodes left behind. `after` is the change with the dropped nodes saved
- * where they were let go.
+ * where `before` drew them, also those the dropped nodes left behind. Only the nodes that a container meets when it grows
+ * around a dropped one make room for it. `after` is the change with the dropped nodes saved where they were let go.
  */
 export function settleDroppedNodes(
   before: GraphScopeState,
@@ -1310,6 +1320,12 @@ export function settleDroppedNodes(
   }
 
   const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
+  // Where every node is to be drawn, its container not counted.
+  const places = new Map<string, Rect>()
+  const innerCorner = (parentId: string | null): Point | undefined => {
+    const container = parentId ? was.nodeById.get(parentId) : undefined
+    return container && { x: container.x + CONTAINER_PAD_X, y: container.y + CONTAINER_PAD_TOP }
+  }
   let changed = false
   for (const [parentId, dropped] of groups) {
     const ids = new Set(dropped.map(node => node.id))
@@ -1317,18 +1333,14 @@ export function settleDroppedNodes(
       const stood = was.nodeById.get(node.id)
       return stood?.parentId === parentId ? stood : node
     })
-    const container = parentId ? was.nodeById.get(parentId) : undefined
     // Drawn positions include how far the container itself was moved; saved ones do not.
     const shift = (parentId && was.shifts.get(parentId)) || { x: 0, y: 0 }
-    const offset = nearestFreeOffset(
-      dropped.map(node => {
-        const saved = findGeometry(node.executable, after.layout.nodes)
-        return { x: saved?.x ?? node.x, y: saved?.y ?? node.y, width: node.width, height: node.height }
-      }),
-      siblings,
-      CARD_SPACING,
-      container && { x: container.x + CONTAINER_PAD_X, y: container.y + CONTAINER_PAD_TOP }
-    )
+    const cards = dropped.map(node => {
+      const saved = findGeometry(node.executable, after.layout.nodes)
+      return { x: saved?.x ?? node.x, y: saved?.y ?? node.y, width: node.width, height: node.height }
+    })
+    const offset = nearestFreeOffset(cards, siblings, CARD_SPACING, innerCorner(parentId))
+    dropped.forEach((node, index) => places.set(node.id, { ...cards[index]!, x: cards[index]!.x + offset.x, y: cards[index]!.y + offset.y }))
     const dx = offset.x - shift.x, dy = offset.y - shift.y
     if (dx === 0 && dy === 0) continue
     changed = true
@@ -1336,7 +1348,48 @@ export function settleDroppedNodes(
   }
 
   const others = was.nodes.filter(node => now.nodeById.get(node.id)?.parentId === node.parentId && !insideDropped(node.id))
-  return holdNodesInPlace(was, changed ? { ...after, layout: { ...after.layout, nodes } } : after, others, rootScopeKey)
+  for (const node of others) places.set(node.id, node)
+  // An automatic layout sizes a container for all its nodes in rows, also for one that was dropped below them.
+  const automatic = others.filter(node => !findGeometry(node.executable, nodes))
+  if (automatic.some(node => node.parentId && groups.has(node.parentId))) {
+    saveWhereDrawn(was, automatic, nodes)
+    changed = true
+  }
+  const held = () => holdNodesInPlace(was, changed ? { ...after, layout: { ...after.layout, nodes: { ...nodes } } } : after, others, rootScopeKey)
+  let settled = held()
+
+  // Only the containers around a dropped node can have grown. The innermost make room first: that can make the next ones grow.
+  const around = others.filter(node => node.isContainer && !node.collapsed && [...groups.keys()].some(parentId => isAncestorInScene(now, node.id, parentId)))
+  for (const depth of [...new Set(around.map(node => node.depth))].sort((a, b) => b - a)) {
+    const scene = buildControlFlowScene(settled.executables, settled.precedenceConstraints, settled.layout, rootScopeKey)
+    const grown = new Map<string | null, Set<string>>()
+    for (const container of around) {
+      const drawn = scene.nodeById.get(container.id)
+      if (container.depth !== depth || !drawn) continue
+      const children = scene.nodes.filter(node => node.parentId === container.id).map(node => places.get(node.id) ?? node)
+      const x = Math.min(container.x, ...children.map(child => child.x - CONTAINER_PAD_X)), y = Math.min(container.y, ...children.map(child => child.y - CONTAINER_PAD_TOP))
+      if (x === container.x && y === container.y && drawn.width <= container.width && drawn.height <= container.height) continue
+      places.set(container.id, { x, y, width: drawn.width, height: drawn.height })
+      grown.set(container.parentId, (grown.get(container.parentId) ?? new Set<string>()).add(container.id))
+    }
+    let moved = false
+    for (const [parentId, containers] of grown) {
+      const siblings = scene.nodes.filter(node => node.parentId === parentId)
+      const moves = makeRoomFor(containers, new Map(siblings.map(node => [node.id, places.get(node.id) ?? node])), CARD_SPACING, innerCorner(parentId))
+      if (moves.size > 0 && !moved) saveWhereDrawn(was, others.filter(node => !findGeometry(node.executable, nodes)), nodes)
+      for (const [id, { x: dx, y: dy }] of moves) {
+        const { executable, x, y, width, height } = scene.nodeById.get(id)!
+        translateSaved(executable, dx, dy, nodes)
+        const place = places.get(id) ?? { x, y, width, height }
+        places.set(id, { x: place.x + dx, y: place.y + dy, width: place.width, height: place.height })
+        moved = true
+      }
+    }
+    if (!moved) continue
+    changed = true
+    settled = held()
+  }
+  return settled
 }
 
 export interface DragReparentTarget {

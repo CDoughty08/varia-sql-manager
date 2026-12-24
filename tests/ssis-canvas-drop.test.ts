@@ -10,7 +10,7 @@ import {
   addDataFlowComponentFromToolbox, addDataFlowExtensionFromToolbox, addLibraryScriptComponentToDataFlow, applyPropagationSnapshotToModel, buildDataFlowScene, moveComponentsLayoutOnly,
   settleDroppedComponents, type DataFlowModelState
 } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
-import { nearestFreeOffset } from '../src/renderer/src/ssis-studio/canvas/free-spot'
+import { makeRoomFor, nearestFreeOffset } from '../src/renderer/src/ssis-studio/canvas/free-spot'
 
 const spacing = { minX: 20, minY: 20, gapX: 26, gapY: 26 }
 const card = (x: number, y: number): Rect => ({ x, y, width: 228, height: 64 })
@@ -50,6 +50,20 @@ describe('the nearest free spot', () => {
     const dropped = [card(3_810, 1_350), card(3_810, 1_440), card(3_810, 1_530)]
     const { x, y } = nearestFreeOffset(dropped, grid, spacing)
     for (const rect of dropped) expect(grid.some(other => meets({ ...rect, x: rect.x + x, y: rect.y + y }, other))).toBe(false)
+  })
+})
+
+describe('making room for a container that grew', () => {
+  const spots = (grown: readonly string[], cards: Record<string, Rect>) => Object.fromEntries(makeRoomFor(new Set(grown), new Map(Object.entries(cards)), spacing))
+  const box = { x: 0, y: 0, width: 280, height: 200 }
+
+  it('moves only the cards it meets, round the others where that is near', () => {
+    expect(spots(['Box'], { Box: box, Clear: card(0, 226), Right: card(306, 0) })).toEqual({})
+    expect(spots(['Box'], { Box: box, Met: card(0, 150), Near: card(-212, 240) })).toEqual({ Met: { x: 42, y: 76 } })
+  })
+
+  it('pushes a column along in its order', () => {
+    expect(spots(['Box'], { Box: box, First: card(0, 150), Second: card(0, 240), Third: card(0, 330), Last: card(0, 600) })).toEqual({ First: { x: 0, y: 76 }, Second: { x: 0, y: 76 }, Third: { x: 0, y: 76 } })
   })
 })
 
@@ -97,6 +111,68 @@ describe('dropping on the Control Flow canvas', () => {
     expect(scene.nodeById.get('Inside')).toMatchObject({ x: 130, y: 160 })
     expect(scene.nodeById.get('Task')).toMatchObject({ parentId: 'Box', y: 250 })
     expect(scene.nodeById.get('Box')).toMatchObject({ x: 100, y: 100 })
+  })
+
+  it('grows a container without throwing the tasks around it about', () => {
+    const inBox = (more: Record<string, SsisNodeGeometryDto>, names: readonly string[]) =>
+      scope([exec('Box', []), ...names.map(name => exec(name))], { 'Package\\Box': { x: 254, y: -36, width: 282, height: 130 }, ...more })
+    const drop = (state: GraphScopeState) => addExecutableFromToolbox(state, 'ForLoop', { x: 278, y: 10 }, 'Box')
+    // Expression is right below the container, Sql only near it.
+    const loose = inBox({ 'Package\\Expression': saved(254, 120), 'Package\\Sql': saved(42, 210) }, ['Expression', 'Sql'])
+    const { state, created } = drop(loose), scene = drawn(state)
+    expect(places(state, [created.id, 'Expression'])).toEqual(places(loose, ['Expression']))
+    const box = scene.nodeById.get('Box')!, moved = scene.nodeById.get('Expression')!
+    expect(box.height).toBeGreaterThan(190)
+    expect(moved).toMatchObject({ y: box.y + box.height + 26 })
+    expect(Math.abs(moved.x - 254)).toBeLessThan(60)
+    expect(meets(moved, scene.nodeById.get('Sql')!)).toBe(false)
+
+    // A column under it moves down together and keeps its order.
+    const column = inBox({ 'Package\\One': saved(254, 120), 'Package\\Two': saved(254, 210) }, ['One', 'Two'])
+    const pushed = drawn(drop(column).state), one = pushed.nodeById.get('One')!, two = pushed.nodeById.get('Two')!
+    expect([one.x, two.x, two.y - one.y]).toEqual([254, 254, 90])
+  })
+
+  it('makes room at every level, and leaves what a grown container does not meet, whatever the arrangement', () => {
+    let seed = 11
+    const random = (limit: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % limit }
+    for (let round = 0; round < 60; round++) {
+      const compact = () => round % 2 ? { width: 150, height: 42 } : { width: 228, height: 64 }
+      const at = (x: number, y: number) => ({ x, y, ...compact() })
+      const before = scope([exec('Out', [exec('In', [exec('Leaf', undefined, 'Package\\Out\\In')], 'Package\\Out'), exec('Side', undefined, 'Package\\Out')]), ...Array.from({ length: 6 }, (_, index) => exec(`T${index}`))], {
+        'Package\\Out': { x: 300, y: 200, width: 500, height: 330 }, 'Package\\Out\\In': { x: 330, y: 250, width: 300, height: 140 }, 'Package\\Out\\In\\Leaf': at(360, 300), 'Package\\Out\\Side': at(330, 420),
+        ...Object.fromEntries(Array.from({ length: 6 }, (_, index) => [`Package\\T${index}`, at(random(1_000), random(900))]))
+      })
+      const was = drawn(before), inner = was.nodeById.get('In')!
+      const { state, created } = addExecutableFromToolbox(before, round % 3 ? 'ScriptTask' : 'Sequence', { x: inner.x + random(250), y: inner.y + 40 + random(90) }, 'In')
+      const scene = drawn(state), label = `round ${round}`
+      const tops = scene.nodes.filter(node => node.parentId === null)
+      for (const a of tops) for (const b of tops) if (a !== b) expect(meets(a, b), label).toBe(false)
+      expect(scene.nodeById.get(created.id)!.parentId).toBe('In')
+      // Nothing on this canvas is far from the containers, so no card has to go far either.
+      for (const node of was.nodes) {
+        const next = scene.nodeById.get(node.id)!
+        if (node.id === 'Leaf' || node.id === 'In' || node.id === 'Out') expect(Math.max(node.x - next.x, node.y - next.y, next.x - node.x, next.y - node.y), label).toBeLessThan(250)
+        // Only a card that the container, or one pushed along by it, came too close to has moved.
+        const near = (other: Rect) => meets({ x: node.x - 20, y: node.y - 20, width: node.width + 40, height: node.height + 40 }, other)
+        if (node.parentId === null && node.id !== 'Out' && (next.x !== node.x || next.y !== node.y)) expect(tops.some(other => other.id !== node.id && near(other)), `${label} ${node.id}`).toBe(true)
+      }
+    }
+  })
+
+  it('keeps a container without a saved layout as wide as its tasks', () => {
+    const auto = scope([exec('Box', [exec('One', undefined, 'Package\\Box'), exec('Two', undefined, 'Package\\Box')]), exec('Task')], {})
+    const was = drawn(auto), one = was.nodeById.get('One')!, task = was.nodeById.get('Task')!
+    const ids = new Set(['Task'])
+    for (const state of [
+      settleDroppedNodes(auto, reparentExecutables(auto, ids, 'Box', one.x + 10 - task.x, one.y + 20 - task.y).state, ids),
+      addExecutableFromToolbox(auto, 'ScriptTask', { x: one.x + 10, y: one.y + 20 }, 'Box').state
+    ]) {
+      const scene = drawn(state), box = scene.nodeById.get('Box')!
+      expect(box).toMatchObject({ x: was.nodeById.get('Box')!.x, width: was.nodeById.get('Box')!.width })
+      expect(scene.nodeById.get('Two')).toMatchObject({ x: was.nodeById.get('Two')!.x, y: was.nodeById.get('Two')!.y })
+      expect(box.height).toBeGreaterThan(was.nodeById.get('Box')!.height)
+    }
   })
 
   it('lands under the pointer in a container that is drawn away from its saved position', () => {
