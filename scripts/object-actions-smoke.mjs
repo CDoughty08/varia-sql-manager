@@ -178,45 +178,28 @@ try {
   await expect(dialog()).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(1)
   if (!mac) expect(await page.evaluate(() => window.variaDeleteKey)).toBe(true)
-  await expect(dialog().getByRole('navigation', { name: 'Select a page' }).getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page')
   await expect(objectDialogConnection(dialog()).locator('dd')).toHaveText(['server-a', 'sa'])
   await expect(objectDialogProgress(dialog())).toHaveText('Ready')
   await expect(dialog().getByRole('grid').locator('tbody td')).toHaveText(['dbo.Lines', 'Table', 'dbo', '', ''])
-  // Where the dialog is narrower than 720 px (zoomed in on a 1024 × 768 window, a viewport under 768 CSS px), "Select a
-  // page" is a row of tabs, the Connection and Progress boxes wrap onto a row of their own inside the dialog, and the
-  // page keeps its room; forced colours mark the selected tab alone. Back at 100 %, the list returns, and a long run's
-  // steps scroll within the column, above OK.
+  // One page: no "Select a page". The page takes the dialog's width, with Connection and Progress on a line above OK, also where the
+  // dialog is narrower than 720 px (zoomed in on a 1024 × 768 window). A long run's steps scroll within the column, above OK.
+  const onePageFrame = async () => {
+    const boxes = await Promise.all([dialog(), objectDialogPage(dialog()), objectDialogConnection(dialog()), dialog().getByRole('region', { name: 'Progress', exact: true }), dialog().getByRole('button', { name: 'OK', exact: true })].map(locator => locator.boundingBox()))
+    if (boxes.some(box => !box)) return 'not laid out'
+    const [form, shown, connection, progress, ok] = boxes
+    return { page: shown.width >= form.width - 4, line: Math.abs(connection.y - progress.y) <= 2, below: connection.y >= shown.y + shown.height - 1, above: progress.y + progress.height <= ok.y, lists: await dialog().getByRole('navigation').count() }
+  }
+  const onePage = { page: true, line: true, below: true, above: true, lists: 0 }
+  await expect.poll(onePageFrame, 'a dialog with one page gives it the whole width').toEqual(onePage)
   const sizeBefore = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize())
   const zoomBefore = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())
   const zoom = factor => application.evaluate(({ BrowserWindow }, value) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(value), factor)
   await resizeWindow(application, page, 1024, 768)
   await zoom(1.5)
-  await expect(objectDialogTabs(dialog())).toHaveCount(1)
-  await expect(objectDialogTabs(dialog()).first()).toHaveAttribute('aria-selected', 'true')
-  const narrowFrame = async () => {
-    const boxes = await Promise.all([dialog(), objectDialogTabs(dialog()).first(), objectDialogConnection(dialog()), dialog().getByRole('region', { name: 'Progress', exact: true }), dialog().getByRole('tabpanel')].map(locator => locator.boundingBox()))
-    if (boxes.some(box => !box)) return 'not laid out'
-    const [form, tab, connection, progress, shown] = boxes
-    const inside = box => box.width >= 100 && box.x >= form.x - 1 && box.x + box.width <= form.x + form.width + 1 && box.y >= tab.y + tab.height - 1 && box.y + box.height <= form.y + form.height
-    return { viewport: await page.evaluate(() => innerWidth < 768), tab: tab.height <= 40, boxes: inside(connection) && inside(progress), page: shown.height >= form.height * 0.3 }
-  }
-  await expect.poll(narrowFrame, 'the narrow frame: a short tab row, both boxes inside the dialog below it, and room for the page').toEqual({ viewport: true, tab: true, boxes: true, page: true })
+  await expect.poll(() => page.evaluate(() => innerWidth < 768)).toBe(true)
+  await expect.poll(onePageFrame, 'the narrow dialog with one page').toEqual(onePage)
   await page.screenshot({ path: resolve('artifacts', 'object-actions-delete-narrow-dark.png') })
-  await page.emulateMedia({ forcedColors: 'active' })
-  // A second, unselected tab beside the selected one (Delete Object has one page): only the selected one has a bar.
-  const bars = await objectDialogTabs(dialog()).first().evaluate(tab => {
-    const other = tab.cloneNode(true)
-    other.setAttribute('aria-selected', 'false')
-    tab.after(other)
-    const colors = [tab, other].map(node => getComputedStyle(node).borderBottomColor)
-    other.remove()
-    return colors
-  })
-  await page.emulateMedia({ forcedColors: null })
-  expect(bars[0], 'forced colours: the selected tab\'s bar differs from an unselected tab\'s').not.toBe(bars[1])
   await zoom(zoomBefore)
-  await expect(dialog().getByRole('navigation', { name: 'Select a page' }).getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page')
-  await expect(objectDialogTabs(dialog())).toHaveCount(0)
   const removeSteps = await addObjectDialogSteps(dialog(), 40)
   const [stepsBox, okBox, pageBox] = await Promise.all([dialog().getByRole('region', { name: 'Steps', exact: true }), dialog().getByRole('button', { name: 'OK', exact: true }), objectDialogPage(dialog())].map(locator => locator.boundingBox()))
   await removeSteps()
@@ -423,6 +406,8 @@ try {
   expect((await hint.boundingBox()).y).toBeGreaterThanOrEqual(pointedBox.y + pointedBox.height)
   await page.mouse.move(0, 0)
   await expect(hint).toHaveAttribute('data-field', /autoClose$/)
+  const discardLeft = async () => (await verb('Discard Changes').boundingBox()).x
+  const discardAt = await discardLeft()
   await page.keyboard.press('Space')
   await expect(autoClose).toBeChecked()
   await expect(autoClose).toHaveAttribute('data-changed', 'true')
@@ -430,7 +415,8 @@ try {
   await expect(autoClose).toHaveAccessibleDescription(`Changed ${autoCloseDescription}`)
   await expect(properties().getByRole('switch', { name: 'Auto Shrink', exact: true })).not.toHaveAttribute('data-changed', 'true')
   await expect(unsavedMark(propertiesTab())).toHaveCount(1)
-  await expect(verb('Apply')).toBeEnabled()
+  await expect(verb('Apply · 1')).toBeEnabled()
+  expect(await discardLeft(), 'the count on Apply moves no button beside it').toBe(discardAt)
   await expect(verb('Refresh')).toBeDisabled()
   // Tab stops at a read-only row too, as SSMS's read-only rows can be selected: a screen reader hears its label, value and
   // description, and the hint strip shows the description.
@@ -566,16 +552,16 @@ try {
   // stays open, reads the database again and is clean, and Databases reloads.
   await properties().getByRole('radiogroup', { name: 'Restrict Access', exact: true }).getByRole('radio', { name: 'SINGLE_USER', exact: true }).click()
   await application.evaluate(() => { globalThis.variaStub.answers.push(1) })
-  await verb('Apply').click()
+  await verb('Apply · 4').click()
   await expect.poll(() => application.evaluate(() => globalThis.variaStub.prompts.length)).toBe(1)
-  await expect(verb('Apply')).toBeEnabled()
+  await expect(verb('Apply · 4')).toBeEnabled()
   expect((await stubCalls('actions.execute')).length).toBe(executes)
   expect((await application.evaluate(() => globalThis.variaStub.prompts))[0]).toEqual({ title: 'Open Connections', buttons: ['Yes', 'No'], defaultId: 1, cancelId: 1,
     message: 'To change the database properties, SQL Server must close all other connections to the database. Are you sure you want to change the properties and close all other connections?' })
   const listings = (await stubCalls('explorer.children')).filter(call => call.node.folder === 'databases').length
   const describes = (await stubCalls('actions.describe')).length
   await application.evaluate(() => { globalThis.variaStub.answers.push(0) })
-  await verb('Apply').click()
+  await verb('Apply · 4').click()
   await expect(documentBanner(properties()).getByRole('status')).toHaveText('The changes were applied.')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'properties', closeConnections: true,
     changes: { owner: 'AppUser', options: { recoveryModel: 'SIMPLE', autoClose: 'true', restrictAccess: 'SINGLE_USER' } } })
@@ -1378,6 +1364,21 @@ try {
   await resizeWindow(application, page, 1024, 768)
   await zoom(1.5)
   await expect(objectDialogTabs(loginDialog())).toHaveCount(5)
+  await expect(objectDialogTabs(loginDialog()).first()).toHaveAttribute('aria-selected', 'true')
+  // "Select a page" is a row of tabs, the Connection and Progress boxes wrap onto a row of their own inside the dialog, and the
+  // page keeps its room; forced colours mark the selected tab alone.
+  const narrowFrame = async () => {
+    const boxes = await Promise.all([loginDialog(), objectDialogTabs(loginDialog()).first(), objectDialogConnection(loginDialog()), loginDialog().getByRole('region', { name: 'Progress', exact: true }), loginDialog().getByRole('tabpanel')].map(locator => locator.boundingBox()))
+    if (boxes.some(box => !box)) return 'not laid out'
+    const [form, tab, connection, progress, shown] = boxes
+    const inside = box => box.width >= 100 && box.x >= form.x - 1 && box.x + box.width <= form.x + form.width + 1 && box.y >= tab.y + tab.height - 1 && box.y + box.height <= form.y + form.height
+    return { viewport: await page.evaluate(() => innerWidth < 768), tab: tab.height <= 40, boxes: inside(connection) && inside(progress), page: shown.height >= form.height * 0.3 }
+  }
+  await expect.poll(narrowFrame, 'the narrow frame: a short tab row, both boxes inside the dialog below it, and room for the page').toEqual({ viewport: true, tab: true, boxes: true, page: true })
+  await page.emulateMedia({ forcedColors: 'active' })
+  const bars = await objectDialogTabs(loginDialog()).evaluateAll(tabs => tabs.slice(0, 2).map(tab => getComputedStyle(tab).borderBottomColor))
+  await page.emulateMedia({ forcedColors: null })
+  expect(bars[0], 'forced colours: the selected tab\'s bar differs from an unselected tab\'s').not.toBe(bars[1])
   const loginPage = objectDialogPage(loginDialog())
   const loginOk = loginDialog().getByRole('button', { name: 'OK', exact: true })
   const narrowLogin = async () => {
@@ -1500,6 +1501,9 @@ try {
   await addObjects.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(addObjects).toHaveCount(0)
   await expect(securablesGrid.getByRole('gridcell')).toHaveText(['STUB-SQL', 'Server'])
+  // Too few rows to scroll: they end where the header does, at the grid's right border.
+  const [gridBox, rowBox] = await Promise.all([securablesGrid, securablesGrid.getByRole('row').nth(1)].map(locator => locator.boundingBox()))
+  expect(gridBox.x + gridBox.width - rowBox.x - rowBox.width, 'a row reaches the right border of a grid that does not scroll').toBeLessThanOrEqual(1.5)
   const explicitGrid = loginDialog().getByRole('grid', { name: 'Explicit permissions', exact: true })
   await expect(explicitGrid.getByRole('columnheader')).toHaveText(['Permission', 'Grantor', 'Grant', 'With Grant', 'Deny'])
   await expect(explicitGrid.getByRole('checkbox', { name: 'Grant CONNECT SQL', exact: true })).toBeChecked()

@@ -4,7 +4,7 @@ import { optionDef, type DatabaseOptionDef } from '../../../shared/actions/datab
 import type { DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import { displayText, type ObjectRef } from '../../../shared/explorer/refs.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { draftValue, greyNotes, modelValue, optionChoices, optionGroups, optionState, ownerState, setOption, type DatabaseDraft } from '../dialogs/database-properties'
+import { databaseChangeCount, draftValue, greyNotes, modelValue, optionChoices, optionGroups, optionState, ownerState, setOption, type DatabaseDraft } from '../dialogs/database-properties'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import DocumentFrame, { type FrameSection, type Verb } from '../kit/DocumentFrame'
@@ -17,7 +17,7 @@ import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
-import { databaseMemoryRatio, databaseSpaceRatio, databaseStatusPill, dateText, fieldControl, megabytes, problemSections, shownModel, switchStates } from './fields'
+import { applyVerb, databaseMemoryRatio, databaseSpaceRatio, databaseStatusPill, dateText, fieldControl, megabytes, problemSections, shownModel, switchStates } from './fields'
 import { filegroupLists, filegroupsTable, filesTable } from './grids'
 import PropertiesGrid from './PropertiesGrid'
 import { propertiesMessages, type DatabasePropertiesService, type PropertiesState } from './DatabasePropertiesService'
@@ -201,7 +201,7 @@ export default function DatabaseProperties({ documentId }: { documentId: string 
   const args = { tabId: state.id }
   const verbs: Verb[] = state.phase === 'applying'
     ? [{ command: 'databaseProperties.stop', args, emphasis: 'danger' }]
-    : [{ command: 'databaseProperties.refresh', args }, { command: 'databaseProperties.discard', args }, { command: 'databaseProperties.apply', args, label: 'Apply', emphasis: 'primary' }]
+    : [{ command: 'databaseProperties.refresh', args }, { command: 'databaseProperties.discard', args }, applyVerb('databaseProperties.apply', args, model && draft ? databaseChangeCount(model, draft) : 0)]
   // An orphan has no status: the database it showed is gone.
   const pill = model && !state.gone ? databaseStatusPill(shownModel(model, state.offline)) : undefined
   const phaseLabel = state.phase === 'loading' ? 'Reading the database…' : state.phase === 'applying' ? 'Applying the changes…' : state.phase === 'confirming' ? 'Waiting for your answer…' : undefined

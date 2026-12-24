@@ -21,8 +21,8 @@ export interface AttachDraft {
   readonly selected?: number
   /** The selected file's index in the selected row. */
   readonly selectedFile?: number
-  /** Add… is reading a file. */
-  readonly adding?: boolean
+  /** Add… is open: its file is being chosen, then read. OK waits for both. */
+  readonly adding?: 'choosing' | 'reading'
   /** Why the last Add… or path check did not work. */
   readonly problem?: string
   readonly nextKey: number
@@ -36,6 +36,7 @@ export const attachMessages = {
   rebuildLog: 'No log file is listed, so SQL Server will rebuild the log (FOR ATTACH_REBUILD_LOG). This breaks the log backup chain, needs the database to have been shut down cleanly, and needs all of its data files.',
   missingData: (name: string) => `A data file of ${displayText(name)} is not found. Correct its Current File Path, or remove the database.`,
   /** OK waits for Add… and for the path checks, whose answers it would otherwise drop. */
+  choosing: 'Choose a file in Locate Database Files, or cancel it.',
   reading: 'Reading the file…',
   checking: (name: string) => `Checking the files of ${displayText(name)}…`,
   unchecked: (name: string) => `Press Enter in a Current File Path of ${displayText(name)}, or leave it, to check the file.`,
@@ -53,7 +54,7 @@ export const initialAttachDraft = (): AttachDraft => ({ rows: [], nextKey: 1 })
 
 /** The draft after a lost connection: an Add… or path check it cut short is over, and that path waits for its check again. */
 export const resumeAttach = (draft: AttachDraft): AttachDraft => ({
-  ...draft, adding: false, rows: draft.rows.map(row => ({ ...row, files: row.files.map(file => file.checking ? { ...file, checking: undefined, unchecked: true } : file) }))
+  ...draft, adding: undefined, rows: draft.rows.map(row => ({ ...row, files: row.files.map(file => file.checking ? { ...file, checking: undefined, unchecked: true } : file) }))
 })
 
 const nameProblem = (name: string) => name.length === 0 || name.length > 128 || name.includes('\u0000') ? attachMessages.name : undefined
@@ -64,7 +65,7 @@ const nameProblem = (name: string) => name.length === 0 || name.length > 128 || 
  * dialog takes no answer while OK runs.
  */
 export function attachBlocked(draft: AttachDraft): string | undefined {
-  if (draft.adding) return attachMessages.reading
+  if (draft.adding) return attachMessages[draft.adding]
   const names = new Set<string>()
   for (const row of draft.rows) {
     const named = nameProblem(row.name)
@@ -138,21 +139,22 @@ export async function addAttachDatabase(host: AttachHost): Promise<void> {
   if (!draft || !server || !editable(host) || draft.adding) return
   if (draft.rows.length >= actionLimits.attachDatabases) { update(host, () => ({ problem: attachMessages.limit })); return }
   const last = draft.rows.at(-1)
-  update(host, () => ({ adding: true, problem: undefined }))
+  update(host, () => ({ adding: 'choosing', problem: undefined }))
   const initialPath = last ? folderOf(last.mdf, server.separator) : server.dataPath
   const mdf = await host.pickServerFile({ purpose: 'database', ...initialPath ? { initialPath } : {}, mustExist: true })
-  if (!mdf) { update(host, () => ({ adding: false })); return }
-  if (draftOf(host)?.rows.some(row => row.mdf === mdf)) { update(host, () => ({ adding: false, problem: attachMessages.listed(mdf) })); return }
+  if (!mdf) { update(host, () => ({ adding: undefined })); return }
+  if (draftOf(host)?.rows.some(row => row.mdf === mdf)) { update(host, () => ({ adding: undefined, problem: attachMessages.listed(mdf) })); return }
+  update(host, () => ({ adding: 'reading' }))
   const result = await host.describeMore({ attach: { mdf } })
   if (!result) return
   const info = result.ok ? result.value.attachDatabase?.database : undefined
   if (!result.ok || result.value.error || !info) {
-    update(host, () => ({ adding: false, problem: !result.ok ? result.error : result.value.error?.message ?? 'The file could not be read.' }))
+    update(host, () => ({ adding: undefined, problem: !result.ok ? result.error : result.value.error?.message ?? 'The file could not be read.' }))
     return
   }
   update(host, current => current.rows.length >= actionLimits.attachDatabases
-    ? { adding: false, problem: attachMessages.limit }
-    : { adding: false, rows: [...current.rows, attachRowOf(current.nextKey, info)], selected: current.nextKey, selectedFile: undefined, nextKey: current.nextKey + 1 })
+    ? { adding: undefined, problem: attachMessages.limit }
+    : { adding: undefined, rows: [...current.rows, attachRowOf(current.nextKey, info)], selected: current.nextKey, selectedFile: undefined, nextKey: current.nextKey + 1 })
 }
 
 /** Remove under the databases grid: the selected row. */

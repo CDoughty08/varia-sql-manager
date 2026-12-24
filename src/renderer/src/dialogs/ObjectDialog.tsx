@@ -98,7 +98,7 @@ export function scriptAvailable(phase: DialogPhase, usable: boolean): boolean {
 
 /**
  * SSMS's object dialog frame: "Select a page" with the Connection and Progress boxes on the left (a row of tabs above
- * them in a dialog under 720 px), the Script button above the page, the run's steps when the dialog's spec asks for them and
+ * them in a dialog under 720 px; a dialog with one page has no list, and the boxes are a line above its buttons), the Script button above the page, the run's steps when the dialog's spec asks for them and
  * a message bar under it, where neither moves the page's fields, and OK and Cancel (Stop while it runs) below, with why OK cannot run yet beside them. A dialog that stays
  * open after its run (Take Offline, Bring Online) then shows only Close, focused. Escape cancels; Enter is OK except on
  * buttons and lists. Closing returns focus to the tree row it was opened for.
@@ -323,27 +323,32 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
   const title = open.title
   const progress = progressText[open.phase]
   const mounted = framePages(pages, open.page, visited)
-  return <div className="modal-backdrop"><form ref={form} className={'connection-modal object-dialog' + (spec.size === 'large' ? ' large' : '') + (tabs ? ' narrow' : '')} role="dialog" aria-modal="true" aria-labelledby="object-dialog-title" noValidate tabIndex={-1}
+  const paged = pages.length > 1
+  const boxes = <>
+    <section className="object-dialog-box" aria-labelledby="object-dialog-connection">
+      {/* On one line its two labels already say what it is. */}
+      <div className={paged ? 'object-dialog-caption' : 'visually-hidden'} id="object-dialog-connection">Connection</div>
+      <dl><dt>Server:</dt><dd>{displayText(open.server)}</dd><dt>Connection:</dt><dd>{open.login ? displayText(open.login) : '—'}</dd></dl>
+    </section>
+    <section className="object-dialog-box" aria-labelledby="object-dialog-progress">
+      <div className="object-dialog-caption" id="object-dialog-progress">Progress</div>
+      <div className="object-dialog-progress" role="status">{busy && <Icon name="loading" className="object-dialog-spinner" />}{progress}</div>
+    </section>
+  </>
+  return <div className="modal-backdrop"><form ref={form} className={'connection-modal object-dialog' + (spec.size === 'large' ? ' large' : '') + (tabs ? ' narrow' : '') + (paged ? '' : ' one-page')} role="dialog" aria-modal="true" aria-labelledby="object-dialog-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); if (resumable) reconnect(); else void dialogs.ok() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="object-dialog-title">{title}</h2>
       <button type="button" className="icon-button" aria-label={'Close ' + title} disabled={executing} onClick={close}><Icon name="close" /></button></div>
     <div className="object-dialog-body">
-      <div className="object-dialog-side">
+      {paged && <div className="object-dialog-side">
         <PageList pages={pages} current={open.page} tabs={tabs} rendered={new Set(mounted.map(({ page }) => page.id))} onPage={page => dialogs.setPage(page)} onKeyDown={pageKeyDown} navRef={nav} />
-        <section className="object-dialog-box" aria-labelledby="object-dialog-connection">
-          <div className="object-dialog-caption" id="object-dialog-connection">Connection</div>
-          <dl><dt>Server:</dt><dd>{displayText(open.server)}</dd><dt>Connection:</dt><dd>{open.login ? displayText(open.login) : '—'}</dd></dl>
-        </section>
-        <section className="object-dialog-box" aria-labelledby="object-dialog-progress">
-          <div className="object-dialog-caption" id="object-dialog-progress">Progress</div>
-          <div className="object-dialog-progress" role="status">{busy && <Icon name="loading" className="object-dialog-spinner" />}{progress}</div>
-        </section>
-      </div>
+        {boxes}
+      </div>}
       <div className="object-dialog-main">
         {!definitionOf(open.dialog).noScript && <div className="object-dialog-toolbar"><ScriptButton disabled={!scriptAvailable(open.phase, usable)} onScript={destination => void dialogs.script(destination)} /></div>}
         {mounted.map(({ page, shown }) => {
           const Page = components[page.id]
-          return <div key={page.id} className="object-dialog-page" hidden={!shown} {...tabs ? { role: 'tabpanel', id: pagePanelId(page.id), 'aria-labelledby': pageTabId(page.id) } : {}}>
+          return <div key={page.id} className="object-dialog-page" hidden={!shown} {...paged && tabs ? { role: 'tabpanel', id: pagePanelId(page.id), 'aria-labelledby': pageTabId(page.id) } : {}}>
             {Page && <Page open={open} editable={usable && !busy && !readOnly} />}</div>
         })}
         {/* Under the page: a message that comes or goes leaves every field where it was. */}
@@ -355,6 +360,7 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
         {!open.error && readOnly && <div className="object-dialog-message info" role="status"><Icon name="lock" /><span>{readOnly}</span></div>}
         {!open.error && open.notice && <div className="object-dialog-message info" role="status"><Icon name="info" /><span>{open.notice}</span></div>}
       </div>
+      {!paged && <div className="object-dialog-side">{boxes}</div>}
     </div>
     <DialogFooter
       status={<span className="object-dialog-blocked" id="object-dialog-blocked">{waiting ?? (!busy && blocked)}</span>}

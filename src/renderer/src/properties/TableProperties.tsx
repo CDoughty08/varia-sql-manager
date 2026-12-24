@@ -28,6 +28,7 @@ import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import type { ExplorerMenuNode } from '../menus/targets'
 import { settingsDocumentOptions } from '../services/documents'
+import { applyVerb, booleanStates } from './fields'
 import { partitionsTable, permissionsTable, predicatesTable } from './grids'
 import PropertiesGrid from './PropertiesGrid'
 import {
@@ -108,11 +109,11 @@ function OverviewTab({ state, model, draft, editable, errors, service }: TabProp
           {...fieldAria(lockId, { description: lockDescription, note: lockNote, changed: lockChanged })} onChange={value => service.updateDraft(state.id, { lockEscalation: value })} />
       </PropertyField>
       <PropertyField id={trackingId} label="Change Tracking" changed={trackingChanged} {...trackingText}>
-        <Switch id={trackingId} checked={draft.changeTracking} disabled={!editable || memory || (!tracking.enabled && (!tracking.databaseEnabled || !tracking.primaryKey))} changed={trackingChanged}
+        <Switch id={trackingId} checked={draft.changeTracking} disabled={!editable || memory || (!tracking.enabled && (!tracking.databaseEnabled || !tracking.primaryKey))} changed={trackingChanged} states={booleanStates}
           {...fieldAria(trackingId, { ...trackingText, changed: trackingChanged })} onChange={checked => service.updateDraft(state.id, { changeTracking: checked })} />
       </PropertyField>
       <PropertyField id={columnsId} label="Track Columns Updated" changed={columnsChanged} {...columnsText}>
-        <Switch id={columnsId} checked={draft.changeTracking && draft.trackColumnsUpdated} disabled={!editable || memory || !draft.changeTracking} changed={columnsChanged}
+        <Switch id={columnsId} checked={draft.changeTracking && draft.trackColumnsUpdated} disabled={!editable || memory || !draft.changeTracking} changed={columnsChanged} states={booleanStates}
           {...fieldAria(columnsId, { ...columnsText, changed: columnsChanged })} onChange={checked => service.updateDraft(state.id, { trackColumnsUpdated: checked })} />
       </PropertyField>
     </div>
@@ -450,7 +451,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     : [
       { command: 'tableProperties.refresh', args },
       { command: 'tableProperties.discard', args },
-      { command: 'tableProperties.apply', args, label: changeCount > 0 ? `Apply · ${changeCount}` : 'Apply', emphasis: 'primary' }
+      applyVerb('tableProperties.apply', args, changeCount)
     ]
   const phaseLabel = state.phase === 'loading' ? 'Reading the table…' : state.phase === 'applying' ? 'Applying the changes…' : state.phase === 'confirming' ? 'Waiting for your answer…' : undefined
   const stopped = state.error?.code === 'CANCELLED'

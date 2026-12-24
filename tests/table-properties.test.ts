@@ -508,6 +508,8 @@ describe('Table Properties unified inspector helpers and view', () => {
     const dirtyHtml = render()
     expect(dirtyHtml).toContain('Apply · 1')
     expect(dirtyHtml).toContain('(modified)')
+    // Its switches say their state in the words Database Properties uses.
+    expect(dirtyHtml.match(/class="switch-state" aria-hidden="true">(?:True|False)</g)).toHaveLength(2)
     // The header button says what it discards, with no shorter label of its own.
     expect(dirtyHtml.match(/(?<=>)Discard[^<]*(?=<)/g)).toEqual(['Discard Changes'])
 

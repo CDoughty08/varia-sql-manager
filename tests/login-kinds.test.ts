@@ -2,6 +2,7 @@
 // policy options, Map to Credential in New Login and Login Properties, and Search…'s server-side Check Names: main's schemas, the
 // draft helpers and requests (src/renderer/src/dialogs/new-login.ts and login-properties.ts), the General page, and the object dialog
 // service's windowsPrincipal read.
+import { readFileSync } from 'node:fs'
 import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -210,6 +211,18 @@ const render = (Page: ComponentType<PageProps>, open: OpenObjectDialog) =>
   renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { dialogs: { updateDraft: vi.fn(), setSecret: vi.fn(), loadDatabaseRoles: vi.fn(), checkNames: vi.fn() } } as unknown as Workbench, children: createElement(Page, { open, editable: true }) }))
 const newLoginOpen = (of: NewLoginModel, value: NewLoginDraft, page: OpenObjectDialog['page'] = 'general'): OpenObjectDialog => ({
   id: 1, dialog: 'newLogin', connectionId: 'c', nodeId: 1, target: server, label: 's', title: 'Login - New', server: 's', page, phase: 'ready', model: of, draft: value, secretState: emptySecrets
+})
+
+describe('New Login\'s User Mapping grid', () => {
+  it('keeps room for a scroll bar only once its rows scroll, so fewer fill the grid', () => {
+    const scrolls = (count: number) => {
+      const of = model({}, { databases: Array.from({ length: count }, (_, index) => ({ name: `Db${index}`, state: 0, accessible: true, readOnly: false })) })
+      return render(UserMappingPage, newLoginOpen(of, draft(of, {}), 'userMapping')).includes('data-scrolls="true"')
+    }
+    expect([9, 10].map(scrolls)).toEqual([false, true])
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css.split('\n').filter(line => line.startsWith('.user-mapping') && line.includes('scrollbar-gutter'))).toEqual(['.user-mapping-grid[data-scrolls] > :is(.user-mapping-head, .user-mapping-body) { scrollbar-gutter: stable; }'])
+  })
 })
 
 describe('New Login\'s General page', () => {

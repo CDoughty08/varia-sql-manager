@@ -138,6 +138,16 @@ describe('ObjectDialog problems and lost servers', () => {
     await act(async () => { dialogs.openDialog({ ...loginDialog, id: 8 }) })
     expect(document.activeElement).toBe(cancel)
   })
+  it('lists pages only in a dialog with more than one, and otherwise puts Connection and Progress under the page', async () => {
+    const { host, dialogs } = await mountDialog()
+    await act(async () => { dialogs.openDialog(sampleDialog) })
+    const parts = () => ({ list: !!host.querySelector('nav'), regions: [...host.querySelectorAll('.object-dialog-side > section')].map(box => document.getElementById(box.getAttribute('aria-labelledby')!)?.textContent) })
+    const pageFirst = () => !!(host.querySelector('.object-dialog-page')!.compareDocumentPosition(host.querySelector('.object-dialog-side')!) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect([parts(), pageFirst()]).toEqual([{ list: false, regions: ['Connection', 'Progress'] }, true])
+    expect(host.querySelector('.object-dialog-side [role="status"]')?.textContent).toBe('Ready')
+    await act(async () => { dialogs.openDialog(loginDialog) })
+    expect([parts(), pageFirst()]).toEqual([{ list: true, regions: ['Connection', 'Progress'] }, false])
+  })
   it('draws Delete Object\'s OK as danger, and its Status as the chip of the other dialogs', async () => {
     const { host, dialogs } = await mountDialog()
     await act(async () => { dialogs.openDialog({ ...sampleDialog, phase: 'failed', error: { code: 'IN_USE', message: 'In use.', retryable: true } }) })

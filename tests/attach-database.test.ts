@@ -84,8 +84,10 @@ describe('attach draft', () => {
   })
   it('blocks OK while Add… reads a file, any path is checked, or a typed data path waits for its check', () => {
     // The dialog takes no answer while OK runs, so OK waits for these rather than drop them (leaving Add… or a row stuck).
-    expect(attachBlocked(draftOf([row(1, 'Sales')], { adding: true }))).toBe(attachMessages.reading)
-    expect(attachRequest(draftOf([row(1, 'Sales')], { adding: true }))).toEqual({ problem: attachMessages.reading })
+    expect(attachBlocked(draftOf([row(1, 'Sales')], { adding: 'reading' }))).toBe(attachMessages.reading)
+    // Nothing is read while the picker is still open.
+    expect(attachBlocked(draftOf([row(1, 'Sales')], { adding: 'choosing' }))).toBe(attachMessages.choosing)
+    expect(attachRequest(draftOf([row(1, 'Sales')], { adding: 'reading' }))).toEqual({ problem: attachMessages.reading })
     const log = (changes: Partial<AttachRow['files'][number]>) => row(1, 'Sales', { files: [row(1, 'Sales').files[0], { ...row(1, 'Sales').files[1], ...changes }] })
     const data = (changes: Partial<AttachRow['files'][number]>) => row(1, 'Sales', { files: [{ ...row(1, 'Sales').files[0], ...changes }, row(1, 'Sales').files[1]] })
     expect(attachBlocked(draftOf([log({ checking: true, unchecked: true })]))).toBe(attachMessages.checking('Sales'))
@@ -136,7 +138,7 @@ describe('attach operations', () => {
     expect(fake.pickServerFile.mock.calls).toEqual([[{ purpose: 'database', initialPath: 'C:\\Data\\', mustExist: true }]])
     expect(fake.describeMore.mock.calls).toEqual([[{ attach: { mdf: 'C:\\Data\\Sales.mdf' } }]])
     expect(draft().rows).toEqual([{ key: 1, mdf: 'C:\\Data\\Sales.mdf', databaseName: 'Sales', name: 'Sales', files: sales!.files }])
-    expect(draft()).toMatchObject({ selected: 1, adding: false, nextKey: 2 })
+    expect(draft()).toMatchObject({ selected: 1, adding: undefined, nextKey: 2 })
     // The next Add… opens in the last file's folder; the same file again is refused before it is read.
     picks.push('C:\\Data\\Sales.mdf')
     await addAttachDatabase(fake)
@@ -149,11 +151,11 @@ describe('attach operations', () => {
     picks.push(undefined)
     await addAttachDatabase(fake)
     expect(fake.describeMore).not.toHaveBeenCalled()
-    expect(draft()).toMatchObject({ rows: [], adding: false })
+    expect(draft()).toMatchObject({ rows: [], adding: undefined })
     picks.push('C:\\Data\\Notes.mdf')
     answers.push({ ok: true, value: { elapsedMs: 1, error: { code: 'NOT_SUPPORTED', message: 'C:\\Data\\Notes.mdf is not a primary data file.', retryable: false } } })
     await addAttachDatabase(fake)
-    expect(draft()).toMatchObject({ rows: [], adding: false, problem: 'C:\\Data\\Notes.mdf is not a primary data file.' })
+    expect(draft()).toMatchObject({ rows: [], adding: undefined, problem: 'C:\\Data\\Notes.mdf is not a primary data file.' })
   })
   it('stops at the limit of databases, and changes nothing while OK runs', async () => {
     const full = draftOf(Array.from({ length: actionLimits.attachDatabases }, (_, index) => row(index + 1, `d${index}`)))
@@ -247,8 +249,8 @@ describe('Attach Databases dialog', () => {
 
   it('goes on after a reconnect with its rows, and asks again about a path whose check was cut short', () => {
     const row = { key: '1', files: [{ original: 'a', current: 'a', type: 'data', checking: true }, { original: 'b', current: 'b', type: 'log', found: true }] }
-    const resumed = resumeAttach({ rows: [row], adding: true } as unknown as AttachDraft)
-    expect(resumed.adding).toBe(false)
+    const resumed = resumeAttach({ rows: [row], adding: 'reading' } as unknown as AttachDraft)
+    expect(resumed.adding).toBeUndefined()
     expect(resumed.rows[0].files).toEqual([{ original: 'a', current: 'a', type: 'data', checking: undefined, unchecked: true }, row.files[1]])
   })
   it('opens on the Databases folder with the server as its target, and nowhere else', async () => {
@@ -327,13 +329,13 @@ describe('Attach Databases dialog', () => {
     dialogs.updateDraft({ rows: [row(1, 'Hr')], nextKey: 2 } as Partial<AttachDraft>)
     const adding = addAttachDatabase(dialogs as unknown as AttachHost)
     await settle()
-    expect((dialogs.current?.draft as AttachDraft).adding).toBe(true)
+    expect((dialogs.current?.draft as AttachDraft).adding).toBe('reading')
     await dialogs.ok()
     expect(api.executeObjectAction).not.toHaveBeenCalled()
     expect(dialogs.current?.error?.message).toBe(attachMessages.reading)
     held.resolve(described())
     await adding
-    expect(dialogs.current?.draft).toMatchObject({ adding: false, rows: [{ name: 'Hr' }, { name: 'Sales' }] })
+    expect(dialogs.current?.draft).toMatchObject({ adding: undefined, rows: [{ name: 'Hr' }, { name: 'Sales' }] })
   })
 })
 

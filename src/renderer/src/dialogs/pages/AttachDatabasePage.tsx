@@ -80,7 +80,7 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
               <td className="object-dialog-cell-message">{state?.message}</td>
             </tr>
           })}
-          {draft.rows.length === 0 && <tr><td colSpan={6} className="attach-database-empty">{draft.adding ? 'Reading the file…' : 'Add a primary data file (.mdf) to attach its database.'}</td></tr>}
+          {draft.rows.length === 0 && <tr><td colSpan={6} className="attach-database-empty">{draft.adding === 'reading' ? attachMessages.reading : 'Add a primary data file (.mdf) to attach its database.'}</td></tr>}
         </tbody>
       </table>
     </div>

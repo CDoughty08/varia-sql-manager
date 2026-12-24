@@ -155,6 +155,10 @@
 - **Delete looks like what it does:** OK in Delete Object is red, as in Varia's other destructive dialogs. Enter still presses it, as in SSMS.
 - **One look for object dialogs and property pages:** a run's Status is the same colored label in Delete, Attach, Detach and Take Offline. In Database Properties, New Database and Restore, facts and fields share one column and one label style, under headings that stand out. Values you cannot edit, such as Selected path and Restore to, look the same everywhere and unlike the fields beside them. **Specify old password** has one layout in New Login and Login Properties.
 - **Readable choices in New Database:** File Type and Filegroup show their whole value for the files you add.
+- **More room in dialogs with one page:** Delete Object, Attach, Detach, Take Offline, Bring Online, Unlock Login and the SQL Server Agent confirmations no longer give a quarter of their width to a page list with one entry. The connection and the progress are on one line above the buttons.
+- **Database Properties and Table Properties match:** both have the same headings, say True or False beside every switch, and count your changes on **Apply**.
+- **Selected rows reach the edge:** in User Mapping and Securables, rows fill a grid that is too short to scroll.
+- **Attach Databases says what it is doing:** "Reading the file…" shows only once you have chosen a file.
 
 <!-- ui-fixes:diffs -->
 
