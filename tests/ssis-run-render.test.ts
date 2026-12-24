@@ -729,16 +729,20 @@ it('asks before a stop, and shows one on its way, over the page rather than in i
   expect(document.activeElement!.textContent).toBe('Keep running')
   expect(document.getElementById(question()!.getAttribute('aria-describedby')!)!.textContent).toContain('Daily.dtsx')
   expect(flow()).toEqual(before)
-  // A press elsewhere leaves the run alone, as Escape does. What takes no focus from it (a count, a chip) leaves it on the page.
+  // A press elsewhere leaves the run alone, as Escape does. The page has the focus before the press lands, so what is
+  // pressed takes it from there, and what takes none (a count, a chip) leaves it there; nothing takes it later.
+  const rows = host.querySelector<HTMLElement>('.ssis-run-messages [role="grid"]')!
+  rows.getClientRects = () => [new DOMRect(0, 0, 100, 100)] as unknown as DOMRectList
   const focused: unknown[] = []
   Object.assign((operations as unknown as { readonly options: object }).options, { focus: (...to: unknown[]) => { focused.push(to) } })
   await act(async () => { host.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
   expect(question()).toBeNull()
   expect(operations.get(id)!.confirm).toBeUndefined()
-  const page = [id, { preventScroll: true }]
-  expect(focused).toEqual([page])
+  expect(document.activeElement).toBe(rows)
+  expect(focused).toEqual([])
   // Its own button is off while it is asked, so the page has the focus next, where it was scrolled to: also from the
   // question's words, once pressed, and when the run it asks about goes from under it.
+  const page = [id, { preventScroll: true }]
   const escape = () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) }
   const other = run(105, 2)
   other.value.model.overview.package = 'Other.dtsx'

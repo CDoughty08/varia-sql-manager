@@ -37,7 +37,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import { gridTarget } from '../grid/anchor'
 import { formatCount } from '../results/status'
 import {
-  canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filterCount, filtered, filterRunMessages, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
+  canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filterCount, filtered, filterRunMessages, focusOperations, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
   type SsisArrival, type SsisOperationsFilters, type SsisOperationsState, type SsisStepFrom, type TextFilter
 } from './SsisOperationsService'
 import { freshEnterOnly } from './CatalogPanel'
@@ -161,9 +161,13 @@ function StopPopover({ state, confirm, root }: { readonly state: SsisOperationsS
   const { operations } = useWorkbench()
   const { id } = state
   // However the question ends (answered, or withdrawn when a refresh takes its operation away), a focus in it goes to the
-  // page, which stays as it was scrolled: Stop Operation is off while it is asked. What a press elsewhere is on takes it next.
+  // page, which stays as it was scrolled: Stop Operation is off while it is asked. For a press elsewhere it goes at once,
+  // so that what is pressed takes it next; a count or a chip, which takes none, leaves it there.
+  const pressed = useRef(false)
   useLayoutEffect(() => () => {
-    if (windows.activeElement()?.closest('.ssis-stop-popover')) operations.focus(id, { preventScroll: true })
+    if (!windows.activeElement()?.closest('.ssis-stop-popover')) return
+    if (pressed.current) focusOperations(id, { preventScroll: true })
+    else operations.focus(id, { preventScroll: true })
   }, [operations, id])
   const textId = `${id}-stop-question`
   const answer = (stop: boolean) => operations.answerStop(id, stop, confirm)
@@ -174,7 +178,7 @@ function StopPopover({ state, confirm, root }: { readonly state: SsisOperationsS
     return buttons.find(button => !!button.closest('.ssis-monitor-detail') === previewed) ?? buttons[0]
       ?? [...root.querySelectorAll<HTMLElement>('.document-header')].find(drawn) ?? root
   }
-  return <StateChipPopover open anchor={anchor} tone="warning" placement="below" onOpenChange={open => { if (!open) answer(false) }}
+  return <StateChipPopover open anchor={anchor} tone="warning" placement="below" onOpenChange={(open, outside) => { if (open) return; pressed.current = !!outside; answer(false) }}
     dismissOnModal={false} autoFocusPopover popoverClassName="ssis-stop-popover" popoverRole="alertdialog" popoverAriaLabel="Stop Operation" popoverAriaDescribedBy={textId}>
     <div className="ssis-stop-question">
       <Icon name="warning" className="state-chip-popover-icon" />

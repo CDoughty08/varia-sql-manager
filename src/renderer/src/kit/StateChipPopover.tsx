@@ -16,7 +16,8 @@ export type StateChipTone = 'info' | 'success' | 'warning' | 'error'
 
 export interface StateChipPopoverProps {
   readonly open: boolean
-  readonly onOpenChange: (open: boolean) => void
+  /** `pressed` when a press outside closed it: what is pressed may take the focus right after. */
+  readonly onOpenChange: (open: boolean, pressed?: boolean) => void
   readonly tone: StateChipTone
   /** Anchors the floating popover above (status bar) or below (toolbar/RunBar) the chip trigger. */
   readonly placement?: StatePopoverPlacement
@@ -121,11 +122,11 @@ export default function StateChipPopover({
     return () => setTriggerNode(null)
   }, [anchored, open, setTriggerNode])
 
-  const close = useCallback((restoreFocus: boolean) => {
+  const close = useCallback((restoreFocus: boolean, pressed?: boolean) => {
     const popover = popoverRef.current
     const active = popover?.ownerDocument.activeElement
     const wasInside = !!popover && isNode(active) && popover.contains(active)
-    onOpenChangeRef.current(false)
+    onOpenChangeRef.current(false, pressed)
     if (restoreFocus && wasInside) triggerRef.current?.focus({ preventScroll: true })
   }, [])
 
@@ -237,7 +238,7 @@ export default function StateChipPopover({
         const inPopover = !!popover && (path.includes(popover) || (!!eventTarget && popover.contains(eventTarget)))
         if (inTrigger || inPopover) return
         // What is pressed takes the focus next, unless it takes none (a filter's chip, a count): then it is not lost.
-        close(true)
+        close(true, true)
       }
       doc.addEventListener('pointerdown', onPointerDown, true)
       disposers.push(() => doc.removeEventListener('pointerdown', onPointerDown, true))
