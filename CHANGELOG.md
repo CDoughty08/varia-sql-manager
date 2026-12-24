@@ -199,6 +199,13 @@
 - **The diagram stays visible during a run:** When the output or a Data Viewer opens, the diagram moves just enough to keep the running tasks or your selection in view, and the minimap hides when the canvas is short.
 - **See running packages from anywhere:** A running package shows a spinner on its tab, and the **SSIS Studio** button in the title bar shows one while any package runs.
 - **Red means failure in the Timeline:** The critical path of a successful run has a neutral outline and **Crit** tag instead of error red.
+- **Run toolbars that fit on one line:** The bars above the output, **Problems**, **Timeline** and **Data Viewers** are one row of one height. In a narrow window their extra buttons move to **More actions** instead of wrapping or scrolling out of sight.
+- **Stop stays put:** **Stop** sits right after **Run Selected**, and the status and timer have their room from the start, so starting a run no longer moves or hides buttons.
+- **Real data types in Data Viewers:** Column headers show the pipeline's own types, such as `i4` and `wstr(50)`. Decimal columns sort as numbers with either runner.
+- **A complete log from .NET runs:** The execution output has a group for each task and container with its start and outcome, and a row count for every data flow path.
+- **The right process when paused:** **Pause at Start** names the process the package really runs in, so you attach the matching debugger.
+- **Readable labels on data flow paths:** A row count or **Data Viewer** label too wide for the space between two components sits above them instead of covering them.
+- **Pairing choices that wrap:** The two connection types for a new remote execution host show their full descriptions without sideways scrolling.
 <!-- ui-fixes:ssisrun -->
 
 #### Google BigQuery

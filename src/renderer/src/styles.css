@@ -8687,10 +8687,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar) > * { flex-shrink: 0; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar) > .ssis-exec-search-box { flex: 0 1 184px; min-width: 96px; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary):not(:has([data-overflow-item]:not([data-overflowed]))) {
-  & > .segmented, & > .ssis-exec-filter-group, & > .ssis-gantt-kpi { flex-shrink: 1; min-width: 0; }
+  & > .segmented.scroll, & > .ssis-exec-filter-group, & > .ssis-gantt-kpi { flex-shrink: 1; min-width: 0; }
   & > .ssis-exec-filter-group { overflow-x: auto; scrollbar-width: none; }
   & > .ssis-exec-search-box { min-width: 56px; }
-  & > .ssis-pill { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* The last numbers go first, so the ones that stay can be read. */
+  & > .ssis-gantt-kpi ~ .ssis-gantt-kpi { flex-shrink: 100; }
+  & > .ssis-gantt-kpi ~ .ssis-gantt-kpi ~ .ssis-gantt-kpi { flex-shrink: 10000; }
 }
 .ssis-exec-tool-icon { flex: none; height: 22px; width: 22px; padding: 0; }
 .ssis-exec-action-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; flex: none; }
@@ -10150,7 +10152,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   flex-shrink: 0;
 }
 .ssis-dv-bar { gap: 4px; border-bottom-color: var(--varia-editorGroup-border); background: var(--varia-editorGroupHeader-tabsBackground); }
-.ssis-dv-bar > :is(.ssis-dv-tabs, .ssis-dv-metrics) { flex-shrink: 1; }
+/* The counts give way first, then buttons fold, and only then are the tabs cut below their share. */
+.ssis-dv-bar > .ssis-dv-metrics { flex-shrink: 1; }
+.ssis-dv-bar > .ssis-dv-tabs { flex-shrink: 0; max-width: 40%; }
+.ssis-dv-bar:not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-dv-tabs { flex-shrink: 1; }
 .ssis-dv-export-group:has([data-overflowed]) > select { display: none; }
 .ssis-dv-title {
   display: inline-flex;
@@ -11275,7 +11280,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.ssis-gantt-kpi > [data-icon] { margin-inline-end: var(--varia-space-1); vertical-align: text-bottom; }
+.ssis-gantt-kpi > [data-icon] { display: inline-block; margin-inline-end: var(--varia-space-1); vertical-align: text-bottom; }
 .ssis-gantt-kpi strong {
   color: var(--varia-settings-headerForeground);
   font-family: var(--varia-font-mono);
