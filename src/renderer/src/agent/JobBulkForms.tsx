@@ -3,7 +3,7 @@
 // a shared schedule as the job document's Schedules section does (search by name or by when, then its sentence, owner, next runs and
 // jobs); Change category picks a job category and lists every job with its current and new category before anything is sent. Change or Attach closes the form and sends one request per job, each with its own result line. JobActivityService keeps every
 // state; this only draws it.
-import { memo, useId, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { agentBulkText } from '../../../shared/agent/bulk'
 import { agentLimits } from '../../../shared/agent/catalog'
 import { agentBulkTitles } from '../../../shared/agent/jobs'
@@ -35,13 +35,16 @@ interface FrameProps {
 /** What both forms share: the title and jobs, the read's state, the value's controls, and Change or Attach with Cancel. Escape cancels. */
 function FormFrame({ id, service, form, title, submit, children }: FrameProps) {
   const why = service.formUnavailable(id)
+  const frame = useRef<HTMLElement>(null)
+  // Where the monitor is shorter than its parts it scrolls: the whole form is brought into view, not only the field that takes the focus.
+  useLayoutEffect(() => { frame.current?.scrollIntoView({ block: 'nearest' }) }, [form.key, form.state])
   const keyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape') return
     event.preventDefault()
     event.stopPropagation()
     service.closeForm(id)
   }
-  return <section className="agent-bulk agent-bulk-form" aria-label={title} data-bulk-form={form.verb} onKeyDown={keyDown}>
+  return <section ref={frame} className="agent-bulk agent-bulk-form" aria-label={title} data-bulk-form={form.verb} onKeyDown={keyDown}>
     <div className="agent-bulk-head">
       <strong>{title}</strong>
       <span title={form.jobs.map(job => job.name).join('\n')}>{jobNames(form.jobs)}</span>

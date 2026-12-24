@@ -135,7 +135,7 @@ export default function CredentialDocument({ documentId }: { documentId: string 
     content: content(section.id)
   }))
   const name = model?.credential?.name ?? (draft?.name || 'New Credential')
-  const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' || state.error?.code === 'STALE' ? [{ label: 'Reload', run: () => credentialDocuments.reload(state.id) }] : []
+  const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => credentialDocuments.reload(state.id) }] : []
   const failure = errorInDocument(state)
   const banner = <>
     {failure && <InlineError message={failure.message} code={failure.code} context={`Credential ${name} on ${state.server}`} actions={recovery} />}

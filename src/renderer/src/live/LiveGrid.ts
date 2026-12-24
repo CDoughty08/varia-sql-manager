@@ -129,6 +129,11 @@ export function trackedRowMap(known: ReadonlyMap<number, string>, tracked: LiveT
 function answeredKeys(tracked: LiveTable['tracked']): ReadonlySet<string> {
   return new Set(tracked?.keys && tracked.keys.length === tracked.rows.length ? tracked.keys : [])
 }
+/** Where each key is in a revision, for `pickedRows`; a row that left the source is in no place, though the revision still shows it. */
+function placesOf(table: LiveTable, keys: ReadonlyMap<number, string>): ReadonlyMap<string, number> {
+  const gone = new Set(table.departed)
+  return new Map([...keys].flatMap(([row, key]) => gone.has(row) ? [] : [[key, row] as const]))
+}
 /** The rows a selection holds across a swap: the active row and each block of cells' or rows' anchor and focus rows. */
 export function selectedRows(selection: GridSelection | undefined): number[] {
   if (!selection) return []
@@ -534,7 +539,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
       if (this.disposed || this.resuming !== resuming) return
       resuming.reading = false
       if (keys) {
-        const places = new Map([...keys].map(([row, key]) => [key, row]))
+        const places = placesOf(next, keys)
         state.selection = pickedSelection(state.selection, row => places.get(before.get(row) ?? '') ?? -1, before.size, next.handle.getSnapshot().rowsAvailable, this.shownColumns(next))
         state.drawnSelection = undefined
         state.keys = undefined
@@ -561,8 +566,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     if (!view) return
     this.table = next
     if (next.mode === 'snapshot' && keys) {
-      const gone = new Set(next.departed), places = new Map<string, number>(), before = this.known
-      for (const [row, key] of keys) if (!gone.has(row)) places.set(key, row)
+      const places = placesOf(next, keys), before = this.known
       this.known = new Map(keys)
       this.revision++
       this.swapping = true

@@ -116,7 +116,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.
   **Stop** on the results for other actions sends no more. A login msdb
   refuses sees "No access to SQL Server Agent" with the roles that grant it; Change Owner… and Attach Schedule… (AG-3b)
-  open a form under the list, where the results then show, for the jobs selected then, so the list keeps its place; it moves up only to keep the picked job in view above the form, and back once the form closes. Change owner reads New Job's describe for the logins (a login
+  open a form under the list, where the results then show, for the jobs selected then, so the list keeps its place; it moves up only to keep the picked job in view above the form, and back once the form closes. In a short window an open Last run drawer gives its room to the form, down to its header, until the form closes. Change owner reads New Job's describe for the logins (a login
   that is not sysadmin is told msdb lets only sysadmin change an owner, and Change stays off) and sends one `changeJobOwner`
   per job: AG-2's identity guard, then `sp_update_job @owner_login_name` as a parameter (`AgentSql.ChangeOwner`, under the
   write lint); a job the list already shows with that owner gets "Already owned by …" and no request. Attach schedule reads

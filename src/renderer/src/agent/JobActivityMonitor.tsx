@@ -36,7 +36,7 @@ import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
 import { activeFilters, listProblems, pillNote, type ExpandedJob, type JobActivityService } from './JobActivityService'
 import JobBulkForm from './JobBulkForms'
-import { foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
+import { bulkIcon, foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
 import { SuspendJobsDialog, SuspendSnapshotChip } from './SuspendSnapshotChip'
 
 /** The toolbar widths under which Suspend Jobs…, then Enable / Disable move into More actions, then the right end takes a row of its own. */
@@ -403,7 +403,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const categoryWhy = service.bulkUnavailable(documentId, 'changeCategory')
   const historyWhy = workbench.commands.unavailableReason('agent.viewHistory', { tabId: documentId })
   // Past the kept jobs the count comes from the grid's selection (to one over Change category's cap), not from the jobs read.
-    const selection = state.overCap ? overCapText(state.selectionCount ?? selected.length) : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'
+  const selection = state.overCap ? overCapText(state.selectionCount ?? selected.length) : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'
   const one = selected.length === 1 ? selected[0] : undefined
   const expandedHere = !!one && state.expanded?.id === one.id
   const filters: LiveFilters = {
@@ -422,18 +422,18 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
     : <LivePill {...probePillStatus(live, pillProbe, listSpec.intervalMs.default)} />
   const enableMenuItems: JobMenuItem[] = [
     {
-      id: 'enable', label: agentBulkTitles.enable.button, icon: 'check', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.enable.dialog,
+      id: 'enable', label: agentBulkTitles.enable.button, icon: bulkIcon('enable'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.enable.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.enable, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'disable', label: agentBulkTitles.disable.button, icon: 'circle-slash', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.disable.dialog,
+      id: 'disable', label: agentBulkTitles.disable.button, icon: bulkIcon('disable'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.disable.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.disable, { tabId: documentId }, 'toolbar')
     }
   ]
   const runVerbs: JobToolbarVerb[] = [
-    { id: 'startJob', label: agentBulkTitles.startJob.button, icon: 'play', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.startJob.dialog,
+    { id: 'startJob', label: agentBulkTitles.startJob.button, icon: bulkIcon('startJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.startJob.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.startJob, { tabId: documentId }, 'toolbar') },
-    { id: 'stopJob', label: agentBulkTitles.stopJob.button, icon: 'debug-stop', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.stopJob.dialog,
+    { id: 'stopJob', label: agentBulkTitles.stopJob.button, icon: bulkIcon('stopJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.stopJob.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.stopJob, { tabId: documentId }, 'toolbar') }
   ]
   const suspendVerbs: JobToolbarVerb[] = [{ id: 'suspendJobs', label: 'Suspend Jobs…', icon: 'circle-slash', folds: 1, disabled: !!bulkWhy, title: bulkWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot',
@@ -442,15 +442,15 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const moreMenuItems: JobMenuItem[] = [
     ...folded,
     {
-      id: 'changeOwner', label: agentBulkTitles.changeOwner.button, icon: 'person', separatorBefore: folded.length > 0, disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.changeOwner.dialog,
+      id: 'changeOwner', label: agentBulkTitles.changeOwner.button, icon: bulkIcon('changeOwner'), separatorBefore: folded.length > 0, disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.changeOwner.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.changeOwner, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'attachSchedule', label: agentBulkTitles.attachSchedule.button, icon: 'agent-schedule', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.attachSchedule.dialog,
+      id: 'attachSchedule', label: agentBulkTitles.attachSchedule.button, icon: bulkIcon('attachSchedule'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.attachSchedule.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.attachSchedule, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'changeCategory', label: agentBulkTitles.changeCategory.button, icon: 'tag', disabled: !!categoryWhy, title: categoryWhy ?? agentBulkTitles.changeCategory.dialog,
+      id: 'changeCategory', label: agentBulkTitles.changeCategory.button, icon: bulkIcon('changeCategory'), disabled: !!categoryWhy, title: categoryWhy ?? agentBulkTitles.changeCategory.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.changeCategory, { tabId: documentId }, 'toolbar')
     },
     {

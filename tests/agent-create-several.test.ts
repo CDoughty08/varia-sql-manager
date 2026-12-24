@@ -12,6 +12,7 @@ import { defaultSchedule } from '../src/shared/agent/schedule'
 import { parseSsisCommand } from '../src/shared/agent/ssis-step'
 import type { AgentJobStepRecord } from '../src/shared/agent/steps'
 import type { ApiResult } from '../src/shared/contracts'
+import { documentToastKey } from '../src/renderer/src/agent/document-feedback'
 import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -408,6 +409,22 @@ describe('Create several: the document', () => {
     jobDocuments.removeSeveralRow(id, 'r1')
     expect(jobDocuments.rowLinked(again)).toBe(false)
     expect(jobDocuments.canSave(again)).toBe(true)
+  })
+  it('says so when a row is added to or duplicated in a full table, which stays as it is', async () => {
+    const { jobDocuments, notifications } = opened()
+    const id = jobDocuments.createLike('c1', 'ETL – Load warehouse')
+    await settled()
+    jobDocuments.createSeveral(id)
+    while (jobDocuments.get(id)!.several!.table.rows.length < createSeveralLimits.rows) jobDocuments.addSeveralRow(id)
+    const table = jobDocuments.get(id)!.several!.table
+    expect(documentToast(notifications, id)).toBeUndefined()
+    for (const more of [() => jobDocuments.addSeveralRow(id), () => jobDocuments.duplicateSeveralRow(id, 'r1')]) {
+      more()
+      const toast = notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))
+      expect(toast).toMatchObject({ severity: 'warning', message: `${createSeveralText.tab} on c1.example: ${createSeveralText.tooMany}` })
+      expect(jobDocuments.get(id)!.several!.table).toBe(table)
+      notifications.dismissByKey(documentToastKey(id))
+    }
   })
   it('refuses to close while the jobs are being created', async () => {
     const { jobDocuments, api } = opened()

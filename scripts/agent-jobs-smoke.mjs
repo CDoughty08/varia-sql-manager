@@ -792,7 +792,7 @@ try {
   })
   expect(narrowPlaces, 'the list stays in place when a job is picked in a narrow window').toHaveLength(1)
   expect(await toolbarOverlaps(bulkBar()), 'the toolbar\'s parts fit in a narrow window').toEqual([])
-  // In a short window a bulk form's buttons stay in view inside it: its body scrolls, not its footer. Last, so no step runs after the resize.
+  // In a short window a bulk form's buttons stay in view inside it: its body scrolls, not its footer. This step is last, so none runs after the resize.
   await jobCell('Nightly').click()
   await page.keyboard.press('Shift+ArrowDown')
   await expect(bulkBar()).toContainText('2 jobs selected')
@@ -804,7 +804,30 @@ try {
   await expect(shortButton).toBeInViewport({ ratio: 1 })
   const [formBox, buttonBox] = [await shortForm.boundingBox(), await shortButton.boundingBox()]
   expect(buttonBox.y + buttonBox.height, 'the Change button is inside its form').toBeLessThanOrEqual(formBox.y + formBox.height + 0.5)
-  console.log('Short window passed: the Change category form keeps its buttons in view at 860 x 640.')
+  // With the last run open too, that panel gives its room to the form: each form's field and buttons are in view at the smallest window.
+  await page.keyboard.press('Escape')
+  await resizeContent(app, page, 1024, 700)
+  await jobCell('Nightly').click()
+  const lastRunToggle = bulkBar().getByRole('button', { name: 'Last run', exact: true })
+  await lastRunToggle.click()
+  const openRun = frame().getByRole('region', { name: 'Last run of Nightly', exact: true })
+  await expect(openRun).toBeInViewport({ ratio: 1 })
+  const runHeight = async () => Math.round((await openRun.boundingBox()).height), wholeRun = await runHeight()
+  for (const [action, title, role, field] of [
+    ['Change Owner…', 'Change the owner of 1 job', 'combobox', 'New owner'],
+    ['Attach Schedule…', 'Attach a schedule to 1 job', 'searchbox', 'Search shared schedules'],
+    ['Change Category…', 'Change the category of 1 job', 'combobox', 'New category']
+  ]) {
+    await chooseJamMoreAction(page, frame(), action)
+    const form = frame().getByRole('region', { name: title, exact: true })
+    await expect(form.getByRole(role, { name: field, exact: true }), `${action} shows its field beside the last run`).toBeInViewport({ ratio: 1 })
+    await expect(form.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(openRun.getByRole('button', { name: 'Hide the last run', exact: true })).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Escape')
+    await expect(form).toHaveCount(0)
+    await expect.poll(runHeight, { message: 'the last run has its height back' }).toBe(wholeRun)
+  }
+  console.log('Short window passed: a bulk form keeps its field and buttons in view, also with the last run open.')
 
   if (failures.length) throw new Error('Page errors: ' + failures.join(' | '))
   console.log('Job Activity Monitor suite passed.')

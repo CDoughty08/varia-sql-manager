@@ -39,7 +39,7 @@ import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
 import { selectionRows } from './JobActivityService'
-import { foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
+import { bulkIcon, foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
 import { FleetSuspendSnapshotsChip, SuspendJobsDialog, warns } from './SuspendSnapshotChip'
 
 const maxSortKeys = 4
@@ -474,11 +474,11 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     ? `${formatCount(bulkPlan.totalJobs)} ${plural(bulkPlan.totalJobs, 'job')} across ${formatCount(bulkPlan.groups.length)} ${plural(bulkPlan.groups.length, 'server')}`
     : 'Select jobs'
   const enableMenuItems: JobMenuItem[] = (['enable', 'disable'] as const).map(verb => ({
-    id: verb, label: agentBulkTitles[verb].button, icon: verb === 'enable' ? 'check' : 'circle-slash', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles[verb].dialog, onSelect: () => void service.askBulk(verb)
+    id: verb, label: agentBulkTitles[verb].button, icon: bulkIcon(verb), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles[verb].dialog, onSelect: () => void service.askBulk(verb)
   }))
   const runVerbs: JobToolbarVerb[] = [
-    { id: 'startJob', label: agentBulkTitles.startJob.button, icon: 'play', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.startJob.dialog, onSelect: () => void service.askBulk('startJob') },
-    { id: 'stopJob', label: agentBulkTitles.stopJob.button, icon: 'debug-stop', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.stopJob.dialog, onSelect: () => void service.askBulk('stopJob') }
+    { id: 'startJob', label: agentBulkTitles.startJob.button, icon: bulkIcon('startJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.startJob.dialog, onSelect: () => void service.askBulk('startJob') },
+    { id: 'stopJob', label: agentBulkTitles.stopJob.button, icon: bulkIcon('stopJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.stopJob.dialog, onSelect: () => void service.askBulk('stopJob') }
   ]
   const oneJobVerbs: JobToolbarVerb[] = [
     { id: 'suspendJobs', label: 'Suspend Jobs…', icon: 'circle-slash', folds: 1, disabled: !!suspendWhy, title: suspendWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot', onSelect: () => service.askSuspend() },

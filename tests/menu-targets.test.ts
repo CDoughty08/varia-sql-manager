@@ -29,6 +29,7 @@ describe('menu targets', () => {
     expect(created.map(id => commandDescriptor(id).icon)).toEqual(created.map(() => 'add'))
     expect(commandIds.filter(id => commandDescriptor(id).menus?.some(menu => menu.menu === 'explorer.new' && menu.group === '2_agent')).filter(id => !(created as readonly string[]).includes(id))).toEqual([])
     expect((['explorer.delete', 'agentOperator.sendTest', 'agent.recycleErrorLog', 'server.recycleErrorLog'] as const).map(id => commandDescriptor(id).icon)).toEqual(['trash', 'mail', 'archive', 'archive'])
+    expect((['explorer.enable', 'agent.enableJobs', 'explorer.disable', 'agent.disableJobs'] as const).map(id => commandDescriptor(id).icon)).toEqual(['pass', 'pass', 'circle-slash', 'circle-slash'])
   })
   it('leave no menu placement waiting on a key no target fills', () => {
     const placements = commandIds.flatMap(id => (commandDescriptor(id).menus ?? []).flatMap(menu => menu.when ? [menu.when] : []))

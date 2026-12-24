@@ -1,5 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { agentBulkCommands } from '../../../shared/agent/jobs'
+import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { IconId } from '../../../shared/icons'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
@@ -23,6 +25,9 @@ export function useToolbarFold(widths: readonly number[]): { readonly ref: (node
   }, [toolbar, widths])
   return { ref: setToolbar, fold }
 }
+
+/** A bulk verb's icon is its command's, so the toolbar, More actions and the context menus draw the same one. */
+export const bulkIcon = (verb: keyof typeof agentBulkCommands): IconId | undefined => commandDescriptor(agentBulkCommands[verb]).icon
 
 export interface JobToolbarVerb extends JobMenuItem {
   /** The fold at which the button moves into More actions; absent for one that always shows. */

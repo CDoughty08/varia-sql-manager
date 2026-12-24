@@ -1140,6 +1140,34 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(roState.error?.code).toBe('PERMISSION_DENIED')
   })
 
+  it('updates an open job in its own tab, but not in one whose last save could not be read back', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c-src'))
+    fixture.connect(connectionInfo('c-dst'))
+    const source = makeJobModel({ alerts: [] }, { description: 'From the source' }), destination = makeJobModel({ alerts: [] })
+    fixture.api.describeObject.mockImplementation(async request => ({ ok: true, value: { agentJobDocument: request.connectionId === 'c-dst' ? destination : source, elapsedMs: 1 } }))
+    const update = () => fixture.jobDocuments.promoteUpdateJob('c-src', 'Nightly ETL', 'c-dst', 'Nightly ETL', source)
+    const open = fixture.jobDocuments.openJob('c-dst', 'Nightly ETL')
+    await settled()
+    fixture.jobDocuments.updateDraft(open, { description: 'Mine' })
+    fixture.api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    fixture.api.describeObject.mockResolvedValueOnce({ ok: false, error: 'The connection dropped.' })
+    expect(await fixture.jobDocuments.save(open)).toBe(true)
+    expect(fixture.jobDocuments.get(open)).toMatchObject({ phase: 'ready', unread: true, changes: 0 })
+    const copy = update()
+    await settled()
+    expect(copy).not.toBe(open)
+    expect(fixture.jobDocuments.get(open)?.promote).toBeUndefined()
+    expect(fixture.jobDocuments.get(copy)?.draft?.description).toBe('From the source')
+    // Read again, the open one takes the next copy.
+    await fixture.documents.close(copy)
+    fixture.jobDocuments.reload(open)
+    await settled()
+    expect(update()).toBe(open)
+  })
+
   it('Round 2 PR review fixes: preserves/gates destination proxies on update, flags/blocks destination-only step deletions on Production, detects per-step commandTruncated, rekeys reordered update steps, blocks MI proxy fallback until confirmed, and avoids 128-char name collisions', async () => {
     // Nit 1: suggestedPromoteJobName at 128-char limit never collides back onto itself
     const maxName = 'J'.repeat(128)

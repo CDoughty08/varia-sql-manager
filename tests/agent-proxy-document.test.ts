@@ -9,6 +9,7 @@ import {
 import { actionExecuteResultSchema, type ActionDescribeResult, type ActionExecuteResult, type ActionRequest, type ActionScriptRequest } from '../src/shared/actions/schema'
 import { agentLimits } from '../src/shared/agent/catalog'
 import type { ApiResult } from '../src/shared/contracts'
+import { documentToastKey } from '../src/renderer/src/agent/document-feedback'
 import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -257,6 +258,25 @@ describe('the credential document', () => {
     expect(credentialDocuments.holdsSecrets).toBe(false)
     expect(credentialDocuments.get(id)).toMatchObject({ draft: { change: false } })
     expect(documentToast(notifications, id)).toContain(credentialText.saved)
+  })
+  it('offers Reload with a save refused because someone else changed the credential', async () => {
+    const { credentialDocuments, answers, notifications, setCredential } = opened()
+    const id = credentialDocuments.openCredential('c1', 'FileShareWriterCred')
+    await settled()
+    credentialDocuments.setChange(id, true)
+    credentialDocuments.updateDraft(id, { identity: 'CONTOSO\\svc-new' })
+    credentialDocuments.setSecret(id, 'secret', secret)
+    credentialDocuments.setSecret(id, 'confirm', secret)
+    answers.push({ ok: true, value: { steps: [{ status: 'failed', title: 'Save' }], messages: [], elapsedMs: 1, error: { code: 'STALE', message: 'Changed by someone else since it was opened. Reload to see the changes.', retryable: false } } })
+    expect(await credentialDocuments.save(id)).toBe(false)
+    const toast = notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))!
+    expect(toast).toMatchObject({ severity: 'error', report: { code: 'STALE' } })
+    expect(toast.actions?.map(action => action.label)).toEqual(['Reload'])
+    setCredential(credentialModel({ credential: { ...credentialModel().credential!, identity: 'CONTOSO\\svc-theirs' } }))
+    toast.actions![0]!.run()
+    await settled()
+    expect(credentialDocuments.get(id)).toMatchObject({ changes: 0, model: { credential: { identity: 'CONTOSO\\svc-theirs' } } })
+    expect(documentToast(notifications, id)).toBeUndefined()
   })
   it('puts the identity back and empties the password when the change is unchecked; a read-only credential cannot change', async () => {
     const { credentialDocuments } = opened(proxyModel(), credentialModel({ readOnly: credentialText.readOnly }))

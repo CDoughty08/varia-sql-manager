@@ -509,7 +509,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     this.put(next)
     this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({
       name: this.noticeName(next), ...next.error?.field ? { field: this.fieldLabel(next.error.field) ?? next.error.field } : {}, context: `${this.tabName(next.target)} on ${next.server}`,
-      ...next.unread || next.error?.code === 'NOT_FOUND' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
+      ...next.unread || next.error?.code === 'NOT_FOUND' || next.error?.code === 'STALE' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
     }))
   }
   private put(state: AgentObjectDocumentState<Model, Draft>): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }

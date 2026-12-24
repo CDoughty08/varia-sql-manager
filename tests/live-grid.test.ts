@@ -346,6 +346,14 @@ describe('LiveGrid', () => {
     await settle()
     expect(after.view.created).toBeDefined()
     expect(selectedRows(after.grid.getSnapshot().selection)).toEqual([1])
+    // Job 11 left meanwhile: the revision still shows it, but it is not picked any more.
+    after.grid.dispose()
+    Object.assign(state, { selection: { entry: 'a', active: cell(1), blocks: [{ kind: 'rows', anchor: cell(1), focus: cell(1) }] }, keysIn: 'before', rowKeys: new Map([[0, '10'], [1, '11'], [2, '12']]) })
+    const left = harness(keySpec, { state, pickedRows: true })
+    left.emit(table({ ids: ['10', '12', '11'], departed: [2] }))
+    await settle()
+    expect(left.view.created).toBeDefined()
+    expect(left.grid.getSnapshot().selection).toBeUndefined()
   })
 
   const pickThree: GridSelection = { entry: 'a', active: cell(2), blocks: [{ kind: 'rows', anchor: cell(0), focus: cell(2) }] }
@@ -422,6 +430,48 @@ describe('LiveGrid', () => {
     expect(view.created).toBeDefined()
     expect(grid.getSnapshot().lost).toBe(false)
     expect(selectedRows(grid.getSnapshot().selection)).toEqual([3, 1])
+  })
+
+  it('goes on to a revision that came while an earlier one was read, without waiting for another', async () => {
+    /** A table whose first read waits until it is let go, and then answers or fails. */
+    const held = (ids: string[]) => {
+      const next = table({ ids }), read = next.handle.getWindow.bind(next.handle)
+      let end!: (failed?: boolean) => void
+      const ended = new Promise<boolean | undefined>(done => { end = done })
+      next.handle.getWindow = async (...args: Parameters<typeof read>) => { if (await ended) throw new ResultError('RESULT_RELEASED', 'gone'); return read(...args) }
+      return { next, end }
+    }
+    const { grid, view, emit, frame, timers } = harness(keySpec, { pickedRows: true })
+    emit(table({ ids: ['10', '11', '12'] }))
+    await settle()
+    frame({ selection: pickThree })
+    const gone = held(['8', '10', '11', '12']), newest = table({ ids: ['9', '10', '11', '12'] })
+    emit(gone.next)
+    await settle()
+    emit(newest)
+    await settle()
+    expect(view.swaps).toHaveLength(0)
+    gone.end(true)
+    await settle()
+    timers.advance(prepareMs)
+    await settle()
+    expect(view.swaps.map(swap => swap.handle)).toEqual([newest.handle])
+    expect(selectedRows(grid.getSnapshot().selection)).toEqual([3, 1])
+    // So does a grid that is built again: the first revision places its rows, the one that came meanwhile swaps in.
+    const state: LiveGridState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, selection: pickThree, keysIn: 'before', rowKeys: new Map([[0, '10'], [1, '11'], [2, '12']]) }
+    const again = harness(keySpec, { state, pickedRows: true }), first = held(['10', '11', '12']), later = table({ ids: ['9', '10', '11', '12'] })
+    again.emit(first.next)
+    await settle()
+    again.emit(later)
+    await settle()
+    expect(again.view.created).toBeUndefined()
+    first.end()
+    await settle()
+    again.timers.advance(prepareMs)
+    await settle()
+    expect(again.view.created).toBe(first.next)
+    expect(again.view.swaps.map(swap => swap.handle)).toEqual([later.handle])
+    expect(selectedRows(again.grid.getSnapshot().selection)).toEqual([3, 1])
   })
 
   it('drops keys read from a revision that was swapped out while they were read', async () => {

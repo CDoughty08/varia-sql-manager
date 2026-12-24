@@ -933,6 +933,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(logViewerSpy).toHaveBeenCalledWith('c1', { jobs: [nightly] })
   })
 
+  const iconOf = (button: Element) => [button.textContent, button.querySelector('[data-icon]')?.getAttribute('data-icon')] as const
   it('folds verbs into More actions by the toolbar\'s width alone, keeps the count after them, and opens a form under the list', async () => {
     const show = async (width: number) => {
       const measured = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
@@ -953,8 +954,8 @@ describe('JobActivityMonitor UI (AP-3)', () => {
       await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
       expect(verbs()).toEqual(none)
       await act(async () => { bar.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
-      const more = [...[...document.body.querySelectorAll('[role="menu"][aria-label="More actions"]')].at(-1)!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)
-      return { fixture, id, host, bar, verbs: none.slice(2), more }
+      const items = [...[...document.body.querySelectorAll('[role="menu"][aria-label="More actions"]')].at(-1)!.querySelectorAll('[role="menuitem"]')]
+      return { fixture, id, host, bar, verbs: none.slice(2), more: items.map(item => item.textContent), icons: [...bar.querySelectorAll('button'), ...items].map(iconOf) }
     }
     const wide = await show(1300)
     expect(wide.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'More actions', 'Last run'])
@@ -968,6 +969,13 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const narrow = await show(900)
     expect(narrow.verbs).toEqual(['Start', 'Stop', 'More actions', 'Last run'])
     expect(narrow.more.slice(0, 4)).toEqual(['Enable', 'Disable', 'Suspend Jobs…', 'Change Owner…'])
+
+    // Each verb has its command's icon, as in the context menus.
+    const icon = (id: Parameters<typeof commandDescriptor>[0]) => commandDescriptor(id).icon
+    expect(Object.fromEntries(narrow.icons)).toMatchObject({
+      Start: icon('agent.startJobs'), Stop: icon('agent.stopJobs'), Enable: icon('agent.enableJobs'), Disable: icon('agent.disableJobs'), 'Change Owner…': icon('agent.changeJobOwner'),
+      'Attach Schedule…': icon('agent.attachJobSchedule'), 'Change Category…': icon('agent.changeJobCategory')
+    })
 
     // A form comes after the list, so the jobs it is for stay where they are.
     await act(async () => { void wide.fixture.jobActivity.openForm(wide.id, 'changeOwner'); await settled() })
@@ -989,13 +997,20 @@ describe('JobActivityMonitor UI (AP-3)', () => {
       await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(FleetJobActivity, { documentId: id }) })) })
       measured.mockRestore()
       const bar = host.querySelector<HTMLElement>('[role="toolbar"][aria-label="Fleet job actions"]')!
-      return { bar, verbs: [...bar.querySelectorAll('button')].slice(1).map(button => button.getAttribute('aria-label') ?? button.textContent!) }
+      return { fixture, bar, verbs: [...bar.querySelectorAll('button')].slice(1).map(button => button.getAttribute('aria-label') ?? button.textContent!) }
     }
     const wide = await shown(1300)
     expect(wide.verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'View run', 'More actions'])
     expect(wide.bar.lastElementChild!.textContent).toMatch(/^Select jobs/)
     expect((await shown(1130)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'More actions'])
     expect((await shown(1000)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'More actions'])
+    // Its verbs have their commands' icons too.
+    const { fixture, bar } = await shown(1300)
+    fixture.fleetJobActivity.bulkUnavailable = () => undefined
+    await act(async () => { fixture.fleetJobActivity.toggleView('running') })
+    await act(async () => { bar.querySelector<HTMLButtonElement>('button[aria-label="Enable / Disable"]')!.click() })
+    const items = [...document.body.querySelectorAll('[role="menu"][aria-label="Enable / Disable"] [role="menuitem"]')]
+    expect(items.map(iconOf)).toEqual([['Enable', commandDescriptor('agent.enableJobs').icon], ['Disable', commandDescriptor('agent.disableJobs').icon]])
   })
 
   it('moves focus to the first enabled menuitem when ArrowDown is pressed on a mouse-opened toolbar menu trigger', async () => {
