@@ -511,7 +511,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   const allPaused = state.servers.length > 0 && state.servers.every(server => server.status === 'paused')
   const pill = <span className="live-pill" data-state={allPaused ? 'paused' : state.servers.length > 0 ? 'live' : 'paused'}>
     <Icon name={allPaused ? 'debug-pause' : 'pulse'} />
-    <span>{state.servers.length > 0 ? `${formatCount(state.servers.length)} ${plural(state.servers.length, 'server')} · ${pollSeconds}s` : 'No Agent servers'}</span>
+    <span>{state.servers.length > 0 ? `${formatCount(state.servers.length)} ${plural(state.servers.length, 'server')} · ${pollSeconds}s` : scoped ? 'Not connected' : 'No Agent servers'}</span>
   </span>
 
   const headerVerbs = [{ command: 'agent.refreshFleetJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
