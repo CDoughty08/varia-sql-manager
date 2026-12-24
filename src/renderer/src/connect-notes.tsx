@@ -15,7 +15,8 @@ export function NoteSpace({ notes, children }: { readonly notes: readonly RoomFo
 /** What loading a list (databases, projects, datasets) says: how it went, or why it failed. */
 export interface LoadNote { readonly text: string; readonly failed?: boolean }
 export const noLoadNote: LoadNote = { text: '' }
-/** Always there, empty too, so what it comes to say is read out. A failure is a warning: the name can still be typed. */
-export function LoadStatus({ note, id }: { readonly note: LoadNote; readonly id?: string }) {
-  return <p className="field-note" id={id} role="status" {...note.failed ? { 'data-tone': 'warning' } : {}}>{note.failed && <Icon name="warning" />}{note.text}</p>
+/** Always there, empty too, so what it comes to say is read out, except by a `quiet` copy of a line that is read out already.
+ *  A failure is a warning: the name can still be typed. */
+export function LoadStatus({ note, id, quiet }: { readonly note: LoadNote; readonly id?: string; readonly quiet?: boolean }) {
+  return <p className="field-note" id={id} role={quiet ? undefined : 'status'} {...note.failed ? { 'data-tone': 'warning' } : {}}>{note.failed && <Icon name="warning" />}{note.text}</p>
 }

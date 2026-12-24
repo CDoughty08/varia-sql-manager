@@ -1245,8 +1245,14 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     expect(service.getSnapshot().comparisons[comparison].connectionId).toBe('conn-new')
     await vi.waitFor(() => expect(asked).toEqual(expect.arrayContaining(['overview@conn-new', 'ranked@conn-new'])))
     expect(asked.every(call => call.endsWith('@conn-new'))).toBe(true)
+    // Its server turned out to be one that is open already: both pages are that target's now.
+    for (const [kind, page] of [['queryStore', store], ['planComparison', comparison]]) {
+      const provider = providers.get(kind)!
+      expect([provider.coalesceTarget!(page, 'target-2', 'target-3'), provider.coalesceTarget!(page, 'target-1', 'target-3')], kind).toEqual([false, true])
+      expect([provider.canFollowTarget!(page, 'target-1'), provider.canFollowTarget!(page, 'target-3')], kind).toEqual([false, true])
+    }
     providers.get('queryStore')!.closed(store)
-    expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-1')).toBe(false)
+    expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-3')).toBe(false)
     service.dispose()
   })
 

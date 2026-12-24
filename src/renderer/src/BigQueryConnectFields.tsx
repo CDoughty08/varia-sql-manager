@@ -169,11 +169,14 @@ interface FieldsProps {
   onBrowseKeyFile(): void
 }
 
+/** What is wrong with the typed project. The form's line under Project says it instead of how loading the list went. */
+export const typedProjectProblem = (options: BigQueryConnectionOptions) => options.project.trim() ? projectError(options.project) : undefined
+
 /** BigQuery's block of the Connect dialog's Connection Properties (docs/bigquery.md, Connect dialog). */
 export function BigQueryConnectFields({ options, keyFileName, locked, lists, onChange, onAuthentication, onBrowseKeyFile }: FieldsProps) {
   const keyMode = usesKeyFile(options.authentication) ? options.authentication as Exclude<BigQueryAuthenticationMode, 'gcloud'> : undefined
   const ready = bigQueryCredentialReady(options)
-  const projectProblem = options.project.trim() ? projectError(options.project) : undefined
+  const projectProblem = typedProjectProblem(options)
   const dataset = options.dataset?.trim() ? lists.datasets.find(value => value.name === options.dataset?.trim()) : undefined
   const locations = options.location && !(bigQueryLocations as readonly string[]).includes(options.location) ? [...bigQueryLocations, options.location] : bigQueryLocations
   const { account } = lists

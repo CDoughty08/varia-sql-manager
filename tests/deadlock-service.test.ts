@@ -361,8 +361,12 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
       expect(fixture.deadlocks.get(tab)?.connectionId).toBe(second)
       await vi.waitFor(() => expect(fixture.api.deadlocksList).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: second })))
       expect(fixture.deadlocks.open(second)).toBe(tab)
+      // Its server turned out to be one that is open already: the page is that target's now.
+      const other = '00000000-0000-4000-8000-000000000002', open = '00000000-0000-4000-8000-000000000003'
+      expect([fixture.documents.coalesceTarget(tab, other, open), fixture.documents.coalesceTarget(tab, targetId, open)]).toEqual([false, true])
+      expect([fixture.documents.canFollowTarget(tab, targetId), fixture.documents.canFollowTarget(tab, open)]).toEqual([false, true])
       fixture.documents.close(tab)
-      expect(fixture.documents.canFollowTarget(tab, targetId)).toBe(false)
+      expect(fixture.documents.canFollowTarget(tab, open)).toBe(false)
     } finally {
       fixture.dispose()
     }

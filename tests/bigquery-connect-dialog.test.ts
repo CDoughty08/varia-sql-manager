@@ -582,6 +582,15 @@ describe('Connect dialog: BigQuery', () => {
     view.api.bigQueryProjects.mockResolvedValueOnce({ ok: false, error: 'Access denied.' })
     await view.click('Browse')
     expect(view.host.querySelector('#connection-sources .field-note[data-tone="warning"]')?.textContent).toContain('Could not load projects')
+    // It is read out once: by the form's line, or by Browse's own while the form shows something else.
+    const readOut = () => [...view.host.querySelectorAll('[role="status"]')].filter(item => item.textContent?.startsWith('Could not load projects')).map(item => !!item.closest('#connection-sources'))
+    expect(readOut()).toEqual([false])
+    await view.set('#connect-bq-project', 'BAD Project!')
+    expect(readOut()).toEqual([true])
+    await view.set('#connect-bq-project', 'varia-alpha')
+    expect(readOut()).toEqual([false])
+    await view.click('Advanced')
+    expect(readOut()).toEqual([true])
   })
 
   it('has room for the account line before it says who signs in, whichever credential does', async () => {

@@ -200,8 +200,9 @@ gives way, without a question, to the saved connection's own (none included), so
 another. Save makes the labels that connection's, so nothing set before it follows you to another. Settings that are not in
 History but are those of an open connection show that connection's labels.
 
-An Advanced value out of range turns off Connect, Save, Test Connection, Add favorite and Register server. A line above the
-buttons says which value and what it may be, on every tab, and so does the tooltip of each button it turns off. A folder name that cannot be used says why under its field.
+An Advanced value out of range turns off Connect, Save, Test Connection, Add favorite and, for SQL Server, Register server,
+Load databases and Copy on the Connection String tab. A line above the buttons says which value and what it may be, on every
+tab, and so does the tooltip of each button it turns off. A folder name that cannot be used says why under its field.
 
 **Test Connection**, beside Reset, signs in with the form as it is (a typed or remembered password included) through
 the same path and limits as Load databases, so like Load databases it signs in to the login's default database first
