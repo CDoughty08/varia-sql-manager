@@ -166,7 +166,8 @@ try {
   await jobCell('Backup').click()
   await bulkBar().getByRole('button', { name: 'Last run', exact: true }).click()
   const previousBackup = frame().getByRole('region', { name: 'Last run of Backup', exact: true })
-  await expect(previousBackup).toContainText('#5')
+  // A sample arriving before the expand acknowledgement leaves the drawer waiting for the next five-second sample.
+  await expect(previousBackup).toContainText('#5', { timeout: 15_000 })
   await previousBackup.getByRole('button', { name: 'Current run', exact: true }).click()
   const currentBackup = frame().getByRole('region', { name: 'Current run of Backup', exact: true })
   await expect(currentBackup).toContainText('Copied the original backup.')
