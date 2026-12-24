@@ -1359,7 +1359,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     and tab, then follows the matching execution ID. Closing a query disposes its slot.
   - The slot keeps explicit choices across runs for result layout, white space, text sort mode, Row size,
     Column Profile, Selected Columns Only, Cell Preview and both panel widths. Untouched choices follow
-    Options. Resetting a panel width removes that override. Dock sides stay shared. Resolve layout by query
+    Options. Resetting a panel width removes that override. Dock sides stay shared. It also keeps the height given to the
+    open Messages strip (`stripHeight`), which has no default in Options. Clamp it only when drawing (`stripRoom`), so a
+    short pane never replaces the choice, and never let it change when the strip opens or closes. Resolve layout by query
     for navigation, Summary and Pivot follow. A text sort mode change re-sorts only affected in-memory
     grids. Never reissue a billed windowed BigQuery sort in response to a mode change.
   - An ordinary run reveals on start and finish, subject to Close Results. An estimate reveals only at

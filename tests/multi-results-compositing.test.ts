@@ -13,7 +13,7 @@ import type { ResultGridProps } from '../src/renderer/src/grid/ResultGrid'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
 import { minGridHeight, setFloors, stackLayout } from '../src/renderer/src/grid/stack'
 import ResultsTabs, { tabsFold, tabsNeed } from '../src/renderer/src/grid/ResultsTabs'
-import ResultsStack, { EntryNoticeBars, entryNotices, entryNoticesHeight, entryTotalBatches, multiNoticeHeight, multiStackHeaderHeight, multiSummaryMinHeight, scrollbarSize, settledContent, stackNeed } from '../src/renderer/src/grid/ResultsStack'
+import ResultsStack, { EntryNoticeBars, entryNotices, entryNoticesHeight, entryTotalBatches, multiNoticeHeight, multiStackHeaderHeight, multiStmtBarHeight, multiSummaryMinHeight, scrollbarSize, settledContent, stackNeed, stackRoom } from '../src/renderer/src/grid/ResultsStack'
 import { combinedTargetCount, comparisonTabLabel, jumpResult, pickerRequests, pickerRows, shortenDistinct, stackReveals, stepResult, topItems } from '../src/renderer/src/grid/result-picker'
 import { CompareService, isCrossEnginePair } from '../src/renderer/src/results/CompareService'
 import ComparePopover from '../src/renderer/src/results/ComparePopover'
@@ -436,6 +436,8 @@ describe('ResultsTabs, ResultsStack, and result-picker', () => {
     expect(settled[0]! - settled[2]!).toBeGreaterThanOrEqual(noticeHeight)
     expect(tabsNeed(tabOnCombined)).toBeGreaterThan(g.resultTabsHeight + noticeHeight)
     expect(stackNeed(tabOnCombined, new Set())).toBeGreaterThan(multiStackHeaderHeight + noticeHeight)
+    // The least a resized Messages strip leaves holds the summary's line, the statement bar and the notices over a whole grid.
+    expect(stackRoom(tabOnCombined, new Set()).least).toBeGreaterThanOrEqual(multiStackHeaderHeight + multiStmtBarHeight + noticeHeight + minGridHeight(scrollbarSize()))
 
     // Render ResultsTabs on prod-east (4 statements -> collapses to <select>).
     const eastEntry = tab.sets.find(entry => entry.descriptor.targetKey === 'prod-east')!

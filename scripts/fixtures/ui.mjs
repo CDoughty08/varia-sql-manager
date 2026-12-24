@@ -1106,11 +1106,13 @@ export const resultClose = (page, name = 'Result 1') => outputPane(page).getByRo
 /** The Messages strip's line under the results, drawn "Messages · 2 · no errors" and named "Messages, 2 messages, no errors",
  *  a button that opens and closes it. */
 export const messagesStrip = page => outputPane(page).getByRole('button', { name: /^Messages, [\d,]+ messages?, / })
+/** The divider over an open Messages strip. */
+export const messagesSash = page => outputPane(page).getByRole('separator', { name: 'Resize messages', exact: true })
 /** The Execution plan view's unified graph and its accessible operator outline. */
 export const planViewer = page => documentScope(page).getByRole('region', { name: 'Execution plan viewer', exact: true })
 export const planCanvas = page => planViewer(page).getByRole('region', { name: 'Query plan canvas', exact: true })
 /** The stack's splitters, each named by the result above it ("Resize Result 2", "Resize Open orders"). */
-export const resultSplitters = page => outputPane(page).getByRole('separator', { name: /^Resize / })
+export const resultSplitters = page => outputPane(page).locator(part.resultStack).getByRole('separator', { name: /^Resize / })
 
 // Results as tabs (queryResults.grid.layout = tabs): a row of result and comparison tabs, the selected result's view tabs.
 
