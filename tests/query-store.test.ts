@@ -38,6 +38,7 @@ import { MountedPlans } from '../src/renderer/src/plans/mounted-plans'
 import { rowName } from '../src/renderer/src/explorer/ExplorerRow'
 import { sortOrder } from '../src/renderer/src/grid/local-source'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { CustomDocumentProvider } from '../src/renderer/src/services/documents'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 
@@ -1178,6 +1179,57 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     expect(service.gridState(docId)).not.toBe(gs1)
     expect(service.gridState(docId).topRow).toBe(0)
 
+    service.dispose()
+  })
+
+  it('follows its server to a new connection, with the comparisons opened from it, but never to another server', async () => {
+    class Store<T> extends SnapshotStore<T> { set(next: T): void { this.publish(next) } }
+    const targets: Record<string, string> = { [connId]: 'target-1', 'conn-new': 'target-1', 'conn-other': 'target-2' }
+    const live = (id: string, lost = false) => ({ id, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', serverVersion: '16.0.4150.1', ...lost ? { lost: true } : {} }) as never
+    const connections = new Store([live(connId)]), tabs = new Store<Record<string, string>>({})
+    const providers = new Map<string, CustomDocumentProvider>(), asked: string[] = []
+    const plan = (planId: number) => ({ planId, isForcedPlan: false, executions: 1, avgDurationMs: 1 })
+    const api = {
+      queryStoreQuery: vi.fn(async (request: { operation: string; connectionId: string; planId?: number }) => {
+        asked.push(`${request.operation}@${request.connectionId}`)
+        if (request.operation === 'overview') return { ok: true, value: { operation: 'overview', options: { actualState: 2 }, capabilities: { canRead: true, canWrite: true } } }
+        if (request.operation === 'planXml') return { ok: true, value: { operation: 'planXml', plan: { queryId: 7, planId: request.planId, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } }
+        return { ok: true, value: { operation: 'ranked', rows: [] } }
+      }),
+      cancelQueryStore: vi.fn(async () => ({ ok: true, value: { cancelled: 0 } })), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn()
+    } as unknown as QueryStoreBackendApi
+    let opened = 0
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: (_kind: string, _title: string, connectionId: string) => { const id = `tab-${++opened}`; tabs.set({ ...tabs.getSnapshot(), [id]: connectionId }); return { id } as never },
+        activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(),
+        get: (id: string) => ({ id, connectionId: tabs.getSnapshot()[id] }) as never, subscribe: listener => tabs.subscribe(listener),
+        registerProvider: provider => { providers.set(provider.kind, provider); return { dispose: () => {} } }
+      },
+      connections, targetIdOf: id => targets[id], api
+    })
+    const store = service.open(connId, 'SalesDb', 'regressed')
+    await vi.waitFor(() => { expect(asked).toContain(`ranked@${connId}`); expect(service.getSnapshot().documents[store].loadingRanked).toBe(false) })
+    service.seedDocument({ ...service.getSnapshot().documents[store], selectedQueryId: 7, detail: { queryId: 7, sqlText: 'SELECT 1', plans: [plan(1), plan(2)] } as never })
+    const comparison = (await service.comparePlans(store, 1, 2))!
+    expect(comparison).toBeDefined()
+    // TargetService asks each page's provider before it moves the tab.
+    expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-1')).toBe(true)
+    expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-2')).toBe(false)
+    expect(providers.get('planComparison')!.canFollowTarget!(comparison, 'target-1')).toBe(true)
+
+    connections.set([live(connId, true), live('conn-new'), live('conn-other')])
+    expect(service.getSnapshot().documents[store].disconnected).toBe(true)
+    asked.length = 0
+    tabs.set({ [store]: 'conn-other', [comparison]: 'conn-other' })
+    expect(service.getSnapshot().documents[store]).toMatchObject({ connectionId: connId, disconnected: true })
+    tabs.set({ [store]: 'conn-new', [comparison]: 'conn-new' })
+    expect(service.getSnapshot().documents[store]).toMatchObject({ connectionId: 'conn-new', disconnected: false })
+    expect(service.getSnapshot().comparisons[comparison].connectionId).toBe('conn-new')
+    await vi.waitFor(() => expect(asked).toEqual(expect.arrayContaining(['overview@conn-new', 'ranked@conn-new'])))
+    expect(asked.every(call => call.endsWith('@conn-new'))).toBe(true)
+    providers.get('queryStore')!.closed(store)
+    expect(providers.get('queryStore')!.canFollowTarget!(store, 'target-1')).toBe(false)
     service.dispose()
   })
 

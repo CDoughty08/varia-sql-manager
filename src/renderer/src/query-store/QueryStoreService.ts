@@ -33,6 +33,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { NotificationService } from '../core/notifications'
 import type { DocumentService } from '../services/documents'
+import { CustomDocumentTargets } from '../services/custom-document-targets'
 import type { ConnectionService } from '../services/connections'
 import type { FileService } from '../services/files'
 import type { GridViewState } from '../results/ResultsService'
@@ -114,8 +115,10 @@ export interface QueryStoreBackendApi {
 }
 
 export interface QueryStoreServiceDeps {
-  readonly documents: Pick<DocumentService, 'openCustom' | 'activate' | 'close' | 'newQuery' | 'focusActive' | 'registerProvider'> & Partial<Pick<DocumentService, 'get'>>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'activate' | 'close' | 'newQuery' | 'focusActive' | 'registerProvider'> & Partial<Pick<DocumentService, 'get' | 'subscribe'>>
   readonly connections: Pick<ConnectionService, 'getSnapshot'> & Partial<Pick<ConnectionService, 'subscribe'>>
+  /** A live connection's durable target: what lets a page follow its server to a new connection. */
+  readonly targetIdOf?: (connectionId: string) => string | undefined
   readonly notifications?: Pick<NotificationService, 'notify'>
   readonly files?: Pick<FileService, 'saveCopy'>
   readonly api?: QueryStoreBackendApi
@@ -277,16 +280,27 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   private readonly generations = new Map<string, number>()
   private readonly api: QueryStoreBackendApi
   private readonly disposables: Disposable[] = []
+  private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
   constructor(private readonly deps: QueryStoreServiceDeps) {
     super({ documents: {}, comparisons: {} })
+    this.targetBindings = new CustomDocumentTargets(deps)
     this.api = deps.api ?? defaultApi()
     this.planCacheMaxBytes = deps.planCacheMaxBytes ?? maxPlanXmlCacheBytes
     this.planCacheMaxEntryBytes = deps.planCacheMaxEntryBytes ?? maxCacheablePlanXmlBytes
     if (deps.connections.subscribe) {
       const stopConnections = deps.connections.subscribe(() => this.syncConnections())
       this.disposables.push({ dispose: stopConnections })
+    }
+    if (deps.documents.subscribe) {
+      const stopDocuments = deps.documents.subscribe(() => this.followTabs())
+      this.disposables.push({ dispose: stopDocuments })
+    }
+    const following = {
+      follows: () => false,
+      canFollowTarget: (id: string, targetId: string) => this.targetBindings.canFollowTarget(id, targetId),
+      coalesceTarget: (id: string, from: string, to: string) => this.targetBindings.coalesceTarget(id, from, to)
     }
     this.disposables.push(
       deps.documents.registerProvider({
@@ -298,7 +312,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         revision: () => 0,
         focus: () => {},
         closed: id => this.removeDocument(id),
-        follows: () => false
+        ...following
       }),
       deps.documents.registerProvider({
         kind: 'planComparison',
@@ -309,7 +323,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         revision: () => 0,
         focus: () => {},
         closed: id => this.removeComparison(id),
-        follows: () => false
+        ...following
       })
     )
   }
@@ -473,6 +487,48 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     return isProductionTarget(conn?.environment ?? doc.environment)
   }
 
+  /** A reconnect moved a page's tab to a new connection of its server: read from that one. The rest is as after a loss. */
+  private followTabs(): void {
+    if (this.disposed) return
+    const moved = (id: string, current: string) => {
+      const next = this.deps.documents.get?.(id)?.connectionId
+      return next && next !== current && this.targetBindings.matchesConnection(id, next) ? next : undefined
+    }
+    let changed = false
+    for (const [id, comparison] of this.comparisons) {
+      const connectionId = moved(id, comparison.connectionId)
+      if (!connectionId) continue
+      this.comparisons.set(id, { ...comparison, connectionId })
+      changed = true
+    }
+    let reconnected = false
+    for (const [id, doc] of this.docs) {
+      const connectionId = moved(id, doc.connectionId)
+      if (!connectionId) continue
+      this.docs.set(id, { ...this.detach(doc), connectionId })
+      changed = reconnected = true
+    }
+    if (changed) this.emit()
+    if (reconnected) this.syncConnections()
+  }
+
+  /** A page whose connection is gone: what it was reading is stopped, and what it shows stays. */
+  private detach(doc: QueryStoreDocumentState): QueryStoreDocumentState {
+    this.cancelDocumentRequests(doc.documentId)
+    this.invalidateDocumentGenerations(doc.documentId)
+    this.evictDocumentPlanCache(doc.documentId)
+    return {
+      ...doc,
+      disconnected: true,
+      script: { ...defaultScriptState(doc.script), open: false },
+      loadingOverview: false,
+      loadingRanked: false,
+      loadingDetail: false,
+      loadingPlanXml: false,
+      capabilities: doc.capabilities ? { ...doc.capabilities, canWrite: false, writeBlockedReason: 'Connection lost.' } : undefined
+    }
+  }
+
   private syncConnections(): void {
     if (this.disposed || this.docs.size === 0) return
     const live = new Map(this.deps.connections.getSnapshot().map(c => [c.id, c]))
@@ -482,20 +538,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       const conn = live.get(doc.connectionId)
       const isLost = !conn || !!conn.lost
       if (isLost && !doc.disconnected) {
-        this.cancelDocumentRequests(docId)
-        this.invalidateDocumentGenerations(docId)
-        this.evictDocumentPlanCache(docId)
-        this.docs.set(docId, {
-          ...doc,
-          environment: conn?.environment ?? doc.environment,
-          disconnected: true,
-          script: { ...defaultScriptState(doc.script), open: false },
-          loadingOverview: false,
-          loadingRanked: false,
-          loadingDetail: false,
-          loadingPlanXml: false,
-          capabilities: doc.capabilities ? { ...doc.capabilities, canWrite: false, writeBlockedReason: 'Connection lost.' } : undefined
-        })
+        this.docs.set(docId, { ...this.detach(doc), environment: conn?.environment ?? doc.environment })
         changed = true
       } else if (!isLost && doc.disconnected) {
         this.docs.set(docId, {
@@ -530,12 +573,14 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.invalidateDocumentGenerations(documentId)
     this.docs.delete(documentId)
     this.gridStates.delete(documentId)
+    this.targetBindings.forget(documentId)
     this.evictDocumentPlanCache(documentId)
     this.inFlight.delete(documentId)
     this.emit()
   }
 
   private removeComparison(documentId: string): void {
+    this.targetBindings.forget(documentId)
     const existing = this.comparisons.get(documentId)
     if (existing) {
       this.comparisons.delete(documentId)
@@ -559,6 +604,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const serverMajor = parseServerMajorVersion(conn?.productVersion ?? conn?.serverVersion)
     const engineEdition = conn?.engineEdition
     const doc = this.deps.documents.openCustom('queryStore', queryStoreTitle(serverLabel, database), connectionId, database)
+    this.targetBindings.bind(doc.id, connectionId)
     const state: QueryStoreDocumentState = {
       documentId: doc.id,
       connectionId,
@@ -1081,6 +1127,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const rightInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, rightPlan, rightRes.xml)
     const title = `Compare Plans · #${leftId} vs #${rightId}`
     const tab = this.deps.documents.openCustom('planComparison', title, doc.connectionId, doc.database)
+    this.targetBindings.bind(tab.id, doc.connectionId)
     this.comparisons.set(tab.id, {
       documentId: tab.id,
       connectionId: doc.connectionId,

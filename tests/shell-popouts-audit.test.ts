@@ -602,6 +602,7 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     act(() => { discardSelected.click() })
     // The filled choice, and the one Enter takes, keeps the queries.
     expect([document.activeElement?.textContent, view.host.querySelector('.primary')?.textContent]).toEqual(['Cancel', 'Cancel'])
+    expect(view.host.querySelector('.danger')?.textContent).toBe('Discard')
     const confirmDiscard = [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Discard')!
     act(() => { confirmDiscard.click() })
 

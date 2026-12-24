@@ -129,6 +129,31 @@ describe('workbench startup connection owner', () => {
     } finally { value.dispose() }
   })
 
+  it.each(['the automatic pass', 'Reconnect All', 'Connect Folder'] as const)('brings open pages back with the server only when the user asks: %s', async by => {
+    const record = target()
+    const value = fixture([])
+    try {
+      value.api.push(readyBackend(1))
+      const authentication = { principal: record.expectedPrincipal!, credential: record.credential }
+      const attempt = value.connections.beginConnect(connectionOptions, 1, record.id)!
+      value.connections.accept({ id: id(40), targetId: record.id, generation: 1, server: 'server.example', database: 'master', serverVersion: '17', authentication }, connectionOptions, record.id, authentication, attempt)
+      const monitor = value.activity.open(id(40)), store = value.queryStore.open(id(40), 'Sales')
+      value.api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'exit', connections: 1, queries: 0 } })
+      value.api.push(readyBackend(2))
+      expect(value.queryStore.getSnapshot().documents[store]).toMatchObject({ connectionId: id(40), disconnected: true })
+      value.api.connect.mockImplementation(async (_options, context) => ({ ok: true, value: { id: id(50), targetId: context!.targetId, generation: 2, server: 'server.example', database: 'master', serverVersion: '17', authentication } }))
+      if (by === 'the automatic pass') { await value.settings.load(); value.ready.resolve(); await Promise.resolve() } else if (by === 'Reconnect All') expect(value.binding.scheduler.reconnectAll(2)).toBe(1)
+      else expect(value.binding.scheduler.reconnectTargets(2, [record.id])).toBe(1)
+      await value.binding.scheduler.whenIdle()
+      expect(value.api.connect).toHaveBeenCalledTimes(1)
+      const back = by !== 'the automatic pass'
+      for (const page of [monitor, store]) expect(value.documents.get(page)?.connectionId === id(50), page === store ? 'Query Store' : 'Activity Monitor').toBe(back)
+      expect(value.queryStore.getSnapshot().documents[store]).toMatchObject(back ? { connectionId: id(50), disconnected: false } : { connectionId: id(40), disconnected: true })
+      // Opening the page again shows the one that came back, not a second beside it.
+      if (back) expect([value.activity.open(id(50)), value.queryStore.open(id(50), 'Sales')]).toEqual([monitor, store])
+    } finally { value.dispose() }
+  })
+
   it('fails closed for unreadable settings while leaving manual connection readiness independent', async () => {
     const value = fixture()
     try {

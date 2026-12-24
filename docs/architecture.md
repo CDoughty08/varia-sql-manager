@@ -224,7 +224,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   palette, Object Explorer, and post-restart banner when eligible servers exist) runs the same bounded two-at-a-time
   noninteractive pass on demand for Explorer targets with resume intent while keeping the no-auto-rerun-after-restart
   invariant. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
-  intent attach, never custom-document sampling. Document tasks pause admission and defer adoption/attachment without
+  intent attach on the automatic pass, never custom-document sampling; a pass the user asked for (Reconnect, Reconnect All,
+  Connect Folder) also attaches the custom documents bound to that exact target. Document tasks pause admission and defer adoption/attachment without
   spending eligibility. Manual Connect preempts unaccepted work (others resume after) and supersedes its target even if
   it fails; accepted targets finish attachment unless cancelled. Every capture/checkpoint includes the target workspace
   (target-only sessions too) and revalidates it after async writes before final close/reload; main's

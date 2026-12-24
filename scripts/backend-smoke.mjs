@@ -1,8 +1,8 @@
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { explorerRow } from './fixtures/explorer-tree.mjs'
-import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, errorMessagesText, explorerSearchBox, explorerLabel, explorerTree, gridCell as gridCellOf, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, pressToClose, queryStatus, statusBar as statusBarOf, queryBarButton, submitConnect, toolbarButton, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { expandExplorerPath, explorerRow, revealExplorerRow } from './fixtures/explorer-tree.mjs'
+import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, documentFrame, documentTabs, editorTextbox, errorMessagesText, expectEditorShown, explorerLabel, explorerSearchBox, explorerTree, gridCell as gridCellOf, livePill, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, pressToClose, queryBarButton, queryStatus, statusBar as statusBarOf, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 // Backend restarts end to end: the real backend's readiness and reload, a fake backend (tests/fixtures/backend.mjs)
@@ -437,6 +437,33 @@ try {
   expect(replaced.pid).not.toBe(silent.pid)
   await expect(banner()).toHaveCount(0)
   console.log('Unresponsive backend passed: warned, never killed, recovered on its own, and replaced on Restart now.')
+
+  step = 'pages after Reconnect All'
+  // Open pages come back with their server on Reconnect All: Activity Monitor samples and Query Store reads again, in the same
+  // tabs. Windows Authentication, so nothing has to be typed.
+  const pages = await connectDialog()
+  await fillLogin(pages.dialog, 'pages-server')
+  await submitConnect(pages.window, pages.dialog)
+  await toolbarButton(page, 'Activity Monitor').click()
+  const pageTabs = documentTabs(page).getByRole('tab', { name: /^(pages-server - Activity Monitor|AppData · pages-server - Query Store)$/ })
+  await expect(pageTabs).toHaveCount(1)
+  await expandExplorerPath(page, 'pages-server', 'Databases', 'AppData', 'Query Store')
+  await (await revealExplorerRow(page, 'pages-server', 'Databases', 'AppData', 'Query Store', 'Regressed Queries')).dblclick()
+  const ranked = page.getByRole('grid', { name: /^Query Store ranked queries/ })
+  await expect(ranked).toBeVisible()
+  await expect(pageTabs).toHaveCount(2)
+  await app.evaluate(() => globalThis.__variaTest.kill())
+  await ready(8)
+  await expect(ranked).toHaveCount(0)
+  await banner().getByRole('button', { name: 'Reconnect All', exact: true }).click()
+  await expect(lostServerRows(page).filter({ hasText: 'pages-server' })).toHaveCount(0)
+  await expect(ranked).toBeVisible()
+  await expect.poll(async () => (await calls()).filter(call => call.generation === 8 && call.method === 'queryStore.query').map(call => call.params.operation)).toEqual(expect.arrayContaining(['overview', 'ranked']))
+  await pageTabs.filter({ hasText: 'Activity Monitor' }).click()
+  await expect(livePill(documentFrame(page, 'Activity Monitor'))).toContainText('Live')
+  await expect(pageTabs).toHaveCount(2)
+  await banner().getByRole('button', { name: 'Dismiss', exact: true }).click()
+  console.log('Reconnect All passed: Activity Monitor and Query Store came back in their own tabs.')
   expect(failures).toEqual([])
 
   step = 'quit'

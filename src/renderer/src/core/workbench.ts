@@ -1161,7 +1161,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }),
     focusQueryEditor: () => focusLater(() => documents.focusActive())
   })
-  const queryStore = new QueryStoreService({ documents, connections, notifications, files })
+  const queryStore = new QueryStoreService({ documents, connections, targetIdOf, notifications, files })
   const jobDiff = new JobDiffService({
     api, documents, connections, quickInput, notifications,
     onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => {

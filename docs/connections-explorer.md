@@ -28,7 +28,8 @@ password in both versions, remove it in each one. Treat both copies as private w
   Varia opens the Connect dialog with the server details filled in.
 - Choose **Reconnect All** (command palette, Object Explorer toolbar/context menu, File menu, or the post-restart
   banner) to reconnect every lost or disconnected Explorer server that still has resume intent and saved noninteractive
-  credentials, two at a time. Servers that were explicitly disconnected, stopped, removed, or require interactive
+  credentials, two at a time. Open pages of those servers (Activity Monitor, Query Store, Properties and the like) come back
+  with them, as after **Reconnect**. Servers that were explicitly disconnected, stopped, removed, or require interactive
   sign-in are skipped and wait for an explicit **Reconnect**.
 - A server scrolled out of view keeps its full context menu on its pinned shortcut above or below the tree, and in **More
   servers**. Commands act on the server right-clicked, not the selected row or active query. Only server roots are

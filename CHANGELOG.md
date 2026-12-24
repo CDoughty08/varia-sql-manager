@@ -72,6 +72,8 @@
 - **Why Connect is off:** when an Advanced value is out of range, the reason shows above the buttons on every tab.
 - **Warnings that look like warnings:** warnings in the Connect dialog have a warning color and icon, and a folder name that
   is taken says so right under its field.
+- **Reconnect All brings your pages back:** Activity Monitor, Query Store, Properties and other open pages work again after
+  Reconnect All or connecting a folder, as they do after Reconnect. Query Store now comes back after Reconnect too.
 - **Honest connection dots:** a server that is still connecting or disconnecting shows a gray ring in Object Explorer, not
   the green dot of a connected one.
 
