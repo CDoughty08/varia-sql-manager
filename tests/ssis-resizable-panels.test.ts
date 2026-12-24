@@ -334,11 +334,11 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
   it('ExecutionOutputLog observes resize via windowOf(el) and cancels rAF on the originating window', () => {
     const childDoc = document.implementation.createHTMLDocument('Popout')
     const observed: Element[] = []
-    let disconnected = false
+    let disconnected = 0
     class ChildResizeObserver {
       observe(el: Element) { observed.push(el) }
       unobserve() {}
-      disconnect() { disconnected = true }
+      disconnect() { if (observed.length) disconnected++ }
     }
     const raf = vi.fn(() => 42)
     const caf = vi.fn()
@@ -355,6 +355,7 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
       Window: window.Window,
       Event: window.Event,
       CustomEvent: window.CustomEvent,
+      getComputedStyle: window.getComputedStyle.bind(window),
       requestAnimationFrame: raf,
       cancelAnimationFrame: caf
     }
@@ -370,7 +371,9 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
       onClear: () => {}
     }), childDoc.body)
 
-    expect(observed.length).toBe(1)
+    // The log's body, and the toolbar and its buttons, which fold by its width.
+    expect(observed.some(el => el.classList.contains('ssis-exec-output-body'))).toBe(true)
+    expect(observed.some(el => el.classList.contains('ssis-exec-log-toolbar'))).toBe(true)
 
     rerender(createElement(ExecutionOutputLog, {
       status: 'running',
@@ -384,7 +387,7 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
     expect(raf).toHaveBeenCalled()
 
     unmount()
-    expect(disconnected).toBe(true)
+    expect(disconnected).toBeGreaterThanOrEqual(2)
     expect(caf).toHaveBeenCalledWith(42)
   })
 
