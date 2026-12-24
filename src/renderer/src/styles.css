@@ -1185,7 +1185,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab::before,
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active) { opacity: var(--tab-inactive-opacity); }
-.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { opacity: 0.94; transition: opacity var(--varia-motion-fast) var(--varia-motion-ease); }
+.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { opacity: max(0.94, var(--tab-inactive-opacity)); transition: opacity var(--varia-motion-fast) var(--varia-motion-ease); }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active)::after { box-shadow: inset 0 2px 0 var(--tab-accent, transparent); opacity: var(--tab-stripe-opacity); }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active { opacity: 1; color: var(--varia-tab-activeForeground); transition: none; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-sid,

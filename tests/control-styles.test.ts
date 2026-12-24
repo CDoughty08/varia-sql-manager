@@ -44,6 +44,10 @@ describe('shared control styles', () => {
     expect(narrow('.query-tab .tab-select')).toEqual([expect.objectContaining({ property: 'padding-inline', value: '6px var(--varia-space-0)' })])
   })
 
+  it('never fades a document tab under the pointer more than at rest', () => {
+    expect(value('.editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover', 'opacity')).toBe('max(0.94, var(--tab-inactive-opacity))')
+  })
+
   it('never cuts a preset environment on a document tab without a session, while a custom one keeps its widest size', () => {
     expect(value('.query-tab .environment-tag[data-place="tab"]:not([data-custom], :has(~ .tab-sid))', 'flex-shrink')).toBe('0')
     expect(value('.environment-tag[data-place="tab"]', 'max-width')).toBe('10em')
