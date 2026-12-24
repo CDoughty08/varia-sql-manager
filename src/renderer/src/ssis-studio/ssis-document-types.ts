@@ -358,7 +358,7 @@ export function pruneSsisStoresForWorkspace(
   }
 }
 
-export function createSsisSessionStores(deps: SsisDocumentServiceDeps) {
+export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackageOpen: (packageId: string) => boolean) {
   const { ssisStudio, monaco, scriptApi, getModelOptions } = deps
   return {
     packages: new PackageDesignerSessionStore({
@@ -391,6 +391,7 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps) {
     variables: new VariablesSessionStore({
       loadVariables: (projectId, packageId) => ssisStudio.getPackageVariables(projectId, packageId),
       saveVariables: input => ssisStudio.savePackageVariables(input),
+      isPackageOpen,
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId)

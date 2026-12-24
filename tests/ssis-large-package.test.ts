@@ -348,7 +348,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       attachedViewersByPackage: {}, liveViewersByPackage: {}, diagnosticsByPackage: {}, executionTargets: { selectedTargetId: 'auto', targets: [] }, perfByPackage: {}, heatMapEnabledByPackage: {},
       portabilityByPackage: {}, sharedScripts: [], blueprints: [], connectionsByProject: { [pkgId]: [] }, connectionsLoading: true, testResults: {}, testingConnectionIds: [], busy: false
     }
-    const openWinFormsEditor = vi.fn(async () => ({ supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: 'cancel' }))
+    const openWinFormsEditor = vi.fn(async () => ({ supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: { answer: 'cancel' } }))
     const studio: Record<string, unknown> = { getSnapshot: () => snapshot, subscribe: () => () => {}, loadPackageGraph: async () => graph, openWinFormsEditor, registerActiveDocumentSaveHandler: () => () => {} }
     const theme = { active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }, connections: readonly never[] = [], panes = {}
     const notify = vi.fn(), subscribe = () => () => {}

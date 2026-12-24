@@ -11,6 +11,7 @@ import type {
   SsisWinFormsOpenResult,
   SsisWinFormsTargetKind
 } from '../../shared/ssis-studio/winforms'
+import { keptOutsideVersion } from '../../shared/ssis-studio/package-files.ts'
 import type { PackageXmlSaveResult } from '../ssis-studio/package-xml-save'
 import type { SsisHostRequestOptions } from './supervisor'
 
@@ -297,7 +298,7 @@ export class WinFormsModalCoordinator {
       const applied = await params.applyUpdatedXml(outcome.updatedXml)
       return {
         supported: true,
-        changed: !applied.outsideChange,
+        changed: !keptOutsideVersion(applied.outsideChange),
         cancelled: false,
         dialogResult: outcome.dialogResult,
         ...(applied.executableCount !== undefined ? { executableCount: applied.executableCount } : {}),

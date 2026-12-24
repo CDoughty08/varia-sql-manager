@@ -251,7 +251,8 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
                 return new SsisStudioApplyPackageXmlResult(
                     Saved: true,
                     ExecutableCount: 0,
-                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString());
+                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString(),
+                    FileSha256: SsisFileRevisions.HashText(preservedAllXml));
             }
 
             if (incomingRootEncrypted && !incomingIsRootDpapi)
@@ -268,7 +269,8 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
                 return new SsisStudioApplyPackageXmlResult(
                     Saved: true,
                     ExecutableCount: 0,
-                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString());
+                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString(),
+                    FileSha256: SsisFileRevisions.HashText(upgradedAllXml));
             }
 
             if (hasIncomingProt && incomingProt is not (SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey))
@@ -304,7 +306,8 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
             return new SsisStudioApplyPackageXmlResult(
                 Saved: true,
                 ExecutableCount: execCountUk,
-                ProtectionLevel: resultProt.ToString());
+                ProtectionLevel: resultProt.ToString(),
+                FileSha256: SsisFileRevisions.HashText(preservedUserKeyXml));
         }
 
         string? effectivePassword = null;
@@ -382,7 +385,8 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
         return new SsisStudioApplyPackageXmlResult(
             Saved: true,
             ExecutableCount: parsed.Executables.Count,
-            ProtectionLevel: effectiveProtectionLevel.ToString());
+            ProtectionLevel: effectiveProtectionLevel.ToString(),
+            FileSha256: SsisFileRevisions.HashText(canonicalXml));
     }
 
     private static string DecodeBoundedGzipBase64(string base64)

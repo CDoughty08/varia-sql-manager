@@ -1,6 +1,7 @@
 import { basename } from 'node:path'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
+import { keptOutsideVersion } from '../../shared/ssis-studio/package-files.ts'
 import type {
   SsisRemoteExtApplyInput,
   SsisRemoteExtensionApplyResponse,
@@ -239,7 +240,7 @@ export class SsisRemoteExtensionEditorService {
       return {
         supported: true,
         targetId: provider.targetId,
-        apply: outsideChange ? { ...safeApply, changed: false } : safeApply,
+        apply: keptOutsideVersion(outsideChange) ? { ...safeApply, changed: false } : safeApply,
         ...(executableCount !== undefined ? { executableCount } : {}),
         ...(outsideChange ? { outsideChange } : {})
       }

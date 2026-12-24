@@ -156,7 +156,7 @@ function createHarness(options: {
     saveProjectParams: vi.fn(async () => ({ ok: true as const, value: { saved: true, protectionLevel: 'DontSaveSensitive', parameterCount: 0, sensitiveCount: 0 } })),
     setSecret: vi.fn(async () => ({ ok: true as const, value: { stored: true } })),
     getPackageVariables: vi.fn(async () => ({ ok: true as const, value: { packageId: 'pkg-1', packageName: 'Main.dtsx', variables: [] } })),
-    savePackageVariables: vi.fn(async () => ({ ok: true as const, value: { saved: true, variableCount: 0 } })),
+    savePackageVariables: vi.fn(async () => ({ ok: true as const, value: { packageId: 'pkg-1', packageName: 'Main.dtsx', variables: [] } })),
     openScript: vi.fn(async (input: { projectId: string; sourcePath: string; scriptName?: string }) => {
       scriptCounter += 1
       await Promise.resolve()
@@ -251,6 +251,23 @@ describe('PR 3 — SsisDocumentService', () => {
     pushWorkspace(makeWorkspace({ projects: [base, { ...second, state: 'unloaded' }] }))
     expect(docs.active?.packageId).toBe('pkg-1')
     expect(docs.variables.boundTarget?.packageId).toBe('pkg-1')
+  })
+
+  it.each(['closed', 'unloaded', 'open'] as const)('moves the Variables pane on after a save only to a package that still has a tab (%s)', async fate => {
+    const base = makeWorkspace().projects[0]!
+    const second = { ...base, id: 'proj-2', projectKey: 'proj-2', name: 'OpsEtl', packages: [{ ...base.packages[0]!, id: 'ops-1', name: 'Ops.dtsx' }] }
+    const { docs, pushWorkspace } = createHarness({ initialWorkspace: makeWorkspace({ projects: [base, second] }) })
+    docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    await docs.variables.load('proj-1', 'pkg-1', 'Main.dtsx')
+    docs.variables.updateRow('pkg-1', 'none', {}) // An unsaved edit.
+    const ops = docs.openPackage({ id: 'ops-1', name: 'Ops.dtsx', projectId: 'proj-2', solutionId: 'sol-1' })
+    expect(docs.variables.boundTarget?.packageId).toBe('pkg-1')
+    docs.activate(docs.openOverview('sol-1', 'Sales.sln').id)
+    if (fate === 'closed') await docs.close(ops.id)
+    if (fate === 'unloaded') pushWorkspace(makeWorkspace({ projects: [base, { ...second, state: 'unloaded' }] }))
+    expect(docs.active?.kind).toBe('overview')
+    expect(await docs.variables.save('pkg-1')).toBe(true)
+    expect(docs.variables.boundTarget?.packageId).toBe(fate === 'open' ? 'ops-1' : 'pkg-1')
   })
 
   it('manages ordered documents across all 7 kinds, pinning, reordering, and close-successor delegation', async () => {

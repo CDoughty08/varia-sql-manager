@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
-import { ssisNotSavedMessage } from '../../shared/ssis-studio/package-files.ts'
+import { keptOutsideVersion, ssisNotSavedMessage } from '../../shared/ssis-studio/package-files.ts'
 import {
   type SsisRemoteWinFormsClipboardInput,
   type SsisRemoteWinFormsClipboardResult,
@@ -584,7 +584,8 @@ export class RemoteWinFormsClient {
       })
 
       const { executableCount, outsideChange } = outcome.changed && outcome.updatedXml ? await applyUpdatedXml(outcome.updatedXml) : {}
-      const changed = outcome.changed && !outsideChange
+      const kept = keptOutsideVersion(outsideChange)
+      const changed = outcome.changed && !kept
 
       this.emit({
         type: 'winforms.sessionClosed',
@@ -592,7 +593,7 @@ export class RemoteWinFormsClient {
         changed,
         cancelled: outcome.cancelled,
         dialogResult: outcome.dialogResult,
-        ...(outsideChange ? { message: ssisNotSavedMessage } : {})
+        ...(kept ? { message: ssisNotSavedMessage } : {})
       })
 
       return {
@@ -605,7 +606,8 @@ export class RemoteWinFormsClient {
         cancelled: outcome.cancelled,
         dialogResult: outcome.dialogResult,
         ...(executableCount !== undefined ? { executableCount } : {}),
-        ...(outsideChange ? { outsideChange, message: ssisNotSavedMessage } : {}),
+        ...(outsideChange ? { outsideChange } : {}),
+        ...(kept ? { message: ssisNotSavedMessage } : {}),
         ...(outcome.warnings ? { warnings: outcome.warnings } : {}),
         ...(outcome.errors ? { errors: outcome.errors } : {})
       }
@@ -784,13 +786,14 @@ export class RemoteWinFormsClient {
         throw finalErr
       }
       const { executableCount, outsideChange } = outcome.changed && outcome.updatedXml ? await applyUpdatedXml(outcome.updatedXml) : {}
-      const changed = outcome.changed && !outsideChange
+      const kept = keptOutsideVersion(outsideChange)
+      const changed = outcome.changed && !kept
 
       emitSessionClosedOnce({
         changed,
         cancelled: outcome.cancelled,
         dialogResult: outcome.dialogResult,
-        ...(outsideChange ? { message: ssisNotSavedMessage } : {})
+        ...(kept ? { message: ssisNotSavedMessage } : {})
       })
 
       return {
@@ -803,7 +806,8 @@ export class RemoteWinFormsClient {
         cancelled: outcome.cancelled,
         dialogResult: outcome.dialogResult,
         ...(executableCount !== undefined ? { executableCount } : {}),
-        ...(outsideChange ? { outsideChange, message: ssisNotSavedMessage } : {}),
+        ...(outsideChange ? { outsideChange } : {}),
+        ...(kept ? { message: ssisNotSavedMessage } : {}),
         ...(outcome.warnings ? { warnings: outcome.warnings } : {}),
         ...(outcome.errors ? { errors: outcome.errors } : {})
       }

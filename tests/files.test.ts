@@ -1093,6 +1093,7 @@ describe('window focus checks', () => {
     expect(workbench).toMatch(/const attached = \[[^\]]*watchExternalChanges\(target, ssisDocuments, \(\) => settings\.get\('environment\.documents\.detectExternalChanges'\)\)[^\]]*\]/)
     for (const service of ['files', 'ssisDocuments']) expect(workbench).toContain(`watchExternalChanges(window, ${service}, () => settings.getSnapshot().values['environment.documents.detectExternalChanges'])`)
     expect(workbench).toContain("new SsisStudioService(api, workspace, events, { detectExternalChanges: () => settings.get('environment.documents.detectExternalChanges') })")
+    expect(workbench).toMatch(/new SsisDocumentService\(\{(?:(?!\n {2}\}\))[^])*autoReload: \(\) => settings\.get\('environment\.documents\.autoReload'\)/)
   })
 })
 

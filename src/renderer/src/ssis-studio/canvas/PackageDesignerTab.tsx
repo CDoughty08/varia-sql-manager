@@ -2430,7 +2430,7 @@ export default function PackageDesignerTab({
         setWinFormsNotice('Windows SSIS host was force-closed. Package XML was left unchanged.')
         return
       }
-      if (result.outsideChange === 'cancel') setWinFormsNotice(ssisNotSavedMessage)
+      if (result.outsideChange?.answer === 'cancel') setWinFormsNotice(ssisNotSavedMessage)
       if (result.changed) {
         await reloadPackageGraph()
         if (!mountedRef.current) return

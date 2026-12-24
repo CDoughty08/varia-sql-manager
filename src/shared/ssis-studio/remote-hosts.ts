@@ -8,7 +8,7 @@ import type {
   SsisExtensionInspectResult,
   SsisHostTargetBand
 } from '../ssis-host/methods.ts'
-import type { SsisOutsideChangeAnswer } from './package-files.ts'
+import type { SsisOutsideChange } from './package-files.ts'
 import type { SsisExecutionTargetCapabilities, SsisRemoteWinFormsMode } from './portability.ts'
 
 export const ssisRemoteHostTransports = ['mtls', 'ssh-tunnel'] as const
@@ -179,8 +179,8 @@ export interface SsisRemoteExtensionApplyResponse {
   readonly targetId: string
   readonly apply: SsisExtensionApplyResult
   readonly executableCount?: number
-  /** The new values were not saved, because the user kept another program's version of the file. */
-  readonly outsideChange?: SsisOutsideChangeAnswer
+  /** Set when another program had changed the file, with what the user answered. */
+  readonly outsideChange?: SsisOutsideChange
 }
 
 export function normalizeSha256Fingerprint(raw: string): string {

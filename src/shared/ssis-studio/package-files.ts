@@ -43,8 +43,15 @@ export interface SsisFileOverwriteAnswer {
   readonly fileSha256?: string
 }
 
-/** The answers that leave another program's version in place. */
-export type SsisOutsideChangeAnswer = Exclude<SsisFileOverwriteAnswer['answer'], 'overwrite'>
+/** What came of a native editor's save when another program had changed the file. Only Overwrite saved the editor's changes. */
+export interface SsisOutsideChange {
+  readonly answer: SsisFileOverwriteAnswer['answer']
+  /** The version in the file since: the one Varia wrote over the outside one, or the one left in place. */
+  readonly fileSha256?: string
+}
+
+/** Whether the user kept another program's version, so nothing was written. */
+export const keptOutsideVersion = (change: SsisOutsideChange | undefined): boolean => change !== undefined && change.answer !== 'overwrite'
 
 export interface SsisPackageReloadPrompt {
   readonly packageId: string

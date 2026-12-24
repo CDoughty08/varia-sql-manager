@@ -71,6 +71,8 @@ export interface VariablesStoreHost {
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
   markDocumentClean(id: string): void
   confirmDirtyDocument?(docId: string): Promise<boolean>
+  /** Whether the package still has a tab. */
+  isPackageOpen?(packageId: string): boolean
 }
 
 export interface VariablesPackageSession {
@@ -274,6 +276,8 @@ export class VariablesSessionStore implements Disposable {
   }
 
   private followHeld(packageId: string): void {
+    // Its tab may have been closed, or its project unloaded, while the edits held the pane back.
+    if (this.held && this.host.isPackageOpen?.(this.held.packageId) === false) this.held = null
     if (this.held && this.bound?.packageId === packageId && !this.isDirty(packageId)) this.followActivePackage(this.held)
   }
 

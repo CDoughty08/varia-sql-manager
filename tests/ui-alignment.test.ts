@@ -34,6 +34,11 @@ describe('UI alignment', () => {
     for (const selector of ['.ssis-pill', '.ssis-tree-tag']) expect(rule(selector)).toContain('line-height: var(--varia-line-xs);')
   })
 
+  // The count is "…" until the list arrives, and in a narrow window the tray's buttons follow it directly.
+  it('keeps the connection tray count as wide while it loads', () => {
+    expect(rule('.ssis-conn-count')).toContain('min-width: calc(2ch + 2 * var(--varia-space-1)); justify-content: center; padding-inline: var(--varia-space-1);')
+  })
+
   // The row's buttons lie over it, and covered the top and bottom of the focus ring and the right-click outline.
   it('keeps a Solution Explorer row outline clear of its buttons', () => {
     expect(rule('.ssis-tree-row:focus-visible')).toContain('outline: 1px solid var(--varia-list-focusOutline); outline-offset: -1px;')

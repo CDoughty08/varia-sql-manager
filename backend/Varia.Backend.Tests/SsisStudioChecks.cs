@@ -932,6 +932,9 @@ internal static class SsisStudioChecks
             foreach (var (method, args) in saves) own.Add(await Refusal(method, args(opened)));
             check(own.TrueForAll(result => result == "saved"), $"editors still on an earlier version save over Varia's own writes without a conflict (got {string.Join(", ", own)})");
 
+            var nativeSave = await Send<SsisStudioApplyPackageXmlResult>("ssisStudio.applyPackageXml", NativeEditor(opened));
+            check(nativeSave.FileSha256 == SsisFileRevisions.HashFile(pkgPath), "a native editor's save returns the version it wrote");
+
             var latest = SsisFileRevisions.HashFile(pkgPath)!;
             async Task<SsisStudioPackageFileStateDto> State(params string[] known) =>
                 (await Send<SsisStudioCheckPackageFilesResult>("ssisStudio.checkPackageFiles", new SsisStudioCheckPackageFilesArgs([new(tempDir, pkgPath, [.. known])]))).Files[0];

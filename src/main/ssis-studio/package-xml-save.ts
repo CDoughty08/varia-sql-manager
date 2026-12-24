@@ -1,6 +1,6 @@
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
-import { ssisFileChangedCode, type SsisFileOverwriteAnswer, type SsisOutsideChangeAnswer } from '../../shared/ssis-studio/package-files.ts'
+import { ssisFileChangedCode, type SsisFileOverwriteAnswer, type SsisOutsideChange } from '../../shared/ssis-studio/package-files.ts'
 import type { SsisStudioSessionService } from './session'
 
 const gzipAsync = promisify(gzip)
@@ -21,8 +21,8 @@ export interface PackageXmlSaveDeps {
 
 export interface PackageXmlSaveResult {
   readonly executableCount?: number
-  /** Nothing was written: the user kept the version another program wrote. */
-  readonly outsideChange?: SsisOutsideChangeAnswer
+  /** Set when another program had changed the file, with what the user answered. */
+  readonly outsideChange?: SsisOutsideChange
 }
 
 /**
@@ -55,16 +55,18 @@ export async function savePackageXml(
       ...(options.allowUserKeyForRemoteApp ? { allowUserKeyForRemoteApp: true } : {})
     }
     let baseSha256 = !deps.outsideChanges || await deps.outsideChanges.detect() ? options.baseSha256 : undefined
+    let overwrote = false
     for (;;) {
       try {
-        const { executableCount } = await deps.session.invokeBackend('ssisStudio.applyPackageXml', { ...params, ...(baseSha256 ? { baseSha256 } : {}) })
+        const { executableCount, fileSha256 } = await deps.session.invokeBackend('ssisStudio.applyPackageXml', { ...params, ...(baseSha256 ? { baseSha256 } : {}) })
         deps.session.updatePackageMetadata(target.packageId, { executableCount })
-        return { executableCount }
+        return { executableCount, ...(overwrote ? { outsideChange: { answer: 'overwrite', ...(fileSha256 ? { fileSha256 } : {}) } } : {}) }
       } catch (error) {
         if (!deps.outsideChanges || (error as { code?: unknown } | undefined)?.code !== ssisFileChangedCode) throw error
         const { answer, fileSha256 } = await deps.outsideChanges.ask(target.packageId)
-        if (answer !== 'overwrite') return { outsideChange: answer }
+        if (answer !== 'overwrite') return { outsideChange: { answer, ...(fileSha256 ? { fileSha256 } : {}) } }
         baseSha256 = fileSha256
+        overwrote = true
       }
     }
   } finally {

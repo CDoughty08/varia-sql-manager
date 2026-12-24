@@ -56,7 +56,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   constructor(private readonly deps: SsisDocumentServiceDeps) {
     super({ documents: [], activeId: '', busy: false })
     const { ssisStudio } = deps
-    const stores = createSsisSessionStores(deps)
+    const stores = createSsisSessionStores(deps, packageId => this.getSnapshot().documents.some(doc => doc.kind === 'package' && doc.packageId === packageId))
     this.packages = stores.packages
     this.scripts = stores.scripts
     this.projectParams = stores.projectParams
@@ -98,6 +98,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
 
   /** Compares open packages with their files when the window gets focus, one check at a time. */
   checkExternalChanges(): Promise<void> {
+    if (this.disposed) return Promise.resolve()
     this.checking ??= this.reviewPackageChanges().catch((error: unknown) => {
       this.deps.notify?.({ key: 'ssis:external-check', severity: 'error', message: error instanceof Error ? error.message : 'The open packages could not be checked for changes.' })
     }).finally(() => { this.checking = undefined })
@@ -114,6 +115,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     })
     await this.deps.ssisStudio.checkExternalChanges?.(open, {
       autoReload: this.deps.autoReload?.() ?? false,
+      again: () => { void Promise.resolve(this.checking).then(() => this.checkExternalChanges()) },
       deleted: name => this.deps.notify?.({ key: `ssis:deleted:${name}`, severity: 'warning', message: `${name} was deleted or moved outside Varia SQL Manager. Its tab shows the version that was open.` })
     })
   }

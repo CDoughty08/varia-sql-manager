@@ -72,8 +72,8 @@ export class SsisConnectionsAndPackagesController {
 
   checkExternalChanges(...args: Parameters<PackageChangeGuard['check']>): Promise<void> { return this.changes.check(...args) }
 
-  /** The user kept another program's version of a package that a native editor also changed. */
-  reloadPackage(packageId: string): void { this.changes.reload(packageId) }
+  /** Runs a native editor of a package, whose save main makes. */
+  nativeEditor: PackageChangeGuard['native'] = (packageId, run) => this.changes.native(packageId, run)
 
   async refreshProject(projectId: string): Promise<void> {
     const ssis = this.host.api.ssisStudio

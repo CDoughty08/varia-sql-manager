@@ -2731,7 +2731,8 @@ internal sealed record SsisStudioApplyPackageXmlArgs(
 internal sealed record SsisStudioApplyPackageXmlResult(
     bool Saved,
     int ExecutableCount,
-    string ProtectionLevel);
+    string ProtectionLevel,
+    string? FileSha256 = null);
 
 // SSIS Studio Data Flow, Column Lineage & Metadata Refresh contracts (PR 3B)
 internal sealed record SsisStudioDataFlowEndpointDto(

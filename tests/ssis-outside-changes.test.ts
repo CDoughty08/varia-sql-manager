@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiResult, ReloadAnswer } from '../src/shared/contracts'
 import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
-import { ssisNotSavedMessage, type SsisCheckPackageFilesInput, type SsisFileOverwriteAnswer, type SsisOutsideChangeAnswer, type SsisPackageFileCheck } from '../src/shared/ssis-studio/package-files'
+import { ssisNotSavedMessage, type SsisCheckPackageFilesInput, type SsisFileOverwriteAnswer, type SsisOutsideChange, type SsisPackageFileCheck } from '../src/shared/ssis-studio/package-files'
 import type { SsisRemoteWinFormsEvent } from '../src/shared/ssis-studio/remote-winforms'
 import { WinFormsModalCoordinator } from '../src/main/ssis-host/winforms-modal'
 import { SsisConnectionsService } from '../src/main/ssis-studio/connections'
@@ -35,7 +36,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(
  * The studio over a fake main whose file holds `disk`. Like the backend, it refuses a save based on anything but `disk` or,
  * while `disk` is Varia's own last write, a version from the same unbroken run of its writes (`own`).
  */
-function studioOver(options: { detect?: boolean; autoReload?: boolean; native?: SsisOutsideChangeAnswer } = {}) {
+function studioOver(options: { detect?: boolean; autoReload?: boolean; native?: SsisFileOverwriteAnswer['answer'] } = {}) {
   let disk = opened, own: string[] = [], writes = 0
   const current = (known: string) => known === disk || own.at(-1) === disk && own.includes(known)
   const overwriteAnswers: SsisFileOverwriteAnswer['answer'][] = [], reloadAnswers: ReloadAnswer[] = []
@@ -58,7 +59,15 @@ function studioOver(options: { detect?: boolean; autoReload?: boolean; native?: 
     ok: true as const,
     value: input.packages.map(({ packageId, known }): SsisPackageFileCheck => disk ? { packageId, state: known.every(current) ? 'unchanged' : 'changed', fileSha256: disk } : { packageId, state: 'missing' })
   }))
-  const native = { supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: options.native ?? 'reload' }
+  /** Main's save of a native editor's changes, which asks by itself. */
+  const native = () => {
+    const answer = options.native ?? 'reload', changed = answer === 'overwrite'
+    if (changed) {
+      own = [disk, written[writes++]!]
+      disk = own[1]!
+    }
+    return { supported: true, changed, cancelled: false, dialogResult: 'OK', outsideChange: { answer, fileSha256: disk } satisfies SsisOutsideChange }
+  }
   const getPackageVariables = vi.fn(async () => ({ ok: true as const, value: { ...variables, fileSha256: disk } }))
   const api = {
     platform: 'win32', confirmClose: vi.fn(),
@@ -70,9 +79,12 @@ function studioOver(options: { detect?: boolean; autoReload?: boolean; native?: 
       savePackageProperties: save('properties', fileSha256 => ({ saved: true, packageName: 'Sales', dtsId: '{P}', refId: 'Package', properties, fileSha256 })),
       saveConnection: save('connection', fileSha256 => ({ ...connection, fileSha256 })),
       savePackageLayout: vi.fn(async () => ({ ok: true, value: { saved: true } })), listConnections: vi.fn(async () => ({ ok: true, value: [connection] })),
-      openWinFormsEditor: async () => ({ ok: true, value: native }), openRemoteWinForms: async () => ({ ok: true, value: { ...native, message: ssisNotSavedMessage } }),
+      openWinFormsEditor: async () => ({ ok: true, value: native() }), openRemoteWinForms: async () => ({ ok: true, value: { ...native(), message: ssisNotSavedMessage } }),
       inspectRemoteExtension: async () => ({ ok: true, value: { supported: true, targetId: 'remote:etl', targetLabel: 'ETL', isRemote: true, remoteWinFormsModes: ['embedded-stream'], inspect: { targetName: 'Load' } } }),
-      applyRemoteExtension: async () => ({ ok: true, value: { supported: true, targetId: 'remote:etl', apply: { ok: true, changed: false, message: 'Applied.', diagnostics: [] }, outsideChange: native.outsideChange } }),
+      applyRemoteExtension: async () => {
+        const { changed, outsideChange } = native()
+        return { ok: true, value: { supported: true, targetId: 'remote:etl', apply: { ok: true, changed, message: 'Applied.', diagnostics: [] }, outsideChange } }
+      },
       getPackageVariables, confirmFileOverwrite, confirmPackageReload, checkPackageFiles
     }
   }
@@ -107,7 +119,7 @@ function studioOver(options: { detect?: boolean; autoReload?: boolean; native?: 
     return key
   }
   return {
-    studio, documents, saves, notify, open, editGraph, draft, properties, connection, confirmFileOverwrite, confirmPackageReload, checkPackageFiles, getPackageVariables,
+    studio, documents, api, saves, notify, open, editGraph, draft, properties, connection, confirmFileOverwrite, confirmPackageReload, checkPackageFiles, getPackageVariables,
     answerOverwrite: (...answers: SsisFileOverwriteAnswer['answer'][]) => { overwriteAnswers.push(...answers) },
     answerReload: (...answers: ReloadAnswer[]) => { reloadAnswers.push(...answers) },
     change: (version: string) => { disk = version },
@@ -137,6 +149,7 @@ describe('saving over a change another program made', () => {
     // Cancel is the user's choice, not a failure to report.
     const session = h.documents.packages.get('pkg')!
     expect([session.saveError, session.dfSaveError, h.documents.variables.get('pkg')!.error]).toEqual(['', '', ''])
+    for (const draft of [packageDraft, connectionDraft]) expect(h.documents.properties.draft(draft), draft).toMatchObject({ dirty: true, saving: false })
     expect(h.notify).not.toHaveBeenCalled()
   })
 
@@ -222,6 +235,16 @@ describe('saving over a change another program made', () => {
     expect(await h.documents.properties.saveDraft(key)).toBe(false)
     expect(h.dirty()).toEqual(['ssis-props:conn:proj:other'])
     expect(h.documents.properties.draft(key)).toMatchObject({ dirty: false, saving: false })
+  })
+
+  it.each([['project', 'reload'], ['package', 'reload'], ['project', 'cancel']] as const)('closes the editor of a %s connection manager only when the user picks Reload (%s)', async (scope, answer) => {
+    const h = studioOver()
+    const connection = { ...h.connection, scope, ...(scope === 'package' ? { packageId: 'pkg' } : {}) } as SsisConnectionManagerView
+    h.studio.openConnectionEditor({ projectId: 'proj', connection } as never)
+    h.change(outside)
+    h.answerOverwrite(answer)
+    await expect(h.studio.saveConnection({ projectId: 'proj', scope, ...(scope === 'package' ? { packageId: 'pkg' } : {}), originalId: connection.id, baseSha256: opened } as never)).rejects.toThrow(ssisNotSavedMessage)
+    expect(h.studio.getSnapshot().connectionEditor === null).toBe(answer === 'reload')
   })
 
   it('checks a connection expression saved from the tray, and stays quiet when the user declines', async () => {
@@ -310,7 +333,7 @@ describe('checking open packages when the window gets focus', () => {
   it('checks more open packages than one request may name', async () => {
     const h = studioOver()
     const open = Array.from({ length: 257 }, (_, index) => ({ packageId: `p${index}`, name: `p${index}`, known: [opened] }))
-    await h.studio.checkExternalChanges(open, { autoReload: false, deleted: vi.fn() })
+    await h.studio.checkExternalChanges(open, { autoReload: false, deleted: vi.fn(), again: vi.fn() })
     expect(h.checkPackageFiles.mock.calls.map(([input]) => input.packages.length)).toEqual([256, 1])
   })
 
@@ -343,6 +366,88 @@ describe('checking open packages when the window gets focus', () => {
     expect(h.notify.mock.calls).toEqual([[{ key: 'ssis:external-check', severity: 'error', message: 'The backend is restarting.' }]])
     await h.documents.checkExternalChanges()
     expect(h.checkPackageFiles).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not ask about a version whose replacement the user has just cancelled', async () => {
+    const h = studioOver()
+    h.open()
+    h.editGraph()
+    await h.documents.variables.load('proj', 'pkg', 'pkg.dtsx')
+    h.change(outside)
+    h.answerOverwrite('cancel', 'cancel')
+    expect(await h.documents.packages.saveLogicalPackage('pkg')).toBe(false)
+    await h.documents.checkExternalChanges()
+    expect(h.confirmPackageReload).not.toHaveBeenCalled()
+    // Every later save still asks, and so does the next change.
+    expect(await h.documents.variables.save('pkg')).toBe(false)
+    expect(h.confirmFileOverwrite).toHaveBeenCalledTimes(2)
+    h.change(later)
+    await h.documents.checkExternalChanges()
+    expect(h.confirmPackageReload.mock.calls).toEqual([[{ packageId: 'pkg', dirty: true, more: false }]])
+  })
+
+  /** Holds the next write of the package graph, before or after it reaches the file. */
+  function holdGraphSave(h: ReturnType<typeof studioOver>, when: 'before the write' | 'after the write') {
+    const write = h.api.ssisStudio.savePackageGraph, plain = write.getMockImplementation()!
+    let release!: () => void
+    const released = new Promise<void>(resolve => { release = resolve })
+    let held = false
+    write.mockImplementation(async input => {
+      if (input.baseSha256 === opened || held) return plain(input)
+      held = true
+      if (when === 'before the write') await released
+      const result = await plain(input)
+      if (when === 'after the write') await released
+      return result
+    })
+    return { release, held: () => held }
+  }
+
+  it.each(['before the write', 'after the write'] as const)('leaves a package out while its overwriting save runs, and checks it when that ends (%s)', async when => {
+    const h = studioOver()
+    for (const id of ['pkg', 'one']) h.open(id)
+    h.editGraph()
+    h.change(outside)
+    h.answerOverwrite('overwrite')
+    const write = holdGraphSave(h, when), save = h.documents.packages.saveLogicalPackage('pkg')
+    await vi.waitFor(() => expect(write.held()).toBe(true))
+    await h.documents.checkExternalChanges() // Closing the question gave the window focus.
+    expect(h.checkPackageFiles.mock.calls.map(([input]) => input.packages.map(({ packageId }) => packageId))).toEqual([['one']])
+    write.release()
+    expect(await save).toBe(true)
+    await vi.waitFor(() => expect(h.checkPackageFiles).toHaveBeenCalledTimes(2))
+    await h.documents.checkExternalChanges()
+    expect(h.confirmPackageReload.mock.calls.filter(([input]: [{ packageId: string }?]) => input?.packageId === 'pkg')).toEqual([])
+    expect(h.dirty()).toEqual([])
+  })
+
+  it('checks a package again when a save of it began while the files were compared or the question was open', async () => {
+    const h = studioOver()
+    h.open()
+    await h.documents.variables.load('proj', 'pkg', 'pkg.dtsx')
+    h.editGraph()
+    h.change(outside)
+    h.checkPackageFiles.mockImplementationOnce(async () => {
+      h.answerOverwrite('overwrite')
+      expect(await h.documents.packages.saveLogicalPackage('pkg')).toBe(true)
+      return { ok: true, value: [{ packageId: 'pkg', state: 'changed', fileSha256: outside }] }
+    })
+    await h.documents.checkExternalChanges()
+    await vi.waitFor(() => expect(h.checkPackageFiles).toHaveBeenCalledTimes(2))
+    await h.documents.checkExternalChanges()
+    expect(h.confirmPackageReload).not.toHaveBeenCalled()
+
+    // Saved over from another window while the question about it was open: No must not undo that Overwrite.
+    h.change(later)
+    h.confirmPackageReload.mockImplementationOnce(async () => {
+      h.answerOverwrite('overwrite')
+      expect(await h.documents.packages.saveLogicalPackage('pkg')).toBe(true)
+      return { ok: true, value: 'no' }
+    })
+    await h.documents.checkExternalChanges()
+    const questions = h.confirmFileOverwrite.mock.calls.length
+    expect(await h.documents.variables.save('pkg')).toBe(true)
+    expect(h.confirmFileOverwrite).toHaveBeenCalledTimes(questions)
   })
 
   it('reports a deleted package once and keeps its tab', async () => {
@@ -417,14 +522,14 @@ describe('main\'s side of the check', () => {
     const invokeBackend = vi.fn(async (_method: string, params: { baseSha256?: string }) => {
       bases.push(params.baseSha256)
       if (params.baseSha256 && params.baseSha256 !== outside) throw Object.assign(new Error('changed'), { code: 'SSIS_FILE_CHANGED' })
-      return { saved: true, executableCount: 3, protectionLevel: 'DontSaveSensitive' }
+      return { saved: true, executableCount: 3, protectionLevel: 'DontSaveSensitive', fileSha256: later }
     })
     const ask = vi.fn(async () => ({ answer, fileSha256: outside }))
     const save = (detect: boolean) => savePackageXml(
       { session: { invokeBackend, updatePackageMetadata: vi.fn() } as never, outsideChanges: { detect: async () => detect, ask } },
       { packageId: 'pkg', canonicalRoot: '/etl', canonicalPath: '/etl/pkg.dtsx', relativePath: 'pkg.dtsx' } as never, '<x/>', { baseSha256: opened, cleanGitMode: true }
     )
-    expect(await save(true)).toEqual(answer === 'overwrite' ? { executableCount: 3 } : { outsideChange: answer })
+    expect(await save(true)).toEqual(answer === 'overwrite' ? { executableCount: 3, outsideChange: { answer, fileSha256: later } } : { outsideChange: { answer, fileSha256: outside } })
     expect(ask).toHaveBeenCalledWith('pkg')
     expect(bases.splice(0)).toEqual(answer === 'overwrite' ? [opened, outside] : [opened])
     // Tools › Options has detection off.
@@ -440,7 +545,7 @@ describe('main\'s side of the check', () => {
       if (method === 'ssisStudio.readPackageXml') return { packageName: 'pkg', protectionLevel: 'DontSaveSensitive', cleanGitMode: true, packageXml: '<x/>', fileSha256: opened }
       bases.push(params.baseSha256)
       if (params.baseSha256 && params.baseSha256 !== outside) throw Object.assign(new Error('changed'), { code: 'SSIS_FILE_CHANGED' })
-      return { saved: true, executableCount: 3, protectionLevel: 'DontSaveSensitive' }
+      return { saved: true, executableCount: 3, protectionLevel: 'DontSaveSensitive', fileSha256: later }
     })
     const outcome = { changed: true, cancelled: false, dialogResult: 'OK', updatedXml: '<y/>' }
     const router = new SsisExecutionRouter()
@@ -485,28 +590,46 @@ describe('main\'s side of the check', () => {
   it.each((['local dialog', 'streamed dialog', 'RemoteApp dialog', 'extension editor'] as const).flatMap(editor => (['cancel', 'reload', 'overwrite'] as const).map(answer => [editor, answer] as const)))(
     'saves the changes of the %s against the version it was given, and reports what the answer made of them (%s)', async (editor, answer) => {
       const { editors, bases, events } = nativeEditorOver(answer)
-      const result = await editors[editor]() as { supported: boolean; changed: boolean; outsideChange?: string; executableCount?: number }
+      const result = await editors[editor]() as { supported: boolean; changed: boolean; outsideChange?: SsisOutsideChange; executableCount?: number }
       const saved = answer === 'overwrite'
       expect(bases).toEqual(saved ? [opened, outside] : [opened])
       expect({ changed: result.changed, outsideChange: result.outsideChange, executableCount: result.executableCount })
-        .toEqual(saved ? { changed: true, outsideChange: undefined, executableCount: 3 } : { changed: false, outsideChange: answer, executableCount: undefined })
+        .toEqual(saved ? { changed: true, outsideChange: { answer, fileSha256: later }, executableCount: 3 } : { changed: false, outsideChange: { answer, fileSha256: outside }, executableCount: undefined })
       const closed = events.filter(event => event.type === 'winforms.sessionClosed')
       if (editor.startsWith('streamed') || editor.startsWith('RemoteApp')) expect(closed).toEqual([expect.objectContaining(saved ? { changed: true } : { changed: false, message: ssisNotSavedMessage })])
     })
 
+  it('hands every native editor the check', () => {
+    const main = readFileSync('src/main/index.ts', 'utf8')
+    for (const service of ['SsisRemoteExtensionEditorService', 'RemoteWinFormsClient', 'SsisWinFormsService']) expect(main).toMatch(new RegExp(`new ${service}\\(\\{[^;]*?\\n    outsideChanges[,\\n]`))
+  })
+
   const nativeInput = { packageId: 'pkg', targetKind: 'task', taskName: 'Load' } as const
   const inEditor = {
-    'local dialog': (studio: SsisStudioService) => studio.openWinFormsEditor({ ...nativeInput, targetTypeLabel: 'Data Flow Task' }),
-    'remote dialog': async (studio: SsisStudioService) => {
+    'local dialog': (studio: SsisStudioService, _answer?: string) => studio.openWinFormsEditor({ ...nativeInput, targetTypeLabel: 'Data Flow Task' }),
+    'remote dialog': async (studio: SsisStudioService, answer = 'cancel') => {
       await studio.openRemoteExtensionEditor(nativeInput)
       await studio.openRemoteWinFormsFromExtension('embedded-stream')
-      expect(studio.getSnapshot().remoteWinFormsSession).toMatchObject({ status: 'completed', statusMessage: ssisNotSavedMessage })
+      expect(studio.getSnapshot().remoteWinFormsSession).toMatchObject({ status: 'completed', statusMessage: answer === 'overwrite' ? 'Saved changes from native WinForms editor.' : ssisNotSavedMessage })
     },
-    'extension editor': async (studio: SsisStudioService) => {
+    'extension editor': async (studio: SsisStudioService, answer = 'cancel') => {
       await studio.openRemoteExtensionEditor(nativeInput)
-      expect(await studio.applyRemoteExtensionUpdates([{ name: 'Query', value: 'x' }])).toEqual({ ok: false, message: ssisNotSavedMessage, diagnostics: [] })
+      expect(await studio.applyRemoteExtensionUpdates([{ name: 'Query', value: 'x' }])).toEqual(answer === 'overwrite' ? { ok: true, message: 'Applied.', diagnostics: [] } : { ok: false, message: ssisNotSavedMessage, diagnostics: [] })
     }
   }
+  it.each((Object.keys(inEditor) as (keyof typeof inEditor)[]).flatMap(editor => (['overwrite', 'cancel'] as const).map(answer => [answer, editor] as const)))('counts %s over the changes of the %s as the answer for the package\'s other editors', async (answer, editor) => {
+    const h = studioOver({ native: answer })
+    h.open()
+    await h.documents.variables.load('proj', 'pkg', 'pkg.dtsx')
+    h.change(outside)
+    await inEditor[editor](h.studio, answer)
+    await h.documents.checkExternalChanges()
+    expect(h.confirmPackageReload).not.toHaveBeenCalled()
+    // Overwrite covers the Variables pane's save too; Cancel does not.
+    expect(await h.documents.variables.save('pkg')).toBe(answer === 'overwrite')
+    expect(h.confirmFileOverwrite).toHaveBeenCalledTimes(answer === 'overwrite' ? 0 : 1)
+  })
+
   it.each(Object.keys(inEditor) as (keyof typeof inEditor)[])('reads the package again when the user picks Reload over the changes of the %s, and only then', async editor => {
     const cancelled = studioOver({ native: 'cancel' })
     cancelled.open()

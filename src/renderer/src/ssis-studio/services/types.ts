@@ -63,6 +63,7 @@ import type { WorkspaceService } from '../../services/workspace'
 import type { SsisLiveDataViewerState } from '../DataViewerPanel'
 import type { SsisProjectEnvPreview } from '../env-matrix-merge'
 import type { RemoteWinFormsSessionView } from '../RemoteWinFormsModal'
+import type { PackageChangeGuard } from './changed-files'
 
 export interface SsisStudioContextState {
   readonly solutionOpen: boolean
@@ -308,8 +309,8 @@ export interface SsisServiceHost {
   detectExternalChanges(): boolean
   discardDirtyDocument(docId: string): void
   emitPackageReload(packageId: string): void
-  /** Reads a package again in every open editor, losing their unsaved edits to it. */
-  reloadPackage(packageId: string): void
+  /** Runs a native editor of a package, and applies what the user answered if another program had changed the file. */
+  readonly nativeEditor: PackageChangeGuard['native']
   confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
   confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean>
   confirmActiveExecutions(scope?: { readonly projectId?: string; readonly projectIds?: ReadonlySet<string>; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>

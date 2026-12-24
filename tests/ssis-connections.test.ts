@@ -518,6 +518,8 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(count(loading)).toBe('…')
     expect(loaded.textContent).toContain('No Project or Package connection managers yet')
     expect(count(loaded)).toBe('0')
+    // Both states share the class that keeps the buttons beside the count in place.
+    for (const host of [loading, loaded]) expect(host.querySelector('.ssis-conn-tray-title .ssis-conn-count')).not.toBeNull()
   })
 
   it('wires fx expression chips in ConnectionManagerEditor to PR 2A expression-hook seam and keeps password write-only', async () => {
