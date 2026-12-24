@@ -653,6 +653,7 @@ try {
   const several = documentFrame(page, 'Create several jobs')
   const severalTable = several.getByRole('table', { name: 'Jobs to create', exact: true })
   await expect(documentTab(page, 'Create several jobs')).toHaveAttribute('aria-selected', 'true')
+  await expect(severalTable.getByLabel('Name, row 1', { exact: true })).toBeFocused()
   const severalBar = several.getByRole('toolbar', { name: 'Create several', exact: true })
   const pastePlaces = await placesDuring(severalTable, async () => {
     await severalBar.getByRole('button', { name: 'Paste rows…', exact: true }).click()
@@ -675,6 +676,7 @@ try {
   await rowEditor.getByRole('button', { name: 'Back to the table', exact: true }).click()
   await expect(documentTab(page, 'Create several jobs')).toHaveAttribute('aria-selected', 'true')
   await expect(documentTab(page, 'Row 2 · Backup HR')).toHaveCount(0)
+  await expect(rows.getByLabel('Name, row 2', { exact: true })).toBeFocused()
   await expect(several.getByRole('table', { name: 'Differences', exact: true })).toContainText('HR backups.')
   await expect(rows.getByRole('row').nth(2)).toContainText('+1 field')
   await page.screenshot({ path: 'artifacts/agent-job-create-several-dark.png' })

@@ -22,6 +22,7 @@ import type { ObjectRef } from '../../../shared/explorer/refs.ts'
 import { liveProbes } from '../../../shared/live/catalog.ts'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -286,6 +287,12 @@ export function jobLastRunDuration(last: JobLastRun, history: Pick<JobHistorySta
 }
 /** A run's row can reach History a sample or two after the job reads as idle. */
 const lastRunSamples = 3
+/** Puts the focus in a job's document: what it marks (New Job's first choice or Name, Create several's selected row or way back), else its section's tab. */
+export function focusJobDocument(id: string): void {
+  const root = findInWindows(`[data-agent-job="${CSS.escape(id)}"]`)
+  ;(root?.querySelector<HTMLElement>('[data-agent-job-focus]') ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
+}
+
 /** The notification that offers a deleted step's Undo, one per document. */
 export const stepDeletionToastKey = (id: string): string => `agent.document.stepDeleted:${id}`
 
@@ -2093,6 +2100,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
 
   // --- Create several (AG-6f): the copy as a table, one row per new job, each created by New Job's save ------------------------
 
+  // Create several and its rows' editors take each other's place, with the button that was pressed: each has the focus as it comes.
   /** Create several…: the copy as Changes from source left it becomes the template of a table with one row; the tab is renamed. */
   createSeveral(id: string): void {
     const state = this.get(id)
@@ -2101,6 +2109,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.patch(id, { several: { table: startSeveral(context), selected: 'r1', phase: 'table' }, error: undefined })
     this.options.documents.update(id, { name: createSeveralText.tab })
     this.options.documents.setDirty(id, true)
+    this.focus(id)
   }
   /** The table's columns and template, built once per table. */
   severalContextOf(id: string, template = this.get(id)?.several?.table.template): SeveralContext | undefined {
@@ -2207,7 +2216,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const row = state?.several?.table.rows.find(item => item.key === key)
     if (!state?.several || !state.model || !state.source || !context || !row || severalLocked(row) || !connectionId || !this.canEditSeveral(id)) return undefined
     const open = Object.values(this.getSnapshot().documents).find(item => item.row?.table === id && item.row.key === key)
-    if (open) { this.options.documents.activate(open.id); return open.id }
+    if (open) { this.options.documents.activate(open.id); this.focus(open.id); return open.id }
     const at = state.several.table.rows.indexOf(row) + 1
     const draft = severalEditorDraft(context, row).draft
     const document = this.options.documents.openCustom('agentJob', createSeveralText.editorTab(at, draft.name || 'New Job'), connectionId, 'msdb')
@@ -2217,6 +2226,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       frame: initialFrameState(jobSections), script: { state: 'idle', message: noScriptNotice }, source: state.source, row: { table: id, key }, ...state.ssis ? { ssis: state.ssis } : {}
     })
     this.options.documents.setDirty(document.id, false)
+    this.focus(document.id)
     return document.id
   }
   /** Whether a full editor still belongs to its row: the table has it and it is not created. */
@@ -2251,6 +2261,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const link = this.get(id)?.row
     if (!link || !this.get(link.table)) return
     this.options.documents.activate(link.table)
+    this.focus(link.table)
     if (this.rowLinked(id)) this.options.documents.close(id).catch(onUnexpectedError)
   }
 
@@ -2334,7 +2345,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   openSeveralCreated(id: string, name: string): void {
     const connectionId = this.connectionOf(id)
     if (!connectionId) return
-    try { this.openJob(connectionId, name); this.feedback.worked(id) } catch (failure) { this.feedback.fail(id, namedNotice(this.noticeName(id), failure instanceof Error ? failure.message : 'The job could not be opened.')) }
+    try { this.focus(this.openJob(connectionId, name)); this.feedback.worked(id) } catch (failure) { this.feedback.fail(id, namedNotice(this.noticeName(id), failure instanceof Error ? failure.message : 'The job could not be opened.')) }
   }
   /** Close, from the results: the table's tab closes (the close prompt asks while rows are not created). */
   closeSeveral(id: string): void { this.options.documents.close(id).catch(onUnexpectedError) }

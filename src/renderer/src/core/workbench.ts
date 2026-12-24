@@ -173,7 +173,7 @@ import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
 import { createAgentJobStarts, type AgentJobStarts } from '../agent/AgentJobStarts'
-import { JobDocumentService } from '../agent/JobDocumentService'
+import { focusJobDocument, JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec, type AlertDocumentService, type OperatorDocumentService, type OperatorsDocumentService } from '../agent/AlertOperatorDocumentService'
@@ -1014,10 +1014,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const jobDocuments = new JobDocumentService({
     api, starts, documents, files, connections, notices: notifications, live, targetIdOf,
     openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) },
-    focus: id => focusLater(() => {
-      const root = findInWindows(`[data-agent-job="${CSS.escape(id)}"]`)
-      ;(root?.querySelector<HTMLElement>('[data-agent-job-focus]') ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
-    })
+    focus: id => focusLater(() => { focusJobDocument(id) })
   })
   // The alert and operator documents and the grid (AG-7): the first field of a new one, otherwise the section list.
   const agentObjectFocus = (attribute: string) => (id: string) => focusLater(() => {

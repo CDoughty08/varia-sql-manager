@@ -366,6 +366,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   New Job's first choice passes it to the new job's Name. A button that opens a part in its own place passes it into that part, and back when the
   part closes (`useFocusNext`): a proxy's **New credential** and **Use an existing one**, an alert's **New operator**, an SSIS step's **Show as fields**.
   Attaching, removing, restoring or copying a job's schedule moves it to that schedule's row, and Create several's review and results have it on **Back to the table**.
+  **Create several…** and a row's **Back to the table** put it in the selected row's Name, **Open full editor** in the editor, and **Reset** on the next difference's Reset, or after the last one in Name.
   **Create Job Like This…** (AG-6e; a job's menu after New Job…, Job Activity Monitor's bar for the one job selected, the palette, which
   copies the active job document or asks for a job, and New Job's Copy an existing job) opens New Job filled from the job's describe
   ("Copy of …"): General, Notifications and every step with its flow, retries, output and logging, each step new to msdb (its

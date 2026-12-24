@@ -3,7 +3,7 @@
 // Create that says what it still needs. With it, the shared field rows and their one value column.
 import { act, createElement, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { agentAlertText, notifyEmail, notifyPager } from '../src/shared/actions/agent-alert'
 import { agentJobText, uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { agentOperatorText, withCell, type AgentOperatorsModel } from '../src/shared/actions/agent-operator'
@@ -19,6 +19,7 @@ import AlertDocument from '../src/renderer/src/agent/AlertDocument'
 import CredentialDocument from '../src/renderer/src/agent/CredentialDocument'
 import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
+import { focusJobDocument } from '../src/renderer/src/agent/JobDocumentService'
 import { jobHistoryCopy } from '../src/renderer/src/agent/JobHistory'
 import OperatorDocument from '../src/renderer/src/agent/OperatorDocument'
 import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
@@ -368,13 +369,40 @@ describe('the keyboard focus after a save or a read', () => {
     expect(row()).toBeNull()
     expect(document.activeElement).toBe(host.querySelector('.agent-schedule-add'))
   })
-  it('stays in Create several from the table to the review and back', async () => {
-    const fixture = workbench(), service = fixture.jobDocuments, id = service.newJob('c1')
+  it('goes into Create several and stays there through a full editor, the resets and the review', async () => {
+    const offered = { ...jobModel, owners: ['sa', 'etl'], categories: [uncategorizedCategory, 'Reports'] }
+    const fixture = workbench({ agentJobDocument: offered }), service = fixture.jobDocuments, id = service.newJob('c1')
     await settled()
-    answers(fixture, { agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
+    answers(fixture, { agentJobDocument: { ...offered, job: nightly, alerts: [], alertsEditable: true } as AgentJobDocumentModel })
     await service.startCopy(id, 'Nightly')
-    service.createSeveral(id)
+    vi.spyOn(service, 'focus').mockImplementation(shown => { setImmediate(() => focusJobDocument(shown)) })
     const host = await mount(fixture, JobDocument, id)
+    const press = async (button: HTMLElement) => { await act(async () => { button.focus(); button.click(); await settled() }) }
+    const named = (label: string) => host.querySelector(`[aria-label="${label}"]`)
+    await press(buttonOf(host, createSeveralText.start))
+    expect(named('Name, row 1')).not.toBeNull()
+    expect(document.activeElement).toBe(named('Name, row 1'))
+    // A row's full editor, and back to that row.
+    await press(buttonOf(host, createSeveralText.addRow))
+    await press(buttonOf(host, createSeveralText.openEditor))
+    const editorId = Object.values(service.getSnapshot().documents).find(state => state.row)!.id
+    const editor = await mount(fixture, JobDocument, editorId)
+    await act(async () => { focusJobDocument(editorId); service.updateDraft(editorId, { name: 'Weekly', description: 'Loads', owner: 'etl', category: 'Reports' }); await settled() })
+    expect(editor.contains(document.activeElement)).toBe(true)
+    await press(buttonOf(editor, createSeveralText.backToTable))
+    expect(document.activeElement).toBe(named('Name, row 2'))
+    // Each Reset takes its difference away: the next one has the focus, then the row, and never the button that leaves the table.
+    const resets = () => [...host.querySelectorAll<HTMLElement>('[aria-label="Differences"] button')]
+    const count = resets().length
+    expect(count).toBe(3)
+    const second = resets()[1]!.getAttribute('aria-label')
+    await press(resets()[0]!)
+    expect(resets()).toHaveLength(count - 1)
+    expect(document.activeElement!.getAttribute('aria-label')).toBe(second)
+    while (resets().length > 1) { await press(resets().at(-1)!); expect(document.activeElement).toBe(resets().at(-1)) }
+    await press(resets()[0]!)
+    expect(resets()).toHaveLength(0)
+    expect(document.activeElement).toBe(named('Name, row 2'))
     const review = () => host.querySelector<HTMLButtonElement>('.agent-several-bar .primary')!
     expect(review().disabled).toBe(false)
     await act(async () => { review().focus(); review().click(); await settled() })

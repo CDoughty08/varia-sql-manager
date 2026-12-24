@@ -11,7 +11,7 @@ import {
 } from '../../../shared/agent/create-several.ts'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
-import { useHeldFocus } from '../kit/held-focus'
+import { useFocusNext, useHeldFocus } from '../kit/held-focus'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import { NoticeChip } from './DocumentState'
@@ -22,7 +22,7 @@ interface TableProps extends Props { readonly several: JobSeveral; readonly cont
 
 const cellId = (documentId: string, row: string, column: string) => `agent-several-${documentId}-${row}-${column.replace(/[^A-Za-z0-9_-]/g, '_')}`
 
-function Cell({ state, service, context, row, at, column, error }: Props & { readonly context: SeveralContext; readonly row: SeveralRow; readonly at: number; readonly column: SeveralColumn; readonly error?: string }) {
+function Cell({ state, service, context, row, at, column, focus, error }: Props & { readonly context: SeveralContext; readonly row: SeveralRow; readonly at: number; readonly column: SeveralColumn; readonly focus: boolean; readonly error?: string }) {
   const cell = severalCell(context, row, column)
   // Grey is the template's value; a value that differs from it (typed, or from the full editor) shows as text, so clearing it resets it.
   const base = column.get(context.template) ?? ''
@@ -36,7 +36,7 @@ function Cell({ state, service, context, row, at, column, error }: Props & { rea
     const text = event.clipboardData.getData('text/plain')
     if (/[\t\n]/.test(text.replace(/\r?\n$/, ''))) { event.preventDefault(); service.pasteSeveral(state.id, text) }
   }
-  const common = { id, 'aria-label': label, 'aria-invalid': error ? true : undefined, title: error ?? (cell.changed ? undefined : `From Changes from source: ${column.text(base) || '(none)'}`), disabled: !editable, onFocus: () => service.selectSeveralRow(state.id, row.key) }
+  const common = { id, 'aria-label': label, 'aria-invalid': error ? true : undefined, title: error ?? (cell.changed ? undefined : `From Changes from source: ${column.text(base) || '(none)'}`), disabled: !editable, 'data-agent-job-focus': focus || undefined, onFocus: () => service.selectSeveralRow(state.id, row.key) }
   let input
   switch (column.kind) {
     case 'check': input = <input type="checkbox" {...common} checked={cell.value === 'true'} onChange={event => set(String(event.target.checked))} />; break
@@ -95,7 +95,7 @@ function Toolbar(props: TableProps) {
     <Panel panel="columns" title={createSeveralText.columnsTitle} trigger={<><Icon name="layout" />{createSeveralText.columns(several.table.columns.length, context.columns.length)}</>} state={state} service={service} several={several}>{() => <ColumnsPanel {...props} />}</Panel>
     <span className="agent-several-end">
       {attention > 0 && <span className="agent-several-attention" role="status"><Icon name="warning" />{createSeveralText.attention(attention)}</span>}
-      <button type="button" className="primary" data-several-focus="" disabled={!editable || sendable === 0 || !service.live(state.id)} onClick={() => service.reviewSeveral(state.id)}>{createSeveralText.review(sendable)}</button>
+      <button type="button" className="primary" data-several-review="" disabled={!editable || sendable === 0 || !service.live(state.id)} onClick={() => service.reviewSeveral(state.id)}>{createSeveralText.review(sendable)}</button>
     </span>
   </div>
 }
@@ -153,6 +153,7 @@ function ColumnsPanel({ state, service, several, context }: TableProps) {
 
 function Rows({ state, service, several, context, checks }: TableProps) {
   const visible = several.table.columns.map(id => context.columns.find(column => column.id === id)).filter((column): column is SeveralColumn => !!column)
+  const current = several.table.rows.find(row => row.key === several.selected) ?? several.table.rows[0]
   // Check covers the columns that scroll under it, as the header does the rows: a field that takes the focus scrolls clear of both.
   const scroll = useRef<HTMLDivElement>(null), corner = useRef<HTMLTableCellElement>(null)
   useLayoutEffect(() => {
@@ -174,13 +175,15 @@ function Rows({ state, service, several, context, checks }: TableProps) {
           const at = index + 1, check = checks.get(row.key), other = severalOtherCount(context, several.table, row)
           const selected = several.selected === row.key
           const created = row.result?.state === 'created' ? row.result : undefined
+          // Where the document's focus goes: the selected row's Name, or its number where that cannot be typed in.
+          const focus = row === current, typed = !created && service.canEditSeveral(state.id)
           return <tr key={row.key} aria-selected={selected} data-locked={created ? true : undefined}>
-            <th scope="row"><button type="button" className="agent-several-num" aria-label={`Row ${at}`} aria-pressed={selected} onClick={() => service.selectSeveralRow(state.id, row.key)}>{at}</button></th>
+            <th scope="row"><button type="button" className="agent-several-num" data-agent-job-focus={(focus && !typed) || undefined} aria-label={`Row ${at}`} aria-pressed={selected} onClick={() => service.selectSeveralRow(state.id, row.key)}>{at}</button></th>
             {created
               ? visible.map(column => <td key={column.id} className="agent-several-cell" data-changed={severalCell(context, row, column).changed || undefined}>{column.id === 'name'
                 ? <span className="agent-copy-inline">{created.name}<button type="button" className="link-button" onClick={() => service.openSeveralCreated(state.id, created.name)}>{createSeveralText.open}</button></span>
                 : column.text(severalCell(context, row, column).value)}</td>)
-              : visible.map(column => <Cell key={column.id} state={state} service={service} context={context} row={row} at={at} column={column} {...check?.cellErrors[column.id] ? { error: check.cellErrors[column.id]! } : {}} />)}
+              : visible.map(column => <Cell key={column.id} state={state} service={service} context={context} row={row} at={at} column={column} focus={focus && typed && column.id === 'name'} {...check?.cellErrors[column.id] ? { error: check.cellErrors[column.id]! } : {}} />)}
             <td>{other ? <span className="agent-several-tag">{createSeveralText.fields(other)}</span> : <span className="field-note">{createSeveralText.none}</span>}</td>
             <CheckCell check={check} row={row} />
           </tr>
@@ -192,6 +195,7 @@ function Rows({ state, service, several, context, checks }: TableProps) {
 }
 
 function Details({ state, service, several, context, checks }: TableProps) {
+  const section = useRef<HTMLElement>(null), focusNext = useFocusNext()
   const row = several.table.rows.find(item => item.key === several.selected)
   if (!row) return null
   const at = several.table.rows.indexOf(row) + 1
@@ -200,7 +204,13 @@ function Details({ state, service, several, context, checks }: TableProps) {
   const editable = service.canEditSeveral(state.id) && !created
   const check = checks.get(row.key)
   const name = row.result?.state === 'created' ? row.result.name : service.severalRowName(state.id, row.key)
-  return <section className="agent-several-details" aria-label={createSeveralText.rowTitle(at, name)}>
+  // A difference goes with its Reset: the focus passes to the Reset that takes its place, and after the last one to the row (the table's own rule).
+  const reset = (button: HTMLElement, differenceId: string) => {
+    const resets = () => [...section.current?.querySelectorAll<HTMLElement>('[data-several-reset]') ?? []], at = resets().indexOf(button)
+    focusNext(() => resets()[at] ?? resets().at(-1))
+    service.resetSeveral(state.id, row.key, differenceId)
+  }
+  return <section ref={section} className="agent-several-details" aria-label={createSeveralText.rowTitle(at, name)}>
     <div className="agent-several-details-head">
       <strong>{createSeveralText.rowTitle(at, name)}</strong><span className="field-note">{createSeveralText.differs(differences.length)}</span>
       <span className="agent-several-end">
@@ -218,7 +228,7 @@ function Details({ state, service, several, context, checks }: TableProps) {
       <tbody>{differences.map(item => <tr key={item.id}>
         <th scope="row">{item.label}</th><td className="field-note">{item.template}</td><td>{item.value}</td>
         <td>{item.inColumn ? <span className="field-note">{createSeveralText.inColumn}</span>
-          : <button type="button" className="link-button" disabled={!editable} aria-label={`${createSeveralText.reset} ${item.label}`} onClick={() => service.resetSeveral(state.id, row.key, item.id)}>{createSeveralText.reset}</button>}</td>
+          : <button type="button" className="link-button" data-several-reset="" disabled={!editable} aria-label={`${createSeveralText.reset} ${item.label}`} onClick={event => reset(event.currentTarget, item.id)}>{createSeveralText.reset}</button>}</td>
       </tr>)}</tbody>
     </table>}
     <p className="field-note">{createSeveralText.detailsHint}</p>
@@ -257,11 +267,11 @@ function Results({ state, service, several, context, checks }: TableProps) {
     <p className="agent-copy-inline">
       {several.phase === 'review' && <>
         <button type="button" className="primary" disabled={!sending || !service.live(state.id)} onClick={() => void service.createSeveralJobs(state.id)}>{createSeveralText.create(sending)}</button>
-        <button type="button" data-several-focus="" onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
+        <button type="button" data-agent-job-focus onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
       </>}
       {several.phase === 'done' && <>
         <button type="button" className="primary" disabled={several.enabling} onClick={() => service.closeSeveral(state.id)}>{createSeveralText.close}</button>
-        <button type="button" data-several-focus="" disabled={several.enabling} onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
+        <button type="button" data-agent-job-focus disabled={several.enabling} onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
         {disabled > 0 && <button type="button" disabled={several.enabling || !service.live(state.id)} onClick={() => void service.enableSeveralCreated(state.id)}>{createSeveralText.enable(disabled)}</button>}
         <span className="field-note">{createSeveralText.backHint}</span>
       </>}
@@ -295,10 +305,15 @@ export default function CreateSeveral({ state, service }: Props) {
     }
   }, [packages, service, state.id])
   // Review, creation and results each take the place of what was chosen before them, its button included. The one that leads back has the focus, so
-  // a second Enter creates nothing; while jobs are being created there is none, and it waits.
-  const root = useRef<HTMLDivElement>(null)
-  const heldFocus = useHeldFocus(root, () => several.phase === 'creating' ? undefined
-    : root.current?.querySelector<HTMLElement>('[data-several-focus]:not(:disabled)') ?? root.current?.querySelector<HTMLElement>('button:not(:disabled)'))
+  // a second Enter creates nothing; while jobs are being created there is none, and it waits. Back in the table it is on Review and create again;
+  // what goes while the table stays leaves it on the selected row, never on the button that leaves the table.
+  const root = useRef<HTMLDivElement>(null), drawn = useRef(several?.phase)
+  const heldFocus = useHeldFocus(root, () => {
+    if (several.phase === 'creating') return undefined
+    const find = (selector: string) => root.current?.querySelector<HTMLElement>(`${selector}:not(:disabled)`)
+    return (several.phase === 'table' && drawn.current !== 'table' ? find('[data-several-review]') : undefined) ?? find('[data-agent-job-focus]') ?? find('button')
+  })
+  useEffect(() => { drawn.current = several?.phase })
   if (!context) return null
   const checks = service.severalChecks(state.id)
   const props: TableProps = { state, service, several, context, checks }
