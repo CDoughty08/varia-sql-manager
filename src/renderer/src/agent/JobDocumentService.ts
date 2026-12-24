@@ -234,7 +234,7 @@ export interface JobDocumentServiceOptions extends CustomDocumentTargetOptions {
   /** Where what the last action did, or why it failed, is said. */
   readonly notices?: DocumentNotices
   readonly live?: Pick<LiveService, 'open'>
-  readonly focus?: (id: string) => void
+  readonly focus?: (id: string, part?: JobDocumentPart) => void
   readonly timers?: Timers
   readonly newId?: () => string
 }
@@ -289,9 +289,18 @@ export function jobLastRunDuration(last: JobLastRun, history: Pick<JobHistorySta
 }
 /** A run's row can reach History a sample or two after the job reads as idle. */
 const lastRunSamples = 3
-/** Puts the focus in a job's document: what it marks (New Job's first choice or Name, Create several's selected row or way back), else its section's tab. */
-export function focusJobDocument(id: string): void {
+/** A part of the document that `focus` can go to. */
+export type JobDocumentPart = 'steps'
+/** Puts the focus in a job's document: what it marks (New Job's first choice or Name, Create several's selected row or way back), else its section's tab. For
+ *  `steps`, the steps where they show (List's list, Flow's docked editor or its graph); in another section the focus stays if it is in the document. */
+export function focusJobDocument(id: string, part?: JobDocumentPart): void {
   const root = findInWindows(`[data-agent-job="${CSS.escape(id)}"]`)
+  if (part === 'steps') {
+    const view = [...root?.querySelectorAll<HTMLElement>('[data-agent-steps]') ?? []].find(item => !item.closest('[hidden], [inert]'))
+    const steps = view?.querySelector<HTMLElement>('.agent-step-list [role="listbox"]') ?? view?.querySelector<HTMLElement>('.agent-step-edit') ?? view?.querySelector<HTMLElement>('.agent-flow-tree:not([hidden])')
+    if (steps) { steps.focus({ preventScroll: true }); return }
+    if (root?.contains(root.ownerDocument.activeElement)) return
+  }
   ;(root?.querySelector<HTMLElement>('[data-agent-job-focus]') ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
 }
 
@@ -1154,6 +1163,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
         if (!this.get(id)) return
         this.show(id)
         this.patch(id, { deletion })
+        this.focus(id, 'steps')
         if (this.canEditSteps(id)) { this.undoDeleteStep(id); return }
         this.offerUndo(id, deletion)
         this.feedback.say(id, namedNotice(this.noticeName(id), stepText.undoLater), 'warning')
@@ -1802,7 +1812,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (now.job) this.follow(id, now.job.jobId)
   }
   revision(id: string): number { return this.get(id)?.edits ?? 0 }
-  focus(id: string): void { this.options.focus?.(id) }
+  focus(id: string, part?: JobDocumentPart): void { this.options.focus?.(id, part) }
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }

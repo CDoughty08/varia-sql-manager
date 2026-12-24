@@ -1014,7 +1014,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const jobDocuments = new JobDocumentService({
     api, starts, documents, files, connections, notices: notifications, live, targetIdOf,
     openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) },
-    focus: id => focusLater(() => { focusJobDocument(id) })
+    focus: (id, part) => focusLater(() => { focusJobDocument(id, part) })
   })
   // The alert and operator documents and the grid (AG-7): the first field of a new one, otherwise the section list.
   const agentObjectFocus = (attribute: string) => (id: string) => focusLater(() => {

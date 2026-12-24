@@ -492,6 +492,21 @@ describe('the keyboard focus after a save or a read', () => {
     expect(document.activeElement).toBe(back)
     await act(async () => { back.click(); await settled() })
     expect(document.activeElement).toBe(review())
+    // While jobs are being created no button leads back: the focus waits, off the Open link of a job already there, for the results' way back.
+    await act(async () => { service.setSeveralCell(id, 'r1', 'name', 'Hourly'); await settled() })
+    await act(async () => { review().focus(); review().click(); await settled() })
+    const answer: (() => void)[] = []
+    fixture.api.executeObjectAction.mockImplementation(() => new Promise(resolve => { answer.push(() => resolve({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })) }))
+    await press(buttonOf(host, createSeveralText.create(2)))
+    await act(async () => { answer[0]!(); await settled() })
+    expect(answer).toHaveLength(2)
+    const link = buttonOf(host, createSeveralText.open)
+    expect(service.get(id)?.several?.phase).toBe('creating')
+    expect(link).toBeDefined()
+    expect(document.activeElement).toBe(document.body)
+    await act(async () => { answer[1]!(); await settled() })
+    expect(service.get(id)?.several?.phase).toBe('done')
+    expect(document.activeElement).toBe(buttonOf(host, createSeveralText.backToTable))
   })
   const record = { ...defaultSchedule(20261122), id: 4, name: 'Hourly', owner: 'sa', jobCount: 0, version: 1, modified: '2026-11-20T10:00:00.000' } as AgentScheduleRecord
   it('goes to a created schedule\'s row, and back to the field a save turned off', async () => {
@@ -699,6 +714,9 @@ describe('the Agent\'s fields and facts', () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     // The list scrolls, so it keeps room of its own for the focus ring of the checkboxes at its edge.
     expect(dialog.querySelector('.agent-recommended-list')).not.toBeNull()
+    // The labels are the size of the dialog's own text, here and in Delete, also Object Explorer's.
+    for (const place of ['.sub-dialog', '.object-dialog-delete']) expect([value(`${place} .property-field-label`, 'font-size'), value(`${place} .property-field-label`, 'line-height')], place).toEqual(['var(--varia-size-sm)', 'var(--varia-line-sm)'])
+    expect([value('.connection-modal', 'font-size'), !!dialog.closest('.sub-dialog')]).toEqual(['var(--varia-size-sm)', true])
     expect([value('.agent-recommended-list', 'padding'), value('.agent-recommended-list', 'margin')]).toEqual(['0 var(--varia-space-1)', 'var(--varia-space-2) calc(-1 * var(--varia-space-1))'])
     const labels = () => [...dialog.querySelectorAll('.property-field-label')].map(label => label.textContent!.trim())
     expect(labels()).toEqual(['Notify operator', 'Notify by', 'Delay between responses (minutes)'])

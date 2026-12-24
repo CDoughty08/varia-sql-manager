@@ -440,6 +440,12 @@ describe("the job document's watched state and History", () => {
     jobDocuments.history.setFailedOnly(id, true)
     tick({ status: 4, lastOutcome: 0, lastRun: 20261123023000 })
     expect(all().map(view => view.disposed)).toEqual([true, true, true])
+    // Neither does a bar of the chart, whose run Failed hides: it chooses All.
+    tick({ status: 4, lastOutcome: 1, lastRun: 20261124023000 })
+    expect(all().map(view => view.disposed)).toEqual([true, true, true, false])
+    jobDocuments.history.selectRunFromChart(id, jobDocuments.history.get(id)!.spark.find(run => run.key.instance === 21)!.key)
+    expect(jobDocuments.history.get(id)).toMatchObject({ failedOnly: false, selected: { instance: 21 } })
+    expect(all().map(view => view.disposed)).toEqual([true, true, true, true])
     jobDocuments.history.closed(id)
     expect(all().every(view => view.disposed)).toBe(true)
   })

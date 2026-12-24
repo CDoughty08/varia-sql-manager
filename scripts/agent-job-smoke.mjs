@@ -401,6 +401,7 @@ try {
   await page.screenshot({ path: 'artifacts/agent-job-steps.png' })
   await deleted.getByRole('button', { name: 'Undo', exact: true }).click()
   await expect(list.getByRole('option')).toHaveCount(3)
+  await expect(list).toBeFocused()
   await job('Nightly').getByRole('group', { name: 'Nightly actions', exact: true }).getByRole('button', { name: /^Save · [0-9]+ changes$/ }).click()
   await seeToast(page, 'The job was saved.')
   const stepsSave = (await saves()).at(-1).agentJob.steps

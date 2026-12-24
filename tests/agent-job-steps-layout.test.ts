@@ -7,7 +7,9 @@ import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { severalCell, severalRowDraft } from '../src/shared/agent/create-several'
 import { liveProbes } from '../src/shared/live/catalog'
 import CreateSeveral from '../src/renderer/src/agent/CreateSeveral'
+import Toasts from '../src/renderer/src/kit/Toasts'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
+import { focusJobDocument } from '../src/renderer/src/agent/JobDocumentService'
 import JobSteps, { stepTypeBadge } from '../src/renderer/src/agent/JobSteps'
 import { flowCamera, setFlowCamera } from '../src/renderer/src/agent/step-models'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
@@ -240,12 +242,12 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
   })
 })
 
-/** The width styles.css gives an element outside any at-rule: the matching rule that outranks the others, the later of equals. */
-function widthOf(element: Element): string | undefined {
+/** The value styles.css gives a property of an element outside any at-rule: the matching rule that outranks the others, the later of equals. */
+function styleOf(element: Element, property: string): string | undefined {
   return stylesheetRules().filter(rule => !rule.at.length).flatMap(rule => {
-    const width = rule.declarations.find(declaration => declaration.property === 'width')?.value
-    return width ? selectorAlternatives(rule.selector).filter(selector => { try { return element.matches(selector) } catch { return false } }).map(selector => ({ width, rank: specificity(selector) })) : []
-  }).reduce<{ readonly width: string; readonly rank: readonly number[] } | undefined>((best, item) => !best || compare(item.rank, best.rank) >= 0 ? item : best, undefined)?.width
+    const value = rule.declarations.find(declaration => declaration.property === property)?.value
+    return value ? selectorAlternatives(rule.selector).filter(selector => { try { return element.matches(selector) } catch { return false } }).map(selector => ({ value, rank: specificity(selector) })) : []
+  }).reduce<{ readonly value: string; readonly rank: readonly number[] } | undefined>((best, item) => !best || compare(item.rank, best.rank) >= 0 ? item : best, undefined)?.value
 }
 
 it('keeps the retry sentence on one line with short number boxes, and gives More options text boxes one width', () => {
@@ -255,9 +257,9 @@ it('keeps the retry sentence on one line with short number boxes, and gives More
     <div class="agent-step-row"><label>Output file</label><div><span class="agent-step-inline"><input type="text" class="property-input agent-step-path"><label><input type="checkbox">Append</label></span></div></div>
     <div class="agent-step-row"><label>Run as user</label><div><input type="text" class="property-input" id="user"></div></div>
   </div></div></div></div>`
-  expect(Array.from(host.querySelectorAll('.agent-step-short'), widthOf)).toEqual(['10ch', '10ch'])
-  expect(widthOf(host.querySelector('.agent-step-path')!)).toBe('100%')
-  expect(widthOf(host.querySelector('#user')!)).toBe('100%')
+  expect(Array.from(host.querySelectorAll('.agent-step-short'), element => styleOf(element, 'width'))).toEqual(['10ch', '10ch'])
+  expect(styleOf(host.querySelector('.agent-step-path')!, 'width')).toBe('100%')
+  expect(styleOf(host.querySelector('#user')!, 'width')).toBe('100%')
 })
 
 describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => {
@@ -395,6 +397,64 @@ describe('JobDocument, JobStepsFlow, and CreateSeveral AP-2 regressions', () => 
     expect(names()).toEqual(['Load'])
     expect(fixture.documents.active?.id).toBe(id)
     expect(fixture.notifications.getSnapshot().visible.filter(item => item.message.includes('Deleted step'))).toEqual([])
+  })
+
+  it.each(['list', 'flow', 'graph', 'elsewhere'] as const)("returns the focus to the steps after a delete's Undo while another notification shows, from %s", async from => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const jobModel = {
+      job: {
+        jobId: '11111111-1111-1111-1111-111111111111', name: 'Nightly', enabled: true, description: '', category: '[Uncategorized (Local)]', owner: 'sa',
+        emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '', netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0,
+        created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 1, startStepId: 1
+      },
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'],
+      steps: [{ id: 1, name: 'Check', subsystem: 'TSQL', command: 'SELECT 1', onSuccessAction: 3, onFailAction: 2 }, { id: 2, name: 'Load', subsystem: 'TSQL', command: 'SELECT 2', onSuccessAction: 1, onFailAction: 2 }],
+      alertsEditable: true, mail: { checked: false, sysadmin: true }, subsystems: ['TSQL']
+    } as AgentJobDocumentModel
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: jobModel, elapsedMs: 1 } as ActionDescribeResult }))
+    const id = fixture.jobDocuments.openJob('c1', 'Nightly'), jobDocuments = fixture.jobDocuments
+    await settled()
+    jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, section: 'steps' })
+    if (from === 'flow' || from === 'graph') jobDocuments.setStepsView(id, 'flow')
+    if (from === 'flow') jobDocuments.openStepEditor(id, 's1')
+    // The app's own focus, which waits for the document to be drawn.
+    vi.spyOn(jobDocuments, 'focus').mockImplementation((shown, part) => { setImmediate(() => focusJobDocument(shown, part)) })
+    const host = document.createElement('div'), stack = document.createElement('div'), other = document.createElement('button')
+    document.body.append(host, stack, other)
+    const root = createRoot(host), toasts = createRoot(stack)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, theme: { getSnapshot: () => fixture.theme.state, subscribe: () => () => {} }, monaco: fakeMonaco(), platform: 'win32' } as unknown as Workbench, children: createElement(JobDocument, { documentId: id }) })); await settled() })
+    const { notifications } = fixture
+    const draw = () => toasts.render(createElement(Toasts, { notifications, snapshot: notifications.getSnapshot() }))
+    const stop = notifications.subscribe(draw)
+    cleanups.unshift(() => { stop(); act(() => { root.unmount(); toasts.unmount() }); host.remove(); stack.remove(); other.remove() })
+    const place = () => host.querySelector(from === 'flow' ? '.agent-step-edit' : from === 'graph' ? '.agent-flow-tree' : '.agent-step-list [role="listbox"]')
+    await act(async () => {
+      notifications.notify({ severity: 'success', message: 'Purge: The job was saved.', autoHide: false })
+      jobDocuments.deleteStepOf(id, 's1')
+      if (from === 'elsewhere') fixture.agentOverview.open('c1')
+      await settled()
+    })
+    // Whatever had the focus before is not what Undo is about.
+    other.focus()
+    // List's editor and Flow's color On success and On failure as the step list and the graph do.
+    if (from !== 'graph') expect(['ok', 'bad'].map(which => styleOf(host.querySelector(`.agent-step-foot-${which}`)!, 'color'))).toEqual(['var(--varia-successForeground)', 'var(--varia-errorForeground)'])
+    const undo = [...stack.querySelectorAll('button')].find(button => button.textContent === 'Undo')!
+    await act(async () => { undo.focus(); undo.click(); await settled() })
+    expect(document.activeElement === place(), document.activeElement?.className).toBe(true)
+    expect(place()).not.toBeNull()
+    expect(stack.textContent).toContain('Purge: The job was saved.')
+    expect(jobDocuments.get(id)!.draft!.steps.steps.map(step => step.name)).toEqual(['Check', 'Load'])
+    // From another section the focus stays where the person is in the document.
+    if (from !== 'list') return
+    await act(async () => { jobDocuments.deleteStepOf(id, 's1'); jobDocuments.setFrame(id, { ...jobDocuments.get(id)!.frame, section: 'general' }); await settled() })
+    const field = host.querySelector<HTMLInputElement>('.property-field input:not([type="checkbox"])')!
+    field.focus()
+    const again = [...stack.querySelectorAll('button')].find(button => button.textContent === 'Undo')!
+    await act(async () => { again.dispatchEvent(new FocusEvent('focusin', { bubbles: true, relatedTarget: field })); again.focus(); again.click(); await settled() })
+    expect(document.activeElement).toBe(field)
   })
 
   it("deletes a step in Flow's docked editor once: the focus goes to the editor, now of the next step, whose text lets the wheel scroll the page", async () => {

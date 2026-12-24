@@ -259,7 +259,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   Steps section but not in a field or the step's command editor, where the keys open a list or move lines); moving the step shown
   keeps it shown. Go-to targets follow the step they name, since the draft keys
   steps rather than numbering them. Delete acts at once and moves the focus to the list (in Flow, to the docked editor), so Enter again deletes nothing. Its
-  notification names the steps that went to the deleted one and now quit reporting failure (as SSMS does), with Undo putting all of it back. The editor shows the step's name and type, then the
+  notification names the steps that went to the deleted one and now quit reporting failure (as SSMS does), with Undo putting all of it back and the focus on the steps again. The editor shows the step's name and type, then the
   type's fields: T-SQL in a Monaco editor that completes against the step's database, with **Parse** (`language.parse`,
   ScriptDom's parser in the backend on a large-stack thread, nothing runs; text nested more than 128 parentheses deep is
   reported too deep to parse; another command or type drops its result) and **Open in query window** (a new query tab on the job's connection and the

@@ -4237,6 +4237,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .property-field { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 360px); align-items: center; column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
 .property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-1); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
 .property-field[data-changed] .property-field-label { font-weight: 600; }
+/* A dialog's text is a size smaller than a document's. */
+.sub-dialog .property-field-label, .object-dialog-delete .property-field-label { font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .property-field-changed { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; white-space: nowrap; }
 .property-field-control { display: flex; align-items: center; min-width: 0; }
 .property-field-note, .property-field-error { grid-column: 2 / -1; margin: var(--varia-space-0) 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
@@ -6613,6 +6615,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: max-content minmax(26ch, 1fr); }
 }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-ok, .agent-job-steps-fill .varia-split-main .agent-step-foot-bad { font-weight: 600; }
+/* Over the label color of a row above, in List's editor and Flow's. */
+.agent-step-edit .agent-step-foot-targets > .agent-step-row > label.agent-step-foot-ok { color: var(--varia-successForeground); }
+.agent-step-edit .agent-step-foot-targets > .agent-step-row > label.agent-step-foot-bad { color: var(--varia-errorForeground); }
 @container step-edit (max-width: 440px) {
   .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: calc(50% - 1px); }
   .agent-job-steps-fill .varia-split-main .agent-ssis-foot { display: none; }
