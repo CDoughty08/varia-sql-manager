@@ -115,6 +115,7 @@ async function mount(ui: ReactNode, overrides: Partial<Workbench> = {}) {
   const wb = {
     api: {},
     notifications: { notify: vi.fn() },
+    output: { subscribe: () => () => {}, getSnapshot: () => 0, get: () => ({}) },
     ...overrides
   } as unknown as Workbench
   const root = createRoot(host)

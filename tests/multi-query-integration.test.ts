@@ -914,8 +914,9 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     const settingsStore = new SnapshotStore({
       values: { ...defaultSettings, 'queryResults.grid.layout': 'tabs' as 'stacked' | 'tabs' }
     })
+    const output = new QueryOutputService()
     const results = new ResultsService({
-      client,
+      client, output,
       api: wb.api,
       events: wb.events,
       documents: wb.documents,
@@ -934,7 +935,6 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
       choose: vi.fn(async () => true),
       toggle: vi.fn(async () => true)
     }
-    const output = new QueryOutputService()
     const unbind = output.bind({ documents: wb.documents, events: wb.events, results, queries, navigate: id => wb.documents.activate(id) })
     const outContrib = outputContribution(
       { commands, results, queries, menuTargets, documents: wb.documents, settings: settings as unknown as typeof wb.settings, resultsSearch, output },
@@ -982,6 +982,11 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     settingsStore['publish']({ values: { ...defaultSettings, 'queryResults.grid.layout': 'stacked' } })
     expect(results.steppable.getSnapshot()[doc.id]).toBeUndefined()
     expect(commands.isEnabled('output.find', { tabId: doc.id })).toBe(true)
+
+    // Switch just this query back to Tabs while Options still says Stacked.
+    expect(await commands.execute('output.toggleResultsTabs', { tabId: doc.id }, 'toolbar')).toBe(true)
+    expect(results.steppable.getSnapshot()[doc.id]).toBe(true)
+    expect(commands.isEnabled('output.find', { tabId: doc.id })).toBe(false)
 
     // R6 #4: workbench.ts wires `isLive: id => connections.isLive(id)` on DocumentService and `layout` + `onLayoutChange` on ResultsService.
     const workbenchSrc = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')

@@ -6,6 +6,12 @@ Open two queries in separate [editor groups](editor-groups.md) and execute both.
 messages and plans. You can keep one grid visible while you read the other query's messages. Moving a query
 to another group or window takes its output with it.
 
+Each query tab remembers its **Tabs** or **Stacked** layout, **White space**, **Sort text by** and **Row size**
+choices. It also remembers whether **Column Profile** and **Cell Preview** are open, their widths and the
+profile's **Selected Columns Only** choice. These choices last across reruns until you close the query tab.
+Set defaults in **Options › Query Results › SQL Server › Results to Grid**. Changing a default also updates
+open tabs where you haven't changed that option. Moving a panel to the left or right applies to all queries.
+
 After upgrading, the workbench removes the old output panels from SQL layouts. If the upgrade notice appears,
 open **Details** to check affected layouts and **Results guide** for the new controls. To put output on a
 second monitor, move the query there.
@@ -88,9 +94,14 @@ to column commands in Tools > Options > Environment > Shortcuts.
 
 ## Sorting, filtering and highlighting
 
-- A column header's sort button sorts ascending, then descending, then back to SQL Server's order; Shift+click adds
-  further columns; the grid menu has Sort Ascending, Sort Descending, Then Sort Ascending, Then Sort Descending and Clear Sort. Text sorts by the column's
-  collation, NULL first. Sorting is in memory; the query never runs again.
+- A column header's sort button sorts ascending, then descending, then back to the original order. Shift+click adds
+  further columns. The grid menu has Sort Ascending, Sort Descending, Then Sort Ascending, Then Sort Descending and Clear Sort.
+- **Sort text by** orders text by value (the column's collation, NULL first ascending), character count or byte count.
+  Byte count also applies to binary columns. Changing this choice re-sorts affected in-memory grids in the current
+  query tab. It leaves windowed BigQuery results alone. Sorting those grids directly runs a billed query after an estimate.
+- **White space** marks spaces and tabs or all white space, including line breaks, without changing copied or saved
+  values. The results toolbar changes the marks only in that query tab. Other grids, including live grids, share
+  the setting in Options.
 - float and real values show SSMS's 15 and 7 significant digits, but sorts, filters, the funnel's distinct values,
   duplicates, the column profile, Pivot and comparisons use the exact value: 1E0 and 1.0000000000000002E0 both show as
   1 yet sort apart, filter apart and compare as changed. In the funnel's list, and its search, a value the grid rounds
@@ -154,14 +165,13 @@ to column commands in Tools > Options > Environment > Shortcuts.
   the grid pauses drawing, row sizing, selection summaries, column profiling and cell previews. Queries,
   searches, copies and saves continue. When you return, the grid shows the latest rows and your selection.
   A query window with Results open can stay visible while the main window is minimized.
-- **Column Profile** and **Cell Preview** each have one on/off setting for the whole workbench. Opening a JSON or
-  XML cell in one query can open Cell Preview in other query windows too. Each panel follows its own query and
-  result. Closing a panel closes it everywhere.
 - **Narrow grids.** When the open panels would leave less than 160 px for the grid even at their minimum
   widths, Column Profile, Cell Preview and Pivot fold into buttons on the right. With Results visible, use the
   toolbar, menu or command palette to open a panel over that query’s grid. Use the buttons to switch panels.
   Column Profile stays open when you select another column in the grid. Press **Escape** in the panel to
-  return to its button. Widening the group brings the panels back beside the grid at their saved widths.
+  return to its button. Widening the group brings the panels back beside the grid at their previous widths.
+- **Panel widths.** Drag the edge of Column Profile or Cell Preview facing the grid to resize that panel in the
+  current query tab. Double-click the edge to use the width in Options again and follow future changes to it.
 - **Profile** (results toolbar, or **Column Profile** on the grid menu) opens a panel with each column's NULLs, distinct
   values (exact up to 16,384, then estimated; equal under the column's collation), lowest and highest values, lengths in
   characters and bytes, and a histogram, computed in the backend over the rows the grid shows. A re-sort of a loaded
@@ -184,11 +194,11 @@ to column commands in Tools > Options > Environment > Shortcuts.
   The panel docks on the right of the grids, or on the left (`queryResults.grid.columnProfilePosition`): the **Move to
   Left** / **Move to Right** button in its head, its right-click menu (Move to Left or Right, Selected Columns Only, Close
   Column Profile), the ⋯ menu's Column Profile on Left, or the palette's Column Profile: Dock on Left. Docked left, it
-  comes before the grids in Tab order too; Pivot stays on the right. The sash on its inner edge sets its width
-  (`queryResults.grid.columnProfileWidth`, 200 to 800 px, one width for both sides), with the
-  arrow keys in steps of 16 px (48 with Shift), and a double-click goes back to 300 px.
+  comes before the grids in Tab order too. Pivot stays on the right. Column Profile keeps the same width on either
+  side (`queryResults.grid.columnProfileWidth`, 200 to 800 px). With the divider focused, the arrow keys adjust
+  the width in steps of 16 px (48 with Shift).
 - **Cell preview** (results toolbar's **Cell Preview** button, **Cell Preview** or **Preview Cell** on the grid menu, clicking a
-  JSON, XML, or BigQuery ARRAY/STRUCT link cell, or double-clicking any data cell) opens a side panel with a read-only
+  JSON, XML, or BigQuery ARRAY/STRUCT link cell, or double-clicking any data cell) opens a side panel in that query tab with a read-only
   Monaco editor for inspecting full cell contents without leaving the grid. Execution-plan links still open directly in a
   plan tab, and the header's **Open Value in New Tab** button promotes JSON, XML or plan values to a full tab on demand.
   Once open, Cell preview follows the active cell as you move through the grid unless **Pin** is active. Its bar shows the
@@ -196,13 +206,13 @@ to column commands in Tools > Options > Environment > Shortcuts.
   formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted with a
   warning banner), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
   Space**, **Find** (`Ctrl+F` inside the editor), and **Copy Raw**. Like Column Profile, it docks on the right or left
-  (`queryResults.grid.cellPreviewPosition`) and resizes via its inner-edge sash (`queryResults.grid.cellPreviewWidth`, 220
-  to 900 px; double-click resets to 380 px). When Column Profile and Cell Preview fit on the same side, they sit
+  (`queryResults.grid.cellPreviewPosition`) and keeps the same width on either side (`queryResults.grid.cellPreviewWidth`,
+  220 to 900 px). When Column Profile and Cell Preview fit on the same side, they sit
   side by side with **Column Profile closest to the grid**.
   Switch queries and return to the same cell. Each result remembers Pretty or Raw, Word Wrap and Show White
   Space. A language override follows the current cell. **Pin** keeps a value through sorts, filters and switching
-  queries. **Follow selection** returns to the cell selected in the grid. Closing Cell Preview clears pins in all
-  queries. Running the query again, replacing a result or losing its connection to the backend clears its pin.
+  queries. **Follow selection** returns to the cell selected in the grid. Closing Cell Preview clears only that
+  query tab's pins. Running the query again, replacing a result or losing its connection to the backend clears its pin.
 
   Pins share space for 16,777,216 UTF-16 units of raw and formatted text across all windows. If a new pin
   needs space, Varia releases the least recently viewed hidden pins first and tells you when you return.
@@ -247,9 +257,9 @@ toolbar shows the operation and result, its phase ("Reading keys", "Sorting", "F
 (none while a phase cannot tell), elapsed time after 10 seconds, and **Cancel**. A sort or filter also shows a ring on
 its column's sort button and a bar along the grid's top.
 
-- While a sort or filter runs, that grid's sorting and filtering, Keep Selected Rows, Save Results As, Sort Text By and
-  Pivot Build/Update are dimmed (a click points at the running
-  operation); Copy copies what the grid shows.
+- While a sort or filter runs, that grid's sorting and filtering, Keep Selected Rows, Save Results As and
+  Pivot Build/Update are dimmed. **Sort Text By** waits for all sorts and filters in that query tab.
+  A click points at the running operation. Copy copies what the grid shows.
 - Cancel, or Escape in the grid, keeps the previous order and rows.
 - A grid sorted or filtered while rows arrived is rebuilt from every row once they are in; cancelling that keeps the
   partial view, and Save Results As asks to sort or filter again first.
@@ -505,9 +515,10 @@ the changed, added and removed rows are; pressing a mark scrolls there. A sort o
 
 ## Tabs
 
-The toolbar's **Tabs** (palette **Show Results as Tabs**, Window › Results as Tabs, Tools › Options › Query Results ›
-SQL Server › Results to Grid › **Show results**, `queryResults.grid.layout`) shows one group at a time. Default on; off is
-Stacked. It is the first toolbar tool to fold ([Narrow and short panes](#narrow-and-short-panes)).
+The toolbar's **Tabs** button switches the current query between one group at a time and **Stacked**, which shows
+all groups together. You can also use **Show Results as Tabs** in the palette or **Window › Results as Tabs**.
+**Show results** (`queryResults.grid.layout`) in Options sets the default. **Tabs** is among the first buttons to
+fold in [narrow panes](#narrow-and-short-panes).
 
 ![Results as tabs in the Dark theme: three result tabs, Result 1 selected, with its Table and Pivot view tabs and the Pivot shown](images/results-tabs-dark.png)
 

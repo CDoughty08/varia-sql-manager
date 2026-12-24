@@ -10,6 +10,7 @@ import { useTicker } from '../core/useTicker'
 import { observeResize, windowOf } from '../core/windows'
 import { waitingQueryOf } from '../core/focus'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { useGridSetting } from './useGridSetting'
 import { gridLimits as g } from '../grid/constants'
 import ResultsStack, { stackNeed } from '../grid/ResultsStack'
 import ResultsTabs, { selectedEntry, tabsNeed } from '../grid/ResultsTabs'
@@ -388,8 +389,10 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
 function OutputPane(props: Props) {
   const { tabId, name, activate } = props
   const { results, panes, queries, queryPlans, settings, pivot, compare, output, documents, connections, resultVisibility } = useWorkbench()
-  const state = useServiceSelector(output, () => output.get(tabId))
-  const pane = state.view ?? 'results'
+  // Panel width changes should only redraw the panel, even with many results mounted.
+  const pane = useServiceSelector(output, () => output.get(tabId).view ?? 'results')
+  const paneVisible = useServiceSelector(output, () => output.get(tabId).visible)
+  const views = useServiceSelector(output, () => output.get(tabId).available)
   const root = useRef<HTMLElement>(null)
   const target = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === tabId))
   const hint = useServiceSelector(connections, list => {
@@ -412,12 +415,12 @@ function OutputPane(props: Props) {
       dismissOutput(element ?? undefined)
       element?.removeEventListener('varia-dismiss-output', dismiss)
     }
-  }, [tabId, pane, compare, state.visible])
-  const previewOpen = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.cellPreview'])
+  }, [tabId, pane, compare, paneVisible])
+  const previewOpen = useGridSetting(tabId, 'cellPreview')
   const previewLeft = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.cellPreviewPosition'] === 'left')
-  const profileOpen = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.columnProfile'])
+  const profileOpen = useGridSetting(tabId, 'columnProfile')
   const profileLeft = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.columnProfilePosition'] === 'left')
-  const layoutTabs = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.layout'] === 'tabs')
+  const layoutTabs = useGridSetting(tabId, 'layout') === 'tabs'
   const pivotOpen = useServiceSelector(pivot, snapshot => !!snapshot.tabs[tabId]?.open)
   const compareOpen = useServiceSelector(compare, snapshot => !!snapshot.pickers[tabId] || snapshot.pinPicker?.tabId === tabId)
   // The set the profile describes: the grid that last had focus in this tab.
@@ -430,7 +433,6 @@ function OutputPane(props: Props) {
   const sampling = pane === 'plan' && !estimated && livePlan?.running && !livePlan.released &&
     livePlan.queryId === tab?.queryId ? livePlan.queryId : undefined
   useLayoutEffect(() => sampling ? panes.selectLivePlan(tabId, sampling) : undefined, [panes, tabId, sampling])
-  const paneVisible = state.visible
   const resultsVisible = paneVisible && pane === 'results'
   // Switching views keeps the grid mounted at the same size. Its ResizeObserver won't see the change.
   useLayoutEffect(() => resultVisibility.outputChanged(), [resultVisibility, resultsVisible])
@@ -463,7 +465,6 @@ function OutputPane(props: Props) {
   }, [results, tabId, tab?.queryId])
   // A later resize, view switch or rerun must never replay an old command.
   useLayoutEffect(() => { if (request) setRequest(undefined) }, [request])
-  const views = state.available
   // The strip line shows once there is something to read beyond row counts (or the user opened the strip); it opens itself
   // only when the stack keeps room for its sets at their floors.
   const stripSummary = tab ? messagesSummary(tab.messages) : undefined
