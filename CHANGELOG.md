@@ -78,8 +78,12 @@
 - **Zoom in at any window size:** The workbench always fits its window. Before, zooming in with a small window made the whole page scroll, with half the status bar covered and buttons past the right edge. SSIS Studio's panels share the room of a narrow window too.
 - **Query windows keep working beside SSIS Studio:** A query in its own window keeps Execute and its other buttons while the main window shows SSIS Studio. Before, they went gray until you used that window.
 - **Each status bar describes its own window:** While you work in a query's own window, the main window's status bar keeps showing the connection, line and column of the query you see there.
-- **A steady notification bell:** The bell in the status bar is always there, dimmed when there is nothing to show, so a notification that comes or goes no longer moves the line, column and memory beside it.
-- **Switch workspaces by keyboard:** The first switch to SSIS Studio with its shortcut puts the keyboard in Solution Explorer, and the arrow keys on the workspace switcher stay on its tabs, so you can go back and forth.
+- **A steady notification bell:** The bell in the status bar is always there, dimmed when there is nothing to show, so a notification that comes or goes no longer moves the line, column and memory beside it. While you keep notifications hidden, their number has a badge.
+- **Switch workspaces by keyboard:** The first switch to SSIS Studio with its shortcut puts the keyboard in Solution Explorer, and the arrow keys on the workspace switcher stay on its tabs, so you can go back and forth. The open workspace's tab also keeps its color under the pointer.
+- **See a query's progress from SSIS Studio:** While a query runs in the main window's SQL Workbench, its tab in the title bar shows a spinning ring, and a dot in the accent color once it has finished, until you go back.
+- **Notifications make room:** A notification moves above an open status bar panel, such as Memory usage, or beside one as tall as the window, instead of covering it.
+- **Your login from the start:** The status bar shows your login as soon as a query is connected. The first Execute adds only the session number, so the database name no longer jumps.
+- **Clear IntelliSense status:** The label at the top of the IntelliSense panel shows only how IntelliSense is doing, so it stays green when your query has a typo. The line that counts the errors or warnings has the color instead.
 
 #### Connections
 

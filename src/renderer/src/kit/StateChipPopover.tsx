@@ -11,6 +11,7 @@ import {
   type StatePopoverEdge,
   type StatePopoverPlacement
 } from './state-popover-coordinator'
+import { useToastClearance } from './toast-clearance'
 
 export type StateChipTone = 'info' | 'success' | 'warning' | 'error'
 
@@ -169,6 +170,7 @@ export default function StateChipPopover({
   const target = portalTarget === null ? null : (portalTarget ?? portalRoot)
   const effectiveOpen = open && !triggerDisabled
   const canRenderPopover = effectiveOpen && (portalTarget === null || target !== null)
+  useToastClearance(popoverRef, canRenderPopover && placement === 'above')
   const wasPopoverOpenRef = useRef(false)
   const pointerDownRef = useRef(false)
   const keyboardActivatedRef = useRef(false)

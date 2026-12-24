@@ -295,8 +295,13 @@ try {
   await textbox().focus()
   await page.keyboard.press(mac ? 'Meta+A' : 'Control+A')
   await page.keyboard.insertText('WAIT_FOR_CANCEL')
+  // The login is there from the start, so the session of the first run moves nothing.
+  await expect(queryFact(page, 'login')).toHaveText('Login: fake')
+  const databaseBox = await queryFact(page, 'database').boundingBox()
   await page.keyboard.press('F5')
   await expect(activeTab().locator(part.tabSid)).toHaveText(/^SID \d+$/)
+  await expect(queryFact(page, 'login')).toHaveText(/^Login: fake \(\d+\)$/)
+  expect(await queryFact(page, 'database').boundingBox()).toEqual(databaseBox)
   const firstSid = await activeTab().locator(part.tabSid).textContent()
   await queryBarButton(page, 'Cancel').click()
   await expect(queryBarButton(page, 'Cancel')).toHaveCount(0)

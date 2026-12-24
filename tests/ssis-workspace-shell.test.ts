@@ -542,6 +542,45 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     }
   })
 
+  it('says on the SQL Workbench tab that a query runs, or has finished, behind SSIS Studio until it is shown', () => {
+    const fixture = workbenchFixture(), queries = new SnapshotStore<Readonly<Record<string, { readonly running?: object }>>>({})
+    const publish = (value: Readonly<Record<string, { readonly running?: object }>>) => act(() => { (queries as unknown as { publish(next: typeof value): void }).publish(value) })
+    const popped = new Set<string>()
+    const workbench = { ...fixture, queries, editorGroups: { windowOf: (id: string) => popped.has(id) ? 'window-2' : undefined } } as unknown as Workbench
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const state = () => [host.querySelector('.status-dot')?.getAttribute('data-run'), host.querySelector('#workspace-tab-sql .visually-hidden')?.textContent]
+    const running = ['running', '(query running)'], finished = ['finished', '(query finished)'], none = [null, undefined]
+    try {
+      act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(WorkspaceSwitcher) })) })
+      publish({ a: { running: {} }, b: { running: {} } })
+      expect(state()).toEqual(none)
+      act(() => { fixture.workspace.switchTo('ssis') })
+      expect(state()).toEqual(running)
+      publish({ a: {}, b: { running: {} } })
+      expect(state()).toEqual(running)
+      publish({ a: {}, b: {} })
+      expect(state()).toEqual(finished)
+      // Seen once SQL Workbench shows, also when the user goes back; a run that ended in sight is not news.
+      act(() => { fixture.workspace.switchTo('sql') })
+      expect(state()).toEqual(none)
+      publish({ a: { running: {} } })
+      publish({ a: {} })
+      act(() => { fixture.workspace.switchTo('ssis') })
+      expect(state()).toEqual(none)
+      popped.add('a')
+      publish({ a: { running: {} } })
+      expect(state()).toEqual(running)
+      publish({ a: {} })
+      expect(state()).toEqual(none)
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+      fixture.dispose()
+    }
+  })
+
   it('renders WorkspaceSwitcher inside macOS TitleBar with caption truncation hook and supports keyboard tab switching', () => {
     const fixture = workbenchFixture({ platform: 'darwin' })
     const workbench = { ...fixture, platform: 'darwin' as const } as unknown as Workbench

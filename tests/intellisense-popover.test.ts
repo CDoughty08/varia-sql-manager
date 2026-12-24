@@ -225,6 +225,22 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
     expect(document.body.querySelector('.intellisense-popover')?.textContent).not.toContain('Unavailable on Entra ID')
     act(() => { entra.trigger.click() })
 
+    // What the query has wrong colors the line that says so, never the engine's badge.
+    for (const [label, tone] of [['SQL: 1 error, 2 warnings', 'error'], ['SQL: 1 warning', 'warning'], ['SQL analysis incomplete', 'warning']]) {
+      const typo = mountEditorStatus({
+        isBigQuery: false,
+        issues: { label, detail: 'Analysis does not execute the query.' },
+        indexEntry: {
+          connectionId: 'sql-1', done: 2, total: 2, objects: 120,
+          status: { state: 'ready', databases: 2, indexed: 2, objects: 120, modules: 0, cut: 0, skipped: [], definitions: true }
+        }
+      })
+      await act(async () => { typo.trigger.click() })
+      const badge = document.body.querySelector('.intellisense-popover-header .intellisense-popover-pill')!, line = document.body.querySelector('.intellisense-popover-issues-label')!
+      expect([badge.textContent, badge.getAttribute('data-tone'), line.textContent, line.getAttribute('data-tone')]).toEqual(['ScriptDom + Index', 'success', label, tone])
+      act(() => { typo.trigger.click() })
+    }
+
     const disconnectedErrors = mountEditorStatus({
       isBigQuery: false,
       disconnected: true,

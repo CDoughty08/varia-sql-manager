@@ -32,6 +32,14 @@ describe('shared control styles', () => {
     expect(own.filter(({ selector, declarations }) => selector !== 'textarea.property-input' && declarations.some(({ property }) => property === 'height')).map(({ selector }) => selector)).toEqual([])
   })
 
+  it('keeps the fill of the open workspace\'s tab under the pointer, and fills the bell\'s count only while the notifications are hidden', () => {
+    expect(base.filter(({ selector }) => selector.startsWith('.workspace-switch-btn') && selector.includes(':hover')).map(({ selector }) => selector)).toEqual(['.workspace-switch-btn:hover:not(:disabled, .active)'])
+    const badge = '.notification-bell[aria-pressed="false"] .notification-bell-count'
+    expect([value('.notification-bell-count', 'background'), value(badge, 'background')]).toEqual([undefined, 'var(--varia-badge-background)'])
+    // Only colors change, so the bell keeps its size.
+    expect(rules.filter(({ selector }) => selector === badge).flatMap(({ at, declarations }) => declarations.map(({ property }) => [at.length, property]))).toEqual([[0, 'background'], [0, 'color'], [1, 'background'], [1, 'color'], [1, 'forced-color-adjust']])
+  })
+
   it('frames a tab\'s rename box once, inside the strip that would cut a ring around it', () => {
     expect([value('.tab-rename', 'border-color'), value('.tab-rename:focus-visible', 'outline'), value('.editor-groups .dv-tab:has(.tab-rename)::after', 'display')]).toEqual(['var(--varia-focusBorder)', 'none', 'none'])
     const forced = rules.find(({ selector, at }) => selector === '.tab-rename:focus-visible' && at.some(rule => rule.includes('forced-colors')))

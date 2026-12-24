@@ -1469,7 +1469,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `priority` and `autoHide`; no actions, whose callbacks may
     act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, cut a long sentence on the card but keep it for the tooltip and Copy details (`notificationLimits`), show a stack header with the count and Clear all once more than one is
     open (Clear All Notifications in the palette does the same), support `priority: 'high'` preemption and explicit
-    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
+    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` and clear of a popover open above the status bar (`useToastClearance`, which every such popover calls; never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
     SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.

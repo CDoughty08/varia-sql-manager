@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { dialogLifecycle, longRunRefusals, rendererWatchdog } from './fixtures/dialog-lifecycle.mjs'
 import { sessionPrompts } from './fixtures/session-prompts.mjs'
-import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, notificationBell, notificationCount, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toastStack, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -563,6 +563,19 @@ try {
   await expect(queryOutput).toBeVisible()
   await page.keyboard.press('Control+Shift+R')
   await expect(warningBanner(page)).toHaveText('Connect this query before refreshing its IntelliSense cache.')
+  // It makes room for the Memory panel, and hidden, the bell's count turns into a badge where it is.
+  await memoryIndicator(page).click()
+  const boxes = async (...items) => Promise.all(items.map(item => item.boundingBox()))
+  await expect.poll(async () => { const [toast, panel] = await boxes(toastStack(page), memoryBreakdown(page)); return toast.y + toast.height <= panel.y || toast.x + toast.width <= panel.x }).toBe(true)
+  await memoryIndicator(page).click()
+  await expect(memoryBreakdown(page)).toBeHidden()
+  const [shownBell, shownCount] = await boxes(notificationBell(page), notificationCount(page))
+  await expect(notificationCount(page)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await notificationBell(page).click()
+  await expect(notificationCount(page)).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  expect(await boxes(notificationBell(page), notificationCount(page))).toEqual([shownBell, shownCount])
+  await notificationBell(page).click()
+  await textbox().focus()
   await warningBanner(page).getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   await expect(warningBanner(page)).toHaveCount(0)
   await settle()

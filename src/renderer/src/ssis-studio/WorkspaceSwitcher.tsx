@@ -1,11 +1,30 @@
-import { useRef, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { workspaceIds, type WorkspaceId } from '../../../shared/workspace'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useKeybindingLabel } from '../core/useCommand'
 import { isLiveConnection } from '../services/connection-availability'
 import { withKey } from '../query-context'
 import Icon from '../Icon'
 import TabLabel from '../kit/TabLabel'
+
+/**
+ * What the main window's queries do behind SSIS Studio: `running` while one runs, `finished` once one has ended there and
+ * until SQL Workbench is shown again. A query in a window of its own ends in sight.
+ */
+function useHiddenRun(hidden: boolean): 'running' | 'finished' | undefined {
+  const { queries, editorGroups } = useWorkbench()
+  const running = useServiceSelector(queries, snapshot => Object.keys(snapshot).filter(id => snapshot[id]?.running).sort().join('\n'))
+  const before = useRef<readonly string[]>([])
+  const [finished, setFinished] = useState(false)
+  useEffect(() => {
+    const now = running ? running.split('\n') : []
+    if (!hidden) setFinished(false)
+    else if (before.current.some(id => !now.includes(id) && !editorGroups.windowOf(id))) setFinished(true)
+    before.current = now
+  }, [running, hidden, editorGroups])
+  return !hidden ? undefined : running ? 'running' : finished ? 'finished' : undefined
+}
+const runLabels = { running: 'query running', finished: 'query finished' } as const
 
 /**
  * Title-bar segmented switcher between SQL Workbench and SSIS Studio. Switching keeps both Dockview roots mounted
@@ -15,6 +34,7 @@ export default function WorkspaceSwitcher() {
   const { workspace, connections } = useWorkbench()
   const { active, ssisEnabled } = useServiceSnapshot(workspace)
   const liveConnections = useServiceSnapshot(connections).filter(isLiveConnection).length
+  const run = useHiddenRun(active !== 'sql')
   const toggleKey = useKeybindingLabel('workspace.toggle')
   const tabRefs = useRef<Partial<Record<WorkspaceId, HTMLButtonElement | null>>>({})
 
@@ -42,11 +62,11 @@ export default function WorkspaceSwitcher() {
       aria-selected={active === 'sql'}
       tabIndex={active === 'sql' ? 0 : -1}
       className={active === 'sql' ? 'workspace-switch-btn active' : 'workspace-switch-btn'}
-      title={withKey('Switch to SQL Workbench (live SQL connections and tabs stay active)', toggleKey)}
+      title={withKey(`Switch to SQL Workbench (${run ? runLabels[run] : 'live SQL connections and tabs stay active'})`, toggleKey)}
       onClick={() => workspace.switchTo('sql')}
     >
-      <span className={liveConnections > 0 ? 'status-dot online' : 'status-dot'} aria-hidden="true" />
-      <TabLabel text="SQL Workbench" />
+      <span className={liveConnections > 0 ? 'status-dot online' : 'status-dot'} data-run={run} aria-hidden="true" />
+      <TabLabel text="SQL Workbench" />{run && <span className="visually-hidden">({runLabels[run]})</span>}
       {/* Its room is kept while nothing is connected, so the first connection moves nothing. */}
       <span className="workspace-switch-count" data-empty={liveConnections ? undefined : ''} aria-label={liveConnections ? `${liveConnections} live connections` : undefined}>{liveConnections || ''}</span>
     </button>

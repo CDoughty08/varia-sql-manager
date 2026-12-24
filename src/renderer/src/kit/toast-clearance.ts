@@ -1,0 +1,72 @@
+import { useLayoutEffect, type RefObject } from 'react'
+import { observeResize } from '../core/windows'
+
+export interface ToastBox { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number }
+
+const GAP = 8
+
+/**
+ * How far to move the toast stack from its place so it covers no popover: up over each one in its way or, where one as
+ * tall as the window leaves no room above, to the left of it. In a window with room for neither it goes up as far as it can.
+ */
+export function toastOffset(stack: ToastBox, popovers: readonly ToastBox[]): { readonly up: number; readonly left: number } {
+  const height = stack.bottom - stack.top
+  let bottom = stack.bottom
+  for (const popover of [...popovers].sort((a, b) => b.bottom - a.bottom)) {
+    if (popover.left < stack.right && popover.right > stack.left && popover.top < bottom && popover.bottom > bottom - height) bottom = popover.top - GAP
+  }
+  if (bottom - height >= GAP) return { up: stack.bottom - bottom, left: 0 }
+  const beside = Math.min(...popovers.filter(popover => popover.left < stack.right && popover.right > stack.left).map(popover => popover.left)) - GAP
+  if (beside - (stack.right - stack.left) >= GAP) return { up: 0, left: stack.right - beside }
+  return { up: Math.max(0, stack.top - GAP), left: 0 }
+}
+
+interface Clearance { readonly popovers: Set<HTMLElement>; readonly listeners: Set<() => void> }
+const clearances = new WeakMap<Document, Clearance>()
+function clearanceOf(doc: Document): Clearance {
+  let clearance = clearances.get(doc)
+  if (!clearance) clearances.set(doc, clearance = { popovers: new Set(), listeners: new Set() })
+  return clearance
+}
+
+/** While `open`, the toasts of the popover's window stay clear of it. For popovers that open above the status bar. */
+export function useToastClearance(ref: RefObject<HTMLElement | null>, open: boolean): void {
+  useLayoutEffect(() => {
+    const popover = ref.current
+    if (!open || !popover) return
+    const { popovers, listeners } = clearanceOf(popover.ownerDocument)
+    popovers.add(popover)
+    for (const listener of listeners) listener()
+    return () => {
+      popovers.delete(popover)
+      for (const listener of listeners) listener()
+    }
+  }, [ref, open])
+}
+
+// Layout boxes, which an appearing popover's animation does not change; both are positioned from the window.
+const boxOf = (element: HTMLElement): ToastBox => {
+  const { offsetLeft: left, offsetTop: top, offsetWidth, offsetHeight } = element
+  return { left, top, right: left + offsetWidth, bottom: top + offsetHeight }
+}
+
+/** Keeps the toast stack clear of the popovers open in its window, also while either changes its size. */
+export function keepToastsClear(stack: HTMLElement): () => void {
+  const { popovers, listeners } = clearanceOf(stack.ownerDocument), view = stack.ownerDocument.defaultView
+  let moved = { up: 0, left: 0 }
+  const place = () => {
+    const now = boxOf(stack), rest = { left: now.left + moved.left, right: now.right + moved.left, top: now.top + moved.up, bottom: now.bottom + moved.up }
+    moved = toastOffset(rest, [...popovers].map(boxOf))
+    stack.style.setProperty('--toast-up', `${moved.up}px`)
+    stack.style.setProperty('--toast-left', `${moved.left}px`)
+  }
+  let observer = observeResize([stack, ...popovers], place)
+  const changed = () => { observer.dispose(); observer = observeResize([stack, ...popovers], place); place() }
+  listeners.add(changed)
+  view?.addEventListener('resize', place)
+  return () => {
+    listeners.delete(changed)
+    view?.removeEventListener('resize', place)
+    observer.dispose()
+  }
+}

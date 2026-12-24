@@ -30,6 +30,16 @@ describe('the query status bar', () => {
     expect(model).toMatchObject({ tone: 'ready', icon: 'pass', text: 'Query executed successfully.', place: 'sql01 (16.0) | CONTOSO\\ana (57) | AppData' })
     expect(texts(model)).toEqual(['Server: sql01 (16.0)', 'Login: CONTOSO\\ana (57)', 'Database: AppData', 'Elapsed time: 01:02:05', 'Rows: 1,234 rows'])
   })
+  it('shows a connected query\'s login before its first run, which adds only the SPID, in room kept for it', () => {
+    const own = { ...connection, login: 'CONTOSO\\ana' }, login = (patch: Partial<QueryStatusInput>) => queryStatusModel(input({ connection: own, ...patch })).segments.find(segment => segment.key === 'login')
+    expect(login({})).toEqual({ key: 'login', label: 'Login', text: 'CONTOSO\\ana', spid: '' })
+    expect(login({ session: { login: 'CONTOSO\\ana', spid: 57 } })).toEqual({ key: 'login', label: 'Login', text: 'CONTOSO\\ana (57)', spid: ' (57)' })
+    expect(login({ session: { spid: 57 } })?.text).toBe('CONTOSO\\ana (57)')
+    expect([login({ connection: { ...own, lost: true } }), login({ connection: { ...own, disconnected: true } }), login({ connection })]).toEqual([undefined, undefined, undefined])
+    // BigQuery has no SPID to keep room for.
+    expect(login({ connection: { ...own, providerId: 'bigquery' } })).not.toHaveProperty('spid')
+    expect(stylesheetRules().find(({ selector }) => selector === '.status-spid')?.declarations.map(({ property }) => property)).toEqual(expect.arrayContaining(['display', 'min-width']))
+  })
   it('says what the query is doing, in SSMS\'s words, with its colours', () => {
     const lead = (patch: Partial<QueryStatusInput>) => { const model = queryStatusModel(input(patch)); return [model.tone, model.icon, model.text] }
     expect(lead({})).toEqual(['ready', 'plug', 'Connected.'])

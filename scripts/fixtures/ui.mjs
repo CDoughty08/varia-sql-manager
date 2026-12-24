@@ -54,6 +54,7 @@ export const part = {
   queryStatusText: '.query-status-text',
   /** The login and SPID of the query's session. */
   querySession: '.status-session',
+  notificationCount: '.notification-bell-count',
   querySegment: '.query-status-segment',
   // Document tabs
   tabName: '.tab-name',
@@ -1476,6 +1477,9 @@ export const environmentPill = (scope, place) => scope.locator(`${part.environme
 
 /** The toast stack (a region named Notifications) and its toasts, each a group named by its severity. */
 export const toastStack = page => page.getByRole('region', { name: 'Notifications', exact: true })
+/** The status bar's bell, by the name it has while there are notifications, and its count. */
+export const notificationBell = page => statusBar(page).getByRole('button', { name: /^(?:Hide|Show) \d+ notifications?$/ })
+export const notificationCount = page => notificationBell(page).locator(part.notificationCount)
 export const toasts = page => toastStack(page).getByRole('group')
 export const toastMessage = toast => toast.locator(part.toastMessage)
 /** Waits for the toast saying `text`, then dismisses it, so the same words from the next action are a new toast. */

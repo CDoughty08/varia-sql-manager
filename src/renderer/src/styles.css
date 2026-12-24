@@ -1387,6 +1387,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-status-server, .query-status-login, .query-status-database { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .query-status-server { flex-shrink: 1000000; }
 .query-status-login { flex-shrink: 1000; }
+/* Room for a session id of three digits before there is one, so the database stays put when the first run opens a session. */
+.status-spid { display: inline-block; min-width: calc(3ch + 1em); font-variant-numeric: tabular-nums; white-space: pre; }
 .query-status-database { flex-shrink: 1; }
 /* A query's own bar: Execute (morphing to Cancel with live elapsed time while running), anchored Execution Scope pill,
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
@@ -2949,6 +2951,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .intellisense-popover-mono { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .intellisense-popover-source-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .intellisense-popover-muted { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
+.intellisense-popover-issues-label[data-tone="error"] { color: var(--varia-errorForeground); }
+.intellisense-popover-issues-label[data-tone="warning"] { color: var(--varia-warningForeground); }
 .intellisense-popover-note { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .intellisense-popover-source-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: none; }
 .intellisense-popover-pill { display: inline-flex; align-items: center; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; line-height: var(--varia-line-xs); white-space: nowrap; flex: none; }
@@ -3008,7 +3012,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .notification-bell[data-tone="success"] .codicon { color: var(--varia-successForeground); }
 .notification-bell[aria-disabled="true"] { cursor: default; }
 .notification-bell[aria-disabled="true"] .codicon { opacity: 0.55; }
-.notification-bell-count { min-width: 2ch; font-variant-numeric: tabular-nums; font-weight: 600; text-align: start; }
+/* The count has its badge's room in every state, so hiding the notifications moves nothing. */
+.notification-bell-count { box-sizing: border-box; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); font-variant-numeric: tabular-nums; font-weight: 600; line-height: 16px; text-align: center; }
+.notification-bell[aria-pressed="false"] .notification-bell-count { background: var(--varia-badge-background); color: var(--varia-badge-foreground); }
+@media (forced-colors: active) { .notification-bell[aria-pressed="false"] .notification-bell-count { background: CanvasText; color: Canvas; forced-color-adjust: none; } }
 .state-chip-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - var(--varia-status) - 24px); overflow: auto; padding: var(--varia-space-2) var(--varia-space-3); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .state-chip-popover[data-tone="info"] { border-color: var(--varia-notificationsInfo-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsInfo-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
 .state-chip-popover[data-tone="success"] { border-color: var(--varia-notificationsSuccess-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsSuccess-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
@@ -4552,8 +4559,8 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
    makes it a stacking context, so the layer itself carries the z-index: on the stack it would rank only inside the layer,
    under the dock and the grid. */
 .toast-layer { position: fixed; right: 0; bottom: 0; z-index: 14000; }
-.toast-stack { position: fixed; right: var(--varia-space-3); bottom: calc(var(--varia-status) + var(--varia-space-3)); display: flex; flex-direction: column; align-items: flex-end; gap: var(--varia-space-2); width: min(380px, calc(100vw - 2 * var(--varia-space-3))); pointer-events: none; }
-.toast-stack[data-minimap-inset="true"] { bottom: calc(var(--varia-status) + 156px); }
+.toast-stack { position: fixed; right: calc(var(--varia-space-3) + var(--toast-left, 0px)); bottom: calc(var(--varia-status) + var(--varia-space-3) + var(--toast-up, 0px)); display: flex; flex-direction: column; align-items: flex-end; gap: var(--varia-space-2); width: min(380px, calc(100vw - 2 * var(--varia-space-3))); pointer-events: none; }
+.toast-stack[data-minimap-inset="true"] { bottom: calc(var(--varia-status) + 156px + var(--toast-up, 0px)); }
 .toast { display: flex; align-items: flex-start; gap: var(--varia-space-2); width: 100%; padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); pointer-events: auto; background: var(--varia-notifications-background); color: var(--varia-notifications-foreground); border: 1px solid var(--varia-notifications-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .toast:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
 .toast > .toast-icon { flex: none; margin-top: 2px; }
@@ -7275,8 +7282,14 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .workspace-switcher { display: inline-flex; align-items: center; gap: var(--varia-space-0); padding: var(--varia-space-0); background: var(--varia-input-background); border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-sm); flex-shrink: 0; -webkit-app-region: no-drag; }
 .workspace-switch-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-descriptionForeground); background: transparent; }
 .workspace-switch-btn > .icon { font-size: var(--varia-glyph-sm); }
-.workspace-switch-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.workspace-switch-btn:hover:not(:disabled, .active) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .workspace-switch-btn.active, .workspace-switch-btn[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
+.workspace-switch-btn > .status-dot { position: relative; }
+/* A query still running behind SSIS Studio: a ring around the dot's place, which keeps its size. */
+.workspace-switch-btn > .status-dot[data-run="running"] { background: transparent; }
+.workspace-switch-btn > .status-dot[data-run="running"]::before { content: ''; position: absolute; inset: -2px; box-sizing: border-box; border: 2px solid color-mix(in srgb, var(--varia-focusBorder) 30%, transparent); border-top-color: var(--varia-focusBorder); border-radius: 50%; animation: oe-spin var(--varia-motion-spin) linear infinite; }
+:root.varia-reduced-motion .workspace-switch-btn > .status-dot[data-run="running"]::before { animation: none; }
+.workspace-switch-btn > .status-dot[data-run="finished"] { background: var(--varia-focusBorder); box-shadow: 0 0 0 1px var(--varia-focusBorder); }
 .workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .workspace-switch-count[data-empty] { visibility: hidden; }
 .workspace-switch-btn.active .workspace-switch-count { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }

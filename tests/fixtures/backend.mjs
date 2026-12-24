@@ -339,7 +339,7 @@ function runInSession({ sessionId, connectionId, sql }) {
   }
 }
 /** The session's SPID and login, which SqlService adds to every summary while the session is open. */
-const probe = sessionId => { const session = sessions.get(sessionId); return session ? { spid: session.spid, login: 'fake' } : {} }
+const probe = sessionId => { const session = sessions.get(sessionId); return session ? { spid: session.spid, login: workbenchConnections.get(session.connectionId)?.login ?? 'fake' } : {} }
 const workbenchDatabases = [
   { name: 'master', isSystem: true, isSnapshot: false }, { name: 'model', isSystem: true, isSnapshot: false }, { name: 'msdb', isSystem: true, isSnapshot: false },
   { name: 'tempdb', isSystem: true, isSnapshot: false }, { name: 'AppData', isSystem: false, isSnapshot: false }, { name: 'AppData_Snapshot', isSystem: false, isSnapshot: true }
@@ -3494,7 +3494,7 @@ async function workbench(id, method, params, credit) {
       const expectedPassword = changedPasswords.get(`${params.server}:${params.username ?? ''}`) ?? 'correct-horse-marker'
       if (params.server === 'password-check' && (params.password !== expectedPassword || await controlled('reject-passwords'))) return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: "Login failed for user 'reader'.", details: { number: 18456, state: 8, class: 14, server: params.server } } })
       // The name and colour come back as the backend echoes them; the environment stays in the renderer's options.
-      const login = ['windows', 'entraIntegrated'].includes(params.authentication) ? 'fake-login' : params.username || 'fake-login'
+      const login = ['windows', 'entraIntegrated'].includes(params.authentication) ? 'fake' : params.username || 'fake'
       const account = createHash('sha256').update(JSON.stringify([params.server, params.authentication, login])).digest('hex')
       const principalId = params.authentication?.startsWith('entra')
         ? `entra:00000000-0000-4000-8000-000000000001:${account.slice(0, 8)}-${account.slice(8, 12)}-4${account.slice(13, 16)}-8${account.slice(17, 20)}-${account.slice(20, 32)}`

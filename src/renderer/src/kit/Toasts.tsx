@@ -6,6 +6,7 @@ import type { NotificationService, NotificationSnapshot, Toast, ToastSeverity } 
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import { copyStatus, copyText, errorDetailsText, type CopyRecord } from './format'
+import { keepToastsClear } from './toast-clearance'
 
 // A minimized popout can still own input after focus passes to another application. Prefer main, then a
 // visible workbench popout. A dialog is never a host, even when it is the only focused window.
@@ -137,7 +138,7 @@ interface Props {
 }
 
 /**
- * The toast stack, above the status bar at the bottom right: up to three toasts, newest last, and two live regions that
+ * The toast stack, above the status bar at the bottom right, and clear of a popover open there (toast-clearance.ts): up to three toasts, newest last, and two live regions that
  * read each new toast once (errors at once, the rest politely). With more than one toast, a header above them counts
  * them all (shown and waiting) and offers Clear all; a repeated notice shows how many times it came (a count badge) instead of stacking copies. It never takes focus by itself; Notifications: Focus
  * Notifications moves focus to the newest toast, and Escape there dismisses it.
@@ -191,6 +192,7 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
   })
   const total = snapshot.visible.length + snapshot.queued
   const showStack = !snapshot.tucked && snapshot.visible.length > 0
+  useLayoutEffect(() => showStack && stack.current ? keepToastsClear(stack.current) : undefined, [showStack])
   return <div className="toast-layer">
     {showStack && <section ref={stack} className="toast-stack" aria-label="Notifications" data-minimap-inset={minimapVisible ? 'true' : undefined} onFocus={entered}>
       {total > 1 && <div ref={header} className="toast-stack-header">

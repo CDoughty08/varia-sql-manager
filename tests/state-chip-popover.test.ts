@@ -12,6 +12,7 @@ import {
 } from '../src/renderer/src/kit/state-popover-coordinator'
 import NotificationBell from '../src/renderer/src/kit/NotificationBell'
 import Toasts from '../src/renderer/src/kit/Toasts'
+import { keepToastsClear, toastOffset, useToastClearance } from '../src/renderer/src/kit/toast-clearance'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -362,6 +363,40 @@ describe('StateChipPopover', () => {
     expect(transientOpen).toBe(false)
     expect(pinnedOpen).toBe(true)
     modal.remove()
+  })
+})
+
+describe('toasts beside an open popover', () => {
+  const box = (left: number, top: number, width: number, height: number) => ({ left, top, right: left + width, bottom: top + height })
+  const stack = box(1048, 820, 380, 44)
+  it('go above it, beside one as tall as the window, and never off the window', () => {
+    expect(toastOffset(stack, [])).toEqual({ up: 0, left: 0 })
+    expect(toastOffset(stack, [box(100, 600, 380, 270)])).toEqual({ up: 0, left: 0 })
+    expect(toastOffset(stack, [box(958, 627, 416, 251)])).toEqual({ up: 864 - 619, left: 0 })
+    // Raised over one popover, the stack may meet the next.
+    expect(toastOffset(stack, [box(900, 520, 200, 80), box(958, 627, 416, 251)])).toEqual({ up: 864 - 512, left: 0 })
+    expect(toastOffset(stack, [box(958, 10, 416, 868)])).toEqual({ up: 0, left: 1428 - 950 })
+    expect(toastOffset(box(248, 620, 380, 44), [box(200, 10, 416, 668)])).toEqual({ up: 612, left: 0 })
+  })
+  it('move when it opens or closes', () => {
+    const place = (element: HTMLElement, { left, top, right, bottom }: ReturnType<typeof box>) => {
+      for (const [name, at] of Object.entries({ offsetLeft: left, offsetTop: top, offsetWidth: right - left, offsetHeight: bottom - top })) Object.defineProperty(element, name, { configurable: true, get: () => at })
+    }
+    const toasts = document.createElement('section'), popover = document.createElement('section')
+    place(toasts, stack)
+    place(popover, box(958, 627, 416, 251))
+    document.body.append(toasts, popover)
+    const up = () => toasts.style.getPropertyValue('--toast-up')
+    cleanups.push(keepToastsClear(toasts))
+    function Popover({ open }: { readonly open: boolean }) {
+      useToastClearance({ current: popover }, open)
+      return null
+    }
+    const { root } = mountIn(document, createElement(Popover, { open: true }))
+    expect(up()).toBe('245px')
+    place(toasts, box(1048, 575, 380, 44))
+    act(() => { root.render(createElement(Popover, { open: false })) })
+    expect(up()).toBe('0px')
   })
 })
 
