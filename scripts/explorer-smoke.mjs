@@ -1210,6 +1210,7 @@ try {
   await searchBox().focus()
   await page.keyboard.press('ArrowDown')
   await expect(explorerSearchHits(page).first()).toBeFocused()
+  await expect(explorerSearchHits(page).first()).toHaveAttribute('aria-selected', 'true')
   // The band's hits are one tab stop that follows the selection, as the tab's are: End and Page Up walk them, Escape returns
   // to the box, and ↓ comes back to the selected hit.
   const bandStops = () => explorerSearchHits(page).evaluateAll(buttons => buttons.map(button => button.tabIndex))
@@ -1757,6 +1758,11 @@ try {
   await expandExplorerPath(page, 'server-a', 'Server Objects')
   await select('server-a', 'Server Objects')
   await expect(explorerFreshnessScope(page)).toHaveText('Server Objects')
+  // The focused tree's outline is on its last pixels, which the pane's splitter, drawn over the pane's edge, leaves uncovered.
+  expect(await tree().evaluate(element => {
+    const box = element.getBoundingClientRect(), middle = box.top + box.height / 2
+    return [box.left + 0.5, box.right - 0.5].map(x => element.parentElement.contains(document.elementFromPoint(x, middle)))
+  })).toEqual([true, true])
   const footerFit = () => page.evaluate(part => {
     const footer = document.querySelector(part.explorerFooter), box = footer.getBoundingClientRect(), bottom = box.bottom - parseFloat(getComputedStyle(footer).paddingBottom)
     const count = footer.querySelector(part.explorerServers), servers = count.getBoundingClientRect(), clipped = element => element.scrollWidth > element.clientWidth
