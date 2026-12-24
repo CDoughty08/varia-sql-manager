@@ -612,6 +612,8 @@ export type WireKind = 'text' | 'binary'
 export interface ResultColumn {
   name: string
   dataType: string
+  /** What the header shows as the type where the data is not SQL Server's (an SSIS Data Viewer); only the renderer sets it. */
+  typeLabel?: string
   wire: WireKind
   /** `xml`, `json`, `plan`, `udt`, `vector` and `link` (a live table's link column, whose cells open what they name) are data. The rest are hidden (isHiddenColumn) and always come last: `tone`, a
    *  live table's or a diff's row tone (src/shared/live/catalog.ts), and a diff's suffix, `old` (a previous value), `mark`

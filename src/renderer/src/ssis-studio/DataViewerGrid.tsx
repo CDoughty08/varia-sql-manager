@@ -13,6 +13,9 @@ import { copyText, resolveCopyFormat, type CopyMultilineMode, type TextColumn } 
 import type { CopyFormat, SqlDialect } from '../../../shared/contracts'
 import type { ColumnView, PageView } from '../../../shared/ipc/wire/pages'
 import {
+  isNumericSsisDataType,
+  ssisBaseType,
+  ssisColumnTypeLabel,
   ssisDataViewerLimits,
   type SsisDataViewerColumn
 } from '../../../shared/ssis-studio/execution'
@@ -42,12 +45,6 @@ export interface DataViewerMatch {
   readonly column: number
 }
 
-const numericSsisTypes = new Set([
-  'DT_I1', 'DT_I2', 'DT_I4', 'DT_I8',
-  'DT_UI1', 'DT_UI2', 'DT_UI4', 'DT_UI8',
-  'DT_R4', 'DT_R8', 'DT_CY', 'DT_DECIMAL', 'DT_NUMERIC'
-])
-
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
 const decimalPattern = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
 const utf8Encoder = new TextEncoder()
@@ -60,10 +57,6 @@ const unsortedKeys: readonly DataViewerSortKey[] = []
 const emptyFilters: DataViewerFilters = new Map()
 
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value))
-
-export function isNumericSsisDataType(dataType: string): boolean {
-  return numericSsisTypes.has(dataType.toUpperCase())
-}
 
 const integerPattern = /^[+-]?\d+$/
 
@@ -143,8 +136,8 @@ export function computeViewerDisplayOrder(
   const order = sparse ? kept.map((_, i) => i) : kept
   const capacity = sparse ? kept.length : rows.length
   const reader = (column: number) => {
-    const type = columns[column]?.dataType.toUpperCase()
-    const numeric = type !== undefined && numericSsisTypes.has(type)
+    const type = ssisBaseType(columns[column]?.dataType ?? '')
+    const numeric = isNumericSsisDataType(type)
     const wideInteger = type === 'DT_I8' || type === 'DT_UI8'
     return (index: number): ViewerSortValue => {
       const text = rows[sparse ? kept[index] : index]?.[column] ?? null
@@ -219,11 +212,12 @@ export function dataViewerDescriptor(
 ): ResultDescriptor {
   const resultCols: ResultColumn[] = columns.map(col => ({
     name: col.name,
-    dataType: col.dataType.toUpperCase() === 'DT_BOOL'
+    dataType: ssisBaseType(col.dataType) === 'DT_BOOL'
       ? 'bit'
       : isNumericSsisDataType(col.dataType)
         ? 'decimal'
         : 'nvarchar',
+    typeLabel: ssisColumnTypeLabel(col),
     wire: 'text',
     nullable: true
   }))

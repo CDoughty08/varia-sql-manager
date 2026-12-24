@@ -11,6 +11,7 @@ import {
   type SsisPerfSpanView
 } from '../../../shared/ssis-studio/perf'
 import Icon from '../Icon'
+import ToolbarOverflow, { overflowItem, overflowText } from './ToolbarOverflow'
 
 export interface ExecutionTimelineDockProps {
   readonly snapshot: SsisPerfSnapshot | null
@@ -365,7 +366,7 @@ export default function ExecutionTimelineDock({
       : 'Local Run'
 
   return <div className={`ssis-gantt-dock${hasHybridSpans ? ' is-hybrid' : ''}`} role="region" aria-label="Execution Timeline">
-    <div className="ssis-gantt-summary">
+    <div className="ssis-gantt-summary" role="toolbar" aria-label="Timeline controls">
       <span
         className={`ssis-pill ${snapshot.source === 'ssisdb' ? 'info' : 'accent'} ssis-gantt-source-badge`}
         title={snapshot.source === 'ssisdb'
@@ -391,22 +392,22 @@ export default function ExecutionTimelineDock({
         {snapshot.statusLabel}
       </span>
 
-      <span className="ssis-gantt-kpi" title="Total execution wall time">
+      <span {...overflowText} className="ssis-gantt-kpi" title="Total execution wall time">
         <Icon name="watch" />
         <span>Total: <strong>{formatPerfDuration(effectiveTotalDurationMs)}</strong></span>
       </span>
 
-      <span className="ssis-gantt-kpi is-critical" title="Longest blocking chain across sequential and parallel containers">
+      <span {...overflowText} className="ssis-gantt-kpi is-critical" title="Longest blocking chain across sequential and parallel containers">
         <Icon name="pulse" />
         <span>Critical Path: <strong>{formatPerfDuration(effectiveCriticalPathMs)}</strong> ({critPercent}%)</span>
       </span>
 
-      <span className="ssis-gantt-kpi" title="Maximum concurrent tasks executing simultaneously">
+      <span {...overflowText} className="ssis-gantt-kpi" title="Maximum concurrent tasks executing simultaneously">
         <Icon name="layers" />
         <span>Peak Parallelism: <strong>{snapshot.peakParallelism}x</strong></span>
       </span>
 
-      {snapshot.totalRowsProcessed > 0 && <span className="ssis-gantt-kpi" title="Total Data Flow rows processed">
+      {snapshot.totalRowsProcessed > 0 && <span {...overflowText} className="ssis-gantt-kpi" title="Total Data Flow rows processed">
         <Icon name="ssis-dataflow" />
         <span><strong>{snapshot.totalRowsProcessed.toLocaleString()}</strong> rows</span>
       </span>}
@@ -423,6 +424,7 @@ export default function ExecutionTimelineDock({
 
       <button
         type="button"
+        {...overflowItem}
         className={`ssis-exec-filter-btn${criticalOnly ? ' is-active' : ''}`}
         aria-pressed={criticalOnly}
         title="Show only tasks and containers on the critical path"
@@ -434,6 +436,7 @@ export default function ExecutionTimelineDock({
 
       {onToggleHeatMap && <button
         type="button"
+        {...overflowItem}
         className={`ssis-exec-filter-btn${heatMapEnabled ? ' is-active' : ''}`}
         aria-pressed={heatMapEnabled}
         title="Toggle canvas performance heat map overlay"
@@ -445,6 +448,7 @@ export default function ExecutionTimelineDock({
 
       {onOpenImportSsisDb && <button
         type="button"
+        {...overflowItem}
         className="ssis-exec-filter-btn"
         title="Import another historical SSISDB execution run"
         onClick={onOpenImportSsisDb}
@@ -455,6 +459,7 @@ export default function ExecutionTimelineDock({
 
       {onClear && <button
         type="button"
+        {...overflowItem}
         className="ui-button icon-button"
         title="Clear performance telemetry"
         aria-label="Clear performance telemetry"
@@ -462,6 +467,7 @@ export default function ExecutionTimelineDock({
       >
         <Icon name="clear-all" />
       </button>}
+      <ToolbarOverflow />
     </div>
 
     {snapshot.warnings.length > 0 && <div className="ssis-gantt-warning-strip" role="status">

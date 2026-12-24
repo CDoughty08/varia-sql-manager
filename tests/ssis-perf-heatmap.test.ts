@@ -721,6 +721,7 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
       warningCount: 0,
       hasPerfMetrics: true,
       heatMapEnabled: true,
+      perfImported: true,
       perfSourceLabel: 'SSISDB #1042',
       onToggleHeatMap,
       onOpenImportSsisDb,
@@ -733,6 +734,7 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     }))
 
     const heatBtn = [...barHost.querySelectorAll('button')].find(b => b.textContent?.includes('Heat Map')) as HTMLButtonElement
+    expect(heatBtn.textContent).toBe('Heat MapSSISDB #1042')
     expect(heatBtn.disabled).toBe(false)
     expect(heatBtn.getAttribute('aria-pressed')).toBe('true')
     act(() => { heatBtn.click() })
@@ -1337,7 +1339,7 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     service.dispose()
   })
 
-  it('allows RunBar Heat Map toggle before, during, and after execution and displays Live badge while streaming', () => {
+  it('allows RunBar Heat Map toggle before, during, and after execution, and a run adds nothing to its button', () => {
     const onToggleHeatMap = vi.fn()
 
     // 1. Before any run (hasPerfMetrics: false) -> button is enabled and toggleable
@@ -1363,7 +1365,7 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     act(() => { preBtn.click() })
     expect(onToggleHeatMap).toHaveBeenCalledTimes(1)
 
-    // 2. During a live run -> displays Live source badge and remains toggleable
+    // 2. During a live run -> remains toggleable; the Timeline has the Live badge, which here would fold the buttons after it
     const liveHost = mount(createElement(RunBar, {
       status: 'running',
       startedAtMs: Date.now() - 1000,
@@ -1375,7 +1377,6 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
       warningCount: 0,
       hasPerfMetrics: true,
       heatMapEnabled: true,
-      perfIsLive: true,
       perfSourceLabel: 'Live',
       onToggleHeatMap,
       onRunPackage: () => {},
@@ -1387,8 +1388,8 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     const liveBtn = [...liveHost.querySelectorAll('button')].find(b => b.textContent?.includes('Heat Map')) as HTMLButtonElement
     expect(liveBtn.disabled).toBe(false)
     expect(liveBtn.getAttribute('aria-pressed')).toBe('true')
-    expect(liveBtn.textContent).toContain('Live')
-    expect(liveBtn.querySelector('.ssis-run-source-badge.is-live')).toBeTruthy()
+    expect(liveBtn.textContent).toBe(preBtn.textContent)
+    expect(liveBtn.title).toContain('Live')
     act(() => { liveBtn.click() })
     expect(onToggleHeatMap).toHaveBeenCalledTimes(2)
   })

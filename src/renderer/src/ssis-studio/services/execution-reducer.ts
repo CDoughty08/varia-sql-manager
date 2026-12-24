@@ -125,6 +125,7 @@ export class SsisExecutionEventReducer {
         scope: snap.scope,
         status: snap.status,
         targetBand: snap.targetBand,
+        ...(snap.targetKind ? { targetKind: snap.targetKind } : {}),
         startedAtMs,
         ...(snap.ssisHostPid !== undefined ? { ssisHostPid: snap.ssisHostPid } : {}),
         ...(snap.scriptProxyPid !== undefined ? { scriptProxyPid: snap.scriptProxyPid } : {}),
@@ -195,7 +196,7 @@ export class SsisExecutionEventReducer {
             skippedMap[id] = 'skipped'
             skippedMap[id.toLowerCase()] = 'skipped'
           }
-          next = { ...base, packageName: event.packageName, scope: event.scope, targetBand: event.targetBand, status: 'running', ssisHostPid: event.ssisHostPid, nodeStatuses: skippedMap }
+          next = { ...base, packageName: event.packageName, scope: event.scope, targetBand: event.targetBand, ...(event.targetKind ? { targetKind: event.targetKind } : {}), status: 'running', ssisHostPid: event.ssisHostPid, nodeStatuses: skippedMap }
           this.ensureLivePerfTracker(event.packageId, event.runId, event.packageName, next.startedAtMs, 'running')
           dirtyPerfPackages.add(event.packageId)
           break
@@ -206,6 +207,7 @@ export class SsisExecutionEventReducer {
             ...base,
             status: 'paused',
             targetBand: event.targetBand,
+            ...(event.targetKind ? { targetKind: event.targetKind } : {}),
             scope: event.scope,
             ssisHostPid: event.ssisHostPid,
             ...(event.scriptProxyPid !== undefined ? { scriptProxyPid: event.scriptProxyPid } : {}),

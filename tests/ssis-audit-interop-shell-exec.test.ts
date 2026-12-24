@@ -1254,7 +1254,6 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     const css = readFileSync(resolve('src/renderer/src/styles.css'), 'utf8')
     expect(css).toContain('button.ssis-exec-filter-btn.is-active:hover:not(:disabled)')
     expect(css).not.toContain('.ssis-shared-script-row .ssis-inline-pill.is-hover-only { display: none; }')
-    expect(css).toContain('.ssis-problems-toolbar { flex: none; display: flex; flex-wrap: wrap;')
     expect(css).toContain('.ssis-vault-confirm-all')
     expect(css).toContain('.ssis-vault-confirm-label')
 

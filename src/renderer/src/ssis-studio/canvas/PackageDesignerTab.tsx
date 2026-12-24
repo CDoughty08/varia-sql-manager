@@ -3497,7 +3497,7 @@ export default function PackageDesignerTab({
       disabledReason={runDisabledReason}
       hasPerfMetrics={!!perfSnapshot}
       heatMapEnabled={heatMapEnabled}
-      perfIsLive={perfSnapshot?.isLive === true}
+      perfImported={perfSnapshot?.source === 'ssisdb'}
       perfSourceLabel={perfSourceLabel}
       onToggleHeatMap={handleToggleHeatMap}
       onOpenImportSsisDb={() => setPerfImportOpen(true)}
@@ -3522,6 +3522,7 @@ export default function PackageDesignerTab({
         ssisHostPid={execState.ssisHostPid}
         scriptProxyPid={execState.scriptProxyPid}
         targetBand={execState.targetBand}
+        targetKind={execState.targetKind}
         message={execState.pauseMessage}
         busy={execActionBusy}
         onResume={runId => { void handleResumeExecution(runId) }}

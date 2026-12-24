@@ -54,6 +54,7 @@ import type {
 import type { SsisDiffMode } from '../../../../shared/ssis-studio/diff'
 import type { SsisPerfSnapshot } from '../../../../shared/ssis-studio/perf'
 import type {
+  SsisExecutionTargetKind,
   SsisExecutionTargetsSnapshot,
   SsisPortabilityReport
 } from '../../../../shared/ssis-studio/portability'
@@ -109,6 +110,7 @@ export interface SsisPackageExecutionState {
   readonly scope: SsisExecutionScope
   readonly status: SsisExecutionStatus
   readonly targetBand?: SsisHostTargetBand
+  readonly targetKind?: SsisExecutionTargetKind
   readonly startedAtMs: number
   readonly finishedAtMs?: number
   readonly elapsedMs?: number

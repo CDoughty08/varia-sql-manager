@@ -15,8 +15,9 @@ import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
 import { SsisDataViewerBufferStore, SsisExecutionService, registerSsisStudioExecutionIpc, type SsisExecutionServiceDeps } from '../src/main/ssis-studio/execution'
 import { buildDataViewerId, ssisDataViewerLimits, type SsisDataViewerColumn, type SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
+import { sqlTypeLabel } from '../src/renderer/src/grid/measure'
 import { selectAll } from '../src/renderer/src/grid/selection'
-import { buildDataViewerMarks, computeViewerDisplayOrder, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
+import { buildDataViewerMarks, computeViewerDisplayOrder, dataViewerDescriptor, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
 import { viewerSampleNote } from '../src/renderer/src/ssis-studio/DataViewerPanel'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
@@ -84,6 +85,26 @@ function viewerSample(
 describe('Data Viewer sorting and output', () => {
   const id = { name: 'ID', dataType: 'DT_I8', lineageId: '1' }
   const text = { name: 'Text', dataType: 'DT_WSTR', lineageId: '2' }
+
+  it('shows the SSIS types in the header and keeps numbers numeric, whichever runner sent them', () => {
+    const sent: [Partial<SsisDataViewerColumn> & { dataType: string }, string, string][] = [
+      [{ dataType: 'DT_I4' }, 'i4', 'decimal'],
+      [{ dataType: 'DT_WSTR', length: 50 }, 'wstr(50)', 'nvarchar'],
+      [{ dataType: 'DT_WSTR(50)', length: 50 }, 'wstr(50)', 'nvarchar'],
+      [{ dataType: 'DT_STR(20, 1252)', length: 20 }, 'str(20)', 'nvarchar'],
+      [{ dataType: 'DT_TEXT(1252)' }, 'text', 'nvarchar'],
+      [{ dataType: 'DT_NUMERIC', precision: 18, scale: 2 }, 'numeric(18,2)', 'decimal'],
+      [{ dataType: 'DT_NUMERIC(18, 2)' }, 'numeric(18,2)', 'decimal'],
+      [{ dataType: 'DT_DECIMAL(4)' }, 'decimal(4)', 'decimal'],
+      [{ dataType: 'DT_BOOL' }, 'bool', 'bit'],
+      [{ dataType: 'DT_DBTIMESTAMP2(7)', scale: 7 }, 'dbtimestamp2', 'nvarchar']
+    ]
+    const descriptor = dataViewerDescriptor(sent.map(([column], i) => ({ name: `C${i}`, lineageId: String(i), ...column })), 0)
+    expect(descriptor.columns.map(sqlTypeLabel)).toEqual(sent.map(([, label]) => label))
+    expect(descriptor.columns.map(column => column.dataType)).toEqual(sent.map(([, , type]) => type))
+    const amount = { name: 'Amount', dataType: 'DT_NUMERIC(18, 2)', lineageId: '3' }
+    expect(computeViewerDisplayOrder([amount], [['10.50'], ['9.75'], ['100.00']], new Map(), [{ column: 0, descending: false }])).toEqual([1, 0, 2])
+  })
 
   it('orders signed and unsigned 64-bit boundaries exactly and exports the displayed order', async () => {
     const keys = [{ column: 0, descending: false }]

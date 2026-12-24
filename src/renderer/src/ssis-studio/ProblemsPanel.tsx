@@ -9,8 +9,10 @@ import type {
 } from '../../../shared/ssis-studio/diagnostics'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
+import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
 export type ProblemSourceFilter = 'all' | SsisDiagnosticSource
@@ -110,7 +112,7 @@ export default function ProblemsPanel({
   }, [combined, severityFilter, sourceFilter, search])
 
   return <div className="ssis-problems-panel" role="region" aria-label={`Problems for ${packageName}`}>
-    <div className="ssis-problems-toolbar">
+    <div className="ssis-problems-toolbar" role="toolbar" aria-label="Problems controls">
       <Segmented id={`${filterId}-severity`} label="Problem severity" scroll value={severityFilter} onChange={next => setSeverityFilter(next as ProblemSeverityFilter)} segments={[
         { value: 'all', label: `All (${counts.total})` },
         { value: 'error', label: `Errors (${counts.errors})` },
@@ -136,6 +138,7 @@ export default function ProblemsPanel({
 
       <button
         type="button"
+        {...overflowItem}
         className="ui-button ssis-run-btn"
         data-control-variant="secondary"
         disabled={linting}
@@ -148,6 +151,7 @@ export default function ProblemsPanel({
 
       <button
         type="button"
+        {...overflowItem}
         className="ui-button ssis-run-btn"
         data-control-variant="secondary"
         disabled={validating || !!validateDisabledReason}
@@ -155,11 +159,12 @@ export default function ProblemsPanel({
         onClick={onValidatePackage}
       >
         <Icon name={validating ? 'loading' : 'verified'} spin={validating} />
-        <span>{validating ? 'Validating…' : 'Validate'}</span>
+        <ReservedLabel text={validating ? 'Validating…' : 'Validate'} options={['Validating…', 'Validate']} />
       </button>
 
       {(validationDiagnostics.length > 0 || !!validationSummary) && onClearValidation && <button
         type="button"
+        {...overflowItem}
         className="ui-button icon-button"
         title="Clear live validation results"
         aria-label="Clear live validation results"
@@ -167,6 +172,7 @@ export default function ProblemsPanel({
       >
         <Icon name="clear-all" />
       </button>}
+      <ToolbarOverflow />
     </div>
 
     {(lintError || validationSummary || truncated || (validationStale && (validationDiagnostics.length > 0 || !!validationSummary))) && <div className="ssis-problems-banners">

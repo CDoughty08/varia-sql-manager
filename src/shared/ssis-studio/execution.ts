@@ -3,6 +3,7 @@
 // Erasable TypeScript so Node type stripping can import it directly in tests.
 import { z } from 'zod'
 import type { SsisHostTargetBand } from '../ssis-host/methods.ts'
+import type { SsisExecutionTargetKind } from './portability.ts'
 
 export const ssisExecutionScopes = ['package', 'container', 'subset'] as const
 export type SsisExecutionScope = typeof ssisExecutionScopes[number]
@@ -134,6 +135,37 @@ export interface SsisDataViewerColumn {
   readonly scale?: number
 }
 
+const numericSsisTypes = new Set([
+  'DT_I1', 'DT_I2', 'DT_I4', 'DT_I8',
+  'DT_UI1', 'DT_UI2', 'DT_UI4', 'DT_UI8',
+  'DT_R4', 'DT_R8', 'DT_CY', 'DT_DECIMAL', 'DT_NUMERIC'
+])
+
+/** A column's SSIS type without its arguments: the .NET runner sends DT_NUMERIC(18, 2), Varia.SsisHost DT_NUMERIC and its precision. */
+export function ssisBaseType(dataType: string): string {
+  return dataType.split('(', 1)[0]!.trim().toUpperCase()
+}
+
+export function isNumericSsisDataType(dataType: string): boolean {
+  return numericSsisTypes.has(ssisBaseType(dataType))
+}
+
+/** A Data Viewer column's type as the Data Flow designer writes it: i4, wstr(50), numeric(18,2). */
+export function ssisColumnTypeLabel({ dataType, length, precision, scale }: Pick<SsisDataViewerColumn, 'dataType' | 'length' | 'precision' | 'scale'>): string {
+  const base = ssisBaseType(dataType), name = base.replace(/^DT_/, '').toLowerCase()
+  const sent = /\(([^)]*)\)/.exec(dataType)?.[1]?.split(',').map(part => part.trim()).filter(Boolean) ?? []
+  // A code page (str, text) is not part of the short name.
+  if (base === 'DT_STR' || base === 'DT_WSTR' || base === 'DT_BYTES') {
+    const size = sent[0] ?? (length ? String(length) : undefined)
+    return size ? `${name}(${size})` : name
+  }
+  if (base === 'DT_NUMERIC') {
+    const size = sent.length > 0 ? sent.join(',') : precision ? `${precision},${scale ?? 0}` : undefined
+    return size ? `${name}(${size})` : name
+  }
+  return base === 'DT_DECIMAL' && (sent[0] ?? scale) !== undefined ? `${name}(${sent[0] ?? scale})` : name
+}
+
 export interface SsisDataViewerControlInput {
   readonly runId: string
   readonly viewerId: string
@@ -233,6 +265,7 @@ export type SsisExecutionEvent =
       readonly packageName: string
       readonly scope: SsisExecutionScope
       readonly targetBand: SsisHostTargetBand
+      readonly targetKind?: SsisExecutionTargetKind
       readonly ssisHostPid: number
       readonly skippedExecutableIds: readonly string[]
     }
@@ -243,6 +276,7 @@ export type SsisExecutionEvent =
       readonly ssisHostPid: number
       readonly scriptProxyPid?: number
       readonly targetBand: SsisHostTargetBand
+      readonly targetKind?: SsisExecutionTargetKind
       readonly scope: SsisExecutionScope
       readonly message: string
     }
@@ -382,6 +416,8 @@ export interface SsisActiveExecutionSnapshot {
   readonly scope: SsisExecutionScope
   readonly status: SsisExecutionStatus
   readonly targetBand: SsisHostTargetBand
+  /** The kind of target this run started on, which stays the same when another target is picked during it. */
+  readonly targetKind?: SsisExecutionTargetKind
   readonly startedAt: string
   readonly ssisHostPid?: number
   readonly scriptProxyPid?: number

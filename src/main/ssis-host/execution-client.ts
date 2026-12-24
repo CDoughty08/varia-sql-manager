@@ -25,6 +25,7 @@ import {
   type SsisStartExecutionResult,
   type SsisStopExecutionResult
 } from '../../shared/ssis-studio/execution.ts'
+import type { SsisExecutionTargetKind } from '../../shared/ssis-studio/portability.ts'
 import type { SsisHostRequestOptions } from './supervisor'
 
 /**
@@ -82,6 +83,7 @@ export interface HostExecutionStartParams {
   readonly pauseAtStart?: boolean
   readonly workspaceRoot?: string
   readonly targetId?: string
+  readonly targetKind?: SsisExecutionTargetKind
   readonly hybridMode?: {
     readonly remoteHostLabel: string
     readonly remoteTargetNodeIds: readonly string[]
@@ -394,6 +396,7 @@ export class SsisHostExecutionClient {
           scope: params.scope,
           status: 'starting',
           targetBand: effectiveBand,
+          ...(params.targetKind ? { targetKind: params.targetKind } : {}),
           startedAt: new Date().toISOString()
         },
         stopping: false,
@@ -709,6 +712,7 @@ export class SsisHostExecutionClient {
           packageName: entry.snapshot.packageName,
           scope: ev.scope,
           targetBand: ev.targetBand,
+          ...(entry.snapshot.targetKind ? { targetKind: entry.snapshot.targetKind } : {}),
           ssisHostPid: ev.ssisHostPid,
           skippedExecutableIds: ev.skippedExecutableIds ?? []
         })
@@ -729,6 +733,7 @@ export class SsisHostExecutionClient {
           ssisHostPid: ev.ssisHostPid,
           ...(ev.scriptProxyPid !== undefined ? { scriptProxyPid: ev.scriptProxyPid } : {}),
           targetBand: ev.targetBand,
+          ...(entry.snapshot.targetKind ? { targetKind: entry.snapshot.targetKind } : {}),
           scope: ev.scope,
           message: ev.message
         })

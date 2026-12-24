@@ -280,6 +280,41 @@ describe('designer layout rules', () => {
     expect(inContainer('ssis-params (max-width: 419px)')).toContain('flex-wrap: wrap;')
   })
 
+  it('keeps the bars of the Output, Problems and Timeline tabs and of the Data Viewers one row of one height', () => {
+    const row = rule('.ssis-exec-log-toolbar, .ssis-problems-toolbar, .ssis-gantt-summary, .ssis-dv-bar')
+    expect(row).toContain('flex-wrap: nowrap;')
+    expect(row).toMatch(/[^-]height: 34px;/)
+    expect(row).not.toContain('overflow')
+    // Name, bar and the actions that fold; what is not listed never does.
+    for (const [file, bar, folding] of [
+      ['ExecutionOutputLog', 'ssis-exec-log-toolbar', ['Expand all groups', 'Collapse all groups', 'Copy visible execution output', 'Clear execution output']],
+      ['ProblemsPanel', 'ssis-problems-toolbar', ['Re-lint', "'Validate'}", 'Clear live validation results']],
+      ['ExecutionTimelineDock', 'ssis-gantt-summary', ['>Critical Path<', '>Heat Map<', '>Import<', 'Clear performance telemetry']],
+      ['DataViewerPanel', 'ssis-dv-bar', ['>Next Buffer<', '>Detach<', 'Find in Data Viewer"', '>Transpose<', "'Export'}"]]
+    ] as const) {
+      const source = readFileSync(`src/renderer/src/ssis-studio/${file}.tsx`, 'utf8'), from = source.indexOf(`className="${bar}"`)
+      const body = source.slice(from, source.indexOf('\n    </div>', from))
+      expect(body.slice(0, body.indexOf('>')), bar).toContain('role="toolbar"')
+      expect(body, bar).toContain('<ToolbarOverflow />')
+      const buttons = body.split('<button').slice(1).filter(button => button.includes('{...overflowItem}'))
+      expect(buttons.length, bar).toBe(folding.length)
+      for (const [index, text] of folding.entries()) expect(buttons[index], text).toContain(text)
+    }
+  })
+
+  it('starts a run without folding a button of the Run Bar', () => {
+    const source = readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')
+    const at = (text: string) => { const index = source.indexOf(text); expect(index, text).toBeGreaterThan(0); return index }
+    const selected = at('>Run Selected<'), stop = at('ssis-stop-btn')
+    expect(source.slice(selected, stop).match(/<button/g)).toHaveLength(1)
+    expect(stop).toBeLessThan(at('>Pause at Start<'))
+    expect(source).toContain('<ReservedLabel text={runStatusLabels[status]} options={allRunStatusLabels} />')
+  })
+
+  it('wraps the text of the connection cards of a remote host', () => {
+    expect(css.match(/\n\.ssis-rhost-mode-card \{([^}]*)\}/)?.[1]).toMatch(/min-width: 0;[^]*white-space: normal;/)
+  })
+
   it('keeps the traced column and the button that ends the trace on a small canvas', () => {
     expect(rule('.ssis-df-lineage-hud-col, .ssis-df-lineage-hud-type')).toMatch(/min-width: 0;.*text-overflow: ellipsis; white-space: nowrap;/)
     expect(rule('.ssis-df-lineage-hud > :is(.ssis-pill, .ssis-hud-btn)')).toContain('flex: none;')

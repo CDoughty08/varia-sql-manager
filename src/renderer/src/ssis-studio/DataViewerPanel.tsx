@@ -14,10 +14,12 @@ import {
 } from '../../../shared/ssis-studio/execution'
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
+import ReservedLabel from '../kit/ReservedLabel'
 import ResizableDock from '../kit/ResizableDock'
 import SearchField from '../kit/SearchField'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
+import ToolbarOverflow, { overflowItem, overflowText } from './ToolbarOverflow'
 import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
 
 export interface SsisLiveDataViewerState {
@@ -345,10 +347,12 @@ export default function DataViewerPanel({
           Iter #{activeLive.iterationIndex}
         </span>}
 
-        {activeLive && <span className="ssis-dv-metrics" data-testid="ssis-dv-metrics">
+        {activeLive && <span {...overflowText} className="ssis-dv-metrics" data-testid="ssis-dv-metrics">
           {activeLive.rows.length.toLocaleString()} shown / {activeLive.totalRowsSeen.toLocaleString()} seen · {activeLive.columns.length} cols
         </span>}
 
+        {/* The counts grow into this space, so the buttons stay where they are while rows arrive. */}
+        <div className="ssis-bar-spacer" />
         <span className="ssis-bar-sep" aria-hidden="true" />
 
         <button
@@ -360,11 +364,12 @@ export default function DataViewerPanel({
           onClick={() => { void handleControlAction(isPaused ? 'resume' : 'pause') }}
         >
           <Icon name={isPaused ? 'play' : 'debug-pause'} />
-          <span>{isPaused ? 'Resume' : 'Pause'}</span>
+          <ReservedLabel text={isPaused ? 'Resume' : 'Pause'} options={['Resume', 'Pause']} />
         </button>
 
         <button
           type="button"
+          {...overflowItem}
           className="ui-button ssis-dv-btn"
           data-control-variant="secondary"
           disabled={!canControl || controlBusy || !isPaused}
@@ -377,6 +382,7 @@ export default function DataViewerPanel({
 
         <button
           type="button"
+          {...overflowItem}
           className="ui-button ssis-dv-btn"
           data-control-variant="secondary"
           disabled={controlBusy || (!canControl && !onDetachAttachedSpec)}
@@ -397,6 +403,7 @@ export default function DataViewerPanel({
 
         <button
           type="button"
+          {...overflowItem}
           className={`ui-button icon-button${findOpen ? ' is-pressed' : ''}`}
           aria-pressed={findOpen}
           title="Find in Data Viewer (Ctrl+F)"
@@ -411,6 +418,7 @@ export default function DataViewerPanel({
 
         <button
           type="button"
+          {...overflowItem}
           className={`ui-button ssis-dv-btn${transposed ? ' is-pressed' : ''}`}
           data-control-variant="secondary"
           aria-pressed={transposed}
@@ -434,6 +442,7 @@ export default function DataViewerPanel({
           </select>
           <button
             type="button"
+            {...overflowItem}
             className="ui-button ssis-dv-btn"
             data-control-variant="secondary"
             disabled={!hasBufferedData || exportBusy}
@@ -441,12 +450,13 @@ export default function DataViewerPanel({
             onClick={() => setExportConfirmViewerId(prev => prev === activeEntry.viewerId ? null : activeEntry.viewerId)}
           >
             <Icon name={exportBusy ? 'loading' : 'export'} spin={exportBusy} />
-            <span>{exportBusy ? 'Exporting…' : 'Export'}</span>
+            <ReservedLabel text={exportBusy ? 'Exporting…' : 'Export'} options={['Exporting…', 'Export']} />
           </button>
         </div>
       </>}
 
-      <div className="ssis-bar-spacer" />
+      {!activeEntry && <div className="ssis-bar-spacer" />}
+      <ToolbarOverflow />
 
       <button
         type="button"

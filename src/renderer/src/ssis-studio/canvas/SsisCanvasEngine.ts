@@ -56,6 +56,7 @@ import {
   lineageDims,
   componentsInMarquee,
   hitTestDataFlowScene,
+  placePathPill,
   type DataFlowHitTarget,
   type DataFlowScene,
   type PlacedDataFlowComponent,
@@ -188,6 +189,8 @@ export class SsisCanvasEngine {
   private readonly toned = new Map<string, TextStyle>()
   private readonly fitted = new Map<string, string>()
   private readonly measured = new Map<string, number>()
+  /** Where the drawn paths' pills are, in world coordinates. */
+  private readonly pathPills = new Map<string, Rect>()
   private readonly ascents = new Map<string, number>()
   private pool?: LabelPool<Text>
   private readonly iconTextures = new ComponentIconTextureCache({
@@ -616,7 +619,7 @@ export class SsisCanvasEngine {
   hitTestDataFlowClient(clientX: number, clientY: number): DataFlowHitTarget {
     if (!this.options.dataFlow) return { kind: 'canvas' }
     const world = this.clientToWorld(clientX, clientY)
-    return hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+    return hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y, this.pathPills)
   }
 
   private zoomAbout(screenX: number, screenY: number, factor: number): void {
@@ -763,7 +766,7 @@ export class SsisCanvasEngine {
 
   private onDataFlowPointerDown(event: PointerEvent, world: Point, press: ReturnType<typeof pressButton>): void {
     const df = this.options.dataFlow!
-    const hit = hitTestDataFlowScene(df.scene, world.x, world.y)
+    const hit = hitTestDataFlowScene(df.scene, world.x, world.y, this.pathPills)
 
     if (press === 'secondary') {
       if (hit.kind === 'component' || hit.kind === 'columnPill' || hit.kind === 'port') {
@@ -866,7 +869,7 @@ export class SsisCanvasEngine {
       const world = this.clientToWorld(event.clientX, event.clientY)
       let over: string | null = null
       if (this.options.dataFlow) {
-        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y, this.pathPills)
         if ((hit.kind === 'component' || hit.kind === 'port' || hit.kind === 'columnPill') && hit.componentId !== this.connectDrag.fromNodeId) {
           const targetComp = this.options.dataFlow.scene.componentById.get(hit.componentId)
           if (targetComp && targetComp.inputPort) over = targetComp.id
@@ -925,7 +928,7 @@ export class SsisCanvasEngine {
     if (!event.buttons && event.pointerType !== 'touch') {
       const world = this.clientToWorld(event.clientX, event.clientY)
       if (this.options.dataFlow) {
-        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y, this.pathPills)
         const nextNode = hit.kind === 'component' ? hit.componentId : (hit.kind === 'columnPill' ? hit.componentId : null)
         const nextConstraint = hit.kind === 'path' ? hit.pathId : null
         const nextPort = hit.kind === 'port' ? { nodeId: hit.componentId, port: hit.port } : null
@@ -1100,7 +1103,7 @@ export class SsisCanvasEngine {
   private onDoubleClick = (event: MouseEvent) => {
     const world = this.clientToWorld(event.clientX, event.clientY)
     if (this.options.dataFlow) {
-      const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+      const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y, this.pathPills)
       if (hit.kind === 'component') this.options.dataFlow.onDoubleClickComponent(hit.componentId)
       return
     }
@@ -1677,6 +1680,7 @@ export class SsisCanvasEngine {
   ): void {
     const df = this.options.dataFlow!
     const lineageSets = buildLineageHighlightSets(df.activeLineage)
+    this.pathPills.clear()
 
     // 0. Read-only SSDT <AnnotationLayout> notes (behind paths & component cards, L-01)
     if (df.scene.annotations && df.scene.annotations.length > 0) {
@@ -1760,7 +1764,7 @@ export class SsisCanvasEngine {
     const liveRowCount = this.resolvePathRowCount(edge)
     const hasViewer = this.hasViewer(edge)
     const pillText = hasViewer
-      ? (liveRowCount ? `Data Viewer · ${liveRowCount.rows.toLocaleString()} rows` : 'Data Viewer')
+      ? (liveRowCount ? `${liveRowCount.rows.toLocaleString()} rows` : 'Data Viewer')
       : liveRowCount
         ? `${liveRowCount.rows.toLocaleString()} rows`
         : edge.badgeText
@@ -1771,14 +1775,19 @@ export class SsisCanvasEngine {
       const style = this.styled(this.styles.badge, liveColor ?? (lit || selected ? c.textAccent : (isErr ? c.error : c.muted)))
       const bw = Math.ceil(this.measure(pillText, style)) + (hasViewer ? 26 : 14)
       const bh = 18
-      const bx = edge.mid.x - bw / 2
-      const by = edge.mid.y - bh / 2
+      const pill = placePathPill(this.options.dataFlow!.scene.components, edge.mid, bw, bh, this.pathPills.values())
+      this.pathPills.set(edge.id, pill)
+      const { x: bx, y: by } = pill, middle = by + bh / 2
+      if (middle !== edge.mid.y) {
+        // A stem from the path, so a pill beside other paths still says which one it is about.
+        g.moveTo(edge.mid.x, edge.mid.y).lineTo(edge.mid.x, middle < edge.mid.y ? by + bh : by).stroke({ color: liveColor ?? color, width: 1, alpha: dimmed ? 0.16 : 0.6 })
+      }
       g.roundRect(bx, by, bw, bh, 9)
         .fill({ color: hasViewer ? c.accentSurface : liveRowCount ? (liveRowCount.active ? c.accentSurface : c.overlay) : (lit || selected ? c.accentSurface : c.overlay), alpha: dimmed ? 0.24 : 0.96 })
         .stroke({ color: liveColor ?? (lit || selected ? color : (isErr ? c.error : c.borderStrong)), width: hasViewer || liveRowCount || lit || selected ? 1.5 : 1, alpha: dimmed ? 0.24 : 0.95 })
       if (hasViewer) {
-        // Crisp 6px indicator dot for attached Data Viewer badge
-        g.circle(bx + 10, edge.mid.y, 3).fill({ color: c.accent, alpha: dimmed ? 0.24 : 1 })
+        // The dot says that the path has a Data Viewer once the pill shows its rows.
+        g.circle(bx + 10, middle, 3).fill({ color: c.accent, alpha: dimmed ? 0.24 : 1 })
         putLabel(`dfb:${edge.id}`, pillText, edge.mid.x + 5, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
       } else {
         putLabel(`dfb:${edge.id}`, pillText, edge.mid.x, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)

@@ -491,6 +491,36 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     expect(onStop).toHaveBeenCalledWith('run-42')
   })
 
+  it.each([
+    [undefined, 'Varia.SsisHost (net48 · 16.0):'],
+    ['localWindows', 'Varia.SsisHost (net48 · 16.0):'],
+    ['remoteWindows', 'Varia.SsisHost (net48 · 16.0, on the remote host):'],
+    ['localCrossPlatform', 'Varia.Ssis.Runner (.NET):'],
+    ['hybridSplit', 'Varia.Ssis.Runner (.NET):']
+  ] as const)('names the process a %s run is paused in', (targetKind, label) => {
+    mountUi(createElement(AttachDebuggerBanner, { runId: 'run-42', ssisHostPid: 18492, targetBand: '16.0', targetKind, onResume: vi.fn(), onStop: vi.fn() }))
+    const group = [...document.body.querySelectorAll('.ssis-attach-pid-group')].at(-1)!
+    expect(group.querySelector('.ssis-attach-pid-label')?.textContent).toBe(label)
+    expect(group.querySelector('button')?.title).toContain(`Copy ${label.split(' ')[0]} PID`)
+  })
+
+  it('keeps every element of the Run Bar through a run, so nothing appears beside Stop', () => {
+    const noop = () => {}
+    const bar = (status: 'idle' | 'running' | 'failed') => {
+      const host = mountUi(createElement(RunBar, {
+        status, ...(status === 'idle' ? {} : { startedAtMs: Date.now() - 4200, elapsedMs: 4200 }), selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 0, warningCount: 0,
+        hasPerfMetrics: status !== 'idle', perfSourceLabel: status === 'idle' ? undefined : 'Live', onToggleHeatMap: noop, onToggleTimeline: noop,
+        onRunPackage: noop, onRunSelected: noop, onTogglePauseAtStart: noop, onStop: noop, onToggleOutput: noop
+      }))
+      const row = host.querySelector('.ssis-studio-run-bar')!
+      return { parts: [...row.children].map(part => part.tagName + (part.getAttribute('aria-label') ?? '') + part.querySelectorAll('span').length), reserved: [...row.querySelectorAll('.ssis-run-status-chip [data-reserve]')].map(part => part.getAttribute('data-reserve')) }
+    }
+    const idle = bar('idle')
+    expect(idle.reserved).toEqual(['Idle', 'Starting', 'Paused', 'Running', 'Succeeded', 'Failed', 'Canceled'])
+    expect(bar('running')).toEqual(idle)
+    expect(bar('failed')).toEqual(idle)
+  })
+
   it('shows one Paused chip in the Run Bar, in the status place', () => {
     const noop = () => {}
     const host = mountUi(createElement(RunBar, {

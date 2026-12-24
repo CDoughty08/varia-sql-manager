@@ -33,6 +33,16 @@ function overflows(bar: HTMLElement): boolean {
   return contentEnd(bar, view) > bar.getBoundingClientRect().right - px(style.borderRightWidth) - px(style.paddingRight) + 0.5
 }
 
+/** Takes marked texts out that have less than a word's room, the narrowest first, as each one gives its room to the rest. */
+function dropShortTexts(bar: HTMLElement): void {
+  const texts = [...bar.querySelectorAll<HTMLElement>('[data-overflow-text]')].filter(text => text.closest('[role="toolbar"], [data-overflow-toolbar]') === bar)
+  for (;;) {
+    const short = texts.filter(text => !text.hasAttribute(overflowedAttribute) && text.clientWidth < Math.min(text.scrollWidth, shortestText))
+    if (short.length === 0) return
+    short.reduce((least, text) => text.clientWidth <= least.clientWidth ? text : least).setAttribute(overflowedAttribute, '')
+  }
+}
+
 /**
  * Folds the toolbar's marked buttons (`overflowItem`) into a More actions menu, last first, until the rest and the More
  * actions button fit its width; unmarked content (selects, search boxes, status chips) never folds. A folded button
@@ -49,9 +59,7 @@ export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[]
   const slot = [...bar.querySelectorAll<HTMLElement>('[data-overflow-trigger]')].find(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar) ?? bar
   const trigger = slot === bar ? null : slot.querySelector<HTMLElement>(':scope > button')
   if (trigger && !keepTrigger) trigger.style.display = 'none'
-  for (const text of bar.querySelectorAll<HTMLElement>('[data-overflow-text]')) {
-    if (text.closest('[role="toolbar"], [data-overflow-toolbar]') === bar && text.clientWidth < Math.min(text.scrollWidth, shortestText)) text.setAttribute(overflowedAttribute, '')
-  }
+  dropShortTexts(bar)
   const fits = !overflows(bar)
   if (trigger) trigger.style.display = ''
   const folded: HTMLElement[] = []
@@ -66,6 +74,8 @@ export function fitToolbar(bar: HTMLElement, keepTrigger = false): HTMLElement[]
     items[index]!.setAttribute(overflowedAttribute, '')
     folded.unshift(items[index]!)
   }
+  // A toolbar may keep its texts whole until every button is folded.
+  if (folded.length === items.length) dropShortTexts(bar)
   probe?.remove()
   return folded
 }

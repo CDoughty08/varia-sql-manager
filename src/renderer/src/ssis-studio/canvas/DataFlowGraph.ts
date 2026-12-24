@@ -737,7 +737,34 @@ export function buildDataFlowScene(
   return { components: placedComponents, componentById, paths: placedPaths, pathById, nonErrorOutCountBySource, annotations: placedAnnotations, bounds }
 }
 
-export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, worldY: number): DataFlowHitTarget {
+const PATH_PILL_GAP = 6
+const overlapsRect = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+
+/**
+ * Where a path's pill of `width` by `height` goes: on the middle of the path, or, where it would cover a component there,
+ * clear above or below the components, whichever is nearer. `taken` are the pills placed before it, which a moved pill
+ * keeps clear of too.
+ */
+export function placePathPill(components: readonly Rect[], mid: Point, width: number, height: number, taken: Iterable<Rect> = []): Rect {
+  const x = mid.x - width / 2, onPath: Rect = { x, y: mid.y - height / 2, width, height }
+  if (!components.some(component => overlapsRect(component, onPath))) return onPath
+  const obstacles = [...components, ...taken].filter(item => item.x < x + width && x < item.x + item.width)
+  const clear = (up: boolean): Rect => {
+    let rect = onPath
+    // Each step passes at least one obstacle for good, as it only ever moves one way.
+    for (let step = 0; step <= obstacles.length; step++) {
+      const hit = obstacles.find(item => overlapsRect(item, rect))
+      if (!hit) break
+      rect = { ...rect, y: up ? hit.y - PATH_PILL_GAP - height : hit.y + hit.height + PATH_PILL_GAP }
+    }
+    return rect
+  }
+  const above = clear(true), below = clear(false)
+  return onPath.y - above.y <= below.y - onPath.y ? above : below
+}
+
+/** `pills`: where the canvas drew the paths' pills, for those it drew. */
+export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, worldY: number, pills?: ReadonlyMap<string, Rect>): DataFlowHitTarget {
   // 1. Column pills (bbox-rejected per component before scanning pills, M-07)
   for (let i = scene.components.length - 1; i >= 0; i--) {
     const comp = scene.components[i]!
@@ -794,6 +821,11 @@ export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, world
   // 4. Paths (midpoint pill box hit-test + bbox-rejected cubic Bézier polyline hit-test, M-07)
   for (let i = scene.paths.length - 1; i >= 0; i--) {
     const edge = scene.paths[i]!
+    const pill = pills?.get(edge.id)
+    if (pill) {
+      if (worldX >= pill.x && worldX <= pill.x + pill.width && worldY >= pill.y - 4 && worldY <= pill.y + pill.height + 4) return { kind: 'path', pathId: edge.id }
+      continue
+    }
     const pillHalfW = edge.badgeText ? Math.max(38, Math.ceil(edge.badgeText.length * 3.8) + 18) : 34
     if (Math.abs(worldX - edge.mid.x) <= pillHalfW && Math.abs(worldY - edge.mid.y) <= 13) {
       return { kind: 'path', pathId: edge.id }

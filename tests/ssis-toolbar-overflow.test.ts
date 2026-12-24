@@ -78,6 +78,16 @@ describe('SSIS toolbar overflow', () => {
     }
   })
 
+  it('takes a text that is cut to less than a word away once every button is folded', () => {
+    const bar = toolbar(150, '<span data-overflow-text>Total</span><span data-overflow-text>Rows</span><button data-overflow-item>A</button>')
+    const texts = [...bar.querySelectorAll<HTMLElement>('[data-overflow-text]')]
+    // Whole while a button is shown, then the second one gives way.
+    const room = (index: number) => bar.querySelector('button')!.hasAttribute('data-overflowed') && index === 1 ? 20 : 100
+    texts.forEach((text, index) => { Object.defineProperty(text, 'clientWidth', { get: () => room(index) }); Object.defineProperty(text, 'scrollWidth', { get: () => 100 }) })
+    fitToolbar(bar)
+    expect(texts.map(text => text.hasAttribute('data-overflowed'))).toEqual([false, true])
+  })
+
   it('never folds unmarked content', () => {
     const bar = toolbar(100, '<select></select><input><button>Save</button>')
     expect(fitToolbar(bar)).toEqual([])

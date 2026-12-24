@@ -17,8 +17,10 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
+import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
+import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 
 export type OutputFilter = 'all' | 'error' | 'warning' | 'info' | 'rows'
 export type OutputViewMode = 'grouped' | 'flat'
@@ -908,6 +910,7 @@ export default function ExecutionOutputLog({
       {viewMode === 'grouped' && <>
         <button
           type="button"
+          {...overflowItem}
           className="ui-button icon-button ssis-exec-tool-icon"
           title="Expand all task groups"
           aria-label="Expand all groups"
@@ -918,6 +921,7 @@ export default function ExecutionOutputLog({
         </button>
         <button
           type="button"
+          {...overflowItem}
           className="ui-button icon-button ssis-exec-tool-icon"
           title="Collapse all task groups"
           aria-label="Collapse all groups"
@@ -998,11 +1002,12 @@ export default function ExecutionOutputLog({
         onClick={handleToggleFollow}
       >
         <Icon name={follow ? 'pinned' : 'arrow-down'} />
-        <span>{follow ? 'Follow' : 'Jump to latest'}</span>
+        <ReservedLabel text={follow ? 'Follow' : 'Jump to latest'} options={['Follow', 'Jump to latest']} />
       </button>
 
       <button
         type="button"
+        {...overflowItem}
         className={`ssis-exec-action-btn${copiedAll ? ' is-copied' : ''}`}
         title="Copy all visible execution output (tab-separated)"
         aria-label={copiedAll ? 'Copied visible execution output' : 'Copy visible execution output'}
@@ -1010,11 +1015,12 @@ export default function ExecutionOutputLog({
         onClick={() => { void handleCopyVisible() }}
       >
         <Icon name={copiedAll ? 'check' : 'copy'} />
-        <span>{copiedAll ? 'Copied' : 'Copy'}</span>
+        <ReservedLabel text={copiedAll ? 'Copied' : 'Copy'} options={['Copied', 'Copy']} />
       </button>
 
       <button
         type="button"
+        {...overflowItem}
         className="ui-button icon-button ssis-exec-tool-icon"
         title="Clear execution output"
         aria-label="Clear execution output"
@@ -1023,6 +1029,7 @@ export default function ExecutionOutputLog({
       >
         <Icon name="clear-all" />
       </button>
+      <ToolbarOverflow />
     </div>
 
     <div
@@ -1035,7 +1042,7 @@ export default function ExecutionOutputLog({
       {droppedCount > 0 && <div className="ssis-exec-log-row is-warning">
         <span className="ssis-exec-log-ts">--:--:--</span>
         <span className="ssis-exec-log-lvl">WARN</span>
-        <span className="ssis-exec-log-src">Varia.SsisHost</span>
+        <span className="ssis-exec-log-src">Varia</span>
         <span className="ssis-exec-log-msg">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</span>
       </div>}
 
