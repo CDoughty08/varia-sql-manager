@@ -296,8 +296,8 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
         })}
       </div>
       <div className="time-picker-footer">
-        <button type="button" onClick={() => close(false, true)}>Cancel</button>
         <button type="button" className="primary" onClick={() => close(true, true)}>Set</button>
+        <button type="button" onClick={() => close(false, true)}>Cancel</button>
       </div>
     </div>, picker.layer)}
   </span>

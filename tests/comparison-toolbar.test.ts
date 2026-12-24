@@ -49,7 +49,7 @@ async function fixture() {
   const workbench = {
     results, compare, settings, commands, keybindings,
     documents: { getSnapshot: () => ({ activeId: 't1' }), get: () => ({ kind: 'sql' }) },
-    queries: { executionVersion: () => 1 }, output: { onScreen: () => true, get: () => ({ shown: true, view: 'results' }), root: () => undefined }
+    queries: { executionVersion: () => 1 }, output: { subscribe: () => () => {}, getSnapshot: () => 0, onScreen: () => true, get: () => ({ shown: true, view: 'results' }), root: () => undefined }
   } as unknown as Workbench
   const container = document.createElement('div')
   document.body.append(container)
@@ -159,7 +159,7 @@ describe('a comparison\'s toolbar', () => {
       await act(async () => { view.compare.cancelChange('t1', view.slot().key); await change })
       said.push(region().textContent ?? '')
     }
-    expect(said.map(text => text.trim())).toEqual(['The change was cancelled.', 'The change was cancelled.'])
+    expect(said.map(text => text.trim())).toEqual(['The change was canceled.', 'The change was canceled.'])
     expect(said[0]).not.toBe(said[1])
     mount(2)
     expect(region().textContent).toBe('')

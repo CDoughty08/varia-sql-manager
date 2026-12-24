@@ -19,6 +19,8 @@ import PropertyField from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { formatCount } from '../results/status'
 import { freshEnterOnly } from './CatalogPanel'
 import { samePackage, unconfirmedStartMessage } from './launch-outcome'
@@ -135,8 +137,7 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
   if (regular.length === 0) return <EmptyState icon="symbol-parameter" title="No parameters" detail="This package and its project declare no regular parameters." />
   return <div className="ssis-exec-panel" ref={root}>
     <div className="ssis-exec-toolbar" style={{ '--ssis-exec-count': `${formatCount(regular.length).length}ch` } as CSSProperties}>
-      <input type="text" className="property-input ssis-exec-search" placeholder="Filter parameters…" aria-label="Filter parameters" spellCheck={false}
-        value={search} onChange={event => setSearch(event.target.value)} />
+      <SearchField className="ssis-exec-search" placeholder="Filter parameters…" label="Filter parameters" spellCheck={false} value={search} onChange={setSearch} />
       <Chip label="Overridden only" count={overrideCount} pressed={overriddenOnly} onToggle={() => setOverriddenOnly(!overriddenOnly)} />
       <button type="button" className="ssis-tool" disabled={state.executing || (overrideCount === 0 && regularPendingSecretKeys.length === 0)} onClick={resetRegular}><Icon name="discard" />Reset overrides</button>
     </div>
@@ -381,7 +382,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
                 return <tr key={row.id} data-missing={needsSecret ? true : undefined}>
                 <td>
                   <input type="text" className="property-input ssis-exec-input" spellCheck={false} maxLength={ssisLimits.propertyPath} disabled={state.executing}
-                    placeholder="\Package\..." aria-label="Property path" value={row.path}
+                    placeholder="\Package\…" aria-label="Property path" value={row.path}
                     onChange={event => service.updatePropertyOverride(state.id, row.id, { path: event.target.value })} />
                 </td>
                 <td>
@@ -626,10 +627,10 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
               onClick={() => setWarning(pending.requestId)}>Prepare another execution…</button>
           </>}
           {warn && <>
-            <button type="button" className="ssis-tool" onClick={() => setWarning(undefined)}>Go back</button>
             <button type="button" className="ssis-tool" disabled={state.disconnected} onClick={prepare}>
               {pending ? 'Discard values and prepare' : 'Leave start unconfirmed'}
             </button>
+            <button type="button" className="ssis-tool" onClick={() => setWarning(undefined)}>Go back</button>
           </>}
           {state.lastExecutionId && <button type="button" className="primary" disabled={state.disconnected}
             onClick={() => openRun(state.lastExecutionId)}>View run</button>}
@@ -647,7 +648,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
 
   const cancelled = state.executeError?.cancelledByUser
   const headerState = state.executeError ? <span ref={status} role={cancelled ? 'status' : 'alert'} tabIndex={-1} data-launch-status="true">
-    <StatusPill tone={cancelled ? 'neutral' : 'critical'} label={cancelled ? 'Start cancelled' : 'Start failed'} title={state.executeError.message} /></span>
+    <StatusPill tone={cancelled ? 'neutral' : 'critical'} label={cancelled ? 'Start canceled' : 'Start failed'} title={state.executeError.message} /></span>
     : state.loading ? <StatusPill tone="running" label={model ? 'Refreshing' : 'Loading'} />
     : state.gone ? <StatusPill tone="critical" label={state.error?.code === 'CATALOG_MISSING' ? 'Catalog missing' : 'Not found'} title={state.error?.message} />
     : state.disconnected ? <StatusPill tone="warning" label="Disconnected" />
@@ -801,10 +802,10 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
         </label>
       </div>
 
-      <div className="ssis-view-switch ssis-exec-tabs" role="tablist" aria-label="Execute Package sections">
-        {tabs.map(tab => <button key={tab.id} type="button" role="tab" aria-selected={state.activeTab === tab.id}
+      <div className="ssis-exec-tabs" role="tablist" aria-label="Execute Package sections">
+        {tabs.map(tab => <button key={tab.id} type="button" role="tab" className="page-tab" aria-selected={state.activeTab === tab.id}
           onClick={() => service.setActiveTab(documentId, tab.id)}>
-          <span className="ssis-view-label" data-label={tab.label}>{tab.label}</span>{tab.count !== undefined && <span className="chip-count">{tab.count}</span>}
+          <TabLabel text={tab.label} />{tab.count !== undefined && <span className="chip-count">{tab.count}</span>}
         </button>)}
       </div>
 

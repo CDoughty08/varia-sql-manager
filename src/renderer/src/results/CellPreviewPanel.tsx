@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import type { PreviewOptions, TargetCell } from './CellPreviews'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isElement } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
+import { lineNumberChars } from '../editor/text-ops'
 import { kindInfo } from '../documents'
 import { peekEditorContextKey } from '../explorer/peek-editor'
 import { gridLimits as g } from '../grid/constants'
@@ -12,7 +13,9 @@ import { sqlTypeLabel } from '../grid/measure'
 import { beginCopy } from '../grid/copy-generation'
 import type { GridSelection } from '../grid/selection'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import { SplitSash } from '../kit/ResizableSplit'
+import Segmented from '../kit/Segmented'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
@@ -22,8 +25,8 @@ import {
 import { PreviewSlot } from './PreviewPool'
 import { entryOf, type EntryKey, type TabResults } from './ResultsService'
 import { formatCount, plural, truncationLimitFor } from './status'
+import { useGridSetting } from './useGridSetting'
 
-const widthSaveDelay = 300
 const languageLabels: Readonly<Record<ResolvedPreviewLanguage, string>> = { json: 'JSON', xml: 'XML', sql: 'SQL', plaintext: 'Plain Text' }
 
 function selectionSignature(entry: EntryKey | undefined, selection: GridSelection | undefined): string {
@@ -204,12 +207,16 @@ function usePreviewRoom(panel: { current: HTMLElement | null }, paneVisible: boo
   return room
 }
 
+/** The narrow panel's line number column has room for three digits; a longer value widens it before it fills. */
+const minNumberChars = 3
+
 function usePreviewEditor(enabled: boolean) {
   const workbench = useWorkbench()
   const editorHostRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<QueryEditorInstance | undefined>(undefined)
   const modelRef = useRef<MonacoEditor.ITextModel | undefined>(undefined)
   const largeModel = useRef(false)
+  const numberChars = useRef(minNumberChars)
   const lastTextRef = useRef<string | undefined>(undefined)
   const fillCancelRef = useRef<(() => void) | undefined>(undefined)
   const fillDoneRef = useRef(true)
@@ -267,6 +274,8 @@ function usePreviewEditor(enabled: boolean) {
       return preserveCRLF ? part : part.replace(/\r\n?/g, '\n')
     }
     model.setValue(chunk(0, first))
+    numberChars.current = first < text.length ? lineNumberChars(text, minNumberChars) : minNumberChars
+    instance.updateOptions({ lineNumbersMinChars: numberChars.current })
     if (first < text.length && model.getEOL() !== (preserveCRLF ? '\r\n' : '\n')) model.setEOL(preserveCRLF ? 1 : 0)
     instance.setScrollTop(0)
     instance.setScrollLeft(0)
@@ -325,7 +334,7 @@ function usePreviewEditor(enabled: boolean) {
         wordWrap: cur.wordWrap && !hugeSingleLine ? 'on' : 'off',
         renderWhitespace: cur.showWhitespace ? 'all' : 'none',
         folding: true,
-        lineNumbersMinChars: 3,
+        lineNumbersMinChars: numberChars.current,
         ...large ? { guides: { bracketPairs: false } } : {},
         matchBrackets: large ? 'never' : 'always'
       })
@@ -355,30 +364,11 @@ function usePreviewEditor(enabled: boolean) {
 }
 
 function usePreviewPanel(tabId: string, paneVisible: boolean, profileOpen?: boolean, pivotOpen?: boolean) {
-  const { settings } = useWorkbench()
+  const { output, settings } = useWorkbench()
   const preferences = useServiceSnapshot(settings).values
   const docksLeft = preferences['queryResults.grid.cellPreviewPosition'] === 'left'
-  const savedWidth = preferences['queryResults.grid.cellPreviewWidth']
-
-  // Width resize with debounced persistence (exact mirror of ColumnProfilePanel).
+  const preferredWidth = useGridSetting(tabId, 'cellPreviewWidth')
   const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
-  const pendingSave = useRef<{ width: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined)
-  const flushWidth = useCallback(() => {
-    const pending = pendingSave.current
-    if (!pending) return
-    clearTimeout(pending.timer)
-    pendingSave.current = undefined
-    void settings.choose('queryResults.grid.cellPreviewWidth', pending.width)
-      .finally(() => setDragWidth(held => held === pending.width && !pendingSave.current ? undefined : held))
-  }, [settings])
-  const saveWidth = (next: number) => {
-    setDragWidth(next)
-    if (pendingSave.current) clearTimeout(pendingSave.current.timer)
-    pendingSave.current = { width: next, timer: setTimeout(flushWidth, widthSaveDelay) }
-  }
-  useEffect(() => flushWidth, [flushWidth])
-  const dragging = useRef(false)
-  useEffect(() => { if (!pendingSave.current && !dragging.current) setDragWidth(undefined) }, [savedWidth])
 
   const panel = useRef<HTMLElement | null>(null)
   const menuTarget = usePreviewMenuTarget(tabId)
@@ -386,14 +376,14 @@ function usePreviewPanel(tabId: string, paneVisible: boolean, profileOpen?: bool
 
   const room = usePreviewRoom(panel, paneVisible, docksLeft, profileOpen, pivotOpen)
   const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
-  const width = cellPreviewWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
+  const bounds = { ...cellPreviewWidthBounds, defaultWidth: preferences['queryResults.grid.cellPreviewWidth'] }
+  const width = cellPreviewWidthIn(dragWidth ?? preferredWidth, room?.results, room?.beside)
 
-  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize cell preview" value={width} bounds={cellPreviewWidthBounds}
+  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize cell preview" value={width} bounds={bounds}
     containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
-    onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }}
-    onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }}
-    onCommit={saveWidth}
-    onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.cellPreviewWidth', cellPreviewWidthBounds.defaultWidth) }} />
+    onDragPreview={setDragWidth}
+    onCommit={next => output.setGridSetting(tabId, 'cellPreviewWidth', next)}
+    onReset={() => output.setGridSetting(tabId, 'cellPreviewWidth', undefined)} />
 
   return { panel, panelRef, docksLeft, width, sash }
 }
@@ -531,6 +521,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const isFormattingCell = formatPending && formatMode === 'pretty'
   const pretty = currentLoaded?.pretty
   const canFormat = !!pretty?.formatted && pretty.lang === resolvedLang
+  const formatId = useId()
   const showingPretty = canFormat && formatMode === 'pretty'
   const displayText = isFormattingCell ? '' : (showingPretty ? pretty.text : rawText)
   const displayed = useMemo(() => showingPretty ? inspectPreviewText(displayText) : stats, [showingPretty, displayText, stats])
@@ -538,6 +529,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const isLoadingCell = !!liveCellKey && !currentLoaded && !paused
   const showEditor = !!currentLoaded && !isFormattingCell && !currentLoaded.error && rawText.length > 0
   const editorVisible = showEditor && paneVisible
+  const noCell = !pinnedMissing && held && (!target || !columnInfo || !rowValid)
 
   // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
   localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible }
@@ -672,7 +664,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       <button type="button" className="icon-button" aria-label="Open Value in New Tab" title={canOpenTab ? 'Open Value in New Tab' : 'Open in New Tab is available for JSON, XML and plan values'} disabled={!canOpenTab}
         onClick={openInNewTab}><Icon name="go-to-file" /></button>
       <button type="button" className="icon-button" aria-label="Close Cell Preview" title="Close Cell Preview"
-        onClick={() => void commands.execute('output.closeCellPreview', undefined, 'toolbar')}><Icon name="close" /></button>
+        onClick={() => void commands.execute('output.closeCellPreview', { tabId, outputQueryId: tab.queryId }, 'toolbar')}><Icon name="close" /></button>
     </div>
 
     {columnInfo && held && rowValid && <div className="cell-preview-subbar">
@@ -682,12 +674,10 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
         {stats.eol && <span className="cell-preview-eol" title="Line endings stored in this cell">{stats.eol}</span>}
       </>}
       <div className="cell-preview-actions">
-        <div className="cell-preview-seg" role="group" aria-label="Display format">
-          <button type="button" aria-pressed={showingPretty} disabled={!canFormat} title={canFormat ? 'Pretty-print JSON or XML' : 'Value cannot be pretty-printed'}
-            onClick={() => change({ formatMode: 'pretty' })}>Pretty</button>
-          <button type="button" aria-pressed={!showingPretty} title="Show exact stored characters"
-            onClick={() => change({ formatMode: 'raw' })}>Raw</button>
-        </div>
+        <Segmented id={formatId} label="Display format" value={showingPretty || isFormattingCell ? 'pretty' : 'raw'} onChange={mode => change({ formatMode: mode as 'pretty' | 'raw' })} segments={[
+          { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : 'Value cannot be pretty-printed' },
+          { value: 'raw', label: 'Raw', title: 'Show exact stored characters' }
+        ]} />
         <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
           <option value="auto">Auto ({languageLabels[autoLang]})</option>
           <option value="json">JSON</option>
@@ -717,10 +707,9 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
 
     <div className="cell-preview-body">
       <div ref={editorHostRef} className="cell-preview-editor" hidden={!showEditor} />
-      {!showEditor && <div className={'cell-preview-empty' + (paused ? ' paused' : '')}>
+      {!showEditor && (noCell ? <EmptyState icon="eye" title="No cell selected" detail="Select a cell in the grid to preview its contents here." /> : <div className={'cell-preview-empty' + (paused ? ' paused' : '')}>
         {pinnedMissing ? <span>The pinned result set was closed.</span>
           : !held ? <span>{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</span>
-          : !target || !columnInfo || !rowValid ? <span>Select a cell in the grid to preview its contents here.</span>
           : paused ? <><span role="status">Cell Preview paused to free memory. Loading this value may pause another preview.</span>
             <button type="button" className="primary" aria-label="Load Cell Preview" onClick={slot.load}>Load</button></>
           : !currentLoaded ? <span>Loading cell…</span>
@@ -729,7 +718,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
           : currentLoaded.raw.error ? <span className="error">This value could not be read.</span>
           : currentLoaded.raw.isNull ? <><span className="cell-preview-badge">NULL</span><span>This cell holds SQL NULL.</span></>
           : <><span className="cell-preview-badge">&quot;&quot;</span><span>Empty string (0 bytes).</span></>}
-      </div>}
+      </div>)}
     </div>
     {docksLeft && sash}
   </aside>

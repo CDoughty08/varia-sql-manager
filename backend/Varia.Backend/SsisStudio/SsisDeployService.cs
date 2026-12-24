@@ -477,7 +477,7 @@ internal sealed class SsisDeployService
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            throw new RequestException("CANCELLED", "SSIS deployment was cancelled.");
+            throw new RequestException("CANCELLED", "SSIS deployment was canceled.");
         }
         catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
         {
@@ -544,11 +544,11 @@ internal sealed class SsisDeployService
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            throw new RequestException("CANCELLED", "SSIS deployment was cancelled.");
+            throw new RequestException("CANCELLED", "SSIS deployment was canceled.");
         }
         catch (SqlException) when (token.IsCancellationRequested)
         {
-            throw new RequestException("CANCELLED", "SSIS deployment was cancelled.");
+            throw new RequestException("CANCELLED", "SSIS deployment was canceled.");
         }
         catch (SqlException error)
         {
@@ -627,11 +627,11 @@ internal sealed class SsisDeployService
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
-                    throw new RequestException("CANCELLED", "SSISDB project import was cancelled.");
+                    throw new RequestException("CANCELLED", "SSISDB project import was canceled.");
                 }
                 catch (SqlException) when (token.IsCancellationRequested)
                 {
-                    throw new RequestException("CANCELLED", "SSISDB project import was cancelled.");
+                    throw new RequestException("CANCELLED", "SSISDB project import was canceled.");
                 }
                 catch (SqlException error)
                 {

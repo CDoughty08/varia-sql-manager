@@ -13,7 +13,7 @@ import {
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  queryHintLabels, submitConnect, tabNameBox, toolbarButton,
+  queryHintLabels, serverTypeChoice, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName, querySafetyPrompt
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -245,7 +245,17 @@ try {
   await expect(page.locator('.find-widget.visible')).toHaveCount(0)
   await popA.keyboard.press('Escape')
 
-  // Theme changes propagate into popA.
+  // Theme changes propagate into popA. A one-line query keeps its token colors through the switch: Monaco leaves a lone first
+  // line to idle time, so without ThemeService's tokenizing every token was drawn in the plain class first.
+  await popA.keyboard.press(`${mod}+a`)
+  await popA.keyboard.insertText("SELECT 101 AS popout_undo_check, N'x' AS label")
+  const tokenClasses = () => popA.evaluate(() => new Set([...document.querySelectorAll('.view-line span span')].map(span => span.className)).size)
+  await expect.poll(tokenClasses).toBeGreaterThan(2)
+  await popA.evaluate(() => {
+    const lines = document.querySelector('.view-lines')
+    window.fewestTokenClasses = Infinity
+    new MutationObserver(() => { window.fewestTokenClasses = Math.min(window.fewestTokenClasses, new Set([...lines.querySelectorAll('.view-line span span')].map(span => span.className)).size) }).observe(lines, { childList: true, subtree: true })
+  })
   const bgVar = '--varia-dock-background'
   const darkBg = await variable(page, bgVar)
   await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('theme.mode.light').click())
@@ -253,6 +263,14 @@ try {
   expect(await variable(popA, bgVar)).toBe(await variable(page, bgVar))
   await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('theme.mode.dark').click())
   await expect.poll(() => variable(popA, bgVar)).toBe(darkBg)
+  await expect.poll(() => popA.evaluate(() => window.fewestTokenClasses)).toBeLessThan(Infinity)
+  expect(await popA.evaluate(() => window.fewestTokenClasses)).toBeGreaterThan(2)
+  // The two lines again, with their undo stop between them, for the checks below.
+  await popA.keyboard.press(`${mod}+a`)
+  await popA.keyboard.insertText('SELECT 101 AS popout_undo_check')
+  await popA.keyboard.press('Enter')
+  await popA.keyboard.insertText('SELECT 102 AS undo_boundary')
+  await expect.poll(() => editorText(popA)).toContain('SELECT 102 AS undo_boundary')
   console.log('Query popout checks: Monaco editing, undo/redo, Quick Find, no-preload, and theme sync work.')
 
   // 2. Full Dockview splits, pinned shelf, F2 rename, and window-scoped Join All Editor Groups.
@@ -352,7 +370,7 @@ try {
 
   await toolbarButton(page, 'Connect').click()
   const { window: connectBqWin, dialog: connectBq } = await connectDialogWindow(application)
-  await connectBq.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true }).click()
+  await serverTypeChoice(connectBq, 'BigQuery').click()
   await expect(connectBq.getByText(/^Emulator account /)).toBeVisible({ timeout: 15000 })
   await connectBq.getByLabel('Project', { exact: true }).fill('bq-analytics-01')
   await submitConnect(connectBqWin, connectBq)

@@ -9,7 +9,8 @@ import {
 import { actionExecuteResultSchema, type ActionDescribeResult, type ActionExecuteResult, type ActionRequest, type ActionScriptRequest } from '../src/shared/actions/schema'
 import { agentLimits } from '../src/shared/agent/catalog'
 import type { ApiResult } from '../src/shared/contracts'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToastKey } from '../src/renderer/src/agent/document-feedback'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
@@ -101,7 +102,7 @@ const holds = (value: unknown, text: string) => JSON.stringify(value).includes(t
 
 describe('the proxy document', () => {
   it('opens one tab per proxy and saves only the changes under the id it read', async () => {
-    const { proxyDocuments, documents, executes } = opened()
+    const { proxyDocuments, documents, executes, notifications } = opened()
     const id = proxyDocuments.openProxy('c1', 'FileShareWriter')
     expect(documents.active).toMatchObject({ id, kind: 'agentProxy', name: 'Proxy Account Properties - FileShareWriter', connectionId: 'c1' })
     await settled()
@@ -117,10 +118,11 @@ describe('the proxy document', () => {
       action: 'agentProxy', target: { kind: 'agentProxy', name: 'FileShareWriter' }, proxyId: 5, connectionId: 'c1', requestId: expect.any(String),
       agentProxy: { description: 'Rebuilds', revokeSubsystems: [12], grantPrincipals: [{ name: 'SQLAgentOperatorRole', kind: 'msdbRole' }] }
     }])
-    expect(proxyDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0, notice: agentProxyText.saved })
+    expect(proxyDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0 })
+    expect(documentToast(notifications, id)).toContain(agentProxyText.saved)
   })
   it('keeps a new credential\'s password only in the slot: never in a snapshot, a draft or Script, sent once, then emptied', async () => {
-    const { proxyDocuments, documents, executes, api } = opened()
+    const { proxyDocuments, documents, executes, api, notifications } = opened()
     const id = proxyDocuments.newProxy('c1', 'CmdExec')
     await settled()
     expect(documents.get(id)).toMatchObject({ kind: 'agentProxy', name: 'New Proxy' })
@@ -147,7 +149,8 @@ describe('the proxy document', () => {
       agentProxy: { name: 'New', newCredential: { name: 'NewCred', identity: 'CONTOSO\\svc' }, grantSubsystems: [3] }
     }])
     expect(proxyDocuments.holdsSecrets).toBe(false)
-    expect(proxyDocuments.get(id)).toMatchObject({ target: { kind: 'agentProxy', name: 'New' }, notice: agentProxyText.savedSecret, secrets: { secret: 'empty' } })
+    expect(proxyDocuments.get(id)).toMatchObject({ target: { kind: 'agentProxy', name: 'New' }, secrets: { secret: 'empty' } })
+    expect(documentToast(notifications, id)).toContain(agentProxyText.savedSecret)
     expect(proxyDocuments.get(id)!.secretEpoch).toBeGreaterThan(epoch)
     expect(documents.get(id)?.name).toBe('Proxy Account Properties - New')
   })
@@ -168,7 +171,7 @@ describe('the proxy document', () => {
     expect(proxyDocuments.holdsSecrets).toBe(false)
   })
   it('keeps the draft and the typed password on a refusal, and reads the proxy again when only the principals step was refused', async () => {
-    const { proxyDocuments, answers, api, setProxy } = opened()
+    const { proxyDocuments, answers, api, setProxy, notifications } = opened()
     const id = proxyDocuments.openProxy('c1', 'FileShareWriter')
     await settled()
     proxyDocuments.updateDraft(id, { description: 'Mine' })
@@ -198,7 +201,9 @@ describe('the proxy document', () => {
     api.describeObject.mockImplementationOnce(async () => ({ ok: false, error: 'The connection dropped.' }))
     answers.push({ ok: true, value: { steps: [{ status: 'failed', title: proxyPrincipalsStep }], messages: [], elapsedMs: 1,
       error: { code: 'SQL_ERROR', message: 'Refused.', retryable: false, field: 'principals' } } })
+    const said = vi.spyOn(notifications, 'notify')
     expect(await proxyDocuments.save(id)).toBe(false)
+    expect(said).toHaveBeenCalledTimes(1)
     expect(proxyDocuments.get(id)?.error?.message).toBe('Refused. The rest of the proxy was saved. The proxy was saved, but reading it again failed. The connection dropped.')
     // The model is older than the server now: nothing changes until a read succeeds.
     expect(proxyDocuments.get(id)?.unread).toBe(true)
@@ -234,7 +239,7 @@ describe('the proxy document', () => {
 
 describe('the credential document', () => {
   it('opens read-only fields behind "Change identity and password" and sends the identity and the secret together', async () => {
-    const { credentialDocuments, documents, executes } = opened()
+    const { credentialDocuments, documents, executes, notifications } = opened()
     const id = credentialDocuments.openCredential('c1', 'FileShareWriterCred')
     expect(documents.active).toMatchObject({ id, kind: 'credential', name: 'Credential Properties - FileShareWriterCred' })
     await settled()
@@ -251,7 +256,27 @@ describe('the credential document', () => {
       credential: { id: 9, modified: '2026-11-08T16:02:11.123', identity: 'CONTOSO\\svc-new' }
     }])
     expect(credentialDocuments.holdsSecrets).toBe(false)
-    expect(credentialDocuments.get(id)).toMatchObject({ notice: credentialText.saved, draft: { change: false } })
+    expect(credentialDocuments.get(id)).toMatchObject({ draft: { change: false } })
+    expect(documentToast(notifications, id)).toContain(credentialText.saved)
+  })
+  it('offers Reload with a save refused because someone else changed the credential', async () => {
+    const { credentialDocuments, answers, notifications, setCredential } = opened()
+    const id = credentialDocuments.openCredential('c1', 'FileShareWriterCred')
+    await settled()
+    credentialDocuments.setChange(id, true)
+    credentialDocuments.updateDraft(id, { identity: 'CONTOSO\\svc-new' })
+    credentialDocuments.setSecret(id, 'secret', secret)
+    credentialDocuments.setSecret(id, 'confirm', secret)
+    answers.push({ ok: true, value: { steps: [{ status: 'failed', title: 'Save' }], messages: [], elapsedMs: 1, error: { code: 'STALE', message: 'Changed by someone else since it was opened. Reload to see the changes.', retryable: false } } })
+    expect(await credentialDocuments.save(id)).toBe(false)
+    const toast = notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))!
+    expect(toast).toMatchObject({ severity: 'error', report: { code: 'STALE' } })
+    expect(toast.actions?.map(action => action.label)).toEqual(['Reload'])
+    setCredential(credentialModel({ credential: { ...credentialModel().credential!, identity: 'CONTOSO\\svc-theirs' } }))
+    toast.actions![0]!.run()
+    await settled()
+    expect(credentialDocuments.get(id)).toMatchObject({ changes: 0, model: { credential: { identity: 'CONTOSO\\svc-theirs' } } })
+    expect(documentToast(notifications, id)).toBeUndefined()
   })
   it('puts the identity back and empties the password when the change is unchecked; a read-only credential cannot change', async () => {
     const { credentialDocuments } = opened(proxyModel(), credentialModel({ readOnly: credentialText.readOnly }))
@@ -271,7 +296,7 @@ describe('the credential document', () => {
     expect(fresh.credentialDocuments.get(id)).toMatchObject({ changes: 0, draft: { identity: 'CONTOSO\\svc-fswriter', change: false } })
   })
   it('creates a credential on the server with its provider', async () => {
-    const { credentialDocuments, executes } = opened(proxyModel(), credentialModel({ providers: ['Ekm'] }))
+    const { credentialDocuments, executes, notifications } = opened(proxyModel(), credentialModel({ providers: ['Ekm'] }))
     const id = credentialDocuments.newCredential('c1')
     await settled()
     credentialDocuments.updateDraft(id, { name: 'Vault', identity: 'vault-user', provider: 'Ekm' })
@@ -279,7 +304,8 @@ describe('the credential document', () => {
     credentialDocuments.setSecret(id, 'confirm', secret)
     expect(await credentialDocuments.save(id)).toBe(true)
     expect(executes()[0]).toMatchObject({ action: 'credential', target: { kind: 'server' }, secrets: { secret }, credential: { name: 'Vault', identity: 'vault-user', provider: 'Ekm' } })
-    expect(credentialDocuments.get(id)).toMatchObject({ target: { kind: 'credential', name: 'Vault' }, notice: credentialText.created })
+    expect(credentialDocuments.get(id)).toMatchObject({ target: { kind: 'credential', name: 'Vault' } })
+    expect(documentToast(notifications, id)).toContain(credentialText.created)
   })
 })
 

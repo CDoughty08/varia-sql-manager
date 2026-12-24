@@ -277,7 +277,7 @@ describe('Table Properties as a document', () => {
     expect(await tableProperties.apply(id)).toBe(false)
     expect(state()).toMatchObject({ phase: 'ready', changed: true, stale: false, error: rolled })
     expect(tableProperties.canApply(id)).toBe(true)
-    api.executeObjectAction.mockResolvedValueOnce({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    api.executeObjectAction.mockResolvedValueOnce({ ok: false, error: 'Canceled', code: 'CANCELLED' })
     expect(await tableProperties.apply(id)).toBe(false)
     expect(state()).toMatchObject({ stale: true, error: { code: 'CANCELLED', message: tablePropertiesMessages.stopped } })
     expect(tableProperties.canApply(id)).toBe(false)
@@ -508,6 +508,8 @@ describe('Table Properties unified inspector helpers and view', () => {
     const dirtyHtml = render()
     expect(dirtyHtml).toContain('Apply · 1')
     expect(dirtyHtml).toContain('(modified)')
+    // The header button says what it discards, with no shorter label of its own.
+    expect(dirtyHtml.match(/(?<=>)Discard[^<]*(?=<)/g)).toEqual(['Discard Changes'])
 
     // Permissions & RLS renders its 20-row grid at natural height (22 + 20 * 20 + 2 = 424px), never capped at 12 rows.
     fixture.tableProperties.selectTab(fixture.id, 'permissions')
@@ -547,7 +549,7 @@ describe('Table Properties unified inspector helpers and view', () => {
     expect(resolvers).toHaveLength(2)
 
     // Resolving the superseded first preview must not produce "No script was produced."; delivering waits for the second preview.
-    resolvers[0]!({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    resolvers[0]!({ ok: false, error: 'Canceled', code: 'CANCELLED' })
     await settled()
     expect(state().scriptNotice).toBeUndefined()
 

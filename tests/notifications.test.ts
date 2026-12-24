@@ -372,6 +372,21 @@ describe('toast stack', () => {
     notifications.setTucked(true)
     expect(renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))).not.toContain('toast-stack-header')
   })
+  it('keeps the end of a sentence too long to show in its tooltip and for Copy details', () => {
+    const { notifications } = service()
+    const long = (end: string) => `${'The step failed. '.repeat(50)}${end}`
+    const message = long('Completed before the failure: Rename. The rest was rolled back.')
+    notifications.notify({ severity: 'error', message, report: { code: 'SQL_ERROR' } })
+    const [toast] = notifications.getSnapshot().visible
+    expect(toast!.message).toHaveLength(notificationLimits.message)
+    expect(toast!.full).toBe(message)
+    // Two that differ only past the cut are two; what is kept has a bound too.
+    notifications.notify({ severity: 'error', message: long('Nothing was changed.'), report: { code: 'SQL_ERROR' } })
+    expect(notifications.getSnapshot().visible).toHaveLength(2)
+    notifications.notify({ severity: 'error', message: 'x'.repeat(100_000) })
+    expect(notifications.getSnapshot().visible.at(-1)!.full).toHaveLength(notificationLimits.fullMessage)
+    expect(renderToStaticMarkup(createElement(Toasts, { snapshot: { visible: [toast!], queued: 0, tucked: false }, notifications: noop }))).toContain(`title="${message}"`)
+  })
   it('counts a repeated error up with its Copy details button, and keeps errors with different details apart', () => {
     const { notifications } = service()
     const fail = (number: number) => notifications.notify({ severity: 'error', message: 'Invalid object name.', report: { code: 'SQL_ERROR', details: { number } } })
@@ -428,14 +443,14 @@ describe('notifications in the workbench', () => {
     output.show(tabId)
     const entry = results.getSnapshot()[tabId].sets[0].key
     const save = (key = entry, cancel = false) => {
-      api.saveResults.mockResolvedValueOnce(cancel ? { ok: false, code: 'CANCELLED', error: 'Cancelled.' } : {
+      api.saveResults.mockResolvedValueOnce(cancel ? { ok: false, code: 'CANCELLED', error: 'Canceled.' } : {
         ok: true, value: { rows: 5, bytes: 50, truncatedCells: 0, partial: false, capped: 0, fileName: 'a.csv', format: 'csv' }
       })
       return results.saveAs(tabId, key, 'Query')
     }
     return { ...fixture, tabId, entry, save, clock, unmount }
   }
-  const saved = 'Saved 5 rows to a.csv.', cancelled = 'Saving was cancelled. The file was not written.'
+  const saved = 'Saved 5 rows to a.csv.', cancelled = 'Saving was canceled. The file was not written.'
   it('announces a visible save in its toolbar only and clears the notice, including for a cancelled save', async () => {
     const { results, notifications, tabId, entry, save, clock } = saveFixture()
     for (const cancel of [false, true]) {
@@ -588,8 +603,8 @@ describe('notifications in the workbench', () => {
 describe('Connect fixes', () => {
   it('show Error details only with SQL Server\'s facts, never an empty expander for a BACKEND_ERROR', () => {
     expect(renderToStaticMarkup(createElement(FailureDetails, { details: { exception: 'System.DllNotFoundException (0x80131524)' } }))).toBe('')
-    expect(renderToStaticMarkup(createElement(FailureDetails, { details: { number: 18456, server: '' } })))
-      .toBe('<details class="connect-error-details"><summary>Error details</summary><dl><div><dt>Error number</dt><dd>18456</dd></div></dl></details>')
+    expect(renderToStaticMarkup(createElement(FailureDetails, { details: { number: 18456, server: '' } })).replace(/<summary.*?<\/summary>/, summary => summary.replace(/<[^>]+>/g, '')))
+      .toBe('<details class="connect-error-details">Error details<dl><div><dt>Error number</dt><dd>18456</dd></div></dl></details>')
   })
   const certificate = { number: -2146893019, class: 20, reason: 'certificate' as const }
   it('offer to trust an untrusted certificate, explain Strict and a pinned certificate or name, and offer nothing else', () => {

@@ -269,7 +269,7 @@ describe('Compare popover', () => {
     view.draw()
     await act(async () => { view.button('Cancel')!.click() })
     view.draw()
-    expect(view.status()?.textContent).toBe('Comparison cancelled.')
+    expect(view.status()?.textContent).toBe('Comparison canceled.')
     expect(view.button('Close')).toBeDefined()
     expect(view.compare.getSnapshot().pickers.t1).toBeDefined()
     view.unmount()

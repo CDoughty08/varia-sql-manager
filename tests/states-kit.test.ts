@@ -237,7 +237,7 @@ describe('states kit styles and colors', () => {
       expect(style.get('color'), name).toBe('HighlightText')
       for (const property of ['background-color', 'color', 'border-color', 'outline-color', 'box-shadow']) expect(style.get(property) ?? '', `${property} ${name}`).not.toContain('var(--varia-')
     }
-    expect(computed([...onChip, ':focus-visible'], true).get('outline-color')).toBe('CanvasText')
+    expect(computed([...onChip, ':focus-visible'], true).get('outline-color')).toBe('HighlightText')
     // The live dot opts out too, and its pulse ring is the theme's green, so the dot holds still.
     expect(valueOf('.live-dot, .skeleton-row::before', 'forced-color-adjust', forced)).toBe('none')
     expect(rules.find(rule => rule.at[0] === '@keyframes varia-pulse')?.declarations.some(({ value }) => value.includes('var(--varia-'))).toBe(true)

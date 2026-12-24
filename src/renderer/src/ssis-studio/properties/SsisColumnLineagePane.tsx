@@ -1,8 +1,10 @@
 // Outer `Column Lineage` dock pane: renders the active Data Flow's lineage and diagnostics (published through
 // `ssisDocuments.columnLineage`) in SSIS Studio's right dock, tabbed with Properties by default.
 import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
+import Icon from '../../Icon'
 import EmptyState from '../../kit/EmptyState'
 import ColumnLineagePanel from '../canvas/ColumnLineagePanel'
+import PanePackageName from './PanePackageName'
 import './ssis-properties.css'
 
 export default function SsisColumnLineagePane() {
@@ -13,12 +15,13 @@ export default function SsisColumnLineagePane() {
       <EmptyState
         className="ssis-column-lineage-empty"
         icon="type-hierarchy"
-        title="No Data Flow active."
+        title="No Data Flow active"
         detail="Open a Data Flow Task to trace columns and review diagnostics."
       />
     </section>
   }
   return <section className="ssis-column-lineage-pane" aria-label="Column Lineage" data-ssis-package-id={binding.packageId}>
+    <div className="ssis-lineage-package"><Icon name="ssis-package" /><PanePackageName pane="columnLineage" packageId={binding.packageId} /></div>
     <ColumnLineagePanel
       taskKey={binding.taskKey ?? binding.ownerKey}
       components={binding.components}

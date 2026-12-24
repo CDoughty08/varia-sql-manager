@@ -6,11 +6,12 @@ import { limits as wire } from '../src/shared/ipc/wire/protocol'
 import { gridLimits as grid } from '../src/renderer/src/grid/constants'
 import { PreviewPool, PreviewSlot } from '../src/renderer/src/results/PreviewPool'
 import type { ResultDescriptor } from '../src/shared/contracts'
-import { menuForTarget } from '../src/renderer/src/menus/targets'
+import { argsFor, menuForTarget } from '../src/renderer/src/menus/targets'
 import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
 import * as editor from '../src/renderer/src/editor/create-editor'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { CellPreviews } from '../src/renderer/src/results/CellPreviews'
+import { QueryOutputService } from '../src/renderer/src/services/query-output'
 import { settingDef } from '../src/shared/settings/catalog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -119,11 +120,12 @@ describe('cell preview helpers', () => {
 
 describe('cell preview commands and menus', () => {
   it('offers dock moves in its own context menu and checks Cell Preview on Left in the toolbar overflow menu', async () => {
-    const { menus, commands, settings } = fixture()
+    const { menus, commands, settings, documents } = fixture()
+    const tabId = documents.create('query.sql', '', 'master').id
     expect(menuForTarget.cellPreview).toBe('output.preview.context')
-    const target = { kind: 'cellPreview', tabId: 't1' } as const
+    const target = { kind: 'cellPreview', tabId } as const
     const titles = () => menus.resolve('output.preview.context', target).map(item => item.kind === 'separator' ? '-' : item.title)
-    const onLeft = () => menus.resolve('output.tools', { kind: 'resultsTools', tabId: 't1' }).find(item => item.kind === 'command' && item.id === 'output.toggleCellPreviewLeft')
+    const onLeft = () => menus.resolve('output.tools', { kind: 'resultsTools', tabId }).find(item => item.kind === 'command' && item.id === 'output.toggleCellPreviewLeft')
     expect(titles()).toEqual(['Move to Left', '-', 'Close Cell Preview'])
     expect(onLeft()).toMatchObject({ title: 'Cell Preview on Left', checked: false })
 
@@ -135,8 +137,10 @@ describe('cell preview commands and menus', () => {
     await commands.execute('output.toggleCellPreviewLeft', undefined, 'toolbar')
     expect(settings.getSnapshot().values['queryResults.grid.cellPreviewPosition']).toBe('right')
     await commands.execute('output.toggleCellPreview', undefined, 'toolbar')
-    expect(settings.getSnapshot().values['queryResults.grid.cellPreview']).toBe(true)
-    await commands.execute('output.closeCellPreview', undefined, 'menu')
+    expect(commands.isToggled('output.toggleCellPreview', { tabId })).toBe(true)
+    expect(settings.getSnapshot().values['queryResults.grid.cellPreview']).toBe(false)
+    await commands.execute('output.closeCellPreview', argsFor(target), 'menu')
+    expect(commands.isToggled('output.toggleCellPreview', { tabId })).toBe(false)
     expect(settings.getSnapshot().values['queryResults.grid.cellPreview']).toBe(false)
   })
 })
@@ -149,7 +153,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     key: { generation: 1, resultId, view },
     getSnapshot: () => snapshot, subscribe: () => () => {},
     getCell: (row: number, _col: number, o: { format?: string; signal?: AbortSignal }) => new Promise<CellValue>((resolve, reject) => {
-      const cancelled = () => reject(new DOMException('Cancelled', 'AbortError'))
+      const cancelled = () => reject(new DOMException('Canceled', 'AbortError'))
       if (abort === 'reject' && o.signal) {
         if (o.signal.aborted) return cancelled()
         o.signal.addEventListener('abort', cancelled, { once: true })
@@ -183,6 +187,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
   }
   const notify = vi.fn(), openText = vi.fn()
   const workbench = {
+    output: new QueryOutputService(),
     notifications: { notify }, documents: { openText, focusActive: vi.fn(), getSnapshot: () => ({ activeId: active() }), get: (id: string) => ({ name: id + '.sql' }) },
     monaco, editorOptions, results, menuTargets: { register: () => {} }, settings: { ...empty, getSnapshot: () => settings }
   } as unknown as Workbench
@@ -214,7 +219,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     facts: () => container.querySelector('.profile-facts')?.textContent,
     stats: () => container.querySelector('.cell-preview-stat')?.textContent,
     pretty: () => act(() => { container.querySelector<HTMLButtonElement>('button[title="Pretty-print JSON or XML"]')!.click() }),
-    options: () => ({ language: language().value, raw: pressed(raw()), wrap: pressed(button('Word Wrap')), whitespace: pressed(button('Show White Space')) }),
+    options: () => ({ language: language().value, raw: raw().getAttribute('aria-checked') === 'true', wrap: pressed(button('Word Wrap')), whitespace: pressed(button('Show White Space')) }),
     customize: () => {
       act(() => { language().value = 'json'; language().dispatchEvent(new Event('change', { bubbles: true })) })
       act(() => { raw().click() })
@@ -369,7 +374,10 @@ describe('CellPreviewPanel remounts', () => {
     const panel = previewFixture()
     panel.render(true)
     await panel.answer(0, '{"x":"' + 'x'.repeat(previewWorkerThreshold) + '"}')
+    // Raw can be picked while the value is still being formatted.
+    expect(panel.options().raw).toBe(false)
     panel.raw()
+    expect(panel.options().raw).toBe(true)
     expect(panel.canPin()).toBe(false)
     await panel.answer(1, '{ "x": "formatted" }')
     expect(panel.canPin()).toBe(true)
@@ -605,6 +613,29 @@ describe('CellPreviewPanel component', () => {
       panel.raw()
       expect(model.getEOL()).toBe('\r\n')
     }
+  })
+
+  it('sizes the line numbers for the whole value before its second chunk, and back for a short one', async () => {
+    const calls: unknown[] = []
+    const instance = { updateOptions: vi.fn((options: object) => { if ('lineNumbersMinChars' in options) calls.push(options.lineNumbersMinChars) }), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
+    const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(75)
+    cleanups.push(() => { create.mockRestore(); frame.mockRestore() })
+    const model = {
+      updateOptions: vi.fn(), dispose: vi.fn(), isDisposed: () => false, getLanguageId: () => 'json', getEOL: () => '\n',
+      setValue: vi.fn((value: string) => { calls.push(value.length) }), getLineCount: () => 1, getLineMaxColumn: () => 1, applyEdits: vi.fn(() => { calls.push('chunk') })
+    }
+    const panel = previewFixture({ editor: { createModel: () => model, setModelLanguage: vi.fn() } })
+    panel.render(true)
+    calls.length = 0
+    await panel.answer(0, 'x\n'.repeat(12_000))
+    act(() => { frame.mock.calls.at(-1)![0](0) })
+    // The width follows the small first chunk: before it, the editor could still hold the last long value.
+    expect(calls).toEqual([grid.documentFirstChunk, 5, 'chunk'])
+    calls.length = 0
+    panel.render(true, 1)
+    await panel.answer(1, 'next')
+    expect(calls.at(-1)).toBe(3)
   })
 
   it('keeps the editor and focus across an empty target, clearing text and cancelling its fill', async () => {
@@ -998,7 +1029,7 @@ describe('CellPreviewPanel component', () => {
       viewState: () => ({ grids: new Map() })
     }
     const workbench = {
-      results,
+      results, output: new QueryOutputService(),
       commands: { execute: vi.fn(async () => true), reportError: vi.fn() },
       documents: { openText: vi.fn(), focusActive: vi.fn(), getSnapshot: () => ({ activeId: 't1' }) },
       menuTargets: { register: () => {} },

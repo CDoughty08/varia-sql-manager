@@ -68,7 +68,7 @@ describe('Execute Package missing values', () => {
     expect([...container.querySelectorAll('.ssis-exec-table tbody tr[data-missing] label')].map(item => item.textContent)).toEqual(['ApiKey'])
     expect(marked(container)).toEqual({ missing: 1, dimmed: 0 })
     // The chosen tab's label keeps the bold width whichever tab is chosen.
-    expect([...container.querySelectorAll('.ssis-exec-tabs .ssis-view-label')].map(item => [item.textContent, item.getAttribute('data-label')]))
+    expect([...container.querySelectorAll('.ssis-exec-tabs .tab-label')].map(item => [item.textContent, item.getAttribute('data-label')]))
       .toEqual(['Parameters', 'Connection Managers', 'Advanced'].map(label => [label, label]))
     expect(container.querySelector('.ssis-notice')).toBeNull()
     act(() => { chip()!.click() })

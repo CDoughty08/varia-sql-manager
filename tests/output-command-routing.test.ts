@@ -9,7 +9,7 @@ import { queryOwnsFocus } from '../src/renderer/src/contributions/output-focus'
 import { windows } from '../src/renderer/src/core/windows'
 import { registerGridSource, registerGridTarget } from '../src/renderer/src/grid/anchor'
 import { pickerRequests, stackReveals } from '../src/renderer/src/grid/result-picker'
-import { argsFor, outputTarget } from '../src/renderer/src/menus/targets'
+import { argsFor, outputTarget, registerLiveOutput, type LiveOutput } from '../src/renderer/src/menus/targets'
 import type { ResultView } from '../src/renderer/src/results/ResultClient'
 import { selectedEntry } from '../src/renderer/src/results/ResultsService'
 
@@ -176,7 +176,7 @@ describe('output commands addressed to another query', () => {
   })
 
   it('routes result navigation, the picker and Stacked reveals to the named tab', async () => {
-    const { a, b, commands, tab, settings, documents } = await pair()
+    const { a, b, commands, tab, documents } = await pair()
     const args = { tabId: a }
     expect(await commands.execute('output.nextResult', args, 'toolbar')).toBe(true)
     expect(documents.getSnapshot().activeId).toBe(a)
@@ -188,8 +188,9 @@ describe('output commands addressed to another query', () => {
     expect(await commands.execute('output.goToResult', args, 'toolbar')).toBe(true)
     expect(documents.getSnapshot().activeId).toBe(a)
     expect([pickerRequests.take(a), pickerRequests.take(b)]).toEqual([true, false])
-    await settings.choose('queryResults.grid.layout', 'stacked')
+    await commands.execute('output.toggleResultsTabs', args, 'toolbar')
     expect(commands.isEnabled('output.goToResult', args)).toBe(false)
+    expect(commands.isEnabled('output.goToResult', { tabId: b })).toBe(true)
     documents.activate(b)
     expect(await commands.execute('output.goToResult1', args, 'toolbar')).toBe(true)
     expect(documents.getSnapshot().activeId).toBe(a)
@@ -219,16 +220,47 @@ describe('output commands addressed to another query', () => {
     }
   })
 
-  it('keeps Find out of bare Peek grids with no search toolbar and never searches the active query instead', async () => {
-    const { b, commands, capture, documents, results, tab, resultsSearch } = await pair()
+  it('uses the shared white space setting on Peek grids even when the active query has its own choice', async () => {
+    const { b, commands, capture, results, settings } = await pair()
+    await commands.execute('output.showSpaces', capture(b), 'menu')
+    results.begin('peek', 'preview', undefined, { bare: true })
+    await results.finish('peek', 'preview', { summary: summaryOf([descriptor(5, { index: 0 })]) })
+    const target = capture('peek')
+    expect(commands.isToggled('output.showSpaces', target)).toBe(false)
+    expect(await commands.execute('output.showAllWhitespace', target, 'menu')).toBe(true)
+    expect(settings.get('queryResults.grid.whitespace')).toBe('all')
+    expect(commands.isToggled('output.showAllWhitespace', target)).toBe(true)
+    expect(commands.isToggled('output.showSpaces', capture(b))).toBe(true)
+  })
+
+  it('routes query display shortcuts from Client Statistics to its owner, leaving live grid menus alone', async () => {
+    const { a, b, commands, output } = await pair()
+    const owner = document.createElement('section'), statistics = document.createElement('div')
+    owner.dataset.outputOwner = a
+    statistics.dataset.outputView = 'live'
+    owner.append(statistics)
+    cleanups.push(registerLiveOutput(statistics, { sortable: true, filterable: false } as LiveOutput))
+    vi.mocked(windows.activeElement).mockReturnValue(statistics)
+    expect(commands.isEnabled('output.toggleColumnProfile', argsFor(outputTarget(statistics)!))).toBe(false)
+    expect(await commands.execute('output.toggleColumnProfile', undefined, 'palette')).toBe(true)
+    expect(output.get(a).grid?.columnProfile).toBe(true)
+    expect(output.get(b).grid).toBeUndefined()
+  })
+
+  it('keeps query display controls and Find out of bare Peek grids without falling back to the active query', async () => {
+    const { b, commands, menus, capture, grid, documents, results, tab, resultsSearch } = await pair()
     const id = 'peek-run'
     results.begin(id, 'peek', undefined, { bare: true })
     await results.finish(id, 'peek', { summary: summaryOf([descriptor(5, { index: 0 })]) })
     const target = capture(id)
+    vi.mocked(windows.activeElement).mockReturnValue(grid(id))
     expect(results.resultSets.getSnapshot()[id]).toBe(true)
-    for (const command of ['output.find', 'output.findNext', 'output.findPrevious'] as const) {
+    const items = menus.resolve('output.context', target.target).flatMap(item => item.kind === 'command' ? [item.id] : [])
+    for (const command of ['output.find', 'output.findNext', 'output.findPrevious', 'output.toggleColumnProfile', 'output.toggleCellPreview', 'output.toggleRowSize', 'output.toggleResultsTabs', 'output.sortTextByBytes'] as const) {
+      expect(items).not.toContain(command)
       expect(commands.isEnabled(command, target), command).toBe(false)
       expect(await commands.execute(command, { tabId: id }, 'toolbar'), command).toBe(false)
+      expect(await commands.execute(command, undefined, 'keybinding'), command).toBe(false)
     }
     expect(documents.getSnapshot().activeId).toBe(b)
     expect(tab(b).view).toBe('messages')
@@ -240,7 +272,7 @@ describe('output commands addressed to another query', () => {
     const menu = capture(a)
     const toolbar = argsFor({ kind: 'resultsTools', tabId: a, queryId: tab(a).queryId })
     await run(a, 5)
-    for (const id of ['output.find', 'output.findPrevious', 'output.nextResult', 'output.goToResult', 'output.exportAllExcel', 'output.columnPicker', 'output.pinColumn', 'output.pinColumnsUpToHere', 'output.unpinAllColumns', 'output.hideColumn', 'output.showAllColumns'] as const) {
+    for (const id of ['output.find', 'output.findPrevious', 'output.nextResult', 'output.goToResult', 'output.exportAllExcel', 'output.toggleCellPreview', 'output.toggleColumnProfile', 'output.toggleProfileSelectedColumns', 'output.toggleRowSize', 'output.toggleResultsTabs', 'output.sortTextByChars', 'output.showAllWhitespace', 'output.columnPicker', 'output.pinColumn', 'output.pinColumnsUpToHere', 'output.unpinAllColumns', 'output.hideColumn', 'output.showAllColumns'] as const) {
       for (const args of [menu, toolbar]) expect(commands.isEnabled(id, args), id).toBe(false)
     }
     expect(tab(b).view).toBe('messages')

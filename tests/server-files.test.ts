@@ -96,7 +96,7 @@ function setup(options: { legacy?: boolean; limit?: number } = {}) {
         if (!request) continue
         waiting.delete(id)
         held.delete(request.path)
-        request.wait.resolve({ ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' })
+        request.wait.resolve({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
       }
       return { ok: true, value: { cancelled: ids.length } }
     })

@@ -35,8 +35,8 @@ export interface StateChipPopoverProps {
    * of sight. Called as the popover opens.
    */
   readonly anchor?: () => HTMLElement | null
-  /** Toolbar actions use the same metrics as their neighbouring buttons, independent of chip typography. */
-  readonly triggerButton?: { readonly size?: 'dense'; readonly variant?: 'secondary' }
+  /** Draws the trigger as a button instead of a chip, with its neighbouring buttons' metrics; 'verb' is a header's borderless one. */
+  readonly triggerButton?: { readonly size?: 'dense'; readonly variant?: 'secondary' } | 'verb'
   readonly triggerClassName?: string
   readonly triggerTitle?: string
   readonly triggerAriaLabel?: string
@@ -102,6 +102,7 @@ export default function StateChipPopover({
   const workbench = useOptionalWorkbench()
   const menus = workbench?.menus
   const popoverId = useId()
+  const triggerStyle = triggerButton === 'verb' ? undefined : triggerButton
   const triggerRef = useRef<HTMLElement | null>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
@@ -362,9 +363,9 @@ export default function StateChipPopover({
     {!anchored && <button
       ref={setTriggerNode}
       type="button"
-      className={[triggerButton ? 'ui-button state-button-trigger' : 'state-chip-trigger', triggerClassName].filter(Boolean).join(' ')}
-      data-control-size={triggerButton?.size}
-      data-control-variant={triggerButton?.variant}
+      className={[triggerButton ? `${triggerButton === 'verb' ? 'document-verb' : 'ui-button'} state-button-trigger` : 'state-chip-trigger', triggerClassName].filter(Boolean).join(' ')}
+      data-control-size={triggerStyle?.size}
+      data-control-variant={triggerStyle?.variant}
       data-tone={tone}
       title={triggerTitle}
       aria-label={triggerAriaLabel}

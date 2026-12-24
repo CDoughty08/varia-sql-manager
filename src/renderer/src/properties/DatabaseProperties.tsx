@@ -10,6 +10,7 @@ import Icon from '../Icon'
 import DocumentFrame, { type FrameSection, type Verb } from '../kit/DocumentFrame'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
 import InlineError from '../kit/InlineError'
+import ListBox from '../kit/ListBox'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
 import RatioBar from '../kit/RatioBar'
 import Segmented from '../kit/Segmented'
@@ -64,11 +65,10 @@ export function GeneralSection({ model }: Pick<SectionProps, 'model'>) {
 /** "Select Database Owner": the server's logins in a list, as SSMS's browse button offers them (a small modal picker). */
 export function SelectOwner({ logins, current, onOk, onCancel }: { logins: readonly string[]; current: string; onOk(login: string): void; onCancel(): void }) {
   const [chosen, setChosen] = useState(logins.includes(current) ? current : logins[0] ?? '')
+  const items = useMemo(() => logins.map(login => ({ value: login, label: displayText(login) })), [logins])
   return <SubDialog title="Select Database Owner" okDisabled={!chosen} onOk={() => onOk(chosen)} onCancel={onCancel} initialFocus="database-owner-list">
-    <label htmlFor="database-owner-list">Logins:</label>
-    <select id="database-owner-list" className="database-owner-list" size={12} value={chosen} onChange={event => setChosen(event.target.value)} onDoubleClick={() => chosen && onOk(chosen)}>
-      {logins.map(login => <option key={login} value={login}>{displayText(login)}</option>)}
-    </select>
+    <span id="database-owner-label">Logins:</span>
+    <ListBox id="database-owner-list" labelledBy="database-owner-label" items={items} selected={[chosen]} onChange={([login]) => setChosen(login!)} onActivate={() => onOk(chosen)} />
   </SubDialog>
 }
 

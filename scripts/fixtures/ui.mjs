@@ -246,6 +246,7 @@ export const part = {
   tableDesigner: '.table-designer',
   // The document frame
   documentHeader: '.document-header',
+  documentProgress: '.document-progress',
   /** The header's kind of document ("Folder Properties") and the fact line. */
   documentSubtitle: '.document-subtitle',
   documentFacts: '.document-facts',
@@ -460,6 +461,11 @@ export const warningBanner = page => banner(page).and(page.locator('[data-severi
 export const backendBanner = page => page.locator(part.backendBanner)
 export const themeNotice = page => page.locator(part.themeNotice)
 export const layoutError = page => banner(page).and(page.locator('[data-toast-key="global:layout"]'))
+/** How many of the page's shown codicons have no glyph; -1 before any is shown. */
+export const blankIcons = page => page.evaluate(() => {
+  const icons = [...document.querySelectorAll('.codicon')].filter(icon => icon.checkVisibility())
+  return icons.length ? icons.filter(icon => ['none', 'normal', '""'].includes(getComputedStyle(icon, '::before').content)).length : -1
+})
 export const statusBar = page => page.getByRole('contentinfo', { name: 'Status bar', exact: true })
 /**
  * The status bar's backend segment once the backend is ready: Ready, with the runtime in its tooltip ('fake' for the
@@ -833,6 +839,30 @@ export async function clickToolbarAction(toolbar, name) {
   await toolbar.page().getByRole('menu', { name: 'More actions', exact: true }).locator('[role="menuitem"], [role="menuitemcheckbox"]').filter({ hasText: label }).first().click()
 }
 export const ssisPane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="ssis"]`)
+/** How a Solution Explorer tree fits its pane, or one `width` pixels wide: the pixels it scrolls sideways, the rows wider than it, the row names cut short, and the buttons that stick out of their row. */
+export const ssisTreeFit = (tree, width) => tree.evaluate((el, limit) => {
+  const pane = el.parentElement
+  if (limit) Object.assign(pane.style, { flex: 'none', height: pane.clientHeight + 'px', width: limit + 'px' })
+  const fit = {
+    overflow: el.scrollWidth - el.clientWidth,
+    wide: [...el.querySelectorAll('[role="treeitem"]')].filter(row => row.scrollWidth > row.clientWidth).map(row => row.textContent),
+    cut: [...el.querySelectorAll('.ssis-tree-lbl')].filter(label => label.scrollWidth > label.clientWidth).map(label => label.textContent),
+    out: [...el.querySelectorAll('[role="treeitem"] button')].filter(button => {
+      const box = button.getBoundingClientRect(), row = button.closest('[role="treeitem"]').getBoundingClientRect()
+      return box.top < row.top || box.bottom > row.bottom
+    }).map(button => button.getAttribute('aria-label') ?? button.textContent)
+  }
+  if (limit) for (const property of ['flex', 'height', 'width']) pane.style.removeProperty(property)
+  return fit
+}, width)
+/** What keeps a toolbar's visible buttons from being clicked at their centre, by name, and the pixels it scrolls sideways. */
+export const toolbarReach = toolbar => toolbar.evaluate(bar => ({
+  overflow: bar.scrollWidth - bar.clientWidth,
+  covered: [...bar.querySelectorAll('button')].filter(button => button.checkVisibility()).filter(button => {
+    const box = button.getBoundingClientRect()
+    return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+  }).map(button => button.getAttribute('aria-label') ?? button.textContent)
+}))
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))
@@ -1106,11 +1136,13 @@ export const resultClose = (page, name = 'Result 1') => outputPane(page).getByRo
 /** The Messages strip's line under the results, drawn "Messages · 2 · no errors" and named "Messages, 2 messages, no errors",
  *  a button that opens and closes it. */
 export const messagesStrip = page => outputPane(page).getByRole('button', { name: /^Messages, [\d,]+ messages?, / })
+/** The divider over an open Messages strip. */
+export const messagesSash = page => outputPane(page).getByRole('separator', { name: 'Resize messages', exact: true })
 /** The Execution plan view's unified graph and its accessible operator outline. */
 export const planViewer = page => documentScope(page).getByRole('region', { name: 'Execution plan viewer', exact: true })
 export const planCanvas = page => planViewer(page).getByRole('region', { name: 'Query plan canvas', exact: true })
 /** The stack's splitters, each named by the result above it ("Resize Result 2", "Resize Open orders"). */
-export const resultSplitters = page => outputPane(page).getByRole('separator', { name: /^Resize / })
+export const resultSplitters = page => outputPane(page).locator(part.resultStack).getByRole('separator', { name: /^Resize / })
 
 // Results as tabs (queryResults.grid.layout = tabs): a row of result and comparison tabs, the selected result's view tabs.
 
@@ -1141,6 +1173,21 @@ export const liveGridSelector = name => `[role="grid"]:is([aria-label="${name}"]
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 export const liveGrid = (page, name) => page.getByRole('grid', { name: new RegExp(`^${escaped(name)}(?:, |$)`) })
 export const liveGridFrame = (page, name) => page.locator(part.liveGrid).filter({ has: liveGrid(page, name) })
+/** A live grid's place: how far down it is, and the first cell of each row that is whole between its header and its lower edge, in order. */
+export const liveGridView = grid => grid.evaluate((element, selectors) => {
+  const scroller = element.querySelector(selectors.scroller), box = scroller.getBoundingClientRect(), top = element.querySelector(selectors.head).getBoundingClientRect().bottom, bottom = box.top + scroller.clientHeight
+  const rows = [...element.querySelectorAll(selectors.row)].filter(row => row.style.display !== 'none' && row.hasAttribute('aria-rowindex')).map(row => ({ row, box: row.getBoundingClientRect() }))
+    .filter(({ box }) => box.top >= top - 0.5 && box.bottom <= bottom + 0.5).sort((a, b) => a.box.top - b.box.top)
+  return { scrollTop: scroller.scrollTop, rows: rows.map(({ row }) => [...row.querySelectorAll(selectors.cell)].find(cell => cell.style.display !== 'none' && cell.getAttribute('aria-colindex') === '2')?.textContent) }
+}, { scroller: gridPart.scroller, head: gridPart.head, row: gridPart.row, cell: gridPart.cell })
+/** How wide a grid's column is, and how far its end is from the end of the room the grid has (negative while it runs past it), in px. */
+export const gridColumnPlace = (grid, name) => grid.evaluate((element, [selectors, name]) => {
+  const scroller = element.querySelector(selectors.scroller), end = scroller.getBoundingClientRect().left + scroller.clientWidth
+  const header = [...element.querySelectorAll(selectors.header)].find(item => item.style.display !== 'none' && item.querySelector(selectors.name)?.textContent === name)
+  if (!header) return undefined
+  const box = header.getBoundingClientRect()
+  return { width: Math.round(box.width), short: Math.round(end - box.right) }
+}, [{ scroller: gridPart.scroller, header: gridPart.columnHeader, name: gridPart.columnName }, name])
 /** What the frame says over the rows once they are gone (stopped, lost). */
 export const liveGridOverlay = frame => frame.locator(gridPart.overlay)
 /** The error strip under the rows: a failed copy, rows that could not be drawn or loaded. */
@@ -1174,14 +1221,14 @@ export const connectionDot = row => row.locator(part.explorerDot)
 export const statusChips = row => row.locator(`${part.explorerChips} ${part.statusPill}`)
 /** The server rows marked as the active query's server (at most one). */
 export const activeServerRows = page => serverRows(page).filter({ has: page.locator(part.explorerActive) })
-export const explorerSearchBox = page => page.getByRole('textbox', { name: 'Search in Object Explorer', exact: true })
+export const explorerSearchBox = page => page.getByRole('searchbox', { name: 'Search in Object Explorer', exact: true })
 export const explorerSearchField = page => page.locator(part.explorerSearchField)
 /** Object Explorer's search hits, the options of its results list. */
 export const explorerSearchHits = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option')
 /** The hit Enter in the box revealed last. */
 export const explorerSearchCurrent = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option', { selected: true })
 /** The Search Objects tab's box, its hits (the options of its results list), and the selected hit. */
-export const objectSearchBox = page => page.locator(part.objectSearchTab).getByRole('textbox', { name: 'Search objects', exact: true })
+export const objectSearchBox = page => page.locator(part.objectSearchTab).getByRole('searchbox', { name: 'Search objects', exact: true })
 /** The Search Objects tab's server picker (shown with several servers): a server, or All servers. */
 export const objectSearchServer = page => page.locator(part.objectSearchTab).getByRole('combobox', { name: 'Server', exact: true })
 /** The server picker's options while it is open (its listbox, named Server too): each named by its server, environment and results. */
@@ -1223,6 +1270,8 @@ export const renameBox = page => explorerTree(page).getByRole('textbox', { name:
 
 // Dialogs
 
+/** One choice of the Connect dialog's Server type: 'SQL Server' or 'BigQuery'. */
+export const serverTypeChoice = (dialog, name) => dialog.getByRole('radiogroup', { name: 'Server type', exact: true }).getByRole('radio', { name, exact: true })
 /** The Connect dialog's Error details expander under a failed connect, or under the database note (Load databases). */
 export const connectErrorDetails = dialog => dialog.locator(`${part.connectFailure} > details`)
 export const databaseErrorDetails = dialog => dialog.locator('[role="status"] + details')
@@ -1357,6 +1406,8 @@ export const optionsDescription = dialog => dialog.locator(part.optionsDescripti
 export const shortcutsTable = dialog => dialog.getByRole('grid', { name: 'Shortcuts', exact: true })
 /** A command's first row in the table, by its title. */
 export const shortcutsRow = (dialog, title) => shortcutsTable(dialog).getByRole('row').filter({ has: dialog.page().getByText(title, { exact: true }) }).first()
+/** The box of a shared search field, which carries its height, corners and focus ring; `input` is its text field. */
+export const searchFieldOf = input => input.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " search-field ")][1]')
 export const shortcutsSearch = dialog => dialog.getByRole('searchbox', { name: 'Search shortcuts', exact: true })
 export const shortcutsInspector = (dialog, title) => dialog.getByRole('region', { name: `Shortcuts for ${title}`, exact: true })
 /** A query's own prompt (cost, safety or Run Mode), over its editor in whichever window holds it: named
@@ -1382,11 +1433,28 @@ export const environmentPill = (scope, place) => scope.locator(`${part.environme
 export const toastStack = page => page.getByRole('region', { name: 'Notifications', exact: true })
 export const toasts = page => toastStack(page).getByRole('group')
 export const toastMessage = toast => toast.locator(part.toastMessage)
+/** Waits for the toast saying `text`, then dismisses it, so the same words from the next action are a new toast. */
+export async function seeToast(page, text, options) {
+  const toast = toasts(page).filter({ hasText: text })
+  await expect(toast).toBeVisible(options)
+  await toast.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+  await expect(toast).toHaveCount(0)
+}
 /** The header above a stack of more than one toast: how many there are (shown and waiting), and Clear all. */
 export const toastStackCount = page => toastStack(page).locator(part.toastStackCount)
 /** The line under the shown toasts saying how many more wait their turn ("1 more notification"), when any do. */
 export const toastsWaiting = page => toastStack(page).locator(part.toastsWaiting)
 export const clearAllToasts = page => toastStack(page).getByRole('button', { name: 'Clear all notifications', exact: true })
+/** Every place (`x,y`) an element is drawn at while `act` runs, frame by frame: one place when nothing pushed it. */
+export async function placesDuring(locator, act) {
+  await locator.evaluate(element => {
+    const own = element.ownerDocument.defaultView, seen = own.__places = new Set()
+    const look = () => { if (own.__places !== seen) return; const box = element.getBoundingClientRect(); seen.add(`${Math.round(box.x)},${Math.round(box.y)}`); own.requestAnimationFrame(look) }
+    look()
+  })
+  await act()
+  return locator.evaluate(element => { const own = element.ownerDocument.defaultView, seen = own.__places; own.__places = undefined; return [...seen] })
+}
 /** The live region that reads toasts politely (info and warning), or at once (errors) with `assertive`. */
 export const toastAnnouncer = (page, assertive = false) => page.locator(`${part.toastLayer} > [role="${assertive ? 'alert' : 'status'}"]`)
 
@@ -1458,6 +1526,36 @@ export const fieldHint = frame => frame.locator(part.fieldHint)
 export const livePill = scope => scope.locator(part.livePill)
 /** A document's title, its one level 1 heading. */
 export const documentTitle = frame => frame.getByRole('heading', { level: 1 })
+/** What the document is doing now ("Saving the job…"), in the room its header has left over. */
+export const documentProgress = frame => documentHeader(frame).locator(part.documentProgress)
+/** What is wrong with where a header's parts are: a path cut while the progress has room, a chevron without its step's words, a part cut before the one that
+ *  gives way ahead of it has gone, a title that is cut, or a part of the heading that runs past it towards the buttons. Empty when all fit. */
+export const documentHeadingProblems = frame => documentTitle(frame).evaluate((title, { progress, pill, pillLabel, subtitle }) => {
+  const heading = title.parentElement, end = heading.getBoundingClientRect().right, room = heading.querySelector(progress)?.getBoundingClientRect().width ?? 0
+  const cut = [...heading.querySelectorAll('nav li > :first-child')].filter(crumb => crumb.scrollWidth > crumb.clientWidth).map(crumb => crumb.textContent)
+  // What shows of a box inside the path, which hides the steps it has no room for.
+  const shown = item => {
+    const box = item.getBoundingClientRect(), path = item.closest('nav').getBoundingClientRect()
+    return box.top < path.bottom - 1 && box.bottom > path.top + 1 ? Math.max(0, Math.min(box.right, path.right) - Math.max(box.left, path.left)) : 0
+  }
+  const bare = [...heading.querySelectorAll('nav li')].filter(step => {
+    const words = shown(step.firstElementChild), chevron = shown(step.lastElementChild), whole = step.lastElementChild.getBoundingClientRect().width
+    return words + chevron > 0 && (words < Math.min(16, step.firstElementChild.scrollWidth) - 1 || chevron < whole - 1)
+  }).map(step => step.textContent)
+  // Exact widths: a hundredth of a pixel too few already ends the text in an ellipsis, which the whole pixels of clientWidth do not show.
+  const isCut = item => {
+    const text = document.createRange()
+    text.selectNodeContents(item)
+    return text.getBoundingClientRect().width > item.getBoundingClientRect().width + 0.005
+  }
+  const words = [...heading.children].filter(item => item.matches(pill)).flatMap(item => [...item.querySelectorAll(pillLabel)]), widthOf = item => item?.getBoundingClientRect().width ?? 0
+  const about = widthOf(heading.querySelector(subtitle))
+  const early = [...words.filter(label => isCut(label) && about > 1).map(label => `the state "${label.textContent}" is cut beside ${about.toFixed(1)} px of the words after the title`),
+    ...isCut(title) ? words.filter(label => widthOf(label) > 1).map(label => `the title is cut beside ${widthOf(label).toFixed(1)} px of the state "${label.textContent}"`) : []]
+  return [...early, ...bare.length ? [`the path shows a chevron without its words (${bare.join(', ')})`] : [], ...cut.length && room > 1 ? [`the path is cut (${cut.join(', ')}) beside ${Math.round(room)} px kept for progress`] : [],
+    ...title.scrollWidth > title.clientWidth ? [`the title is cut to ${title.clientWidth} of ${title.scrollWidth} px`] : [],
+    ...[...heading.children].filter(item => item.getBoundingClientRect().right > end + 0.5).map(item => `${item.textContent} ends ${Math.round(item.getBoundingClientRect().right - end)} px past the heading`)]
+}, { progress: part.documentProgress, pill: part.statusPill, pillLabel: part.statusPillLabel, subtitle: part.documentSubtitle })
 /** The header's controls and verbs, a group named after the document's title. */
 export const documentActions = (frame, title) => frame.getByRole('group', named(title + ' actions'))
 export const documentContent = frame => frame.locator(part.documentContent)
@@ -1531,10 +1629,36 @@ export async function chooseJamMoreAction(page, frame, name) {
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await jamMenu(page, 'More actions').getByRole('menuitem', named(name)).click()
 }
+/** Asks for Suspend Jobs…, which a narrow toolbar (a 1024x768 display) keeps in More actions. */
+export async function chooseJamSuspend(page, frame) {
+  const verb = jamToolbar(frame).getByRole('button', { name: 'Suspend Jobs…', exact: true })
+  if (await verb.count()) await verb.click()
+  else await chooseJamMoreAction(page, frame, 'Suspend Jobs…')
+}
+/** Picks a log in the Log File Viewer's Recycle menu. */
+export async function chooseRecycle(page, frame, name) {
+  await documentHeader(frame).getByRole('button', { name: 'Recycle', exact: true }).click()
+  await page.getByRole('menu', named('Recycle')).getByRole('menuitem', named(name)).click()
+}
 export const jamSuspendChip = (frame, count) => jamToolbar(frame).getByRole('button', { name: `Suspended (${count}) maintenance snapshots`, exact: true })
 export const jamSuspendDialog = page => page.getByRole('dialog', { name: 'Suspend Jobs for Maintenance', exact: true })
 export const jamSuspendPopover = page => page.getByRole('dialog', { name: 'Maintenance suspend snapshot', exact: true })
 export const fleetToolbar = frame => frame.getByRole('toolbar', { name: 'Fleet job actions', exact: true })
+/** What is wrong with where a job toolbar's parts are: one cut off by the toolbar's edge, or two drawn over each other. Empty when all fit. */
+export const toolbarOverlaps = toolbar => toolbar.evaluate(element => {
+  const end = element.lastElementChild, bar = element.getBoundingClientRect(), problems = []
+  const parts = [...[...element.children].filter(item => item !== end), ...end.children]
+    .map(item => ({ name: item.getAttribute('aria-label') ?? (item.textContent || item.className), box: item.getBoundingClientRect() }))
+    .filter(({ box }) => box.width > 1) // not the hidden text for screen readers
+  const edges = box => `${Math.round(box.left)}-${Math.round(box.right)}`
+  for (const [index, { name, box }] of parts.entries()) {
+    if (box.left < bar.left - 0.5 || box.right > bar.right + 0.5) problems.push(`${name} (${edges(box)}) leaves the toolbar (${edges(bar)})`)
+    for (const other of parts.slice(index + 1)) {
+      if (Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left) > 0.5 && Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top) > 0.5) problems.push(`${name} (${edges(box)}) is over ${other.name} (${edges(other.box)})`)
+    }
+  }
+  return problems
+})
 export const fleetServerChips = frame => frame.getByRole('group', { name: 'Filter by server', exact: true })
 
 /** Where a PropertyField control's focus ring ends (its outline drawn outside it, if any) and where the field's note starts, in px from the top. */
@@ -1574,7 +1698,7 @@ export async function expectDialogSpacing(dialog) {
     return {
       heading: heading.offsetHeight === pixels('--varia-header'),
       close: close.offsetWidth === pixels('--varia-control') && close.offsetHeight === close.offsetWidth,
-      inset: parseFloat(getComputedStyle(footer).paddingRight) === pixels('--varia-space-2'),
+      inset: parseFloat(getComputedStyle(footer).paddingRight) === pixels('--varia-space-4'),
       actions: [...footer.querySelectorAll('button')].map(button => button.offsetHeight === pixels('--varia-control'))
     }
   })

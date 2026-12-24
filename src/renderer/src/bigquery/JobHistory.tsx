@@ -13,6 +13,7 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import Segmented from '../kit/Segmented'
+import SearchField from '../kit/SearchField'
 import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -37,7 +38,7 @@ const paneActions: readonly { readonly action: JobHistoryAction; readonly comman
 ]
 
 /** A filter field whose typing waits for Enter or leaving the field (each change lists or searches again); Escape puts back
- *  what applies, and clearing a search box to empty applies at once. */
+ *  what applies, or clears a search box, and clearing a search box to empty applies at once. */
 function CommitField({ id, label, value, draft: controlledDraft, onDraft, clearSeq, onCommit, type = 'text', placeholder, maxLength = 128, size }: {
   readonly id: string; readonly label: string; readonly value: string; readonly draft?: string; readonly onDraft?: (text: string) => void; readonly clearSeq?: number
   readonly onCommit: (text: string) => void; readonly type?: 'text' | 'search' | 'datetime-local'
@@ -51,7 +52,7 @@ function CommitField({ id, label, value, draft: controlledDraft, onDraft, clearS
   const setDraft = onDraft ?? setLocalDraft
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
-    else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
+    else if (type !== 'search' && event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
   }
   const change = (next: string) => {
     setDraft(next)
@@ -59,8 +60,11 @@ function CommitField({ id, label, value, draft: controlledDraft, onDraft, clearS
   }
   return <span className="ssis-filter-field">
     <label htmlFor={id}>{label}</label>
-    <input id={id} type={type} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder} className={size ? `bq-jobs-field-${size}` : undefined}
-      onChange={event => change(event.target.value)} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
+    {type === 'search'
+      ? <SearchField id={id} label={label} className={size ? `bq-jobs-field-${size}` : undefined} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder}
+        onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
+      : <input id={id} type={type} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder} className={size ? `bq-jobs-field-${size}` : undefined}
+        onChange={event => change(event.target.value)} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />}
   </span>
 }
 
@@ -217,7 +221,7 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
   const selected = state.selected, details = state.details
   return <section className="bq-jobs-details" aria-label="Job details">
     <div className="bq-jobs-details-head">
-      <strong>{selected ? selected.jobId : 'No job selected'}</strong>
+      <strong>{selected ? selected.jobId : 'Job details'}</strong>
       <button type="button" aria-label="Close details" onClick={() => service.closeDetails(state.id)}><Icon name="close" /></button>
     </div>
     {selected && <div className="bq-jobs-actions" role="group" aria-label="Job actions">
@@ -231,7 +235,7 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
         {service.expanded(state.id, selected.jobId) ? 'Hide statements in grid' : 'Show statements in grid'}</button>}
     </div>}
     <div className="bq-jobs-details-body">
-      {!selected ? <p className="peek-note">Select a job to see its details.</p>
+      {!selected ? <EmptyState icon="history" title="No job selected" detail="Select a job to see its details." />
         : !details || details.loading || details.jobId !== selected.jobId ? <p className="peek-note">Loading the job…</p>
           : details.error ? <p className="peek-note error" role="alert">{selected.hidden && !isPerimeterRefusal(details.error.code, details.error.message) || isPermissionRefusal(details.error.code, details.error.message) ? `Details hidden by BigQuery. ${details.error.message}` : details.error.message}</p>
             : details.value && <>
@@ -294,7 +298,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
     state={<LivePill {...probePillStatus(live, jobHistoryProbe, probeSpec.intervalMs.default)} />}
     tools={<>
       <span id={scopeLabel} className="visually-hidden">Scope</span>
-      <Segmented id={`${documentId}-jobs-scope-group`} labelledBy={scopeLabel} segments={scopes} value={state.filters.scope} onChange={value => service.setScope(documentId, value as 'mine' | 'all')}
+      <Segmented id={`${documentId}-jobs-scope-group`} labelledBy={scopeLabel} manual segments={scopes} value={state.filters.scope} onChange={value => service.setScope(documentId, value as 'mine' | 'all')}
         {...refusedAll ? { 'aria-describedby': `${documentId}-jobs-refused` } : {}} />
       {refusedAll && <span id={`${documentId}-jobs-refused`} className="visually-hidden">{refusedAll}</span>}
       {stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />}
@@ -311,7 +315,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
         <div className="bq-jobs-body">
           <div className="agent-jobs-grid" ref={menuTarget}>
             <LiveGridPane live={handle} probe={jobHistoryProbe} label="Jobs" contextMenu={false} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)}
-              toneLabel={tone => tone === 'running' ? 'running' : tone === 'error' ? 'failed' : tone === 'muted' ? 'cancelled' : undefined} />
+              toneLabel={tone => tone === 'running' ? 'running' : tone === 'error' ? 'failed' : tone === 'muted' ? 'canceled' : undefined} />
             {rows === 0 && <EmptyState className="agent-jobs-empty" icon="history"
               title={filtered ? 'No jobs match the filters' : state.filters.scope === 'all' ? 'No jobs in this range' : 'You ran no jobs in this range'}
               detail="Job History lists the billing project's jobs from BigQuery's own job history, which keeps 180 days."

@@ -237,10 +237,10 @@ count, the bound parameters it supplies and its validation status.
 
 - **Add reference** (the toolbar button, or Add Reference… on the list's menu) opens a panel below the toolbar with SSMS's
   Browse Environments tree: "Local folder (Finance)" with the project's folder's environments, then SSISDB with every folder
-  and its environments, and a filter box (Up and Down move, Enter adds, Escape closes). Picking under Local folder adds a
-  reference that follows the project if it moves to another folder (relative); picking under a folder of SSISDB adds one to
-  that folder (absolute). Before you add it, the panel says which bound parameters the environment would supply; an
-  environment the project references already cannot be picked.
+  and its environments, and a filter box (Up and Down move, Enter adds; Escape clears the text, then closes the panel).
+  Picking under Local folder adds a reference that follows the project if it moves to another folder (relative); picking
+  under a folder of SSISDB adds one to that folder (absolute). Before you add it, the panel says which bound parameters the
+  environment would supply; an environment the project references already cannot be picked.
 - **Remove** (with a reference selected, or Remove Reference… on its row's menu) asks in place, with Cancel focused, and
   names the bound parameters no other reference would supply afterwards; a SQL Server Agent job step that names the
   reference stops working too.
@@ -1001,7 +1001,7 @@ Executable results:
 | `0` | Success |
 | `1` | Failure |
 | `2` | Completion |
-| `3` | Cancelled |
+| `3` | Canceled |
 
 Logging levels:
 

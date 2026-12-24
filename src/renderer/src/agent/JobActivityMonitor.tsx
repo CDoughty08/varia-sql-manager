@@ -1,17 +1,15 @@
 import SsisExecutionLink from './SsisExecutionLink'
-// Job Activity Monitor (AG-3, docs/sql-server-agent.md): the header (where, the live pill and Refresh), Agent's banner while it
-// cannot run jobs, slim 52px clickable KPI tiles, the single grouped toolbar (FilterBox, Clear filters, selection count, Start, Stop,
-// Enable / Disable ▾, More actions ▾, and right-pinned Last run), the live grid of jobs, the split Last Run drawer with inline
+// Job Activity Monitor (AG-3, docs/sql-server-agent.md): the header (where, the live pill and Refresh, and a chip while
+// Agent cannot run jobs or the jobs cannot be read again), slim 52px clickable KPI tiles, the single grouped toolbar (FilterBox, Clear filters, Start, Stop, Enable / Disable ▾,
+// More actions ▾, then at its right end the selection count, the Suspended chip and Last run), the live grid of jobs, the split Last Run drawer with inline
 // step message preview, and bulk forms / result lines. JobActivityService keeps every state; this only draws it.
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
-import { createPortal } from 'react-dom'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { agentLimits } from '../../../shared/agent/catalog'
 import { isHistoryMessageCut, parseHistoryRunDate } from '../../../shared/agent/history'
 import {
   agentBanner, agentBulkCommands, agentBulkTitles, agentJobFilterColumns, agentJobFilterLimits, agentJobTiles, agentJobsProbe, agentServiceProbe,
-  agentStatusOverride, jobActivityTitle, tileValue, type AgentJobColumnFilter
+  agentStatusOverride, jobActivityTitle, overCapText, tileValue, type AgentJobColumnFilter
 } from '../../../shared/agent/jobs'
-import type { IconId } from '../../../shared/icons'
 import { liveProbes, type LiveTone } from '../../../shared/live/catalog'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { gridTarget } from '../grid/anchor'
@@ -21,7 +19,9 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
-import Tile, { tileName } from '../kit/Tile'
+import Tile, { failureTone, tileName } from '../kit/Tile'
+import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { LocalGrid } from '../grid/LocalGrid'
 import { gridLimits } from '../grid/constants'
 import { isHiddenColumn } from '../grid/hidden-columns'
@@ -31,17 +31,20 @@ import type { LocalTableData } from '../../../shared/results/local-table'
 import { sameRun, type JobHistoryStep } from '../../../shared/agent/job-history'
 import { lastRunPreview, watchRunPreview, type DrawerPreview } from './AgentRunPreview'
 import { LiveGridPane, type LiveFilters } from '../live/LiveGridPane'
+import { onGridHeader } from '../menus/targets'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
-import { activeFilters, listProblems, pillNote, type ExpandedJob, type JobActivityService } from './JobActivityService'
+import { NoticeChip } from './DocumentState'
+import { activeFilters, listProblems, type ExpandedJob, type JobActivityService } from './JobActivityService'
 import JobBulkForm from './JobBulkForms'
+import { bulkIcon, foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
 import { SuspendJobsDialog, SuspendSnapshotChip } from './SuspendSnapshotChip'
 
-declare const CloseWatcher: (new () => EventTarget & { destroy(): void }) | undefined
-
+/** The toolbar widths under which Suspend Jobs…, then Enable / Disable move into More actions, then the right end takes a row of its own. */
+const toolbarWidths = [1060, 940, 820] as const
 const listSpec = liveProbes[agentJobsProbe]
 const lastRunColumns = listSpec.tables![1]!.columns
 const noSteps: readonly JobHistoryStep[] = []
@@ -51,155 +54,6 @@ const noLiveSnapshot = () => noLive
 /** What a screen reader hears for a toned row. */
 const toneWords: Partial<Record<LiveTone, string>> = { error: 'last run failed', running: 'running', warning: 'between retries', muted: 'disabled' }
 const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
-
-interface JamMenuItem {
-  readonly id: string
-  readonly label: string
-  readonly icon?: IconId
-  readonly disabled?: boolean
-  readonly title?: string
-  readonly separatorBefore?: boolean
-  readonly onSelect: () => void
-}
-
-function JamToolbarMenu({ label, disabled, title, items }: {
-  readonly label: string
-  readonly disabled?: boolean
-  readonly title?: string
-  readonly items: readonly JamMenuItem[]
-}) {
-  const menuId = useId()
-  const trigger = useRef<HTMLButtonElement>(null)
-  const menu = useRef<HTMLDivElement>(null)
-  const [open, setOpen] = useState(false)
-  const [coords, setCoords] = useState<{ readonly top: number; readonly left: number }>()
-  const openedByKeyboard = useRef(false)
-  const focusTarget = useRef<'first' | 'last'>(undefined)
-
-  const placed = !!coords
-  const focusMenuItem = (target: 'first' | 'last') => {
-    const popover = menu.current
-    if (!popover) return
-    const choices = [...popover.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
-    const chosen = target === 'last' ? choices.at(-1) : choices[0]
-    chosen?.focus({ preventScroll: true })
-  }
-
-  const close = (returnFocus: boolean) => {
-    setOpen(false)
-    setCoords(undefined)
-    if (returnFocus) trigger.current?.focus({ preventScroll: true })
-    openedByKeyboard.current = false
-  }
-  const openMenu = (keyboard: 'first' | 'last' | false) => {
-    if (disabled) return
-    openedByKeyboard.current = keyboard !== false
-    if (open && placed && keyboard && menu.current) {
-      focusTarget.current = undefined
-      focusMenuItem(keyboard)
-      return
-    }
-    focusTarget.current = keyboard || undefined
-    setOpen(true)
-  }
-
-  useEffect(() => {
-    if (disabled && open) { setOpen(false); setCoords(undefined) }
-  }, [disabled, open])
-
-  useLayoutEffect(() => {
-    if (!open || !placed) return
-    const target = focusTarget.current
-    if (!target || !menu.current) return
-    focusTarget.current = undefined
-    focusMenuItem(target)
-  }, [open, placed])
-
-  useLayoutEffect(() => {
-    if (!open) return
-    const button = trigger.current, popover = menu.current
-    if (!button || !popover) return
-    const place = () => {
-      const own = button.ownerDocument, view = own.defaultView ?? window, box = button.getBoundingClientRect()
-      const inset = 8, gap = 4
-      const width = popover.offsetWidth || 200, height = popover.offsetHeight || 120
-      const left = Math.max(inset, Math.min(box.left, view.innerWidth - width - inset))
-      const below = view.innerHeight - box.bottom - gap - inset, above = box.top - gap - inset
-      const up = height > below && above > below
-      const top = up ? Math.max(inset, box.top - gap - height) : box.bottom + gap
-      setCoords(current => current && current.top === top && current.left === left ? current : { top, left })
-    }
-    place()
-    const own = button.ownerDocument, view = own.defaultView ?? window
-    const onOutside = (event: globalThis.PointerEvent) => {
-      const path = event.composedPath()
-      if (!path.includes(button) && !path.includes(popover)) close(false)
-    }
-    const onCloseRequest = () => close(openedByKeyboard.current || popover.contains(own.activeElement))
-    const onBlur = () => close(false)
-    own.addEventListener('pointerdown', onOutside, true)
-    const watcher = typeof CloseWatcher === 'function' ? new CloseWatcher() : undefined
-    watcher?.addEventListener('close', onCloseRequest)
-    view.addEventListener('resize', place)
-    own.addEventListener('scroll', place, true)
-    view.addEventListener('blur', onBlur)
-    return () => {
-      own.removeEventListener('pointerdown', onOutside, true)
-      watcher?.destroy()
-      view.removeEventListener('resize', place)
-      own.removeEventListener('scroll', place, true)
-      view.removeEventListener('blur', onBlur)
-    }
-  }, [open])
-
-  const triggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    if (event.key === 'ArrowDown') { event.preventDefault(); openMenu('first') }
-    else if (event.key === 'ArrowUp') { event.preventDefault(); openMenu('last') }
-    else if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); close(true) }
-  }
-
-  const menuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); return }
-    if (event.key === 'Tab') { event.stopPropagation(); close(true); return }
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-    const choices = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
-    if (!choices.length) return
-    const at = choices.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLButtonElement)
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1
-      : event.key === 'ArrowDown' ? (at + 1) % choices.length : (at <= 0 ? choices.length - 1 : at - 1)
-    event.preventDefault()
-    event.stopPropagation()
-    choices[next]?.focus({ preventScroll: true })
-  }
-
-  const host = open ? trigger.current?.ownerDocument.body : undefined
-  return <>
-    <button ref={trigger} type="button" className="activity-tool" aria-label={label} aria-haspopup="menu" aria-expanded={open}
-      aria-controls={open ? menuId : undefined} disabled={disabled} title={title} onKeyDown={triggerKeyDown}
-      onClick={event => {
-        if (open) close(event.detail === 0)
-        else openMenu(event.detail === 0 ? 'first' : false)
-      }}>
-      {label}<Icon name="chevron-down" />
-    </button>
-    {open && host && createPortal(
-      <div ref={menu} id={menuId} className="agent-jobs-menu" role="menu" aria-label={label}
-        style={coords ? { top: `${coords.top}px`, left: `${coords.left}px` } : { visibility: 'hidden' }}
-        onKeyDown={menuKeyDown}>
-        {items.map(item => <div key={item.id}>
-          {item.separatorBefore && <div className="agent-jobs-menu-sep" role="separator" />}
-          <button type="button" role="menuitem" className="agent-jobs-menu-item" disabled={item.disabled} title={item.title}
-            onClick={event => { close(event.detail === 0); item.onSelect() }}>
-            {item.icon && <Icon name={item.icon} />}<span>{item.label}</span>
-          </button>
-        </div>)}
-      </div>,
-      host
-    )}
-  </>
-}
 
 /** Category ▾'s label: the filter named while on ("Category: Report Server", "Category: not 3 categories"). */
 export function categoryButtonLabel(filter: AgentJobColumnFilter | undefined): string {
@@ -218,7 +72,7 @@ function CategoryButton({ filter, disabled, onOpen }: { readonly filter: AgentJo
   </button>
 }
 
-/** The filter box: sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
+/** The filter box: sent when typing pauses, on Enter, or on leaving it; Escape clears it. */
 function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
   readonly id: string
   readonly value: string
@@ -243,15 +97,9 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
   }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
-    else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
   }
-  const inputId = `agent-jobs-${id}-filter`
-  return <span className="activity-filter-box">
-    <Icon name="search" />
-    <label htmlFor={inputId} className="visually-hidden">Filter jobs</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Filter jobs" value={draft} maxLength={128} onChange={event => change(event.target.value)} onKeyDown={keyDown}
-      onBlur={() => { if (draft !== value) onCommit(draft) }} />
-  </span>
+  return <SearchField id={`agent-jobs-${id}-filter`} className="activity-filter-box" label="Filter jobs" spellCheck={false} placeholder="Filter jobs" value={draft} maxLength={128}
+    onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }
 
 /** Mount only with a sample. A returning drawer resolves the selected instance in the fresh rows.
@@ -426,8 +274,8 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
   return <section className="agent-last-run" aria-label={`${label} of ${expanded.name}`}>
     <div className="agent-last-run-head">
       <div className="agent-run-switch" role="group" aria-label="Job run">
-        <button type="button" className="activity-tool" aria-pressed={current && shown?.running !== false} onClick={() => service.showRun(documentId, true)}>Current run</button>
-        <button type="button" className="activity-tool" aria-pressed={!current && !moved} onClick={() => service.showRun(documentId, false)}>Last run</button>
+        <button type="button" className="activity-tool" aria-pressed={current && shown?.running !== false} onClick={() => service.showRun(documentId, true)}><TabLabel text="Current run" /></button>
+        <button type="button" className="activity-tool" aria-pressed={!current && !moved} onClick={() => service.showRun(documentId, false)}><TabLabel text="Last run" /></button>
       </div>
       <strong title={`${expanded.name} · ${label}${run ? ' #' + run.instance : ''}`}>{expanded.name}{run && <span className="agent-mono"> · #{run.instance}</span>}</strong>
       <div className="agent-last-run-actions">
@@ -489,12 +337,12 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
 
 /** A Job Activity Monitor document. */
 type StartAgentWorkbench = Pick<ReturnType<typeof useWorkbench>, 'explorer' | 'explorerStatus' | 'longRuns' | 'dialogs' | 'commands' | 'jobActivity'>
-/** Start Agent's state in a monitor's banner, as a string that changes only when the button would (AG-10). */
+/** Start Agent's state on a monitor's Agent stopped chip, as a string that changes only when the button would (AG-10). */
 function startAgentKey(workbench: StartAgentWorkbench, documentId: string): string {
   const start = workbench.jobActivity.startAgentTarget(documentId)
   return start ? `${workbench.commands.isEnabled('explorer.startAgent', start.args)}|${start.reason ?? ''}|${!!workbench.dialogs.current}` : ''
 }
-/** Followed only while the banner offers Start (`offered`): otherwise the tree's and the status's publishes cost nothing here. */
+/** Followed only while the chip offers Start (`offered`): otherwise the tree's and the status's publishes cost nothing here. */
 function useStartAgentButton(workbench: StartAgentWorkbench, documentId: string, offered: boolean): string {
   const subscribe = useCallback((listener: () => void) => {
     if (!offered) return () => {}
@@ -512,14 +360,16 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const state = documents[documentId]
   const handle = service.handle(documentId)
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
-  // The list's row menu (AG-10, agent.jobs.context through MenuService): the job verbs on the jobs selected there.
-  const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'jobActivity', tabId: documentId }))
+  // The list's row menu (AG-10, agent.jobs.context through MenuService): the job verbs on the jobs selected there. A column's
+  // header keeps the grid's own menu.
+  const menuTarget = useMenuTarget<HTMLDivElement>((_list, from) => onGridHeader(from) ? undefined : ({ kind: 'jobActivity', tabId: documentId }))
   // Category ▾ opens the grid's own Category funnel (the same column filter as Alt+Down on the column), once the grid is there.
   const openFunnel = useRef<((columnId: string) => void) | undefined>(undefined)
   const [funnelReady, setFunnelReady] = useState(false)
   const [drafting, setDrafting] = useState(false)
   const [clearSeq, setClearSeq] = useState(0)
-  // Start in the Agent-stopped banner (AG-10) follows the Agent node's service verb and its rules (a Linux server, Varia off Windows, a cluster).
+  const { ref: toolbar, fold } = useToolbarFold(toolbarWidths)
+  // Start Agent on the Agent stopped chip (AG-10) follows the Agent node's service verb and its rules (a Linux server, Varia off Windows, a cluster).
   // A start, stop or restart beginning or ending, a status sample or a dialog opening changes it without changing the monitor's own
   // state: the monitor redraws when the button's enabled state or reason changes, not on every tree or status publish.
   const offered = service.startAgentOffered(documentId)
@@ -533,7 +383,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const lastRun = handle.table(agentJobsProbe, 1)
   const rows = table?.descriptor.rowsAvailable
   const end = service.ended(documentId)
-  // Tiles and the Status note keep the last reading while lost (it is what the grid shows); the banner and pill wait.
+  // Tiles and the Status note keep the last reading while lost (it is what the grid shows); the header waits.
   const availability = service.availability(documentId), shown = service.shownAvailability(documentId)
   const start = offered ? service.startAgentTarget(documentId) : undefined
   const canStart = !!start && workbench.commands.isEnabled('explorer.startAgent', start.args)
@@ -543,15 +393,19 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const problems = listProblems(probe)
   const waiting = service.lastRunWaiting(documentId)
   const failure = !end ? problems.failure : undefined
+  // With no jobs to keep in place, the failed read is what the list's area shows; after that it is a chip in the header.
+  const listError = rows === undefined ? failure : undefined, failureChip = listError ? undefined : failure
   const unavailable = probe?.state === 'unavailable' ? probe.note ?? 'Job Activity Monitor is not available on this server.' : undefined
   const stale = !end && problems.stale ? { since: probe?.lastSampleAt ?? Date.now() } : undefined
   const filtersOn = activeFilters(state)
   const selected = state.selected
   const bulkWhy = service.bulkUnavailable(documentId)
   const categoryWhy = service.bulkUnavailable(documentId, 'changeCategory')
-  // Past the kept jobs the count comes from the grid's selection (to one over Change category's cap), not from the jobs read.
-  const overCount = state.overCap ? state.selectionCount ?? selected.length : 0
-  const one = selected.length === 1 ? selected[0] : undefined
+  const historyWhy = workbench.commands.unavailableReason('agent.viewHistory', { tabId: documentId })
+  // The count and what is enabled come from the grid's selection, as the verbs' own state does; the jobs read a moment later only name it.
+  const count = state.selectionCount ?? 0
+  const selection = count > agentLimits.startJobs ? overCapText(count) : count ? `${formatCount(count)} ${plural(count, 'job')} selected` : 'Select a job'
+  const one = count === 1 && selected.length === 1 ? selected[0] : undefined
   const expandedHere = !!one && state.expanded?.id === one.id
   const filters: LiveFilters = {
     columns: agentJobFilterColumns,
@@ -563,80 +417,95 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   }
   const verbs = [{ command: 'agent.refreshJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
   const pillProbe = live.probes[agentJobsProbe] ? agentJobsProbe : agentServiceProbe
-  // While Agent cannot run jobs the pill says so in place of the interval: the list's rows are msdb's last reading.
-  const note = pillNote(shown, end)
-  const pill = note ? <span className="live-pill" data-state="paused"><Icon name={end?.denied ? 'lock' : 'warning'} /><span>{note}</span></span>
-    : <LivePill {...probePillStatus(live, pillProbe, listSpec.intervalMs.default)} />
-  const enableMenuItems: JamMenuItem[] = [
+  // While Agent cannot run jobs its chip stands in place of the interval: the list's rows are msdb's last reading.
+  const pill = end?.denied ? <span className="live-pill" data-state="paused"><Icon name="lock" /><span>No access</span></span>
+    : banner ? undefined : <LivePill {...probePillStatus(live, pillProbe, listSpec.intervalMs.default)} />
+  const enableMenuItems: JobMenuItem[] = [
     {
-      id: 'enable', label: agentBulkTitles.enable.button, icon: 'check', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.enable.dialog,
+      id: 'enable', label: agentBulkTitles.enable.button, icon: bulkIcon('enable'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.enable.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.enable, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'disable', label: agentBulkTitles.disable.button, icon: 'circle-slash', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.disable.dialog,
+      id: 'disable', label: agentBulkTitles.disable.button, icon: bulkIcon('disable'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.disable.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.disable, { tabId: documentId }, 'toolbar')
     }
   ]
-  const moreMenuItems: JamMenuItem[] = [
+  const runVerbs: JobToolbarVerb[] = [
+    { id: 'startJob', label: agentBulkTitles.startJob.button, icon: bulkIcon('startJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.startJob.dialog,
+      onSelect: () => void workbench.commands.execute(agentBulkCommands.startJob, { tabId: documentId }, 'toolbar') },
+    { id: 'stopJob', label: agentBulkTitles.stopJob.button, icon: bulkIcon('stopJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.stopJob.dialog,
+      onSelect: () => void workbench.commands.execute(agentBulkCommands.stopJob, { tabId: documentId }, 'toolbar') }
+  ]
+  const suspendVerbs: JobToolbarVerb[] = [{ id: 'suspendJobs', label: 'Suspend Jobs…', icon: 'circle-slash', folds: 1, disabled: !!bulkWhy, title: bulkWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot',
+    onSelect: () => void workbench.commands.execute('agent.suspendJobs', { tabId: documentId }, 'toolbar') }]
+  const folded: JobMenuItem[] = [...fold >= 2 ? enableMenuItems : [], ...foldedVerbs(suspendVerbs, fold)]
+  const moreMenuItems: JobMenuItem[] = [
+    ...folded,
     {
-      id: 'changeOwner', label: agentBulkTitles.changeOwner.button, icon: 'person', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.changeOwner.dialog,
+      id: 'changeOwner', label: agentBulkTitles.changeOwner.button, icon: bulkIcon('changeOwner'), separatorBefore: folded.length > 0, disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.changeOwner.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.changeOwner, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'attachSchedule', label: agentBulkTitles.attachSchedule.button, icon: 'agent-schedule', disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.attachSchedule.dialog,
+      id: 'attachSchedule', label: agentBulkTitles.attachSchedule.button, icon: bulkIcon('attachSchedule'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.attachSchedule.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.attachSchedule, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'changeCategory', label: agentBulkTitles.changeCategory.button, icon: 'tag', disabled: !!categoryWhy, title: categoryWhy ?? agentBulkTitles.changeCategory.dialog,
+      id: 'changeCategory', label: agentBulkTitles.changeCategory.button, icon: bulkIcon('changeCategory'), disabled: !!categoryWhy, title: categoryWhy ?? agentBulkTitles.changeCategory.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.changeCategory, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'viewHistory', label: 'View history', icon: 'history', separatorBefore: true, disabled: !selected.length || state.overCap,
-      title: selected.length ? 'Open the Log File Viewer with the selected jobs checked' : 'Select one or more jobs to view their history',
+      id: 'viewHistory', label: 'View History', icon: 'history', separatorBefore: true, disabled: !!historyWhy,
+      title: historyWhy ?? 'Open the Log File Viewer with the selected jobs checked',
       onSelect: () => void workbench.commands.execute('agent.viewHistory', { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'createJobLike', label: 'Create Job Like This…', icon: 'copy', disabled: !one,
-      title: one ? `Create a job like ${one.name}` : 'Select one job to create a job like it',
+      id: 'createJobLike', label: 'Create Job Like This…', icon: 'copy', disabled: count !== 1,
+      title: count === 1 ? `Create a job like ${one?.name ?? 'the selected one'}` : 'Select one job to create a job like it',
       onSelect: () => void workbench.commands.execute('agent.createJobLike', { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'compareJob', label: 'Compare Job…', icon: 'git-compare', disabled: !one,
-      title: one ? `Compare ${one.name} across connected Agent servers` : 'Select one job to compare it across servers',
+      id: 'compareJob', label: 'Compare Job…', icon: 'git-compare', disabled: count !== 1,
+      title: count === 1 ? `Compare ${one?.name ?? 'the selected job'} across connected Agent servers` : 'Select one job to compare it across servers',
       onSelect: () => void workbench.commands.execute('agent.compareJob', { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'copyJobToServer', label: 'Copy Job to Server…', icon: 'export', disabled: !one,
-      title: one ? `Copy ${one.name} to another Agent server with destination preflight` : 'Select one job to copy to another server',
+      id: 'copyJobToServer', label: 'Copy Job to Server…', icon: 'export', disabled: count !== 1,
+      title: count === 1 ? `Copy ${one?.name ?? 'the selected job'} to another Agent server with destination preflight` : 'Select one job to copy to another server',
       onSelect: () => void workbench.commands.execute('agent.copyJobToServer', { tabId: documentId }, 'toolbar')
     }
   ]
   return <DocumentFrame id={`agent-jobs-${documentId}`} title={jobActivityTitle} subtitle="SQL Server Agent"
     crumbs={[{ label: state.label }, { label: 'SQL Server Agent' }]}
-    state={pill}
+    state={<>
+      {pill}
+      {/* They come and go while people pick jobs, so they are in the header: the tiles, the toolbar and the list keep their place. */}
+      {banner && <NoticeChip label={banner.label} about="SQL Server Agent" text={banner.text} action={banner.start && start ? {
+        label: 'Start Agent…', icon: 'play', disabled: !canStart, title: startWhy ?? 'Start SQL Server Agent',
+        run: () => void workbench.commands.execute('explorer.startAgent', start.args, 'toolbar')
+      } : undefined} />}
+      {failureChip && <NoticeChip label="Jobs not read" about="Jobs" text={failureChip.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
+      <span className="visually-hidden" role="status">{[banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
+    </>}
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-agent-jobs': documentId }}>
     <div className="agent-jobs">
-      {banner && <div className="agent-banner" role="status"><Icon name="warning" /><span>{banner.text}</span>
-        {banner.start && start && <button type="button" className="agent-banner-start" disabled={!canStart} title={startWhy ?? 'Start SQL Server Agent'}
-          onClick={() => void workbench.commands.execute('explorer.startAgent', start.args, 'toolbar')}><Icon name="play" />Start Agent…</button>}
-      </div>}
       {end ? <div className="agent-jobs-ended">
         {end.denied ? <div role="status"><EmptyState icon="lock" title="No access to SQL Server Agent" detail={end.message} /></div>
           : <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
       </div> : <>
-        {failure && <InlineError role="status" message={failure.message} code={failure.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
         <div className="agent-tiles" role="group" aria-label="Job counts">
           {agentJobTiles.map(tile => {
             const raw = tileValue(tile, state.counts?.[tile.series], availability)
             const value = raw === undefined ? undefined : raw === '—' ? '—' : formatCount(raw)
             const pressed = service.tilePressed(documentId, tile.applies)
-            return <button key={tile.id} type="button" className="agent-tile" data-tone={tile.tone} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value })}
+            // A colour says something is there to look at, so a zero has none.
+            const counted = typeof raw === 'number' && raw > 0, tone = tile.id === 'failed' && counted ? failureTone(raw) : {}
+            return <button key={tile.id} type="button" className="agent-tile" data-tone={counted ? tile.tone : undefined} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, ...tone })}
               title={pressed ? 'Show every job' : `Show only ${tile.label.toLowerCase()} jobs`} onClick={() => service.applyTile(documentId, tile.applies)}>
-              <Tile caption={tile.label} value={value} />
+              <Tile caption={tile.label} value={value} {...tone} />
             </button>
           })}
         </div>
-        <div className="agent-jobs-toolbar" role="toolbar" aria-label="Job actions">
+        <div ref={toolbar} className="agent-jobs-toolbar" data-stacked={fold > 2 || undefined} role="toolbar" aria-label="Job actions">
           <FilterBox id={documentId} value={state.text} clearSeq={clearSeq} onCommit={text => service.setText(documentId, text)} onDraft={setDrafting} />
           <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0 && !drafting}
             onMouseDown={event => event.preventDefault()}
@@ -644,22 +513,16 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
             aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters"><Icon name="clear-all" /></button>
           <CategoryButton filter={state.columnFilters.find(filter => filter.column === 'category')} disabled={!!unavailable || !funnelReady} onOpen={() => openFunnel.current?.('category')} />
           <span className="agent-jobs-toolbar-sep" aria-hidden="true" />
-          <span className="agent-bulk-count">{state.overCap ? `${overCount > agentLimits.listRows ? `More than ${formatCount(agentLimits.listRows)}` : formatCount(overCount)} jobs selected: only Change category takes more than ${formatCount(agentLimits.startJobs)}` : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'}</span>
-          <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? agentBulkTitles.startJob.dialog}
-            onClick={() => void workbench.commands.execute(agentBulkCommands.startJob, { tabId: documentId }, 'toolbar')}><Icon name="play" />{agentBulkTitles.startJob.button}</button>
-          <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? agentBulkTitles.stopJob.dialog}
-            onClick={() => void workbench.commands.execute(agentBulkCommands.stopJob, { tabId: documentId }, 'toolbar')}><Icon name="debug-stop" />{agentBulkTitles.stopJob.button}</button>
-          <JamToolbarMenu label="Enable / Disable" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable or disable selected jobs'} items={enableMenuItems} />
-          <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot'}
-            onClick={() => void workbench.commands.execute('agent.suspendJobs', { tabId: documentId }, 'toolbar')}>
-            <Icon name="circle-slash" />Suspend Jobs…
-          </button>
-          <JamToolbarMenu label="More actions" disabled={!selected.length} title={selected.length ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
-          <SuspendSnapshotChip documentId={documentId} service={service} />
-          <button type="button" className="activity-tool agent-chevron" aria-expanded={expandedHere} disabled={!one} title={one ? 'Show the last run of the selected job below the list' : 'Select one job to see its last run'}
-            onClick={() => service.toggleExpanded(documentId, one)}><Icon name={expandedHere ? 'chevron-down' : 'chevron-right'} />Last run</button>
+          <JobToolbarVerbs verbs={runVerbs} fold={fold} />
+          {fold < 2 && <JobToolbarMenu label="Enable / Disable" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable or disable selected jobs'} items={enableMenuItems} />}
+          <JobToolbarVerbs verbs={suspendVerbs} fold={fold} />
+          <JobToolbarMenu label="More actions" disabled={!count} title={count ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
+          <JobToolbarEnd selection={selection}>
+            <SuspendSnapshotChip documentId={documentId} service={service} />
+            <button type="button" className="activity-tool agent-chevron" aria-expanded={expandedHere} disabled={count !== 1} title={count === 1 ? 'Show the last run of the selected job below the list' : 'Select one job to see its last run'}
+              onClick={() => { if (one) service.toggleExpanded(documentId, one); else void service.toggleLastRun(documentId) }}><Icon name={expandedHere ? 'chevron-down' : 'chevron-right'} />Last run</button>
+          </JobToolbarEnd>
         </div>
-        <JobBulkForm id={documentId} service={service} form={state.form} />
         <div className="agent-jobs-grid" ref={menuTarget} onDoubleClick={event => {
           // Only on a job's row (GridView's own hit test): a header's border fits its column, and the area below the rows is no job.
           // The grid's pointer layer lies over its rows, so every element under the pointer is asked, not just the event's target.
@@ -668,8 +531,9 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           if (onRow) void workbench.commands.execute('agent.openJob', { tabId: documentId }, 'toolbar')
         }}>
           {unavailable ? <EmptyState icon="agent-activity" title="Job Activity Monitor is not available" detail={unavailable} />
+            : listError ? <InlineError role="status" message={listError.message} code={listError.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
             : <>
-              <LiveGridPane live={handle} probe={agentJobsProbe} label="Jobs" toneLabel={toneLabel} filters={filters} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)}
+              <LiveGridPane pickedRows live={handle} probe={agentJobsProbe} label="Jobs" toneLabel={toneLabel} filters={filters} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)}
                 onFunnelOpener={open => { openFunnel.current = open; setFunnelReady(!!open) }} />
               {rows === 0 && <EmptyState className="agent-jobs-empty" icon="agent-activity"
                 title={filtersOn ? 'No jobs match the filters' : 'No jobs'}
@@ -695,6 +559,8 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           onHide={() => { service.toggleExpanded(documentId, undefined); service.focus(documentId) }}
         />}
       </>}
+      {/* Under the list, where the verb's result lines appear, so the jobs being changed keep their place. */}
+      {!end && <JobBulkForm id={documentId} service={service} form={state.form} />}
       <AgentBulkResults bulk={state.bulk} onStop={() => service.stopBulk(documentId)} onClose={() => service.closeBulk(documentId)} />
       <SuspendJobsDialog
         open={!!state.suspendOpen}

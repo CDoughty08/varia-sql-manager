@@ -58,12 +58,17 @@ export type OperationOutcome = 'done' | 'cancelled' | 'dropped' | { readonly can
 
 interface Entry { operation: ResultOperation; readonly cancel: () => void; show?: unknown; hide?: unknown; shownAt?: number; closed?: boolean }
 
+function buildsView(operation: ResultOperation, tabId: string, entry?: EntryKey): boolean {
+  return operation.tabId === tabId && (entry === undefined || operation.entry === entry)
+    && !operation.ending && (operation.kind === 'sort' || operation.kind === 'filter')
+}
+
 const nouns: Readonly<Record<OperationKind, { readonly doing: string; readonly done: string; readonly cancelled: string }>> = {
-  sort: { doing: 'Sorting', done: 'Sorted', cancelled: 'Sort cancelled. The grid kept its previous order.' },
-  filter: { doing: 'Filtering', done: 'Filtered', cancelled: 'Filter cancelled. The grid kept its previous rows.' },
-  profile: { doing: 'Profiling', done: 'Profiled', cancelled: 'Profile cancelled.' },
-  pivot: { doing: 'Building Pivot of', done: 'Pivot built', cancelled: 'Pivot cancelled.' },
-  compare: { doing: 'Comparing', done: 'Compared', cancelled: 'Comparison cancelled.' }
+  sort: { doing: 'Sorting', done: 'Sorted', cancelled: 'Sort canceled. The grid kept its previous order.' },
+  filter: { doing: 'Filtering', done: 'Filtered', cancelled: 'Filter canceled. The grid kept its previous rows.' },
+  profile: { doing: 'Profiling', done: 'Profiled', cancelled: 'Profile canceled.' },
+  pivot: { doing: 'Building Pivot of', done: 'Pivot built', cancelled: 'Pivot canceled.' },
+  compare: { doing: 'Comparing', done: 'Compared', cancelled: 'Comparison canceled.' }
 }
 
 /** The words the toolbar uses for an operation kind. */
@@ -129,35 +134,25 @@ export class ResultOperations extends SnapshotStore<Readonly<Record<string, TabO
 
   /** The sort or filter building `entry`'s view, which holds that grid's sorting and filtering off. */
   building(tabId: string, entry: EntryKey): ResultOperation | undefined {
-    for (const item of this.entries.values()) {
-      const operation = item.operation
-      if (operation.tabId === tabId && operation.entry === entry && !operation.ending && (operation.kind === 'sort' || operation.kind === 'filter')) return operation
-    }
+    for (const { operation } of this.entries.values()) if (buildsView(operation, tabId, entry)) return operation
     return undefined
   }
 
-  /** Any sort or filter in flight, in any tab: Sort Text By, which sorts every text-sorted grid again, waits for them.
-   *  `shown`: only one on screen, which is when the toolbar marks Sort Text By held off (a quick one never flashes it). */
-  anyBuilding(shown = false): boolean {
-    for (const item of this.entries.values()) if (!item.operation.ending && (!shown || item.operation.shown) && (item.operation.kind === 'sort' || item.operation.kind === 'filter')) return true
+  /** Sort Text By waits for every sort or filter in this query. Its toolbar only marks visible work to avoid a flash. */
+  anyBuilding(tabId: string, shown = false): boolean {
+    for (const { operation } of this.entries.values()) if (buildsView(operation, tabId) && (!shown || operation.shown)) return true
     return false
   }
 
-  /** A click on a control a sort or filter holds off: nothing is queued; the operation shows at once if it had not yet,
-   *  pulses, and the live region says why. With no tab, every building operation (Sort Text By's), and the live region of
-   *  `here`, the tab the click came from, says why too. */
-  refused(tabId: string | undefined, entry?: EntryKey, here?: string): void {
-    const held = [...this.entries.values()].filter(item => !item.operation.ending && (item.operation.kind === 'sort' || item.operation.kind === 'filter')
-      && (tabId === undefined || item.operation.tabId === tabId) && (entry === undefined || item.operation.entry === entry))
+  /** Pulse the operation holding this grid, or every sort and filter in the query for Sort Text By. */
+  refused(tabId: string, entry?: EntryKey): void {
+    const held = [...this.entries.values()].filter(item => buildsView(item.operation, tabId, entry))
     for (const item of held) {
       if (!item.operation.shown) this.show(item, false)
       item.operation = { ...item.operation, pulse: item.operation.pulse + 1 }
-      this.announce(item.operation.tabId, `${nouns[item.operation.kind].doing} ${item.operation.target}. Sorting and filtering wait until it finishes; Cancel stops it.`)
+      this.announce(tabId, `${nouns[item.operation.kind].doing} ${item.operation.target}. Sorting and filtering wait until it finishes; Cancel stops it.`)
     }
-    const tabs = new Set(held.map(item => item.operation.tabId))
-    const first = held[0]?.operation
-    if (here !== undefined && first && !tabs.has(here)) { this.announce(here, `${nouns[first.kind].doing} ${first.target}. Sort Text By waits until it finishes.`); tabs.add(here) }
-    for (const tab of tabs) this.publishTab(tab)
+    if (held.length) this.publishTab(tabId)
   }
 
   /** Cancels one operation (its strip's Cancel), or every one of the tab the toolbar shows (Escape in a grid): one still

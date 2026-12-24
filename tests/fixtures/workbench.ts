@@ -1,4 +1,5 @@
 import { vi } from 'vitest'
+import { documentLossKey, documentToastKey } from '../../src/renderer/src/agent/document-feedback'
 import type { BackendState, ConnectionInfo, ConnectionOptions, ExplorerChildrenResult, ExplorerNode as WireNode, QueryResult, RecentFile, RecoveredDocument, RecoveryEntry, RecoveryWrite, VariaApi } from '../../src/shared/contracts'
 import { folderSpecs, kindSpecs, type FolderId } from '../../src/shared/explorer/catalog'
 import type { ExplorerChildrenParams, ObjectRef } from '../../src/shared/explorer/refs'
@@ -520,7 +521,10 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const mainPage = mainWindowPage(api)
   const resultVisibility = new ResultVisibilityService({ send: params => api.setResultVisibility(params), generation: () => 1, onGeneration: listener => resultClient.onGeneration(listener),
     onBackendState: listener => api.onBackendState(listener), mainPage })
-  const results = new ResultsService({ client: resultClient, api, events, documents, remote: options.remote, frame: callback => callback(), timers: options.timers ?? browserTimers, newId: () => crypto.randomUUID(),
+  const output = new QueryOutputService()
+  const results = new ResultsService({ output, client: resultClient, api, events, documents, remote: options.remote, frame: callback => callback(), timers: options.timers ?? browserTimers, newId: () => crypto.randomUUID(),
+    sortText: () => settings.get('queryResults.grid.sortText'), onSortTextChange: settings.subscribe,
+    layout: () => settings.get('queryResults.grid.layout'), onLayoutChange: settings.subscribe,
     cellPreview: { get: () => settings.get('queryResults.grid.cellPreview'), subscribe: settings.subscribe } })
   const highlights = new HighlightsService(results, { timers: options.timers ?? browserTimers })
   const compare = new CompareService(results)
@@ -614,18 +618,18 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
   })
   const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications })
-  const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, ...(options.timers ? { timers: options.timers } : {}) })
-  const agentObjectOptions = { api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
+  const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, notices: notifications, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, ...(options.timers ? { timers: options.timers } : {}) })
+  const agentObjectOptions = { api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
   const alertDocuments = new AlertOperatorDocumentService(alertSpec, agentObjectOptions)
   const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, agentObjectOptions)
   const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, agentObjectOptions)
-  const schedules = new SchedulesService({ api, documents, connections, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) } })
-  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
-  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
+  const schedules = new SchedulesService({ api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) } })
+  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
+  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerServerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerAgentProperties = vi.fn<(connectionId: string) => void>()
-  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
+  const logViewer = new LogViewerService({ api, documents, panes, live, connections, notices: notifications, targetIdOf, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
   const overviewFixes = {
     failedJobs: vi.fn<AgentOverviewFixes['failedJobs']>(), jobsView: vi.fn<NonNullable<AgentOverviewFixes['jobsView']>>(),
     alerts: vi.fn<NonNullable<AgentOverviewFixes['alerts']>>(), changeOwner: vi.fn<AgentOverviewFixes['changeOwner']>(),
@@ -633,7 +637,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     recommendedAlerts: vi.fn<AgentOverviewFixes['recommendedAlerts']>(), schedules: vi.fn<AgentOverviewFixes['schedules']>(),
     startAgent: vi.fn<AgentOverviewFixes['startAgent']>()
   }
-  const agentOverview = new AgentOverviewService({ documents, panes, live, connections, targetIdOf, fixes: overviewFixes, focus: focusAgentOverview })
+  const agentOverview = new AgentOverviewService({ documents, panes, live, connections, notices: notifications, targetIdOf, fixes: overviewFixes, focus: focusAgentOverview })
   const ssisExplorer = new SsisExplorerStatusService({ connections, live, settings, events, visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe } })
   const ssisWatched = new SsisWatchedService({ launchCapacity, api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
   const ssisExecute = new SsisExecutePackageService({
@@ -666,7 +670,6 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn(), releaseReceipt: releaseHistoryReceipt, ...options.holds ? { holds: options.holds } : {} })
   queries.onQueryRecorded = (record, stored) => { void queryHistory.recordExecution(record, stored) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
-  const output = new QueryOutputService()
   const bigQueryPlans = new BigQueryPlanService(documents)
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf, output, results, notifications, openPlan: params => { bigQueryPlans.open(params); documents.focusActive() } })
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
@@ -1166,3 +1169,10 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
 }
 /** The contract name sibling tests use: the workbench fixture, with `settings` seeding the stored values. */
 export const createTestWorkbench = workbenchFixture
+
+/** What an Agent document's toast says now, if one shows. */
+export const documentToast = (notifications: Pick<NotificationService, 'getSnapshot'>, id: string): string | undefined =>
+  notifications.getSnapshot().visible.find(toast => toast.key === documentToastKey(id))?.message
+/** What it says beside that about unsaved changes a read dropped. */
+export const documentLoss = (notifications: Pick<NotificationService, 'getSnapshot'>, id: string): string | undefined =>
+  notifications.getSnapshot().visible.find(toast => toast.key === documentLossKey(id))?.message

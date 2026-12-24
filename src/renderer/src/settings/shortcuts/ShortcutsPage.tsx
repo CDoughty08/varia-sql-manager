@@ -8,6 +8,7 @@ import { shortcutFileSchema, type ShortcutFile } from '../../../../shared/comman
 import Icon from '../../Icon'
 import { Chip, ChipGroup } from '../../kit/Chip'
 import Segmented from '../../kit/Segmented'
+import SearchField from '../../kit/SearchField'
 import CaptureField, { KeyCaps, type CaptureSource } from './CaptureField'
 import { Sheet } from './ConflictSheet'
 import { filterGestureRows, gestureRows, type LinkedSettings } from './gesture-rows'
@@ -126,9 +127,8 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
 
   const clearFilters = () => { setQuery(''); setRecord([]); setRecording(false) }
   const searchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // As in Options' own search box: Escape clears the text first, and Enter or Down goes to the results.
-    if (event.key === 'Escape' && query) { event.preventDefault(); event.stopPropagation(); setQuery('') }
-    else if (event.key === 'Enter' || event.key === 'ArrowDown') {
+    // As in Options' own search box, Enter or Down goes to the results.
+    if (event.key === 'Enter' || event.key === 'ArrowDown') {
       event.preventDefault(); event.stopPropagation()
       event.currentTarget.ownerDocument.querySelector<HTMLElement>('.shortcuts-table [data-row][tabindex="0"]')?.focus()
     }
@@ -190,14 +190,14 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
     {notice && <div className="shortcuts-banner" data-kind={notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}><Icon name={notice.kind === 'error' ? 'error' : 'pass'} /><div>{notice.text}</div>
       <button type="button" className="ui-button icon-button" aria-label="Dismiss" onClick={() => setNotice(undefined)}><Icon name="close" /></button></div>}
     <div className="shortcuts-toolbar">
-      <div className="shortcuts-search" data-recording={activeRecording || undefined}>
-        <Icon name="search" />
-        {activeRecording
-          ? <CaptureField id="shortcuts-record" platform={platform} value={record} onChange={setRecord} capture={capture} label="Record keys" autoFocus className="shortcuts-search-input"
+      {activeRecording
+        ? <div className="shortcuts-search" data-recording>
+          <Icon name="search" />
+          <CaptureField id="shortcuts-record" platform={platform} value={record} onChange={setRecord} capture={capture} label="Record keys" autoFocus className="shortcuts-search-input"
             placeholder="Press a shortcut… (Escape and Enter are recorded too; Tab leaves)" />
-          : <input type="search" className="ui-field shortcuts-search-input" aria-label="Search shortcuts" maxLength={shortcutSearchChars} value={query}
-            placeholder={view === 'mouse' ? 'Search mouse gestures' : 'Search shortcuts: try @modified, @scope:editor, @source:user'} onChange={event => setQuery(event.target.value)} onKeyDown={searchKeyDown} />}
-      </div>
+        </div>
+        : <SearchField className="shortcuts-search" label="Search shortcuts" maxLength={shortcutSearchChars} value={query}
+          placeholder={view === 'mouse' ? 'Search mouse gestures' : 'Search shortcuts: try @modified, @scope:editor, @source:user'} onChange={setQuery} onKeyDown={searchKeyDown} />}
       {view !== 'mouse' && <>
         <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={recording} title="Record Keys: filter by the exact shortcut you press" onClick={() => { setRecording(!recording); setRecord([]) }}><Icon name="record-keys" />Record Keys</button>
         <ChipGroup label="Filters">

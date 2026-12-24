@@ -5,6 +5,7 @@ import { useCommandsEnabled, useKeybindingLabel } from '../core/useCommand'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import { followPointerDrag } from '../kit/pointer-drag'
 import PropertyGrid, { type GridGroup, type GridRow } from '../settings/PropertyGrid'
 import DesignerGrid, { typeChoices } from './DesignerGrid'
@@ -149,7 +150,7 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
           </div>
           {row ? <PropertyGrid label="Column Properties" groups={columnRows} order={state.order} idPrefix={`${state.id}-column-`} focused={focusedProperty} onFocusRow={setFocusedProperty}
             onToggle={toggleIdentity} onChange={changeColumnProperty} />
-            : <p className="table-designer-empty">Select a column to see its properties.</p>}
+            : <EmptyState icon="list-tree" title="No column selected" detail="Select a column to see its properties." />}
           {focusedProperty && row && <p className="table-designer-description">{columnPropertySpecs.find(item => item.id === focusedProperty)?.description}</p>}
         </section>
       </div>

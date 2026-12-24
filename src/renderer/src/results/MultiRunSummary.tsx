@@ -33,10 +33,10 @@ export function multiOutcomeInfo(tab: Pick<TabResults, 'status' | 'closedFrom' |
     case 'rolledBack': return { label: 'Rolled back', tone: 'warn', icon: 'discard' }
     case 'commitInDoubt': return { label: 'Commit in doubt', tone: 'err', icon: 'error' }
     case 'failed': return { label: 'Failed', tone: 'err', icon: 'error' }
-    case 'cancelled': return { label: 'Cancelled', tone: 'warn', icon: 'debug-stop' }
+    case 'cancelled': return { label: 'Canceled', tone: 'warn', icon: 'debug-stop' }
     case 'timedOut': return { label: 'Timed out', tone: 'err', icon: 'watch' }
     default:
-      if (tab.status === 'cancelled' || tab.closedFrom === 'cancelled') return { label: 'Cancelled', tone: 'warn', icon: 'debug-stop' }
+      if (tab.status === 'cancelled' || tab.closedFrom === 'cancelled') return { label: 'Canceled', tone: 'warn', icon: 'debug-stop' }
       if (tab.status === 'timedOut' || tab.closedFrom === 'timedOut') return { label: 'Timed out', tone: 'err', icon: 'watch' }
       if (tab.status === 'failed' || tab.closedFrom === 'failed') return { label: 'Failed', tone: 'err', icon: 'error' }
       return { label: 'Completed', tone: 'ok', icon: 'pass' }
@@ -57,7 +57,7 @@ export function targetPhaseInfo(phase: MultiQueryTargetPhase): { readonly label:
     case 'rolledBack': return { label: 'Rolled back', tone: 'warn', icon: 'discard' }
     case 'commitInDoubt': return { label: 'Commit in doubt', tone: 'err', icon: 'error' }
     case 'failed': return { label: 'Failed', tone: 'err', icon: 'error' }
-    case 'cancelled': return { label: 'Cancelled', tone: 'warn', icon: 'debug-stop' }
+    case 'cancelled': return { label: 'Canceled', tone: 'warn', icon: 'debug-stop' }
     case 'timedOut': return { label: 'Timed out', tone: 'err', icon: 'watch' }
     case 'skipped': return { label: 'Skipped', tone: 'muted', icon: 'circle-slash' }
   }

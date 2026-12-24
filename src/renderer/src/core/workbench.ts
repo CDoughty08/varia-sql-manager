@@ -540,13 +540,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   let connectionRestored!: () => void
   const connectionReady = new Promise<void>(resolve => { connectionRestored = resolve })
   const notifications = new NotificationService()
-  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events)
+  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events, { detectExternalChanges: () => settings.get('environment.documents.detectExternalChanges') })
   const ssisDocuments = new SsisDocumentService({
     ssisStudio,
     monaco,
     ...(api.ssisStudio ? { scriptApi: api.ssisStudio } : {}),
     getModelOptions: () => settingsDocumentOptions(() => settings.getSnapshot().values).modelOptions(),
     canPopOutDocument: () => true,
+    autoReload: () => settings.get('environment.documents.autoReload'),
     notify: input => { notifications.notify(input) }
   })
   const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
@@ -620,7 +621,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const remoteViews = new RemoteViews({ api, client: resultClient, estimate: (tabId, remote, signal) => bigQueryCost.beforeRemote(tabId, remote, signal),
     messages: (tabId, messages) => results.remoteMessages(tabId, messages),
     onJobSummary: (tabId, summary) => { bigQuerySpend.recordFromSummary(summary, documents.get(tabId)?.connectionId) } })
-  const results = new ResultsService({ client: resultClient, api, events, documents, retainedPlans, frame: callback => { frame(callback) }, sortText: () => settings.get('queryResults.grid.sortText'), memory: () => resultMemory.getSnapshot(),
+  const output = new QueryOutputService()
+  const results = new ResultsService({ output, client: resultClient, api, events, documents, retainedPlans, frame: callback => { frame(callback) }, sortText: () => settings.get('queryResults.grid.sortText'), memory: () => resultMemory.getSnapshot(),
     remote: remoteViews,
     cellPreview: { get: () => settings.get('queryResults.grid.cellPreview'), subscribe: settings.subscribe },
     // Sorted grids follow Sort text by as it changes, from the toolbar, the palette or Options.
@@ -640,7 +642,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     documentProvider: tabId => { const doc = documents.get(tabId); const p = doc && isQueryDocument(doc) ? documentProvider(doc) : undefined; return p || undefined }
   })
   // A shown Pivot rebuilds by itself when its Table's filters change; what is shown depends on the results' layout.
-  const output = new QueryOutputService()
   const follow = pivotFollowHost({ settings, output })
   const pivot: PivotService = new PivotService(results, {
     jobs: derivedJobs, adding: tabId => compare.adding(tabId), follow
@@ -1007,7 +1008,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   // The SQL Server Agent job document (AG-6a): its first section's item in the list once loaded, or New Job's start panel.
   const jobDocuments = new JobDocumentService({
-    api, starts, documents, files, connections, live, targetIdOf,
+    api, starts, documents, files, connections, notices: notifications, live, targetIdOf,
     openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) },
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-agent-job="${CSS.escape(id)}"]`)
@@ -1019,12 +1020,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     const root = findInWindows(`[${attribute}="${CSS.escape(id)}"]`)
     ;(root?.querySelector<HTMLElement>('[data-agent-object-focus]') ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
   })
-  const alertDocuments = new AlertOperatorDocumentService(alertSpec, { api, documents, files, connections, targetIdOf, focus: agentObjectFocus('data-agent-alert') })
-  const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, { api, documents, files, connections, targetIdOf, focus: agentObjectFocus('data-agent-operator') })
-  const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, { api, documents, files, connections, targetIdOf, focus: agentObjectFocus('data-agent-operators') })
+  const alertDocuments = new AlertOperatorDocumentService(alertSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('data-agent-alert') })
+  const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('data-agent-operator') })
+  const operatorsDocuments = new AlertOperatorDocumentService(operatorsSpec, { api, documents, files, connections, notices: notifications, targetIdOf, focus: agentObjectFocus('data-agent-operators') })
   // The Schedules document (AG-6c): Manage Schedules, and New › Schedule… with a new schedule in its editor.
   const schedules = new SchedulesService({
-    api, documents, connections, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) },
+    api, documents, connections, notices: notifications, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) },
     focus: (id, target) => focusLater(() => findInWindows(`[data-agent-schedules="${CSS.escape(id)}"] ${target === 'name' ? '[data-schedule-name]' : target === 'selected' ? 'button[aria-current]' : '[data-agent-schedules-focus]'}`)?.focus())
   })
   // The proxy and Credential documents (AG-8b): New's name field, else the first section's item in the list.
@@ -1032,8 +1033,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     const root = findInWindows(`[${attribute}="${CSS.escape(id)}"]`)
     ;(root?.querySelector<HTMLElement>(`[${field}]:not(:disabled)`) ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
   })
-  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, focus: focusAgentObject('data-agent-proxy', 'data-agent-proxy-focus') })
-  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, targetIdOf, focus: focusAgentObject('data-credential', 'data-credential-focus') })
+  const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, focus: focusAgentObject('data-agent-proxy', 'data-agent-proxy-focus') })
+  const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, notices: notifications, targetIdOf, focus: focusAgentObject('data-credential', 'data-credential-focus') })
   const suspendSnapshots = new SuspendSnapshotService(api, {
     onWarning: message => notifications.notify({ severity: 'warning', key: 'agent.suspendSnapshots.warning', message })
   })
@@ -1062,7 +1063,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({
-    api, documents, panes, groups: editorGroups, live, connections, targetIdOf,
+    api, documents, panes, groups: editorGroups, live, connections, notices: notifications, targetIdOf,
     focus: id => focusLater(() => findInWindows(`[data-lfv="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     // A Recycle renames every Agent error log: Object Explorer's Error Logs folder of that server, if listed, reloads.
     recycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentErrorLogs'); if (folder !== undefined) explorer.reconcile(folder) },
@@ -1073,7 +1074,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   // SQL Server Agent's overview (AG-15): each check's fix runs through the surface that owns it; the overview itself writes nothing.
   const agentOverview = new AgentOverviewService({
-    documents, panes, groups: editorGroups, live, connections, targetIdOf,
+    documents, panes, groups: editorGroups, live, connections, notices: notifications, targetIdOf,
     focus: id => focusLater(() => { focusAgentOverview(id) }),
     fixes: agentFixes
   })
@@ -1586,7 +1587,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       void recovery.flush()
     },
     attachWindow: (target, scope = 'sql', popoutKind) => {
-      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), watchExternalChanges(target, ssisDocuments, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
@@ -1837,7 +1838,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     guardNumberWheel(window),
     trackWindowFocus(window, document.documentElement),
     reducedMotion,
-    watchExternalChanges(window, files, () => settings.getSnapshot().values['environment.documents.detectExternalChanges'])
+    watchExternalChanges(window, files, () => settings.getSnapshot().values['environment.documents.detectExternalChanges']),
+    watchExternalChanges(window, ssisDocuments, () => settings.getSnapshot().values['environment.documents.detectExternalChanges'])
   ]
   // SettingsService.create started the load: services use the defaults until main's settings arrive. A warning about the
   // file, or a failed load, shows in the command banner, including one from before the workbench existed.

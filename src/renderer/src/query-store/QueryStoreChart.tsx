@@ -5,6 +5,7 @@ import type { QueryStoreIntervalPointDto, QueryStorePlanDto } from '../../../sha
 import { chartCategorical } from '../../../shared/theme/charts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { ChartView, chartLimits, type ChartSeries } from '../live/ChartView'
+import { ChartLineSwatch, useForcedColors } from '../live/LiveChart'
 import { MetricRing } from '../live/ring'
 import Icon from '../Icon'
 import ScrollStrip from '../kit/ScrollStrip'
@@ -98,6 +99,7 @@ export function buildQueryStoreChartData(
 export default function QueryStoreChart({ plans, intervals, metric, selectedPlanId, onSelectPlan }: QueryStoreChartProps) {
   const { theme } = useWorkbench()
   const themeState = useServiceSnapshot(theme)
+  const forced = useForcedColors()
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<ChartView | undefined>(undefined)
@@ -165,7 +167,10 @@ export default function QueryStoreChart({ plans, intervals, metric, selectedPlan
                 onClick={() => onSelectPlan(plan.planId)}
                 title={`Plan #${plan.planId}${plan.isForcedPlan ? ' (Forced)' : ''} · ${plan.executions.toLocaleString()} executions · Avg ${plan.avgDurationMs.toFixed(2)} ms`}
               >
-                <span className="qs-legend-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
+                {/* The chart tells its lines apart by dashes under forced colours, so the key shows the dash. */}
+                {forced
+                  ? <ChartLineSwatch at={index} />
+                  : <span className="qs-legend-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />}
                 <span>Plan #{plan.planId}</span>
                 {plan.isForcedPlan && <Icon name="pass" />}
                 {plan.isForcedPlan && <span className="qs-forced-tag">Forced</span>}

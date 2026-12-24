@@ -781,14 +781,14 @@ describe('Integration Services Operations documents', () => {
     service.cancelStop(id, 42)
     expect(api.cancelSsis).toHaveBeenCalledWith([requestId])
 
-    const cancelMessage = 'The action was stopped at "Stop the operation"; SQL Server cancelled that statement. SQL Server rolled back the stop, but the SSIS Catalog may list the Stop operation it had recorded as Running until SQL Server restarts.'
+    const cancelMessage = 'The action was stopped at "Stop the operation"; SQL Server canceled that statement. SQL Server rolled back the stop, but the SSIS Catalog may list the Stop operation it had recorded as Running until SQL Server restarts.'
     resolveStop({ ok: true, value: { steps: [{ title: 'Stop the operation', status: 'cancelled' }], elapsedMs: 50, error: { code: 'CANCELLED', message: cancelMessage, retryable: true } } })
     await settled()
     expect(service.get(id)?.stopping).toEqual([])
     expect(service.canCancelStop(id, 42)).toBe(false)
     expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain(cancelMessage)
-    expect(stopNotice({ id: 42, name: 'Daily.dtsx' }, { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }))
-      .toEqual({ tone: 'info', text: 'The operation was cancelled.', code: 'CANCELLED' })
+    expect(stopNotice({ id: 42, name: 'Daily.dtsx' }, { ok: false, error: 'The operation was canceled.', code: 'CANCELLED' }))
+      .toEqual({ tone: 'info', text: 'The operation was canceled.', code: 'CANCELLED' })
   })
   it('says when the server has no catalog, offering neither Refresh nor Pause, and opens again once there may be one', async () => {
     const { operations: service, handle, context, commands } = operations()

@@ -118,7 +118,7 @@ try {
   await expect.poll(async () => (await deadlockEvents(page).boundingBox()).width).toBeGreaterThan(600)
   await expect.poll(async () => Number.parseFloat(await zoom.textContent())).toBeLessThan(50)
   const fitted = await zoom.textContent()
-  await toolbar.getByRole('button', { name: 'Fit', exact: true }).click()
+  await toolbar.getByRole('button', { name: 'Fit to view', exact: true }).click()
   await expect(zoom).toHaveText(fitted)
   await toolbar.getByRole('button', { name: 'Zoom in', exact: true }).click()
   await expect(zoom).not.toHaveText(fitted)

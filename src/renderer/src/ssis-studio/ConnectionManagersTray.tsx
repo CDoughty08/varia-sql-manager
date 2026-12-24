@@ -24,6 +24,8 @@ export interface ConnectionManagersTrayProps {
   readonly testingIds: ReadonlySet<string>
   readonly trusted: boolean
   readonly loading: boolean
+  /** Why the project has no connection managers to show or add to: it is not loaded. */
+  readonly unavailable?: string
   readonly collapsed?: boolean
   readonly onToggleCollapse?: () => void
   readonly onOpenStudioTab: () => void
@@ -78,6 +80,7 @@ export default function ConnectionManagersTray({
   testingIds,
   trusted,
   loading,
+  unavailable,
   collapsed,
   onToggleCollapse,
   onOpenStudioTab,
@@ -130,10 +133,10 @@ export default function ConnectionManagersTray({
         <Icon name="plug" />
         <span>Connection Managers</span>
         {projectName && <span className="ssis-pill info" title={`Active project: ${projectName}`}>{projectName}</span>}
-        <span className="ssis-pill neutral">{connections.length}</span>
+        <span className="ssis-pill neutral ssis-conn-count" title={loading ? 'Loading connection managers' : undefined}>{loading ? '…' : connections.length}</span>
       </div>
       <div className="ssis-conn-tray-actions">
-        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" onClick={onNewConnection}>
+        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" disabled={unavailable !== undefined} title={unavailable} onClick={onNewConnection}>
           <Icon name="add" />
           <span>New</span>
         </button>
@@ -142,7 +145,7 @@ export default function ConnectionManagersTray({
           className="ui-button ssis-tray-btn"
           data-control-variant="secondary"
           disabled={!trusted || connections.length === 0 || testingIds.size > 0}
-          title={trusted ? 'Test all active connection managers' : 'Trust workspace folder to test connections'}
+          title={trusted ? 'Test all active connection managers' : 'Trust the folder to test connections'}
           onClick={onTestAll}
         >
           <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
@@ -156,9 +159,12 @@ export default function ConnectionManagersTray({
     </div>
 
     <div className="ssis-conn-tray-body" hidden={isCollapsed}>
-      {loading && connections.length === 0 ? <div className="ssis-conn-tray-empty">
+      {loading ? <div className="ssis-conn-tray-empty">
         <Icon name="loading" spin />
         <span>Loading connection managers…</span>
+      </div> : unavailable ? <div className="ssis-conn-tray-empty">
+        <Icon name="plug" />
+        <span>{unavailable}</span>
       </div> : connections.length === 0 ? <div className="ssis-conn-tray-empty">
         <Icon name="plug" />
         <span>No Project or Package connection managers yet.</span>
@@ -219,7 +225,7 @@ export default function ConnectionManagersTray({
                 <span>{primaryExpr ? primaryExpr.name : 'Expr'}</span>
               </button>
 
-              {conn.hasPassword && <span className="ssis-cm-secret-badge" title="Password stored write-only (never exposed to renderer)">
+              {conn.hasPassword && <span className="ssis-cm-secret-badge" title="Password stored. It is never shown again.">
                 <Icon name="lock" />
               </span>}
 
@@ -245,7 +251,7 @@ export default function ConnectionManagersTray({
                 className="ui-button ssis-tray-mini-btn"
                 data-control-variant="secondary"
                 disabled={!trusted || testing}
-                title={trusted ? `Test ${conn.name}` : 'Trust workspace to test connection'}
+                title={trusted ? `Test ${conn.name}` : 'Trust the folder to test this connection'}
                 onClick={event => {
                   event.stopPropagation()
                   onTestConnection(conn)

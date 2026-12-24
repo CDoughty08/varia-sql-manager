@@ -11,13 +11,14 @@ import type { ErrorCode } from '../src/shared/ipc/wire/protocol'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ColumnProfilePanel, { profiledEntry, profiledRevision, profiledRows, profileTarget } from '../src/renderer/src/results/ColumnProfilePanel'
+import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import FoldedPanels from '../src/renderer/src/results/FoldedPanels'
 import * as profileMotion from '../src/renderer/src/results/profile-motion'
 import type { ResultSnapshot } from '../src/renderer/src/results/ResultClient'
 import type { ResultSetEntry, TabResults } from '../src/renderer/src/results/ResultsService'
 import { ResultOperations } from '../src/renderer/src/results/operations'
 import type { OperationProgressListener } from '../src/renderer/src/results/ResultClient'
-import { manualTimers } from './fixtures/workbench'
+import { manualTimers, workbenchFixture } from './fixtures/workbench'
 import { gesturesFor } from '../src/renderer/src/core/gestures'
 import type { GridSelection } from '../src/renderer/src/grid/selection'
 import { ProfilePeekService } from '../src/renderer/src/results/ProfilePeekService'
@@ -51,6 +52,7 @@ function panelServices(results: object, compared?: object) {
   // A comparison's details (CompareService), by its result's key; the fixtures' descriptors have no generation or id.
   const info = new Map(compared ? [['undefined:undefined', compared]] : [])
   const services = {
+    output: { subscribe: () => () => {}, getSnapshot: () => 0, get: () => ({}) },
     commands, profilePeek, gestures: gesturesFor('win32'), menuTargets: { register: () => {} }, compare: { subscribe: () => () => {}, getSnapshot: () => ({ info }) },
     settings: {
       subscribe: (listener: () => void) => { listeners.settings.add(listener); return () => listeners.settings.delete(listener) }, getSnapshot: () => settings,
@@ -300,34 +302,57 @@ describe('column profile panel', () => {
     view.unmount()
   })
 
-  it('shows a width from its sash at once, and saves it once the arrow keys pause', async () => {
-    vi.useFakeTimers()
+  it.each([
+    { Panel: ColumnProfilePanel, label: 'column profile', setting: 'queryResults.grid.columnProfileWidth', initial: 300 },
+    { Panel: CellPreviewPanel, label: 'cell preview', setting: 'queryResults.grid.cellPreviewWidth', initial: 380 }
+  ] as const)('keeps $label width in the resized editor until its sash is reset', async ({ Panel, label, setting, initial }) => {
+    const f = workbenchFixture()
+    const container = document.createElement('div')
+    const root = createRoot(container)
     try {
-      const { container, panel, unmount } = fixture(4)
-      const sash = () => container.querySelector<HTMLElement>('[role="separator"]')!
-      const press = (key: string) => act(() => { sash().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
-      expect(sash().getAttribute('aria-label')).toBe('Resize column profile')
-      expect(sash().getAttribute('aria-valuenow')).toBe('300')
-      // Docked right, the left arrow widens it; a held key draws each step and writes the setting once.
-      press('ArrowLeft'); press('ArrowLeft'); press('ArrowLeft'); press('ArrowRight')
-      expect(sash().getAttribute('aria-valuenow')).toBe('332')
-      expect(panel.services.settings.choose).not.toHaveBeenCalled()
-      await act(async () => { vi.advanceTimersByTime(300) })
-      expect(panel.services.settings.choose).toHaveBeenCalledTimes(1)
-      expect(panel.services.settings.choose).toHaveBeenCalledWith('queryResults.grid.columnProfileWidth', 332)
-      expect(sash().getAttribute('aria-valuenow')).toBe('332')
-      // A width chosen elsewhere (Options) replaces it; a step back to the saved width before the save lets go of it too.
-      await act(async () => { await panel.services.settings.choose('queryResults.grid.columnProfileWidth', 400) })
-      expect(sash().getAttribute('aria-valuenow')).toBe('400')
-      press('ArrowLeft'); press('ArrowRight')
-      await act(async () => { vi.advanceTimersByTime(300) })
-      await act(async () => { await panel.services.settings.choose('queryResults.grid.columnProfileWidth', 500) })
-      expect(sash().getAttribute('aria-valuenow')).toBe('500')
-      // A change still waiting when the panel closes is saved then.
-      press('ArrowLeft')
-      unmount()
-      expect(panel.services.settings.choose).toHaveBeenLastCalledWith('queryResults.grid.columnProfileWidth', 516)
-    } finally { vi.useRealTimers() }
+      const ids = ['a.sql', 'b.sql'].map(name => f.documents.create(name, '', 'master').id)
+      for (const id of ids) f.results.begin(id, id)
+      const profilePeek = new ProfilePeekService({ gestures: f.gestures, timers: manualTimers().timers })
+      const workbench = { ...f, profilePeek, monaco: undefined } as unknown as Workbench
+      const render = () => act(() => root.render(createElement(WorkbenchProvider, {
+        workbench, children: ids.map(tabId => createElement(Panel, { key: tabId, tabId, tab: f.results.getSnapshot()[tabId]! }))
+      })))
+      const sashes = () => [...container.querySelectorAll<HTMLElement>(`[aria-label="Resize ${label}"]`)]
+      const widths = () => sashes().map(sash => Number(sash.getAttribute('aria-valuenow')))
+      const choose = vi.spyOn(f.settings, 'choose')
+      render()
+      expect(widths()).toEqual([initial, initial])
+      const sash = sashes()[0]
+      sash.setPointerCapture = vi.fn()
+      const pointer = (type: string, clientX: number) => act(() => {
+        sash.dispatchEvent(new PointerEvent(type, { button: 0, pointerId: 1, clientX, bubbles: true }))
+      })
+      pointer('pointerdown', 400)
+      pointer('pointermove', 350)
+      expect(widths()).toEqual([initial + 50, initial])
+      pointer('pointercancel', 350)
+      expect(widths()).toEqual([initial, initial])
+      pointer('pointerdown', 400)
+      pointer('pointermove', 350)
+      pointer('pointerup', 350)
+      expect(widths()).toEqual([initial + 50, initial])
+      act(() => { sash.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })) })
+      expect(widths()).toEqual([initial + 66, initial])
+      act(() => root.render(null))
+      render()
+      expect(choose).not.toHaveBeenCalled()
+      await act(async () => { await f.settings.choose(setting, 480) })
+      expect(widths()).toEqual([initial + 66, 480])
+      expect(sashes()[0].title).toContain('480 px')
+      act(() => { sashes()[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+      expect(widths()).toEqual([480, 480])
+      expect(choose).toHaveBeenCalledTimes(1)
+      await act(async () => { await f.settings.choose(setting, 500) })
+      expect(widths()).toEqual([500, 500])
+    } finally {
+      act(() => root.unmount())
+      f.dispose()
+    }
   })
   it('waits for visibility and does one profile pass over the latest rows, including after a cancelled refresh', async () => {
     const view = fixture(40, 'e1', undefined, undefined, undefined, false)
@@ -642,7 +667,7 @@ describe('column profile panel', () => {
     if (outcome === 'cancel') {
       act(() => { view.timers.advance(300); view.results.operations.cancel('t') })
       expect(view.asked[0].signal?.aborted).toBe(true)
-      await act(async () => { view.asked[0].reject(new Error('Cancelled')) })
+      await act(async () => { view.asked[0].reject(new Error('Canceled')) })
     } else {
       await act(async () => { view.asked[0].reject(new ResultError('TIMEOUT', 'Timed out')) })
       expect(view.container.textContent).toContain('Timed out')
@@ -651,7 +676,7 @@ describe('column profile panel', () => {
     view.render(true)
     expect(view.asked).toHaveLength(1)
     expect(view.container.textContent).not.toContain('Profiling…')
-    expect(view.container.textContent).toContain(outcome === 'cancel' ? 'Cancelled' : 'Unavailable')
+    expect(view.container.textContent).toContain(outcome === 'cancel' ? 'Canceled' : 'Unavailable')
     toggle()
     expect(view.container.textContent).not.toContain('Timed out')
     toggle()
@@ -740,8 +765,8 @@ describe('column profile panel', () => {
     act(() => { view.results.operations.cancel('t') })
     expect(view.asked[1].signal?.aborted).toBe(true)
     // The client rejects a request its signal stopped.
-    await act(async () => { view.asked[1].reject(new Error('Cancelled')) })
-    expect(ops()).toMatchObject({ items: [], notice: 'Profile cancelled.' })
+    await act(async () => { view.asked[1].reject(new Error('Canceled')) })
+    expect(ops()).toMatchObject({ items: [], notice: 'Profile canceled.' })
     expect(view.nulls('c0')).toBe('100 (10%)')
     view.render(false)
     view.render(true)
@@ -778,7 +803,7 @@ describe('column profile selection peek', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
     expect(toggle.title).toBe('Selected Columns Only (Ctrl-hover the panel to peek)')
     await act(async () => { toggle.click() })
-    expect(view.panel.commands.execute).toHaveBeenCalledWith('output.toggleProfileSelectedColumns', undefined, 'toolbar')
+    expect(view.panel.commands.execute).toHaveBeenCalledWith('output.toggleProfileSelectedColumns', { tabId: 't', outputQueryId: undefined }, 'toolbar')
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     expect(names(view.cards())).toEqual(['c1', 'c2'])
     expect(view.strip()).toBe('2 of 6 columnsShow all')
@@ -788,9 +813,14 @@ describe('column profile selection peek', () => {
     expect(view.asked.length).toBe(1)
     view.panel.select(undefined)
     expect(view.cards()).toEqual([])
-    expect(view.container.textContent).toContain('Select cells or columns in the grid to see their profiles here.')
+    const empty = view.container.querySelector('.column-profile > .empty-state')!
+    expect([empty.querySelector('.empty-state-title')?.textContent, empty.querySelector('.empty-state-detail')?.textContent])
+      .toEqual(['No columns selected', 'Select cells or columns in the grid to see their profiles here.'])
+    // The empty list takes no room, so the message stands in the middle of the panel.
+    expect(view.container.querySelector<HTMLElement>('.profile-cards')!.hidden).toBe(true)
     await act(async () => { view.container.querySelector<HTMLButtonElement>('.profile-strip-action')!.click() })
     expect(view.cards()).toHaveLength(6)
+    expect(view.container.querySelector<HTMLElement>('.profile-cards')!.hidden).toBe(false)
     expect(view.strip()).toBeUndefined()
     view.unmount()
   })

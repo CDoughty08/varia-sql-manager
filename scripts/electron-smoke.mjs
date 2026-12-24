@@ -378,8 +378,8 @@ try {
   await expect(editorTextbox(page)).toBeFocused()
   await activeDocument(page).focus()
   await page.keyboard.press('Space')
-  // The keyboard focus ring is a 1px inset outline: the strip would clip the default ring, and forced colors drop box shadows.
-  expect(await activeDocument(page).evaluate(element => { const style = getComputedStyle(element); return [style.outlineStyle, style.outlineWidth, style.outlineOffset, style.boxShadow] })).toEqual(['solid', '1px', '-1px', 'none'])
+  // The keyboard focus ring is a 2 px inset outline: the strip would clip the default ring, and forced colors drop box shadows.
+  expect(await activeDocument(page).evaluate(element => { const style = getComputedStyle(element); return [style.outlineStyle, style.outlineWidth, style.outlineOffset, style.boxShadow] })).toEqual(['solid', '2px', '-2px', 'none'])
   await menu('file.save')
   await expect(unsavedMark(activeDocument(page))).toHaveCount(1)
   const originalName = await activeDocument(page).getAttribute('aria-label')
@@ -445,6 +445,8 @@ try {
   const unicodePath = artifact('unicode-query.sql')
   await writeFile(unicodePath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("SELECT N'日本語';", 'utf16le')]))
   await dialogs({ openPaths: [savedPath, unicodePath] })
+  // The closed tab goes a moment before its file task ends, and Open does nothing until then.
+  await expect(toolbarButton(page, 'Open')).toBeEnabled()
   await page.keyboard.press('Control+O')
   await expect(documentTabs(page).getByRole('tab')).toHaveCount(3)
   await expect.poll(editorText).toContain('日本語')

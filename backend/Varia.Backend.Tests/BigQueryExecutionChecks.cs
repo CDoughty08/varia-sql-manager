@@ -1422,7 +1422,7 @@ internal static partial class BigQueryExecutionChecks
         var (code, value, _) = await running.WaitAsync(TimeSpan.FromSeconds(30));
         var result = value as QueryResult;
         check(busy.Code == "SESSION_BUSY" && stop.Code == "ok" && code == "ok" && result is { Status: "cancelled", Error.Code: "CANCELLED" }
-            && Says(result, "The script was cancelled.") && Says(result, "Varia asked BigQuery to cancel job varia-emulator:" + jobs.InsertedIds.Single() + ". Cancelling is best-effort"),
+            && Says(result, "The script was canceled.") && Says(result, "Varia asked BigQuery to cancel job varia-emulator:" + jobs.InsertedIds.Single() + ". Canceling is best-effort"),
             $"a tab runs one query at a time, and Stop ends the request, saying Varia asked BigQuery to cancel the job: {busy.Code} {code} {result?.Status} {Texts(result?.Messages ?? [])}");
         var cancelled = await BigQuerySessionChecks.Poll(() => jobs.Cancels.Contains(jobs.InsertedIds.Single()));
         check(cancelled, "Stop sends jobs.cancel for the running job");

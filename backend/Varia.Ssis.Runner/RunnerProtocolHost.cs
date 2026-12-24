@@ -314,7 +314,7 @@ public sealed class RunnerProtocolHost
         if (req.TrySettle())
         {
             var code = expired ? RunnerErrorCodes.Timeout : RunnerErrorCodes.Cancelled;
-            var message = expired ? "The SSIS runner request timed out." : "The SSIS runner request was cancelled.";
+            var message = expired ? "The SSIS runner request timed out." : "The SSIS runner request was canceled.";
             Respond(req.Id, EncodeError(code, message));
         }
     }
@@ -337,7 +337,7 @@ public sealed class RunnerProtocolHost
     {
         RunnerRequestException rex => EncodeError(rex.Code, RunnerSecretScrubber.Scrub(rex.Message)),
         OperationCanceledException when req.Expired => EncodeError(RunnerErrorCodes.Timeout, "The SSIS runner request timed out."),
-        OperationCanceledException => EncodeError(RunnerErrorCodes.Cancelled, "The SSIS runner request was cancelled."),
+        OperationCanceledException => EncodeError(RunnerErrorCodes.Cancelled, "The SSIS runner request was canceled."),
         _ => EncodeError(RunnerErrorCodes.BackendError, string.IsNullOrWhiteSpace(error.Message) ? "The SSIS runner request failed." : RunnerSecretScrubber.Scrub(error.Message)),
     };
 

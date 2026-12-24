@@ -5,7 +5,7 @@ import type { Platform } from '../src/shared/commands/keybindings'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
-import DocumentFrame, { DocumentFrameView, DocumentHeader, FactLine, FrameSectionView, headerVerbs, useHeaderVerbs, type FrameSection, type HeaderVerb, type Verb } from '../src/renderer/src/kit/DocumentFrame'
+import DocumentFrame, { DocumentFrameView, DocumentHeader, FactLine, FrameSectionView, headerVerbs, placeAfterPath, useHeaderVerbs, type FrameSection, type HeaderVerb, type Verb } from '../src/renderer/src/kit/DocumentFrame'
 import { frameLimits, initialFrameState, resizeScript, restoredSection, revealBy, revealSection, scriptLinesLabel, scriptPreview, scriptPreviewNote, scriptSizeKey, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, verbTooltip, type FrameState } from '../src/renderer/src/kit/document-frame'
 import ScriptDrawer, { scriptDrawerActions, type ScriptContent } from '../src/renderer/src/kit/ScriptDrawer'
 import { scriptDestinations, scriptDestinationSpecs } from '../src/shared/scripting/catalog'
@@ -153,6 +153,17 @@ describe('document frame markup', () => {
       + '<button type="button" class="document-verb" title="Apply" disabled="">Apply</button></div></header>')
     // No crumbs, no controls: the title alone.
     expect(html(createElement(DocumentHeader, { id: 'd', title: 'Activity Monitor' }))).toBe('<header class="document-header"><div class="document-heading"><h1 class="document-title" id="d-title" title="Activity Monitor">Activity Monitor</h1></div></header>')
+  })
+  it('moves the title up to the last step of the path that shows', () => {
+    const gapOf = (width: number, steps: readonly (readonly [top: number, right: number])[]) => {
+      const set = vi.fn(), box = (top: number, right: number) => ({ getBoundingClientRect: () => ({ left: 100, top, bottom: top + 16, right: 100 + right }) })
+      placeAfterPath({ ...box(0, width), querySelectorAll: () => steps.map(([top, right]) => box(top, right)), parentElement: { style: { setProperty: set } } } as unknown as HTMLElement)
+      return set.mock.calls
+    }
+    expect(gapOf(200, [[0, 57], [0, 165], [0, 200]])).toEqual([['--document-path-gap', '0px']])
+    // Steps without room are on the lines below.
+    expect(gapOf(87, [[0, 57], [16, 108], [16, 143]])).toEqual([['--document-path-gap', '30px']])
+    expect(gapOf(23, [[16, 57], [32, 108], [48, 40]])).toEqual([['--document-path-gap', '23px']])
   })
   it('makes verbs of catalogue commands, with the catalogue\'s words and icon unless the document names its own', () => {
     const ran: unknown[] = []
@@ -340,7 +351,7 @@ describe('document frame styles and colors', () => {
     expect(valueOf('.document-script-splitter', 'background', forced)).toBe('CanvasText')
     expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'outline', forced)).toBe('2px solid Highlight')
     // The read-only script box and the splitter show keyboard focus.
-    expect(valueOf('.document-script-text:focus-visible', 'outline')).toBe('1px solid var(--varia-focusBorder)')
+    expect(valueOf('.document-script-text:focus-visible', 'outline')).toBe('2px solid var(--varia-focusBorder)')
     expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'background')).toBe('var(--varia-sash-hoverBorder)')
   })
   it('draws secondary verbs borderless, as Calm Pro does, with the neutral border for outline and danger verbs', () => {
@@ -355,7 +366,7 @@ describe('document frame styles and colors', () => {
   it('lets the splitter take a touch drag, and shows focus on the section column', () => {
     // Without it a touch or pen drag starts a pan, which cancels the pointer after its first move.
     expect(valueOf('.document-script-splitter', 'touch-action')).toBe('none')
-    expect(valueOf('.document-sections:focus-visible', 'outline')).toBe('1px solid var(--varia-focusBorder)')
+    expect(valueOf('.document-sections:focus-visible', 'outline')).toBe('2px solid var(--varia-focusBorder)')
     // The column is each section's offsetParent, so scrolling it to a section's offsetTop brings that heading to its top.
     expect(valueOf('.document-sections', 'position')).toBe('relative')
   })

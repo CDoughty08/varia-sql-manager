@@ -40,6 +40,7 @@ import TitleBar from './TitleBar'
 import StandardToolbar, { CommandCentre } from './ShellToolbar'
 import WorkspaceSwitcher from './ssis-studio/WorkspaceSwitcher'
 import SsisStudioShell from './ssis-studio/Shell'
+import { ssisHostStatusText } from './ssis-studio/host-status'
 import { activeWorkspacesFromSnapshot, solutionById, solutionDisplayName, solutionForPackage, solutionForProject } from './ssis-studio/services/workspace-collection'
 import { normalizeSsisServerName } from '../../shared/ssis-studio/connections'
 import { setWorkspaceHidden } from './core/pixi-lifecycle'
@@ -226,16 +227,14 @@ function SsisFooterSegments() {
   }, [activeDoc, ssisWorkspace, ssisWorkspaces])
   const accent = useConnectionAccent(activeSolution.kind !== 'none' ? activeSolution.color : undefined)
   const activeLabel = activeSolution.kind !== 'none' ? solutionDisplayName(activeSolution) : ''
-  const ssisHostLabel = workbench.platform === 'win32'
-    ? `Varia.SsisHost · ${ssisWorkspace.hostState.status === 'ready' ? 'Ready' : ssisWorkspace.hostState.status === 'starting' ? 'Starting' : 'Standby'}`
-    : 'Varia.Ssis.Core · Cross-Platform'
+  const host = ssisHostStatusText(workbench.platform, ssisWorkspace.hostState)
 
   useEffect(() => {
     if (activeSolution.kind === 'none' || activeSolution.trusted) setRestrictedOpen(false)
   }, [activeSolution.kind, activeSolution.trusted])
 
   return <>
-    <span className="ssis-status-segment"><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" />{ssisHostLabel}</span>
+    <span className="ssis-status-segment" title={host.title}><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" />{host.label}</span>
     {activeSolution.kind !== 'none' && (activeSolution.trusted
       ? <span
           className="ssis-status-segment ssis-status-solution"

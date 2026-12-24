@@ -2,7 +2,7 @@ import type { QueryOutputService } from '../services/query-output'
 import type { PivotFollowHost, ResultsLayout } from './PivotService'
 
 interface Host {
-  readonly output: Pick<QueryOutputService, 'onScreen' | 'subscribe'>
+  readonly output: Pick<QueryOutputService, 'get' | 'onScreen' | 'subscribe'>
   readonly settings: { get(key: 'queryResults.grid.layout'): ResultsLayout; subscribe(listener: () => void): () => void }
 }
 
@@ -10,7 +10,7 @@ interface Host {
 export function pivotFollowHost({ settings, output }: Host): PivotFollowHost {
   const layout = () => settings.get('queryResults.grid.layout')
   return {
-    layout,
+    layout: tabId => output.get(tabId).grid?.layout ?? layout(),
     resultsShowing: tabId => output.onScreen(tabId, 'results'),
     onLayout: listener => {
       let mode = layout()

@@ -7,6 +7,7 @@ import {
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import {
   ProjectParamsSessionStore,
   type EditableParamRow
@@ -307,16 +308,7 @@ export default function ProjectParamsTab({
         <span>Env Matrix</span>
       </button>}
 
-      <div className="ssis-search-box ssis-toolbar-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={filter}
-          aria-label="Filter project parameters"
-          placeholder="Filter parameters…"
-          onChange={event => activeStore.setFilter(projectId, event.target.value)}
-        />
-      </div>
+      <SearchField className="ssis-toolbar-search" label="Filter project parameters" placeholder="Filter parameters…" value={filter} onChange={text => activeStore.setFilter(projectId, text)} />
     </div>
 
     {error && <div className="ssis-inline-banner is-error" role="alert">

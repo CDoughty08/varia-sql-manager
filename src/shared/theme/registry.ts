@@ -231,6 +231,12 @@ const groups = {
     'editorBracketHighlight.foreground5': ['V', '@editorBracketHighlight.foreground2', 'Brackets four levels in.', 'monaco'],
     'editorBracketHighlight.foreground6': ['V', '@editorBracketHighlight.foreground3', 'Brackets five levels in.', 'monaco'],
     'editorBracketHighlight.unexpectedBracket.foreground': ['V', '$error', 'A closing bracket without a matching opening one.', 'monaco'],
+    'diffEditor.insertedLineBackground': ['V', '$green/4', 'An added or changed line on the new side of a text comparison. Faint, so comments stay readable on it.', 'monaco'],
+    'diffEditor.insertedTextBackground': ['V', '$green/6', 'Added text in a text comparison, over the tint of its line.', 'monaco'],
+    'diffEditor.removedLineBackground': ['V', '$red/4', 'A removed or changed line on the old side of a text comparison. Faint, as the added tint is.', 'monaco'],
+    'diffEditor.removedTextBackground': ['V', '$red/6', 'Removed text in a text comparison, over the tint of its line.', 'monaco'],
+    'diffEditorOverview.insertedForeground': ['V', '$success', 'Added lines in the overview ruler of a text comparison, and the mark where text was added between two characters.', 'css monaco'],
+    'diffEditorOverview.removedForeground': ['V', '$error', 'Removed lines in the overview ruler of a text comparison, and the mark where text was removed between two characters.', 'css monaco'],
     'editorWidget.background': ['V', '$overlay', 'Dialogs and editor widgets such as find, suggest, and hover.', 'css monaco'],
     'editorWidget.foreground': ['V', '$text', 'Text of dialogs and editor widgets.', 'css monaco'],
     'editorWidget.border': ['V', pair('$controlBorder', '$borderStrong'), 'Border of dialogs and editor widgets.', 'css monaco'],
@@ -347,10 +353,10 @@ const groups = {
     'notificationsSuccess.glow': ['X', pair('$success/18', '$success/14'), 'Mild soft outer glow paired with notificationsSuccess.border.', 'css'],
     'quickInput.background': ['V', '@editorWidget.background', 'Command palette and pickers (quick input).', 'css'],
     'quickInput.foreground': ['V', '@editorWidget.foreground', 'Command palette text.', 'css'],
-    'quickInputTitle.background': ['V', '$raised', 'Title row of pickers that have one.', 'css'],
+    'quickInputTitle.background': ['V', '$raised', 'Title row of pickers.', 'css'],
     'quickInputList.focusBackground': ['V', '@list.activeSelectionBackground', 'Active command palette row.', 'css'],
     'quickInputList.focusForeground': ['V', '@list.activeSelectionForeground', 'Text of the active command palette row.', 'css'],
-    'pickerGroup.foreground': ['V', '$textAccent', 'Command palette group labels, such as "recently used".', 'css'],
+    'pickerGroup.foreground': ['V', '$textAccent', 'Command palette group labels, such as "Recently used".', 'css'],
     'pickerGroup.border': ['V', '$separator', 'Line above each command palette group.', 'css']
   },
   'Status pills, chips, live views, and tiles': {
@@ -406,6 +412,7 @@ const groups = {
     'charts.yellow': ['V', '$chart4', 'Fourth series of a chart; also the cache of unpacked pages in the Memory panel.', 'css script'],
     'charts.purple': ['V', '$chart5', 'Fifth series of a chart.', 'css script'],
     'charts.red': ['V', '$error', 'A status mark on a chart, such as a failed execution on a timeline; never the color of a series.', 'script'],
+    'charts.succeeded': ['X', '@list.highlightForeground', 'A succeeded run in a run history, for SQL Server Agent jobs and SSIS packages alike, and the band of usual durations.', 'css script'],
     'charts.gray': ['X', '$neutral', '"Other" in a stacked chart: everything the named series leave out.', 'script']
   }
 } as const satisfies Record<string, Record<string, Entry>>

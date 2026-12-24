@@ -12,7 +12,9 @@ import {
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import Segmented from '../kit/Segmented'
 import DialogFooter from '../kit/DialogFooter'
+import TabLabel from '../kit/TabLabel'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -269,21 +271,21 @@ export default function RemoteHostsModal({
           type="button"
           role="tab"
           aria-selected={view === 'list'}
-          className={`ssis-rhosts-tab${view === 'list' ? ' is-active' : ''}`}
+          className="page-tab"
           onClick={() => { setView('list'); setLocalError('') }}
         >
           <Icon name="server" />
-          <span>Paired Hosts ({snapshot.hosts.length})</span>
+          <TabLabel text={`Paired Hosts (${snapshot.hosts.length})`} />
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={view === 'pair'}
-          className={`ssis-rhosts-tab${view === 'pair' ? ' is-active' : ''}`}
+          className="page-tab"
           onClick={() => { setView('pair'); setLocalError('') }}
         >
           <Icon name="add" />
-          <span>Pair New Host</span>
+          <TabLabel text="Pair New Host" />
         </button>
       </div>
 
@@ -344,7 +346,7 @@ export default function RemoteHostsModal({
 
                 <div className="ssis-rhosts-fp-strip">
                   <span>Pinned SHA-256:</span>
-                  <code>{formatSha256Fingerprint(item.serverFingerprintSha256).slice(0, 39)}...</code>
+                  <code>{formatSha256Fingerprint(item.serverFingerprintSha256).slice(0, 39)}…</code>
                   {item.capabilities && item.capabilities.installedOleDbProviders.length > 0 && <span className="ssis-rhosts-cap-pill">
                     {item.capabilities.installedOleDbProviders.length} OLE DB drivers
                   </span>}
@@ -490,8 +492,8 @@ export default function RemoteHostsModal({
           </label>
 
           <div className="ssis-rhosts-pair-mode-toggle">
-            <button type="button" className="chip" aria-pressed={!manualMode} onClick={() => setManualMode(false)}>Paste Pairing URI</button>
-            <button type="button" className="chip" aria-pressed={manualMode} onClick={() => setManualMode(true)}>Enter Fields Manually</button>
+            <Segmented id="ssis-pair-mode" label="Pairing details" value={manualMode ? 'manual' : 'uri'} onChange={value => setManualMode(value === 'manual')}
+              segments={[{ value: 'uri', label: 'Paste Pairing URI' }, { value: 'manual', label: 'Enter Fields Manually' }]} />
           </div>
 
           {!manualMode ? <div className="ssis-rhost-field">
@@ -503,7 +505,7 @@ export default function RemoteHostsModal({
                 className="ui-field"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="varia-pair://10.0.1.25:47921?fp=...&token=..."
+                placeholder="varia-pair://10.0.1.25:47921?fp=…&token=…"
                 value={pairingUri}
                 disabled={isBusy}
                 onChange={e => setPairingUri(e.target.value)}
@@ -523,7 +525,7 @@ export default function RemoteHostsModal({
             </div>
             {pairingUri.trim() && (parsedUriPreview.ok ? <div className="ssis-rhosts-uri-preview is-ok">
               <Icon name="verified" />
-              <span>Host <code>{parsedUriPreview.parsed.host}:{parsedUriPreview.parsed.port}</code> · Pin <code>{parsedUriPreview.parsed.serverFingerprintSha256.slice(0, 16).toUpperCase()}...</code></span>
+              <span>Host <code>{parsedUriPreview.parsed.host}:{parsedUriPreview.parsed.port}</code> · Pin <code>{parsedUriPreview.parsed.serverFingerprintSha256.slice(0, 16).toUpperCase()}…</code></span>
             </div> : <div className="ssis-rhosts-uri-preview is-err">
               <Icon name="warning" />
               <span>{parsedUriPreview.error}</span>
@@ -591,7 +593,7 @@ export default function RemoteHostsModal({
             onClick={() => void handlePairSubmit()}
           >
             <Icon name={pairing ? 'loading' : 'key'} spin={pairing} />
-            <span>{pairing ? 'Pairing...' : 'Pair & Verify Host'}</span>
+            <span>{pairing ? 'Pairing…' : 'Pair & Verify Host'}</span>
           </button>}
           <button ref={setCloseBtnEl} className="ui-button" data-control-variant="secondary" type="button" disabled={isBusy} onClick={close}>Close</button>
         </>}

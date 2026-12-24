@@ -118,7 +118,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (360)
+## Color keys (367)
 
 ### Query hints
 
@@ -355,6 +355,12 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `editorBracketHighlight.foreground5` | VS Code | `@editorBracketHighlight.foreground2` | `#cd9ff0` | `#8338b4` | Brackets four levels in. |
 | `editorBracketHighlight.foreground6` | VS Code | `@editorBracketHighlight.foreground3` | `#74b4ef` | `#1d68ad` | Brackets five levels in. |
 | `editorBracketHighlight.unexpectedBracket.foreground` | VS Code | `$error` | `#f39a9a` | `#b42229` | A closing bracket without a matching opening one. |
+| `diffEditor.insertedLineBackground` | VS Code | `$green/4` | `#6fbf8a0a` | `#2e7d4f0a` | An added or changed line on the new side of a text comparison. Faint, so comments stay readable on it. |
+| `diffEditor.insertedTextBackground` | VS Code | `$green/6` | `#6fbf8a0f` | `#2e7d4f0f` | Added text in a text comparison, over the tint of its line. |
+| `diffEditor.removedLineBackground` | VS Code | `$red/4` | `#e667670a` | `#c42b3c0a` | A removed or changed line on the old side of a text comparison. Faint, as the added tint is. |
+| `diffEditor.removedTextBackground` | VS Code | `$red/6` | `#e667670f` | `#c42b3c0f` | Removed text in a text comparison, over the tint of its line. |
+| `diffEditorOverview.insertedForeground` | VS Code | `$success` | `#74d19c` | `#146f3b` | Added lines in the overview ruler of a text comparison, and the mark where text was added between two characters. |
+| `diffEditorOverview.removedForeground` | VS Code | `$error` | `#f39a9a` | `#b42229` | Removed lines in the overview ruler of a text comparison, and the mark where text was removed between two characters. |
 | `editorWidget.background` | VS Code | `$overlay` | `#1d2026` | `#ffffff` | Dialogs and editor widgets such as find, suggest, and hover. |
 | `editorWidget.foreground` | VS Code | `$text` | `#d9dce3` | `#1c1f26` | Text of dialogs and editor widgets. |
 | `editorWidget.border` | VS Code | Dark `$controlBorder`, Light `$borderStrong` | `#3a404d` | `#d4d8df` | Border of dialogs and editor widgets. |
@@ -480,10 +486,10 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `notificationsSuccess.glow` | Varia | Dark `$success/18`, Light `$success/14` | `#74d19c2e` | `#146f3b24` | Mild soft outer glow paired with notificationsSuccess.border. |
 | `quickInput.background` | VS Code | `@editorWidget.background` | `#1d2026` | `#ffffff` | Command palette and pickers (quick input). |
 | `quickInput.foreground` | VS Code | `@editorWidget.foreground` | `#d9dce3` | `#1c1f26` | Command palette text. |
-| `quickInputTitle.background` | VS Code | `$raised` | `#1c1f25` | `#f1f3f6` | Title row of pickers that have one. |
+| `quickInputTitle.background` | VS Code | `$raised` | `#1c1f25` | `#f1f3f6` | Title row of pickers. |
 | `quickInputList.focusBackground` | VS Code | `@list.activeSelectionBackground` | `#29314f` | `#d9e0fb` | Active command palette row. |
 | `quickInputList.focusForeground` | VS Code | `@list.activeSelectionForeground` | `#d9dce3` | `#1c1f26` | Text of the active command palette row. |
-| `pickerGroup.foreground` | VS Code | `$textAccent` | `#bcc5ff` | `#3240b0` | Command palette group labels, such as "recently used". |
+| `pickerGroup.foreground` | VS Code | `$textAccent` | `#bcc5ff` | `#3240b0` | Command palette group labels, such as "Recently used". |
 | `pickerGroup.border` | VS Code | `$separator` | `#30343c` | `#dcdfe5` | Line above each command palette group. |
 
 ### Status pills, chips, live views, and tiles
@@ -548,6 +554,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `charts.yellow` | VS Code | `$chart4` | `#c98500` | `#a87200` | Fourth series of a chart; also the cache of unpacked pages in the Memory panel. |
 | `charts.purple` | VS Code | `$chart5` | `#9085e9` | `#6250d6` | Fifth series of a chart. |
 | `charts.red` | VS Code | `$error` | `#f39a9a` | `#b42229` | A status mark on a chart, such as a failed execution on a timeline; never the color of a series. |
+| `charts.succeeded` | Varia | `@list.highlightForeground` | `#8f9cff` | `#4453d0` | A succeeded run in a run history, for SQL Server Agent jobs and SSIS packages alike, and the band of usual durations. |
 | `charts.gray` | Varia | `$neutral` | `#8d939f` | `#6b7280` | "Other" in a stacked chart: everything the named series leave out. |
 
 ## SQL syntax scopes (16)

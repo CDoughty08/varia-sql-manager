@@ -340,7 +340,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
   if (loading) {
     return <div className="ssis-rhost-opts-loading" role="status">
       <Icon name="loading" spin />
-      <span>Checking local Varia.SsisRemoteHost status...</span>
+      <span>Checking local Varia.SsisRemoteHost status…</span>
     </div>
   }
 

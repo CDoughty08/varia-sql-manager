@@ -14,6 +14,7 @@ import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import DocumentFrame, { type FrameSection, type Verb } from '../kit/DocumentFrame'
 import InlineError from '../kit/InlineError'
+import ListBox from '../kit/ListBox'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
@@ -50,7 +51,7 @@ function GeneralSection({ state, draft, facts, service, problems }: SectionProps
     <Problems problems={problems} />
     <h3 className="properties-group-title" id={`${sourceId}-label`}>Source</h3>
     <div className="restore-source-choice">
-      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} segments={[{ value: 'database', label: 'Database' }, { value: 'device', label: 'Device' }]} value={draft.source}
+      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} manual segments={[{ value: 'database', label: 'Database' }, { value: 'device', label: 'Device' }]} value={draft.source}
         onChange={value => update({ source: value as RestoreDraft['source'] })} />
     </div>
     <div className="properties-fields">
@@ -188,11 +189,9 @@ function SelectBackupDevices({ state, draft, service, browse }: Pick<SectionProp
   return <SubDialog title={restoreDevicePickerTitles[state.mode]} okDisabled={devices.length === 0} onCancel={() => service.openDialog(state.id, undefined)}
     onOk={() => { service.openDialog(state.id, undefined); service.updateDraft(state.id, { source: 'device', devices }) }} initialFocus={listId} className="restore-devices">
     <div className="property-row"><label htmlFor={typeId}>Backup media type:</label><select id={typeId} value="file" onChange={() => {}}><option value="file">File</option></select></div>
-    <label htmlFor={listId}>Backup media:</label>
+    <span id={`${listId}-label`}>Backup media:</span>
     <div className="restore-media">
-      <select id={listId} size={8} value={chosen} onChange={event => setChosen(event.target.value)}>
-        {devices.map(device => <option key={device} value={device} title={device}>{device}</option>)}
-      </select>
+      <ListBox id={listId} labelledBy={`${listId}-label`} rows={8} items={devices.map(device => ({ value: device, label: device }))} selected={chosen ? [chosen] : []} onChange={([device]) => setChosen(device ?? '')} />
       <div className="restore-media-buttons">
         <button type="button" disabled={devices.length >= restoreLimits.backupDevices} onClick={add}>Add</button>
         <button type="button" disabled={!chosen} onClick={() => { setDevices(devices.filter(device => device !== chosen)); setChosen('') }}>Remove</button>

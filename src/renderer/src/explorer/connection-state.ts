@@ -8,7 +8,7 @@ const failures: Readonly<Record<ConnectionFailureReason, { label?: string; sente
   certificate: { label: 'Certificate rejected', sentence: 'The server certificate could not be verified. Choose Reconnect to review the connection settings.' },
   'database-unavailable': { label: 'Database unavailable', sentence: 'The requested database could not be opened. Choose Reconnect to review the connection settings.' },
   'identity-changed': { label: 'Account changed', sentence: 'The authenticated account did not match this connection. Choose Reconnect to review the account.' },
-  cancelled: { sentence: 'This connection attempt was cancelled. Choose Reconnect to try again.' },
+  cancelled: { sentence: 'This connection attempt was canceled. Choose Reconnect to try again.' },
   'backend-lost': { label: 'Backend restarted', sentence: 'The SQL backend restarted. Choose Reconnect to open a new session.' },
   unknown: { label: 'Connection failed', sentence: 'This connection could not be opened. Choose Reconnect to review its settings and try again.' }
 }

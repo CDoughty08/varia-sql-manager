@@ -29,7 +29,7 @@ function CatalogMessages({ detail, documentId }: { readonly detail: NonNullable<
     </div>
     <p className="field-note">{truncated && `Only the newest ${messages.length.toLocaleString('en-US')} messages are available. `}{executionText.cut}</p>
     <section className="ssis-candidate-message" aria-label="Selected candidate message" tabIndex={0}>
-      {selected ? <pre>{selected.message}</pre> : <span className="field-note">Select a message to read it here.</span>}
+      {selected ? <pre>{selected.message}</pre> : <EmptyState icon="output" title="No message selected" detail="Select a message to read it here." />}
     </section>
   </>
 }
@@ -38,7 +38,7 @@ function CatalogMessages({ detail, documentId }: { readonly detail: NonNullable<
 export default function SsisCandidate({ documentId }: { readonly documentId: string }) {
   const { ssisCandidates } = useWorkbench()
   const state = useServiceSelector(ssisCandidates, snapshot => snapshot.documents[documentId])
-  if (!state) return <EmptyState title="This candidate has closed." />
+  if (!state) return <EmptyState title="This candidate has closed" />
   const read = state.status === 'loading' || state.status === 'hidden'
   const refreshable = state.status === 'ready' || state.status === 'unavailable'
   const tools = <button type="button" className="ssis-tool" disabled={!refreshable} onClick={() => ssisCandidates.refresh(documentId)}>

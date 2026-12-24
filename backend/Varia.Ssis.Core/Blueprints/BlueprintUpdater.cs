@@ -73,9 +73,10 @@ public static class BlueprintUpdater
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    public static string ComputeControlFlowInstanceSnapshotHash(
-        DtsxPackage package,
-        IReadOnlyCollection<string>? memberIds)
+    public static string ComputeControlFlowInstanceSnapshotHash(DtsxPackage package, IReadOnlyCollection<string>? memberIds) =>
+        ComputeControlFlowInstanceSnapshotHash(package, memberIds, SnapshotForm.Canonical);
+
+    internal static string ComputeControlFlowInstanceSnapshotHash(DtsxPackage package, IReadOnlyCollection<string>? memberIds, SnapshotForm form)
     {
         ArgumentNullException.ThrowIfNull(package);
         if (memberIds is null || memberIds.Count == 0)
@@ -116,21 +117,65 @@ public static class BlueprintUpdater
         foreach (var exec in matchedExecs)
         {
             var el = DtsxSerializer.WriteExecutable(exec, stripSensitive: true);
-            sb.Append(el.ToString(SaveOptions.DisableFormatting).Replace("\r\n", "\n")).Append('\n');
+            sb.Append(Normalize(el, form).ToString(SaveOptions.DisableFormatting).Replace("\r\n", "\n")).Append('\n');
         }
         if (internalConstraints.Count > 0)
         {
             var pcsEl = DtsxSerializer.WritePrecedenceConstraints(internalConstraints);
             sb.Append("CONSTRAINTS\n");
-            sb.Append(pcsEl.ToString(SaveOptions.DisableFormatting).Replace("\r\n", "\n")).Append('\n');
+            sb.Append(Normalize(pcsEl, form).ToString(SaveOptions.DisableFormatting).Replace("\r\n", "\n")).Append('\n');
         }
 
         return HashText(sb.ToString());
     }
 
-    public static string ComputeDataFlowInstanceSnapshotHash(
-        DtsxPackage package,
-        IReadOnlyCollection<string>? memberIds)
+    /// <summary>How much of the XML's spelling a snapshot hash keeps. New hashes are canonical; the others match older sidecars.</summary>
+    internal enum SnapshotForm
+    {
+        Canonical,
+        KeepIndentation,
+        AsWritten,
+    }
+
+    /// <summary>
+    /// Saving indents embedded XML, and the designer's trip through XML text declares the default namespace again on elements
+    /// that already have it. Neither changes the content, so neither may change the hash.
+    /// </summary>
+    private static XElement Normalize(XElement root, SnapshotForm form)
+    {
+        if (form == SnapshotForm.AsWritten) return root;
+        root.DescendantsAndSelf()
+            .Attributes("xmlns")
+            .Where(a => a.Value.Length == 0 || a.Value == SsisNamespaces.Dts.NamespaceName)
+            .Remove();
+        if (form == SnapshotForm.Canonical)
+        {
+            root.DescendantNodes()
+                .OfType<XText>()
+                .Where(t => t is not XCData && string.IsNullOrWhiteSpace(t.Value) && t.Parent!.HasElements)
+                .Remove();
+        }
+        return root;
+    }
+
+    private static (string CurrentHash, bool HasLocalEdits) CompareSnapshot(DtsxPackage package, VariaBlueprintInstanceRef instance)
+    {
+        string Compute(SnapshotForm form) => string.Equals(instance.Kind, BlueprintKinds.DataFlow, StringComparison.Ordinal)
+            ? ComputeDataFlowInstanceSnapshotHash(package, instance.MemberIds, form)
+            : ComputeControlFlowInstanceSnapshotHash(package, instance.MemberIds, form);
+        bool Matches(string hash) => string.Equals(hash, instance.InstanceSnapshotHash, StringComparison.OrdinalIgnoreCase);
+        var current = Compute(SnapshotForm.Canonical);
+        var hasLocalEdits = !string.IsNullOrWhiteSpace(instance.InstanceSnapshotHash)
+            && !Matches(current)
+            && !Matches(Compute(SnapshotForm.KeepIndentation))
+            && !Matches(Compute(SnapshotForm.AsWritten));
+        return (current, hasLocalEdits);
+    }
+
+    public static string ComputeDataFlowInstanceSnapshotHash(DtsxPackage package, IReadOnlyCollection<string>? memberIds) =>
+        ComputeDataFlowInstanceSnapshotHash(package, memberIds, SnapshotForm.Canonical);
+
+    internal static string ComputeDataFlowInstanceSnapshotHash(DtsxPackage package, IReadOnlyCollection<string>? memberIds, SnapshotForm form)
     {
         ArgumentNullException.ThrowIfNull(package);
         if (memberIds is null || memberIds.Count == 0)
@@ -142,12 +187,13 @@ public static class BlueprintUpdater
         var dfTask = FindDataFlowTaskForMembers(package.Executables, memberSet);
         return dfTask is null
             ? HashText("DF_MISSING")
-            : ComputeDataFlowInstanceSnapshotHash(dfTask, memberIds);
+            : ComputeDataFlowInstanceSnapshotHash(dfTask, memberIds, form);
     }
 
-    public static string ComputeDataFlowInstanceSnapshotHash(
-        DtsxExecutable dataFlowTask,
-        IReadOnlyCollection<string>? memberIds)
+    public static string ComputeDataFlowInstanceSnapshotHash(DtsxExecutable dataFlowTask, IReadOnlyCollection<string>? memberIds) =>
+        ComputeDataFlowInstanceSnapshotHash(dataFlowTask, memberIds, SnapshotForm.Canonical);
+
+    private static string ComputeDataFlowInstanceSnapshotHash(DtsxExecutable dataFlowTask, IReadOnlyCollection<string>? memberIds, SnapshotForm form)
     {
         ArgumentNullException.ThrowIfNull(dataFlowTask);
         if (dataFlowTask.DataFlow is null || memberIds is null || memberIds.Count == 0)
@@ -196,7 +242,7 @@ public static class BlueprintUpdater
             Components = matchedComps,
             Paths = internalPaths,
         };
-        var el = snapshotPipeline.ToElement(stripSensitive: true);
+        var el = Normalize(snapshotPipeline.ToElement(stripSensitive: true), form);
         return HashText("DF_SNAPSHOT_V1\n" + el.ToString(SaveOptions.DisableFormatting).Replace("\r\n", "\n"));
     }
 
@@ -241,12 +287,7 @@ public static class BlueprintUpdater
                 bpCache[instRef.BlueprintName] = latestBp;
             }
 
-            var currentSnapshotHash = string.Equals(instRef.Kind, BlueprintKinds.DataFlow, StringComparison.Ordinal)
-                ? ComputeDataFlowInstanceSnapshotHash(package, instRef.MemberIds)
-                : ComputeControlFlowInstanceSnapshotHash(package, instRef.MemberIds);
-
-            var hasLocalEdits = !string.IsNullOrWhiteSpace(instRef.InstanceSnapshotHash)
-                && !string.Equals(currentSnapshotHash, instRef.InstanceSnapshotHash, StringComparison.OrdinalIgnoreCase);
+            var (_, hasLocalEdits) = CompareSnapshot(package, instRef);
 
             var slotBindings = instRef.SlotBindings is null
                 ? new Dictionary<string, string>(StringComparer.Ordinal)
@@ -404,11 +445,7 @@ public static class BlueprintUpdater
         var workingPkg = DtsxSerializer.Parse(beforeXml);
         var workingSidecar = VariaLayoutSerializer.ParseJson(VariaLayoutSerializer.WriteJson(sidecar));
 
-        var currentSnapshotHash = string.Equals(instRef.Kind, BlueprintKinds.DataFlow, StringComparison.Ordinal)
-            ? ComputeDataFlowInstanceSnapshotHash(workingPkg, instRef.MemberIds)
-            : ComputeControlFlowInstanceSnapshotHash(workingPkg, instRef.MemberIds);
-        var hasLocalEdits = !string.IsNullOrWhiteSpace(instRef.InstanceSnapshotHash)
-            && !string.Equals(currentSnapshotHash, instRef.InstanceSnapshotHash, StringComparison.OrdinalIgnoreCase);
+        var (currentSnapshotHash, hasLocalEdits) = CompareSnapshot(workingPkg, instRef);
 
         var warnings = new List<string>();
         if (hasLocalEdits)

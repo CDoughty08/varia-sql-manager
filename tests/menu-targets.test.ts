@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { contextMenuIds } from '../src/shared/commands/menus'
-import { argsFor, contextMenuLabels, editableText, inputTarget, isEditableText, menuForTarget, MenuTargetService, registerLiveOutput, targetKeys, type LiveOutput, type MenuTarget } from '../src/renderer/src/menus/targets'
+import { commandDescriptor, commandIds } from '../src/shared/commands/catalog'
+import { contextRecord } from '../src/shared/commands/context-keys'
+import { buildMenuModel, contextMenuIds, type MenuId } from '../src/shared/commands/menus'
+import { evaluateWhen } from '../src/shared/commands/when'
+import { argsFor, contextMenuLabels, editableText, inputTarget, isEditableText, menuForTarget, MenuTargetService, onGridHeader, registerLiveOutput, targetKeys, type ExplorerMenuNode, type LiveOutput, type MenuTarget } from '../src/renderer/src/menus/targets'
 import { registerGridAnchor, registerGridTarget, type GridTarget } from '../src/renderer/src/grid/anchor'
 import { fakeDocument, FakeElement } from './fixtures/elements'
 
@@ -9,6 +12,29 @@ const document = fakeDocument()
 const dom = (value: FakeElement) => value as unknown as Element
 
 describe('menu targets', () => {
+  it('offer every Agent object under New on the SQL Server Agent node, and one Compare on a job', () => {
+    const shown = (menu: MenuId, node: ExplorerMenuNode) => {
+      const keys = { ...contextRecord('win32'), ...targetKeys({ kind: 'explorer', node }), explorerScriptCreate: 'enabled' }
+      return buildMenuModel(menu, 'win32').flatMap(entry => entry.kind === 'command' && (!entry.when || evaluateWhen(entry.when, keys)) ? [entry.title] : [])
+    }
+    const agent = { id: 1, lost: false, kind: 'agent', engine: 'box', connectionId: 'c', label: 'SQL Server Agent', ref: { type: 'object', object: { kind: 'agent' } } } as unknown as ExplorerMenuNode
+    expect(shown('explorer.new', agent)).toEqual(['Job…', 'Alert…', 'Operator…', 'Proxy…', 'Schedule…'])
+    // Agent alerts are SQL Server on Windows only.
+    expect(shown('explorer.new', { ...agent, linux: true })).toEqual(['Job…', 'Operator…', 'Proxy…', 'Schedule…'])
+    const job = { ...agent, kind: 'agentJob', label: 'Nightly', ref: { type: 'object', object: { kind: 'agentJob', name: 'Nightly' } } } as unknown as ExplorerMenuNode
+    expect(shown('explorer.context', job).filter(title => title.startsWith('Compare'))).toEqual(['Compare Job…'])
+  })
+  it('draw one icon for one action: every New of an Agent object, Delete, the test e-mail and both Recycles', () => {
+    const created = ['agent.newJob', 'agent.newJobOnAgent', 'agent.newAlert', 'agent.newAlertOnAgent', 'agent.newOperator', 'agent.newOperatorOnAgent', 'agent.newProxy', 'agent.newProxyOnAgent', 'agent.newSchedule'] as const
+    expect(created.map(id => commandDescriptor(id).icon)).toEqual(created.map(() => 'add'))
+    expect(commandIds.filter(id => commandDescriptor(id).menus?.some(menu => menu.menu === 'explorer.new' && menu.group === '2_agent')).filter(id => !(created as readonly string[]).includes(id))).toEqual([])
+    expect((['explorer.delete', 'agentOperator.sendTest', 'agent.recycleErrorLog', 'server.recycleErrorLog'] as const).map(id => commandDescriptor(id).icon)).toEqual(['trash', 'mail', 'archive', 'archive'])
+    expect((['explorer.enable', 'agent.enableJobs', 'explorer.disable', 'agent.disableJobs'] as const).map(id => commandDescriptor(id).icon)).toEqual(['pass', 'pass', 'circle-slash', 'circle-slash'])
+  })
+  it('leave no menu placement waiting on a key no target fills', () => {
+    const placements = commandIds.flatMap(id => (commandDescriptor(id).menus ?? []).flatMap(menu => menu.when ? [menu.when] : []))
+    expect(placements.filter(when => /\bagentRole\b/.test(when))).toEqual([])
+  })
   it('map every kind of target to its context menu and keys', () => {
     const input = inputTarget(element('input', { value: 'a' }).dom, () => true)
     const hitObject = { kind: 'table', database: 'd', schema: 'dbo', name: 'Orders' } as const
@@ -61,7 +87,7 @@ describe('menu targets', () => {
     const columns = { id: 3, lost: false, kind: 'folder', folder: 'columns', connectionId: 'c', label: 'Columns', ref: { type: 'folder', owner: { kind: 'table', database: 'd', schema: 's', name: 'n' }, folder: 'columns' }, insertable: true } as const
     expect(targetKeys({ kind: 'explorer', node: columns })).toEqual({ ...none, explorerProvider: 'sqlserver', explorerNode: 'folder', explorerFolder: 'columns', explorerFolderInsertable: true })
     // File commands act on the tab the menu is for.
-    expect(targets.map(target => argsFor(target).tabId)).toEqual(['t1', undefined, undefined, 't4', 't2', 't3', undefined, undefined, 't5', undefined, undefined, 't7', undefined, 't6', undefined, undefined, undefined, 't8', 't9', undefined, undefined])
+    expect(targets.map(target => argsFor(target).tabId)).toEqual(['t1', undefined, undefined, 't4', 't2', 't3', undefined, undefined, 't5', undefined, undefined, 't7', undefined, 't6', undefined, undefined, undefined, 't8', 't9', 't10', 't11'])
     // The results toolbar's ⋯ runs its items as the toolbar's buttons do: the query, and no target to read a grid from.
     expect(argsFor(targets[13])).toEqual({ tabId: 't6' })
     expect(argsFor(targets[6])).toEqual({ target: targets[6] })
@@ -324,6 +350,48 @@ describe('menu target service', () => {
     expect(service.outputFor(dom(active))).toMatchObject({ kind: 'output', view: 'live', live, column: 2 })
     expect(service.outputFor(dom(owner))).toBeUndefined()
     unregister()
+  })
+  it("opens a job list's keyboard menu where its grid's own would, not below the whole list", () => {
+    const doc = fakeDocument(), make = (tag: string, init?: ConstructorParameters<typeof FakeElement>[2]) => new FakeElement(doc, tag, init)
+    const active = make('div', { className: 'rg-c is-act' }), head = make('div', { className: 'rg-head' })
+    const grid = make('div', { attributes: { role: 'grid', 'data-output-view': 'live', 'aria-label': 'Jobs' } }).append(head, active), beside = make('button')
+    const list = make('div').append(grid, beside)
+    make('body').append(list)
+    let anchor = active
+    const unanchor = registerGridAnchor(dom(grid), () => dom(anchor)), service = new MenuTargetService()
+    service.register(dom(list), () => ({ kind: 'jobActivity', tabId: 't8', fleet: true }))
+    try {
+      // Focus is on the grid itself, whose picked cell the grid names; with none picked it names its header.
+      expect(service.targetFor(dom(grid))).toMatchObject({ target: { kind: 'jobActivity' }, element: list })
+      expect(service.targetFor(dom(grid))!.anchor).toBe(active)
+      anchor = head
+      expect(service.targetFor(dom(grid))!.anchor).toBe(head)
+      expect(service.targetFor(dom(beside))).not.toHaveProperty('anchor')
+    } finally { unanchor() }
+  })
+  it("gives a job monitor's column headers the grid's own menu, with Sort and Fit Column and no job command, and its rows the jobs'", () => {
+    const doc = fakeDocument(), make = (tag: string, init?: ConstructorParameters<typeof FakeElement>[2]) => new FakeElement(doc, tag, init)
+    const header = make('div', { className: 'rg-ch' }), cell = make('div', { className: 'rg-c' })
+    const grid = make('div', { attributes: { 'data-output-view': 'live', 'aria-label': 'Jobs' } }).append(header, cell)
+    const list = make('div').append(grid)
+    make('body').append(list)
+    const facts = new Map<Element, GridTarget>([[dom(header), { column: 3 }], [dom(cell), { row: 1, column: 3 }]])
+    const untarget = registerGridTarget(dom(grid), element => facts.get(element)), unregister = registerLiveOutput(dom(grid), { sortable: true, filterable: false } as LiveOutput)
+    const service = new MenuTargetService()
+    service.register(dom(list), (_list, from) => onGridHeader(from) ? undefined : { kind: 'jobActivity', tabId: 't8', fleet: true })
+    const items = (from: FakeElement) => {
+      const { target } = service.targetFor(dom(from))!
+      const keys = { ...contextRecord('win32'), ...targetKeys(target) }
+      return buildMenuModel(menuForTarget[target.kind], 'win32').flatMap(entry => entry.kind === 'command' && (!entry.when || evaluateWhen(entry.when, keys)) ? [entry.id] : [])
+    }
+    try {
+      expect(service.targetFor(dom(header))!.target).toMatchObject({ kind: 'output', view: 'live', column: 3 })
+      expect(items(header)).toEqual(expect.arrayContaining(['output.sortAscending', 'output.sortDescending', 'output.fitColumn']))
+      expect(items(header).filter(id => id.startsWith('agent.'))).toEqual([])
+      // A row, the area below the rows and the keyboard's menu (from the grid itself) are about the jobs.
+      for (const from of [cell, grid, list]) expect(service.targetFor(dom(from))!.target).toMatchObject({ kind: 'jobActivity', fleet: true })
+      expect(items(cell)).toContain('agent.startJobs')
+    } finally { untarget(); unregister() }
   })
   it('reads a text field\'s facts again once it has focus', () => {
     let undo = false

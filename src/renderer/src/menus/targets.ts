@@ -182,8 +182,8 @@ export type MenuTarget =
   /** `row`: the grid row pressed, when it is not the active row (a right-click inside a multi-row selection keeps the
    *  selection): the menu's row actions act on that row's job. */
   | { readonly kind: 'jobHistory'; readonly tabId: string; readonly row?: number }
-  /** Job Activity Monitor's list (AG-10); its commands act on the jobs selected there. */
-  | { readonly kind: 'jobActivity'; readonly tabId: string }
+  /** Job Activity Monitor's list (AG-10), or the Fleet monitor's (`fleet`); its commands act on the jobs selected there. */
+  | { readonly kind: 'jobActivity'; readonly tabId: string; readonly fleet?: true }
   | OutputTarget
   /** A panel's tab or ⋯ button; `popout` when the panel is in a window of its own. */
   | { readonly kind: 'dockTab'; readonly pane: PaneId | SsisPaneId; readonly popout: boolean; readonly workspace?: WorkspaceId }
@@ -261,6 +261,7 @@ export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
 /** Accessible name for `menu`, workspace-aware for shared document tabs. */
 export function contextMenuLabel(menu: ContextMenuId, target?: MenuTarget): string {
   if (menu === 'documentTab.context' && target?.kind === 'documentTab' && target.workspace === 'ssis') return 'Document tab'
+  if (target?.kind === 'jobActivity' && target.fleet) return 'Fleet Job Activity Monitor'
   return contextMenuLabels[menu]
 }
 
@@ -290,7 +291,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     explorerNodePinned: target?.kind === 'explorer' && !!target.node?.pinned,
     explorerPinnedFolder: target?.kind === 'explorer' && !!target.node?.pinnedFolder,
     explorerConnectionFolder: target?.kind === 'explorer' && !!target.node?.connectionFolder,
-    // No Agent node is served before AG-1 (docs/agent-plan.md › Object Explorer).
+    // The renderer holds no node's role yet, so no menu placement may ask for one (tests/menu-targets.test.ts).
     agentRole: '',
     outputView: target?.kind === 'output' ? target.view : '',
     outputGridTransposable: target?.kind === 'output' && target.view === 'grid' && turnableKinds.has(target.resultKind ?? ''),
@@ -333,6 +334,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
  * for the focused grid's (a Peek card's grid belongs to no query tab).
  */
 export function argsFor(target: MenuTarget): CommandArgs {
+  if (target.kind === 'columnProfile' || target.kind === 'cellPreview') return { tabId: target.tabId }
   // The toolbar’s menu captures its focused entry and check marks when opened.
   if (target.kind === 'resultsTools') return { tabId: target.tabId, outputQueryId: target.queryId, outputEntry: target.entry, state: target.state }
   const tabId = target.kind === 'editor' || target.kind === 'documentTab' || target.kind === 'output' || target.kind === 'tableDesigner' || target.kind === 'ssisOperations' || target.kind === 'jobHistory' || target.kind === 'jobActivity' || target.kind === 'agentStep' ? target.tabId : undefined
@@ -412,8 +414,9 @@ export interface TargetHit {
   /** What a keyboard-opened menu opens below, when not `element`: the results grid's active cell. */
   readonly anchor?: Element
 }
-/** `element` is the registered element; `from` the one the menu was asked for on (the pressed or focused element inside it). */
-export type TargetProvider = (element: Element, from: Element) => MenuTarget | null
+/** `element` is the registered element; `from` the one the menu was asked for on (the pressed or focused element inside it).
+ *  Null shows no menu there; undefined leaves the menu to what is around it, or to the grid inside it. */
+export type TargetProvider = (element: Element, from: Element) => MenuTarget | null | undefined
 interface TargetRegistration {
   readonly provider: TargetProvider
   /** A composite widget keeps keyboard focus on its owner rather than an inner action button. */
@@ -479,6 +482,12 @@ export function outputTarget(element: Element): OutputTarget | undefined {
     ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row } : {}), ...(result ? { result } : {}), ...(resultKind ? { resultKind } : {}), ...(transposed ? { transposed } : {}), ...(inputsOpen ? { inputsOpen } : {}), ...(partner ? { rowHasPartner: true } : {}), ...(bare ? { bare: true as const } : {}) }
 }
 
+/** Whether `element` is a column's header in a live grid: a menu there is about the column (Sort, Fit), whatever menu its rows have. */
+export function onGridHeader(element: Element): boolean {
+  const target = outputTarget(element)
+  return target?.view === 'live' && target.column !== undefined && target.row === undefined
+}
+
 /**
  * Finds what a context menu is for. Components register elements with a provider (`useMenuTarget`); the query editor,
  * Dockview's tab elements, and Query Output's views are resolved here. `targetFor` returns a hit to open its menu, null
@@ -515,7 +524,8 @@ export class MenuTargetService {
       if (field) return { target: inputTarget(field, this.options.commandEnabled ?? commandEnabledFor(field)), element: field, focus: field, mark: field }
       for (let node: Element | null = element; node; node = node.parentElement) {
         const registration = this.providers.get(node)
-        if (registration) return this.hit(registration, node, element)
+        const hit = registration && this.hit(registration, node, element)
+        if (hit !== undefined) return hit
       }
       const editor = this.options.editor?.(element)
       if (editor?.container.contains(element)) return element.closest(editorChrome) || !editor.tabId ? null : { target: { kind: 'editor', tabId: editor.tabId }, element: editor.container, ...editor.focus ? { onFocus: editor.focus } : {} }
@@ -562,13 +572,15 @@ export class MenuTargetService {
     return { target, element: output.element, ...focusTarget, ...(anchor ? { anchor } : {}) }
   }
 
-  private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null {
+  private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null | undefined {
     const target = provider(registered, from)
-    if (!target) return null
+    if (!target) return target
     const tab = registered.closest<HTMLElement>('.dv-tab') ?? undefined
     // The focusable part that was clicked (a tab's button), else the registered element or the Dockview tab around it.
     const inner = from.closest<HTMLElement>(focusable)
     const focus = registeredFocus?.() ?? (inner && registered.contains(inner) ? inner : registered.matches(focusable) ? registered as HTMLElement : tab)
-    return { target, element: tab ?? registered, mark: tab ?? registered, ...(focus ? { focus } : {}) }
+    // An owner's menu around a grid (a job list's) opens from the keyboard where the grid's own would, not below the whole list.
+    const grid = from.closest('[role="grid"]'), anchor = grid && registered.contains(grid) ? gridAnchor(grid) : undefined
+    return { target, element: tab ?? registered, mark: tab ?? registered, ...(focus ? { focus } : {}), ...(anchor ? { anchor } : {}) }
   }
 }

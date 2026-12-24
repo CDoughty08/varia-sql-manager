@@ -108,10 +108,10 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
         <p className="deadlock-popover-text">{listResult.note}</p>
       </StateChipPopover>
     )}
-    <button type="button" className="deadlock-tool-btn" disabled={state.loading} onClick={() => void deadlocks.refresh(documentId)}>
+    <button type="button" className="document-verb" disabled={state.loading} onClick={() => void deadlocks.refresh(documentId)}>
       <Icon name="refresh" /><span>Refresh</span>
     </button>
-    <button type="button" className="deadlock-tool-btn" onClick={() => void files.open('xdl')}>
+    <button type="button" className="document-verb" onClick={() => void files.open('xdl')}>
       <Icon name="folder-opened" /><span>Open .xdl…</span>
     </button>
   </>
@@ -244,7 +244,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
             actions={[{ label: 'Refresh list', run: () => void deadlocks.refresh(documentId) }]}
           />
         ) : (
-          <EmptyState icon="graph" title="Select a deadlock" detail="Choose an event from the list to inspect its deadlock graph." />
+          <EmptyState icon="deadlock" title="No deadlock selected" detail="Choose an event from the list to inspect its deadlock graph." />
         )}
       </div>
     </div>

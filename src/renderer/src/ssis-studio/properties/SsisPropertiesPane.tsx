@@ -27,7 +27,7 @@ import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import EmptyState from '../../kit/EmptyState'
 import PaneMenuButton from '../../PaneMenuButton'
-import { activeWorkspacesFromSnapshot, allProjectsOf, projectByIdInWorkspaces } from '../services/workspace-collection'
+import { activeWorkspacesFromSnapshot, allProjectsOf, connectionViewFor, projectByIdInWorkspaces } from '../services/workspace-collection'
 import {
   liveSourceKeyForDataFlow,
   liveSourceKeyForPackage,
@@ -37,6 +37,7 @@ import {
 } from './properties-store'
 import SsisProjectPasswordModal from './SsisProjectPasswordModal'
 import SsisPropertiesObjectPicker from './SsisPropertiesObjectPicker'
+import PanePackageName from './PanePackageName'
 import SsisPropertyGrid from './SsisPropertyGrid'
 import './ssis-properties.css'
 
@@ -145,7 +146,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   // Refresh clean connection manager drafts when the Connection Managers store reloads (e.g. after editing in modal).
   useEffect(() => {
     if (!target || target.kind !== 'connection' || liveSource || !draft || draft.dirty || draft.saving) return
-    const latest = connectionsByProject[target.projectId]?.find(c => c.id === target.connectionId)
+    const latest = connectionViewFor(connectionsByProject[target.projectId], ownerProject, target.connectionId)
     if (!latest || latest === draft.base) return
     store.setDraft<SsisConnectionManagerView>({
       targetKey,
@@ -156,7 +157,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       dirty: false,
       saving: false
     })
-  }, [target, targetKey, liveSource, draft, connectionsByProject, store])
+  }, [target, targetKey, liveSource, draft, connectionsByProject, ownerProject, store])
 
   // Load disk-backed target (.dtproj, closed .dtsx, or .conmgr) when no draft exists yet.
   useEffect(() => {
@@ -223,8 +224,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     }
 
     if (target.kind === 'connection') {
-      const existingList = connectionsByProject[target.projectId]
-      const found = existingList?.find(c => c.id === target.connectionId)
+      const found = connectionViewFor(connectionsByProject[target.projectId], ownerProject, target.connectionId)
       if (found) {
         store.setDraft<SsisConnectionManagerView>({
           targetKey: key,
@@ -265,7 +265,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       })
       return () => { cancelled = true }
     }
-  }, [target, targetKey, liveSource, draft, projectRefreshSig, store, ssisStudio, connectionsByProject])
+  }, [target, targetKey, liveSource, draft, projectRefreshSig, store, ssisStudio, connectionsByProject, ownerProject])
 
   // Build descriptors from either the live designer source or the disk-backed draft.
   const descriptors = useMemo<readonly SsisPropertyDescriptor[] | null>(() => {
@@ -586,7 +586,10 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     <div className="ssis-props-header" role="toolbar" aria-label="Properties toolbar">
       <div className="ssis-props-header-title">
         <Icon name="list-tree" />
-        <strong>Properties</strong>
+        <span className="ssis-props-header-lines">
+          <strong>Properties</strong>
+          {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
+        </span>
       </div>
       <div className="ssis-toolbar-grow" />
       <button
@@ -630,7 +633,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       {!target ? <EmptyState
         className="ssis-properties-empty"
         icon="list-tree"
-        title="No object selected."
+        title="No object selected"
         detail="Click a project, package, canvas background, task, constraint, or connection manager to inspect its properties."
       /> : loadingKey === targetKey ? <EmptyState
         className="ssis-properties-empty"
@@ -639,12 +642,12 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       /> : loadError ? <EmptyState
         className="ssis-properties-empty"
         icon="warning"
-        title="Could not load properties."
+        title="Could not load properties"
         detail={loadError}
       /> : !descriptors ? <EmptyState
         className="ssis-properties-empty"
         icon="info"
-        title="Selected object is no longer available."
+        title="Selected object is no longer available"
         detail="Select another item in Solution Explorer or on the package canvas."
       /> : <SsisPropertyGrid
         descriptors={descriptors}

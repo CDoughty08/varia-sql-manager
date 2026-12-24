@@ -975,10 +975,11 @@ internal sealed class GetPackageVariablesHandler(SsisStudioWorkspaceState state)
             }
         }
 
+        var fileSha256 = SsisFileRevisions.HashFile(resolvedPkg);
         var package = SsisStudioExpressionHelpers.LoadPackage(state, canonicalRoot, resolvedPkg, password);
         var result = SsisStudioExpressionHelpers.BuildPackageVariablesResult(
             state, args.SolutionSessionId, args.ProjectKey, package, projectParams);
-        return Task.FromResult<object>(result);
+        return Task.FromResult<object>(result with { FileSha256 = fileSha256 });
     }
 }
 
@@ -1032,6 +1033,7 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
             ? SsisPathGuard.ResolveContainedPath(canonicalRoot, args.ProjectPath)
             : null;
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, resolvedDtproj], token).ConfigureAwait(false);
+        PackageFileGuard.RequireUnchanged(resolvedPkg, args.BaseSha256);
 
         string? password = null;
         ProjectParamsDocument? projectParams = null;
@@ -1225,7 +1227,7 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
 
         var result = SsisStudioExpressionHelpers.BuildPackageVariablesResult(
             state, args.SolutionSessionId, args.ProjectKey, package, projectParams);
-        return result;
+        return result with { FileSha256 = SsisFileRevisions.HashText(xml) };
     }
 }
 

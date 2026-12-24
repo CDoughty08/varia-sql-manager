@@ -415,7 +415,7 @@ export function agentScheduleCommandEntries(): { readonly [K in AgentScheduleCom
       menus: [{ menu: 'explorer.new', group: '2_agent', order: 5, mnemonic: 's', title: 'Schedule…', when: "explorerNode == 'agent' && !explorerServerLost" }]
     },
     'agent.newJobOnAgent': {
-      title: 'Job…', category: 'SQL Server Agent', icon: 'agent-job', palette: false, keywords: ['agent', 'job', 'create', 'add', 'sqlserveragent'],
+      title: 'Job…', category: 'SQL Server Agent', icon: 'add', palette: false, keywords: ['agent', 'job', 'create', 'add', 'sqlserveragent'],
       precondition: connected, unavailableHint: connectFirst,
       menus: [{ menu: 'explorer.new', group: '2_agent', order: 1, mnemonic: 'j', when: "explorerNode == 'agent' && !explorerServerLost" }]
     },

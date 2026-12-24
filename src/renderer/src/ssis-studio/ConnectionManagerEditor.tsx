@@ -22,9 +22,11 @@ import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/s
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import { useKeepFocus } from '../dialogs/keep-focus'
 import DialogFooter from '../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
+import { saveFailureText } from './services/changed-files'
 
 export interface ConnectionManagerEditorProps {
   readonly mode: 'create' | 'edit'
@@ -346,6 +348,14 @@ export default function ConnectionManagerEditor({
     setExpressions(prev => prev.filter(item => item.name !== propName))
   }
 
+  // Saving and testing disable the control that had focus.
+  const [formElement, setFormElement] = useState<HTMLFormElement | null>(null)
+  useKeepFocus(formElement, false)
+
+  // The failure is under the last option, which the window shows only once it is scrolled there.
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: 'nearest' }) }, [error])
+
   const handleTest = async () => {
     if (testing || saving) return
     setError('')
@@ -415,7 +425,9 @@ export default function ConnectionManagerEditor({
         connectionString: computedConnectionString,
         ...(clearPassword ? { clearPassword: true } : {}),
         ...(hasTypedPassword ? { secretSlotOwnerId: draftSlotId } : {}),
-        propertyExpressions: expressions
+        propertyExpressions: expressions,
+        ...(mode === 'edit' && initialConnection?.fileSha256 && initialConnection.scope === scope && (scope === 'project' || initialConnection.packageId === packageId)
+          ? { baseSha256: initialConnection.fileSha256 } : {})
       }, hasTypedPassword ? passwordInput : undefined)
       if (!aliveRef.current) return
       stagedDraftSecretRef.current = false
@@ -423,7 +435,7 @@ export default function ConnectionManagerEditor({
       close()
     } catch (err) {
       if (!aliveRef.current) return
-      setError(err instanceof Error ? err.message : 'Could not save connection manager.')
+      setError(saveFailureText(err, 'Could not save connection manager.'))
       setSaving(false)
     }
   }
@@ -455,6 +467,8 @@ export default function ConnectionManagerEditor({
 
   return <DialogWindow kind="ssisConnection" title={headingTitle} onClose={requestClose}>
     <form
+      ref={setFormElement}
+      tabIndex={-1}
       className="connection-modal ssis-modal ssis-cm-editor-modal"
       role="dialog"
       aria-modal="true"
@@ -477,18 +491,6 @@ export default function ConnectionManagerEditor({
         disabled={saving}
         onClose={requestClose}
       />
-
-      {confirmDiscard && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved connection manager changes">
-        <Icon name="warning" />
-        <span>You have unsaved changes. Closing this editor will discard them.</span>
-        <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setConfirmDiscard(false)}>
-          Keep Editing
-        </button>
-        <button type="button" className="ui-button primary" onClick={close}>
-          Discard &amp; Close
-        </button>
-      </div>}
 
       <div className="connection-scroll ssis-modal-body ssis-cm-editor-body">
         <div className="ssis-cm-form-grid">
@@ -783,23 +785,23 @@ export default function ConnectionManagerEditor({
               type="text"
               value={rawOverride}
               disabled={saving}
-              placeholder="Service Document Url=https://..."
+              placeholder="Service Document Url=https://…"
               onChange={event => setRawOverride(event.target.value)}
             />
           </div>
         </div>}
 
-        {/* Write-Only Password Section */}
+        {/* Password: write-only, so a saved one is never read back */}
         {showPasswordRow && <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>Credentials (Write-Only)</span>
+            <span>Credentials</span>
             {effectiveHasPassword
               ? <span className="ssis-pill ok"><Icon name="lock" /><span>Password Stored</span></span>
               : <span className="ssis-pill neutral">No Password</span>}
           </div>
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-password">
-              {hadStoredPassword && !clearPassword ? 'Replace stored password (leave blank to preserve)' : 'Password'}
+              {hadStoredPassword && !clearPassword ? 'New password' : 'Password'}
             </label>
             <div className="ssis-password-row">
               <input
@@ -809,7 +811,7 @@ export default function ConnectionManagerEditor({
                 disabled={saving}
                 autoComplete="new-password"
                 spellCheck={false}
-                placeholder={hadStoredPassword && !clearPassword ? 'Stored in backend memory — enter new password to replace' : 'Enter password (write-only)'}
+                placeholder={hadStoredPassword && !clearPassword ? 'Leave blank to keep the saved password' : 'Enter password'}
                 onChange={event => {
                   setPasswordInput(event.target.value)
                   if (event.target.value.length > 0) setClearPassword(false)
@@ -839,7 +841,7 @@ export default function ConnectionManagerEditor({
               </button>}
             </div>
             <p className="field-note">
-              Existing passwords are never sent back to the UI. New passwords travel exclusively over Varia&apos;s write-only secret slot (<code>ssisStudio.setSecret</code>).
+              Saved passwords are never shown again. Enter a new one to replace it.
             </p>
           </div>
         </div>}
@@ -970,7 +972,7 @@ export default function ConnectionManagerEditor({
           </div>
         </div>}
 
-        {error && <p className="connect-error" role="alert">{error}</p>}
+        {error && <p ref={errorRef} className="connect-error" role="alert">{error}</p>}
       </div>
 
       <DialogFooter
@@ -986,11 +988,17 @@ export default function ConnectionManagerEditor({
           <span>{testing ? 'Testing…' : 'Test Connection'}</span>
         </button>}
         trailing={<>
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={requestClose}>Cancel</button>
           <button className="ui-button primary" type="submit" disabled={saving || !name.trim()}>
             {saving ? 'Saving…' : mode === 'create' ? 'Create Connection' : 'Save Changes'}
           </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={requestClose}>Cancel</button>
         </>}
+        confirm={confirmDiscard ? {
+          message: 'Closing discards your unsaved changes.',
+          discardLabel: 'Discard & Close',
+          onKeep: () => setConfirmDiscard(false),
+          onDiscard: close
+        } : undefined}
       />
     </form>
   </DialogWindow>

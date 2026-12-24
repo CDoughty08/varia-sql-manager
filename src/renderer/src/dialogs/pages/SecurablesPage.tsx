@@ -6,9 +6,11 @@ import {
   securableSpecs, toggledPermission,
   type AddObjectsChoice, type NamedSecurableType, type PermissionColumn, type PermissionState, type SecurableRef, type SecurableType
 } from '../../../../shared/actions/securables.ts'
+import TabLabel from '../../kit/TabLabel'
 import { displayText } from '../../../../shared/explorer/refs.ts'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
+import ListBox from '../../kit/ListBox'
 import type { PageProps } from '../ObjectDialog'
 import type { EffectiveLookup } from '../ObjectDialogService'
 import type { NewLoginDraft } from '../new-login'
@@ -227,16 +229,9 @@ function AddObjects({ model, draft, onAdd, onCancel }: { model: SecurablesModelO
   const picked = chosen.flatMap(key => byKey.get(key) ?? [])
   const tooMany = full(picked)
   return <SubDialog key="objects" title={addObjectsText.selectObjects} okDisabled={!picked.length || tooMany} onOk={() => onAdd(picked)} onCancel={onCancel} initialFocus="securables-objects">
-    <label htmlFor="securables-objects" className="user-mapping-label">{addObjectsText.objectsPrompt}</label>
-    {listed.length ? <select id="securables-objects" className="database-owner-list" multiple size={12} value={[...chosen]}
-      onChange={event => setChosen([...event.target.selectedOptions].map(option => option.value))} onDoubleClick={() => picked.length && !tooMany && onAdd(picked)}>
-      {step.types.map(type => {
-        const of = listed.filter(ref => ref.type === type)
-        return of.length ? <optgroup key={type} label={securableSpecs[type].plural}>
-          {of.map(ref => <option key={securableKey(ref)} value={securableKey(ref)} title={securableName(model, ref)}>{securableName(model, ref)}</option>)}
-        </optgroup> : null
-      })}
-    </select> : <p className="field-note">{securablesMessages.noObjects}</p>}
+    <p id="securables-objects-label" className="user-mapping-label">{addObjectsText.objectsPrompt}</p>
+    {listed.length ? <ListBox id="securables-objects" labelledBy="securables-objects-label" multiple selected={chosen} onChange={setChosen} onActivate={() => { if (picked.length && !tooMany) onAdd(picked) }}
+      items={step.types.flatMap(type => listed.filter(ref => ref.type === type).map(ref => ({ value: securableKey(ref), label: securableName(model, ref), group: securableSpecs[type].plural })))} /> : <p className="field-note">{securablesMessages.noObjects}</p>}
     {tooMany && <p className="field-note" role="alert">{securablesMessages.securablesLimit(loginLimits.securableObjects)}</p>}
     {model.securables.truncated && step.types.some(type => type !== 'server' && model.securables.objects[type as NamedSecurableType].length >= loginLimits.securableObjects)
       && <p className="field-note">{securablesMessages.objectsTruncated(loginLimits.securableObjects)}</p>}
@@ -291,9 +286,9 @@ export default function SecurablesPage({ open, editable }: PageProps) {
     {cascades.length > 0 && <ul className="object-dialog-warnings" aria-label="Warnings">{cascades.map(text => <li key={text}><Icon name="warning" /><span>{text}</span></li>)}</ul>}
     <p className="user-mapping-label" id="securables-permissions-label">{selected ? <>Permissions for <bdi>{securableName(model, selected)}</bdi>:</> : 'Permissions:'}</p>
     <div className="activity-pane-tabs securables-tabs" role="tablist" aria-labelledby="securables-permissions-label" onKeyDown={tabKey}>
-      <button type="button" role="tab" id="securables-tab-explicit" aria-selected={tab === 'explicit'} aria-controls="securables-panel" tabIndex={tab === 'explicit' ? 0 : -1} onClick={() => setTab('explicit')}>Explicit</button>
-      <button type="button" role="tab" id="securables-tab-effective" aria-selected={tab === 'effective'} aria-controls="securables-panel" tabIndex={tab === 'effective' ? 0 : -1} disabled={!properties}
-        title={properties ? undefined : securablesMessages.effectiveNewLogin} onClick={() => setTab('effective')}>Effective</button>
+      <button type="button" role="tab" className="page-tab" id="securables-tab-explicit" aria-selected={tab === 'explicit'} aria-controls="securables-panel" tabIndex={tab === 'explicit' ? 0 : -1} onClick={() => setTab('explicit')}><TabLabel text="Explicit" /></button>
+      <button type="button" role="tab" className="page-tab" id="securables-tab-effective" aria-selected={tab === 'effective'} aria-controls="securables-panel" tabIndex={tab === 'effective' ? 0 : -1} disabled={!properties}
+        title={properties ? undefined : securablesMessages.effectiveNewLogin} onClick={() => setTab('effective')}><TabLabel text="Effective" /></button>
     </div>
     <div className="securables-panel" id="securables-panel" role="tabpanel" aria-labelledby={`securables-tab-${tab}`}>
       {!selected ? <p className="field-note">{securablesMessages.noSecurable}</p>

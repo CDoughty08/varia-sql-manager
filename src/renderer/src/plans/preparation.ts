@@ -18,7 +18,7 @@ export interface SavedPlanView {
 }
 interface Cached<T> { scope: string; value: T; nodes: number; units: number; results: string[] }
 const resultKey = (key: ResultKey) => `${key.generation}:${key.resultId}`
-const abort = () => new DOMException('Plan preparation was cancelled.', 'AbortError')
+const abort = () => new DOMException('Plan preparation was canceled.', 'AbortError')
 
 class Budget<T> {
   private readonly entries = new Map<string, Cached<T>>()

@@ -2,13 +2,61 @@
 
 ## [Unreleased]
 
+### New and improved
+
+- **Each query tab remembers its results layout** across reruns until you close the tab or Varia. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
+- **Resize the messages under your results** by dragging the divider above them. Double-click it to return to automatic sizing. Each query tab keeps its own height.
+
 ### Fixes
 
 #### Workbench
 
-<!-- ui-fixes:controls -->
+- **Consistent text in forms:** Descriptions, pager days and other fields in SQL Server Agent editors now use the same text size as the fields beside them, and multi-line boxes look and behave like every other input. **Getting Started** pages use the app's normal text size, with shorter lines, instead of larger text.
+- **Clear keyboard focus:** Focus shows as the same accent ring everywhere, also on tabs, cards and lists that had a thinner one. The ring lies inside the control, so toolbars, workspace tabs and lists such as SSIS Studio's **Properties** no longer cut it off, and it is now visible on filled buttons such as **Connect**. Canceling a discard in **Recover Unsaved Queries** returns focus to **Discard Selected**.
+- **High contrast shows what is selected:** With Windows contrast themes, open tabs, pressed buttons and selected rows stand out everywhere, including SSIS Studio, execution plans, deadlocks, Query Store, Connect, job properties, the pages of object dialogs and **Options**, and the command palette. Connection colors, status dots and chart legends stay readable, each outcome in SQL Server Agent job history has its own pattern, and the deadlock graph uses your contrast colors. The query editor and **Messages** use a light or dark high contrast palette to match, so text is no longer dark on black.
+- **Links look like links:** Text links such as **Open in tab** in job history match the size of the text around them and keep their color when you point at them, without a gray box.
+- **Lists and check boxes follow the theme:** Checked boxes in grids use the accent color, as in forms, and boxes line up with the text of their labels. The lists in **Select Schema**, **Select Database Owner**, **Select Objects** and **Select backup devices** show the selection in the theme's color. Pointing at a drop-down list no longer thickens its side edges.
+- **Tidier dialogs:** Titles, text and buttons line up at one left edge, and the statements in **Confirm Production Execution** line up in columns. **Recover Unsaved Queries**, **View Dependencies** and **Filter Settings** open at their full width, so longer names and paths fit. A dialog opened from another dialog dims it lightly instead of turning the window almost black.
+- **Colors that mean one thing:** SSIS Studio shows up-to-date blueprints in green and errors in red, and its search shows matches in the accent color instead of on a warning fill. Succeeded runs have the same color in SQL Server Agent and SSIS history, and Agent runs with an unknown outcome show as a gray outline. A short query keeps its syntax colors while the theme changes.
+- **Buttons in the same order everywhere:** The button that does the work comes first and **Cancel**, **Close**, **Back** or **Keep Editing** comes last, now also in SSIS Studio, the SSIS Catalog editors, SQL formatting, query history and the results popovers. In **Options**, **Clear History…** stays in place and asks below it, so a double-click no longer clears your query history.
+- **Chosen colors are clear:** The connection and solution color pickers mark the chosen color with a check mark, so it no longer looks like the focused one. The gray default swatch now shows the gray it stands for. The chosen tab color in **Options** has a neutral ring instead of the focus color.
+- **Readable text comparisons:** Comparing scripts, job steps, query history entries and SSIS code now uses the same green and red as comparing results, in soft tints that keep comments and keywords easy to read. Colored signs in the margin, and a bar when the two sides are next to each other, show which lines were added or removed. Themes can set these colors.
+- **One look for the chosen card in Options:** **Remote Execution Host** marks the chosen mode the way the color theme and tab style cards do, and a chosen card keeps its color when you point at it.
+- **One look for headings and expanders:** Headings inside pages use one style instead of capitals on some pages only, and sections that open and close, such as **Error details** and connection folders, have Varia's chevron.
+- **One spelling:** Messages, statuses and labels now say **Canceled**, **color** and **gray** throughout, and actions that open or wait for something end with a proper ellipsis. Plan history and plan comparisons show their status in words, such as "completed with errors", and so do the steps of an SSIS environment change, such as **Stopped**.
 
-<!-- ui-fixes:pages -->
+- **One search box:** search and filter boxes across pages, panels and dialogs now have the same look, with a magnifier, a
+  button that clears them, and Escape to empty them. A second Escape then closes the dialog or menu as before.
+- **Choices look like choices:** where a page asks for one of a few options, such as the server type in the Connect window,
+  what Resource Waits, Data File I/O and TempDB & Memory show, the engine in Query History, Graph or XML source for a plan or
+  deadlock, Pretty or Raw in Cell Preview, a BigQuery tab's session mode, or the script tier, comparison mode and list filters
+  in SSIS Studio, the options sit together in one control that the arrow keys move through. Picking one no longer shifts the
+  controls beside it. Where a change saves files, restarts something, asks a server or rebuilds a graph, such as the
+  server type, the script tier, the source of a restore, the mode of an SSIS comparison, the runs in a job's history, the
+  jobs in BigQuery Job History or Graph and XML source, the arrow keys only move and Enter or Space picks.
+- **Consistent page tabs:** tabs in properties pages, Activity Monitor, the Deadlock Graph Viewer, the Connect window,
+  Execute Package, a package run, job comparisons, Column Lineage, the SSIS editors and SSIS Remote Execution Hosts share one size and
+  style, and selecting a tab no longer shifts the ones beside it. In high contrast the selected tab is filled.
+- **Matching header buttons:** Refresh and its neighbors look the same at the top of the Deadlock Graph Viewer, Query Store
+  and Query History, and Query Store and Query History show only their icons when the pane is narrow. Query Store's
+  status and Refresh stay in view while its filters scroll. Table Properties now says Discard Changes, as Database
+  Properties does.
+- **Red only when something failed:** the summary tiles on the SQL Server Agent and Integration Services pages stay plain
+  at zero, and a count of failures is red, with a red outline and an icon. The SSIS solution overview uses the
+  same tiles.
+- **The same zoom buttons on every graph:** execution plans, deadlock graphs, job flows and the SSIS package comparison all
+  offer zoom out, the current percentage, zoom in and fit, in that order. Choose the percentage to go back to 100%. In a
+  narrow SSIS comparison the legend shrinks to its icons, so the buttons stay in view.
+- **Clear messages when nothing is selected:** schedules, job runs and compared steps, search results, BigQuery jobs and plan
+  stages, plan operators, table columns, Integration Services messages, SSIS comparisons, deadlocks, Query Store, Query
+  History, Column Profile and Cell Preview all say what is missing and what to choose, in the same style. A schedule filter that matches nothing offers to clear it.
+- **Query Store says which server it is on:** its tab names the database and then the server, and the start of its toolbar names
+  both, so the same database on two servers is easy to tell apart. Its chart tooltip is now the same size as Activity Monitor's.
+- **Tab icons that differ:** Deadlocks, Query Store, Activity Monitor and Integration Services Operations each have their own
+  icon, in tabs, menus and the command palette.
+- **Every picker has a title:** lists that a command opens, such as Change Database and Insert Snippet, say what they are for.
+  Describe Output Schema keeps its question about sending the document in view while you type. Insert Snippet shows
+  each category beside the snippet, without a line above every row.
 
 <!-- ui-fixes:tabs -->
 
@@ -27,6 +75,8 @@
 <!-- ui-fixes:results -->
 
 <!-- ui-fixes:output -->
+
+- **Long values load without shifting:** The text in Cell Preview and in tabs opened from a cell no longer moves sideways or wraps again as the line numbers get longer while the value loads.
 
 #### Execution plans
 
@@ -48,7 +98,21 @@
 
 #### SQL Server Agent
 
-<!-- ui-fixes:agentmon -->
+- **Commands reach only the jobs you picked:** the job monitors select nothing on their own, and a job hidden by a filter or removed from the server leaves the selection instead of passing it to another job. A refresh on a busy server keeps the jobs you picked.
+- **Job counts and commands agree:** the number of selected jobs no longer reads as none for a moment after a click or a refresh.
+- **Right-click works as expected:** right-clicking a job always offers its commands, and right-clicking a column header offers **Sort** and **Fit Column** again instead of selecting every job. Ctrl+Space no longer selects every job either; Ctrl+A still does. F5 refreshes both job monitors.
+- **Columns fit what arrives later:** columns in the live monitors widen when longer values come in and keep any width you set, and a value that is still cut ends with an ellipsis.
+- **Steady job toolbars:** buttons and the job list stay in place as you select jobs or suspend them. In narrower windows, commands move into **More actions** instead of wrapping, and the notes at the toolbar's end no longer run over the buttons or get cut off.
+- **Bulk changes keep the list in view:** Change Owner, Attach Schedule and Change Category now open under the job list, so the jobs you are changing no longer slide down, and the picked job stays in view above the form. In a small window an open **Last run** panel and the results of an earlier action make room for the form instead of hiding it, so Attach Schedule always shows a schedule to pick.
+- **Agent messages no longer push the page:** saving or switching jobs, schedules, alerts, operators, proxies and credentials reports its result in one notification that names what it is about and goes when it no longer applies, as does a fix or link in Agent Overview that fails, and progress shows in the header without moving or shortening anything there. When a saved job or schedule cannot be read back, the header keeps saying so after the notification is dismissed, and a job just created is not offered for creation again. The title is now the last thing a narrow window shortens, and the path before it gives way in whole steps instead of leaving stray arrows; a job draws **Compare…** and **Copy to Server…** as icons there. **Create several** says in its header when the server is disconnected. Comparing a copied job with its source opens beside its button. A job or schedule kept from last session keeps saying so until it has been read again, and a warning says when kept changes were dropped because their schedule was deleted meanwhile.
+- **Whole error messages:** when an error is too long for its notification, its tooltip and **Copy details** now have all of it, including what had already been done or undone.
+- **The same commands in both job monitors:** Fleet Job Activity Monitor now has the toolbar, right-click menu and names of Job Activity Monitor, opens that menu beside the picked job from the keyboard too, writes empty values as NULL, and calls its settings **Refresh every** and **Servers read at once**. **Change Owner**, **Attach Schedule** and **Change Category** are in its **More actions** too, and open in Job Activity Monitor for the jobs' server.
+- **Job Activity Monitor stays put when Agent stops:** a chip in its header says that SQL Server Agent stopped, with **Start Agent…** in its popover, or that the jobs could not be read again, with **Retry**. The buttons and the job list no longer move down for it.
+- **View History says how many jobs it takes:** with more than 64 jobs picked, both job monitors gray it out and say why instead of showing an error afterwards.
+- **A steadier Log File Viewer:** **Recycle** is now one menu that names the Agent and SQL Server logs, and its result and Delete History's no longer push the list down. **Delete History** speaks of one job when only one is checked. Buttons stay put as you choose logs, the title stays readable in small windows, the **Step #** box is no longer cut off, and messages use the free width of the list. While SQL Server Agent is stopped or the history cannot be read again, a chip in its header says so instead of a line that pushes the lists down.
+- **Agent menus and wording that agree:** **New** on SQL Server Agent also offers **Operator…** and, for SQL Server on Windows, **Alert…**; the Alerts folder offers **Add Recommended Alerts…**, written the same in Agent Overview and Operators and Notifications; jobs have a single **Compare Job…**; everything under **New** has the same icon; **Send test e-mail** has an envelope icon; **Enable** has the same icon in the job monitors' toolbars as in the menus; and dates and button order are consistent. **Delete** now has a bin icon throughout Object Explorer.
+- **A tidier Schedules list:** every row has the same height and lines up its text, so switching a schedule on or off moves nothing. The header counts schedules instead of calling them all shared, and the timeline hides its scroll slider when everything fits.
+- **Icons after a restart:** Varia no longer starts without icons when it reopens straight into a job or another tab without an editor.
 
 <!-- ui-fixes:agentjob -->
 
@@ -79,7 +143,25 @@
 
 #### SSIS Studio
 
-<!-- ui-fixes:ssisfiles -->
+- **Packages keep outside changes:** Saving an SSIS package, its variables, properties, data flows or connection managers no longer silently replaces what another program wrote to the file. Varia asks whether to overwrite, reload or cancel, for the native Windows editors too, and also checks open packages when the window gets focus.
+- **Trusting an SSIS folder asks first:** Trust Folder now names the folder and waits for your answer, so double-clicking the favorites star can no longer trust it by accident. Connections can be tested once the folder is trusted, and refusals from before are cleared.
+- **Clicking no longer opens tabs in SSIS Solution Explorer:** A single click selects and shows properties. Double-click or press Enter to open a package, script, connection or Project.params, and folders just open and close. The arrow keys now select too, with a clear outline on the focused row.
+- **Menus for scripts and blueprints in SSIS Solution Explorer:** Right-clicking a script offers Open and, for a project's own script, Find All References; a blueprint offers Insert and Delete. Only the row you right-clicked is outlined, and deleting a blueprint asks first.
+- **Readable names in SSIS Solution Explorer:** Row buttons appear over the row on hover instead of reserving space, so project and package names are cut far less often. The favorites star keeps its place when you click it, so a double-click no longer lands on another button.
+- **Variables follow the open package:** The SSIS Variables pane shows the package whose tab is active. With unsaved edits it stays and highlights which package it belongs to until you save or discard them. In a narrow pane its Close and More actions buttons stay in reach.
+- **SQL and script comparisons keep their height:** The code comparison in SSIS Semantic Diff no longer shrinks to a sliver after you switch tabs. Its headers show both compared names in full, and Local File mode says to pick two files.
+- **The SSIS solution overview stays put:** Loading, unloading or unlocking a project no longer adds or removes buttons. Those that need a loaded project are disabled and say so, the keyboard focus stays on the card, and shared scripts and blueprints stay listed in Solution Explorer. Only Build & Deploy is highlighted, and the Projects tile counts what is loaded.
+- **Keep Editing is the safe default in SSIS editors:** Closing an editor with unsaved changes asks in its button row, without moving the form. Keep Editing is highlighted and focused, and Discard is marked as the destructive choice, there and in Options. Discarding queries in Recover Unsaved Queries now starts on Cancel as well.
+- **Steadier Find in Solution results:** Result rows in SSIS Studio have one height and one hover color, and the filter bar in SSIS Solution Explorer no longer lights up on hover.
+- **Fresh blueprints are not Local Edits:** Checking for blueprint updates right after inserting a blueprint no longer reports local edits. Only real changes to the inserted tasks or components count.
+- **Try a rejected password again at once:** After a wrong SSIS project password, the field keeps the focus with the text selected and the message says what happened. A rejected name in Promote to Shared Script does the same.
+- **SSIS dialogs cover the whole window:** Blueprint, shared script, environment and similar dialogs opened from a package or script now dim and block the whole window, not just their own pane.
+- **SSIS errors no longer push the page down:** Errors in SSIS Solution Explorer and Connection Managers show as notifications. A package name that is taken is explained only in the name dialog, and the message goes away as you type.
+- **Solutions open in one step:** The SSIS solution tree appears complete instead of jumping as shared scripts and blueprints arrive, and connection managers are only reported missing once they have been read.
+- **Properties and Column Lineage name their package:** Column Lineage shows which package it describes, and Properties does when that package is not the one in front, including when it is open in another window.
+- **Restricted Mode is said once:** Solution Explorer has the notice with the Trust Folder button, the status bar repeats it, and the solution overview shows it only in its Workspace Trust tile. The button is called Trust Folder everywhere, and Solution Explorer's footer now counts loaded projects while the status bar shows the SSIS host, including when it is unavailable.
+- **Plain words in the SSIS connection editor:** The password note and hints say what happens to a saved password, and badges in section headings are no longer in capitals.
+- **Honest SSIS start page:** The start page no longer shows the .NET SDK and the SSIS runtime as ready without having looked for them.
 
 <!-- ui-fixes:ssisdesign -->
 

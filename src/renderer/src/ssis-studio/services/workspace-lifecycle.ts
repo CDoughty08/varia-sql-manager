@@ -88,7 +88,7 @@ export class SsisWorkspaceLifecycleController {
   }
 
   closeSolutionAppearanceModal(): void {
-    this.host.patch({ solutionAppearanceModal: null })
+    this.host.patch({ solutionAppearanceModal: null, error: '' })
   }
 
   setActiveSolution(solutionId: string): void {
@@ -496,10 +496,10 @@ export class SsisWorkspaceLifecycleController {
     const effectiveOpenMode: SsisWorkspaceOpenMode = input.openMode ?? 'replace'
     const replacesWorkspace = input.mode === 'newSolution' && effectiveOpenMode === 'replace' && snap.workspace.kind !== 'none'
     if (replacesWorkspace && !await this.host.confirmActiveExecutions()) {
-      throw new Error('Cancelled: stop running SSIS packages first.')
+      throw new Error('Canceled: stop running SSIS packages first.')
     }
     if (replacesWorkspace && !await this.host.confirmDirty(undefined, { commitDiscard: false })) {
-      throw new Error('Cancelled: save or discard unsaved SSIS Studio changes first.')
+      throw new Error('Canceled: save or discard unsaved SSIS Studio changes first.')
     }
     const targetSolutionId = input.mode === 'addToSolution'
       ? (input.solutionId ?? snap.newProjectSolutionId ?? snap.activeSolutionId ?? undefined)

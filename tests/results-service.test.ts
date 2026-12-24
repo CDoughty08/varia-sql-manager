@@ -452,7 +452,7 @@ describe('results service', () => {
     expect(service.copyingEntry('t1')).toBeUndefined()
     expect(service.cancelTabJob('t1')).toBe(false)
     expect(api.cancelResultsJob).toHaveBeenCalledWith('job-1')
-    pending.resolve({ ok: false, code: 'CANCELLED', error: 'Cancelled' })
+    pending.resolve({ ok: false, code: 'CANCELLED', error: 'Canceled' })
     await copying
     service.dispose()
   })
@@ -547,7 +547,7 @@ describe('results service', () => {
     api.copyResults.mockResolvedValueOnce({ ok: false, code: 'TOO_LARGE', error: 'The selection is too large to copy (70 MB; the limit is 64 MB). Use Save Results As instead.' })
     expect(await service.copy('t1', keyAt(service, 't1', 0), false)).toBe('The selection is too large to copy (70 MB; the limit is 64 MB). Use Save Results As instead.')
     expect(api.cancelResultsJob).toHaveBeenCalledTimes(2)
-    first.resolve({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
+    first.resolve({ ok: false, code: 'CANCELLED', error: 'The operation was canceled.' })
     expect(await copying).toBeUndefined()
     api.copyResults.mockResolvedValueOnce({ ok: false, code: 'RESULT_UNAVAILABLE', error: 'These results are no longer available.' })
     expect(await service.copy('t1', keyAt(service, 't1', 0), false)).toBe('Could not copy the results: These results are no longer available.')
@@ -556,7 +556,7 @@ describe('results service', () => {
     void service.copy('t1', keyAt(service, 't1', 0), false)
     service.begin('t1', 'q2')
     expect(api.cancelResultsJob).toHaveBeenLastCalledWith('job-4')
-    hung.resolve({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
+    hung.resolve({ ok: false, code: 'CANCELLED', error: 'The operation was canceled.' })
   })
   it('refuses to copy results the backend lost or the user closed', async () => {
     const { api, client, service } = fixture()
@@ -893,10 +893,10 @@ describe('results service', () => {
     api.saveResults.mockResolvedValueOnce({ ok: true, value: null })
     expect(await service.saveAs('t1', keyAt(service, 't1', 0), 'SQLQuery1')).toBeUndefined()
     expect(saved).toHaveLength(1)
-    api.saveResults.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
+    api.saveResults.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'The operation was canceled.' })
     expect(await service.saveAs('t1', keyAt(service, 't1', 0), 'SQLQuery1')).toBeUndefined()
     expect(saved).toHaveLength(2)
-    expect(saved[1]).toEqual({ ...source, entry: keyAt(service, 't1', 0), resultId: 1, cancelled: true, text: 'Saving was cancelled. The file was not written.' })
+    expect(saved[1]).toEqual({ ...source, entry: keyAt(service, 't1', 0), resultId: 1, cancelled: true, text: 'Saving was canceled. The file was not written.' })
   })
   it('returns why a save could not run: main\'s and the backend\'s sentences as they are, anything else prefixed', async () => {
     const { api, client, service } = fixture()
@@ -1358,7 +1358,7 @@ describe('results service entry keys', () => {
     expect(late.close).toHaveBeenCalledOnce()
     expect(tab().sorts.size).toBe(0)
     expect(service.viewState('t1').grids.has(keys[1])).toBe(false)
-    copying.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    copying.resolve({ ok: false, error: 'Canceled', code: 'CANCELLED' })
     await copied
 
     service.closeResults('t1')
@@ -1537,7 +1537,35 @@ describe('Cell Preview lifetime without a mounted drawer', () => {
     service.dispose()
   })
 
-  it('preserves an opening request and clears every hidden drawer only on closing Cell Preview', async () => {
+  it('clears hidden pins and pending cells only in drawers that close, including changes to the default', async () => {
+    const { results, documents, commands, settings, dispose } = workbenchFixture()
+    try {
+      const [a, b] = [1, 2].map(n => {
+        const { id } = documents.create('query.sql', '', 'master')
+        results.begin(id, id)
+        results.finish(id, id, { summary: summaryOf([descriptor(n)]) })
+        const pin = snapshot(results.getSnapshot()[id].sets[0])
+        return { id, pin, request: { tabId: id, ...pin.cell } }
+      })
+      await commands.execute('output.toggleCellPreview', { tabId: a.id }, 'toolbar')
+      await settings.choose('queryResults.grid.cellPreview', true)
+      for (const { id, pin, request } of [a, b]) {
+        results.previews.pin(id, id, pin)
+        cellPreviewRequests.request(request)
+      }
+      await commands.execute('output.closeCellPreview', { tabId: b.id }, 'menu')
+      results.previews.pin(b.id, b.id, b.pin)
+      expect(results.previews.get(b.id, b.id).pinned).toBeUndefined()
+      expect(cellPreviewRequests.pending(b.id)).toBe(false)
+      await settings.choose('queryResults.grid.cellPreview', false)
+      expect(results.previews.get(a.id, a.id).pinned).toBe(a.pin)
+      expect(cellPreviewRequests.take(a.id)).toEqual(a.request)
+      await commands.execute('output.toggleCellPreview', { tabId: a.id }, 'toolbar')
+      expect(results.previews.get(a.id, a.id).pinned).toBeUndefined()
+    } finally { dispose() }
+  })
+
+  it('preserves an opening request and clears hidden drawers following the Cell Preview default', async () => {
     const { results, settings, dispose } = workbenchFixture()
     const { previews } = results
     const pins = ['t1', 't2'].map((id, i) => {
@@ -1942,6 +1970,35 @@ describe('results service sorting', () => {
     await settle()
     expect(stale.close).toHaveBeenCalledTimes(1)
     expect(service.sortOf('t1', keyAt(service, 't1', 0))).toMatchObject({ view: late, sorting: false })
+  })
+  it('re-sorts only the owning query, and only untouched queries when the default changes', async () => {
+    const { results, resultClient, documents, commands, settings, dispose } = workbenchFixture()
+    try {
+      const sorted = async (number: number) => {
+        const id = documents.create('query.sql', '', 'master').id, queryId = 'q' + number
+        results.begin(id, queryId)
+        await results.finish(id, queryId, { summary: summaryOf([descriptor(number, { index: 0 })]) })
+        const handle = resultClient.handle(number)!, key = results.getSnapshot()[id].sets[0].key
+        let viewId = 0
+        handle.sort.mockImplementation(async keys => fakeView(handle, ++viewId, keys))
+        results.sortBy(id, key, 1, 'ascending')
+        await settle()
+        return { id, key, modes: () => handle.sort.mock.calls.map(([keys]) => keys[0].mode) }
+      }
+      const a = await sorted(1), b = await sorted(2)
+      await commands.execute('output.sortTextByBytes', { tabId: a.id }, 'toolbar')
+      await settle()
+      expect(a.modes()).toEqual(['value', 'bytes'])
+      expect(b.modes()).toEqual(['value'])
+      await settings.choose('queryResults.grid.sortText', 'chars')
+      await settle()
+      expect(a.modes()).toEqual(['value', 'bytes'])
+      expect(b.modes()).toEqual(['value', 'chars'])
+      results.sortBy(a.id, a.key, 1, 'descending')
+      await settle()
+      expect(a.modes()).toEqual(['value', 'bytes', 'bytes'])
+      expect(b.modes()).toEqual(['value', 'chars'])
+    } finally { dispose() }
   })
   it('sorts a view again once its set has every row, and sorts text-sorted grids again when the text mode changes', async () => {
     let mode: ViewSortMode = 'value'
@@ -3040,7 +3097,7 @@ describe('results service busy state', () => {
     const ops = service.operations.getSnapshot().t1
     service.operations.cancel('t1', ops!.items[0]!.id)
     expect(service.sortOf('t1', key)).toMatchObject({ view: partial, stale: true, sorting: false })
-    expect(service.operations.getSnapshot().t1?.notice).toBe('Sort cancelled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.')
+    expect(service.operations.getSnapshot().t1?.notice).toBe('Sort canceled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.')
     expect(await service.saveAs('t1', key, 'SQLQuery1')).toBe('The grid is sorted or filtered over only the rows that had arrived. Sort or filter it again to include every row, then save.')
   })
 
@@ -3060,7 +3117,7 @@ describe('results service busy state', () => {
     handle.snapshot = { ...handle.snapshot, state: 'complete' }
     timers.advance(300)
     service.operations.cancel('t1', service.operations.getSnapshot().t1!.items[0]!.id)
-    expect(service.operations.getSnapshot().t1?.notice).toBe('Sort cancelled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.')
+    expect(service.operations.getSnapshot().t1?.notice).toBe('Sort canceled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.')
   })
 
   it('cancels with the strip or Escape, keeping the previous view and saying so; a failure drops the operation silently', async () => {
@@ -3076,7 +3133,7 @@ describe('results service busy state', () => {
     service.operations.cancel('t1', ops()!.items[0]!.id)
     expect(signal.aborted).toBe(true)
     expect(service.sortOf('t1', key)).toMatchObject({ keys: first.keys, view: first, sorting: false })
-    expect(ops()).toMatchObject({ items: [], notice: 'Sort cancelled. The grid kept its previous order.' })
+    expect(ops()).toMatchObject({ items: [], notice: 'Sort canceled. The grid kept its previous order.' })
     pending.resolve(late)
     await settle()
     expect(late.close).toHaveBeenCalledTimes(1)
@@ -3088,7 +3145,7 @@ describe('results service busy state', () => {
     timers.advance(300)
     expect(service.cancelTabJob('t1')).toBe(true)
     expect(service.sortOf('t1', key)).toMatchObject({ view: first, filters: [], sorting: false })
-    expect(ops()?.notice).toBe('Filter cancelled. The grid kept its previous rows.')
+    expect(ops()?.notice).toBe('Filter canceled. The grid kept its previous rows.')
     expect(service.cancelTabJob('t1')).toBe(false)
     // A failure is said once, by the toolbar's notice; the operation goes without one of its own.
     handle.sort.mockRejectedValueOnce(new Error('Not enough memory.'))

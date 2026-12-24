@@ -39,7 +39,7 @@ export function FilesGeneralSection({ state, draft, facts, service, problems }: 
     </div>
     <h3 className="properties-group-title" id={`${sourceId}-label`}>Source for restore</h3>
     <div className="restore-source-choice">
-      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} segments={[{ value: 'database', label: 'From database' }, { value: 'device', label: 'From device' }]} value={draft.source}
+      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} manual segments={[{ value: 'database', label: 'From database' }, { value: 'device', label: 'From device' }]} value={draft.source}
         onChange={value => update({ source: value as RestoreDraft['source'], ...value === 'database' ? { database: draft.destination } : {} })} />
     </div>
     {draft.source === 'device' && <div className="properties-fields">

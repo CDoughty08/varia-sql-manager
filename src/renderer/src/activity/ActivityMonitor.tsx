@@ -26,6 +26,7 @@ import type { LiveHandle, LiveSnapshot } from '../live/LiveService'
 import { scaledRing, type RingReader } from '../live/ring'
 import { freshness, pillStatus } from '../live/status'
 import { splitLimits, type MonitorState, type PaneSlot } from './ActivityMonitorService'
+import TabLabel from '../kit/TabLabel'
 import { tileName } from '../kit/Tile'
 import ProcessesPane from './panes/ProcessesPane'
 import { FileIoPane, WaitsPane } from './panes/ResourcePanes'
@@ -184,7 +185,7 @@ function Tiles({ documentId, connectionId, server, state, handle, readings, snap
               event.stopPropagation()
               void commands.execute('deadlocks.recent', { connectionId }, 'toolbar')
             }}>
-            <Icon name="graph" />
+            <Icon name="deadlock" />
           </button>
         )}
         <button type="button" className="activity-tile-toggle" aria-pressed={expanded} aria-label={`${tile.caption} chart`} title={expanded ? 'Hide the chart' : 'Show the chart'}
@@ -316,9 +317,9 @@ function Pane({ state, slot, blocked, handle, snapshot }: { readonly state: Moni
   }
   return <section className="activity-pane" aria-label={slot === 'primary' ? 'First pane' : 'Second pane'} data-activity-region={slot}>
     <div ref={list} className="activity-pane-tabs" role="tablist" aria-label={slot === 'primary' ? 'First pane' : 'Second pane'} onKeyDown={keyDown}>
-      {activityPanes.map(pane => <button key={pane} type="button" role="tab" id={`${base}-${pane}`} data-activity-pane={pane} aria-selected={pane === current} aria-controls={`${base}-panel`}
+      {activityPanes.map(pane => <button key={pane} type="button" role="tab" className="page-tab" id={`${base}-${pane}`} data-activity-pane={pane} aria-selected={pane === current} aria-controls={`${base}-panel`}
         tabIndex={pane === current ? 0 : -1} onClick={() => choose(pane, false)}>
-        <span>{paneSpecs[pane].title}</span>
+        <TabLabel text={paneSpecs[pane].title} />
         {paneSpecs[pane].badge === 'blocked' && blocked > 0 && <StatusPill tone="critical" size="small" icon={null} label={String(Math.round(blocked))} title={`${Math.round(blocked)} blocked sessions`} />}
       </button>)}
     </div>

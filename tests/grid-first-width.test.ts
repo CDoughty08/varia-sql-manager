@@ -21,7 +21,7 @@ async function firstWidth(chars: number, widest?: readonly (string | undefined)[
   return state.widths![0]!
 }
 /** A grid whose first rows' values are `chars` long, or cannot be measured. */
-function grid(chars: number | Error, widest?: readonly (string | undefined)[], startMost?: readonly (StartMost | undefined)[]) {
+function grid(chars: number | Error, widest?: readonly (string | undefined)[], startMost?: readonly (StartMost | undefined)[], growColumns = false) {
   const root = document.body.appendChild(document.createElement('div')), scroller = root.appendChild(document.createElement('div'))
   for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300], ['offsetHeight', 300]] as const) Object.defineProperty(scroller, name, { configurable: true, value })
   const columns: ResultColumn[] = [{ name: 'Status', dataType: 'nvarchar' }, { name: 'End', dataType: 'datetimeoffset' }] as ResultColumn[]
@@ -35,7 +35,7 @@ function grid(chars: number | Error, widest?: readonly (string | undefined)[], s
   const descriptor = { generation: 1, resultId: 1, batchNumber: 1, iteration: 1, index: 0, columns, kind: 'rows', ...snapshot } as ResultDescriptor
   const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
   const view = new GridView({
-    root, scroller, handle, state, entry: 'e', resultNumber: 1, resultCount: 1, platform: 'win32', ...widest ? { widest } : {}, ...startMost ? { startMost } : {},
+    root, scroller, handle, state, entry: 'e', resultNumber: 1, resultCount: 1, platform: 'win32', ...widest ? { widest } : {}, ...startMost ? { startMost } : {}, growColumns,
     descriptor,
     onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
   })
@@ -62,6 +62,20 @@ it('starts a column no wider than its owner allows, so a long name leaves the ne
   expect(less).toBeGreaterThan(200)
   expect(less).toBeLessThan(300)
   expect(await firstWidth(120, undefined, [{ most: 200, least: 96, leave: 880 }])).toBe(96)
+})
+
+it('grows a live list\'s column for wider values that come later, but no wider than its owner allows', async () => {
+  const grown = async (startMost?: readonly (StartMost | undefined)[]) => {
+    const { state, next } = grid(7, undefined, startMost, true)
+    await vi.waitFor(() => expect(state.sized).toBe(true))
+    const first = state.widths![0]!
+    next(120)
+    await vi.waitFor(() => expect(state.widths![0]).toBeGreaterThan(first))
+    return state.widths![0]
+  }
+  expect(await grown()).toBe(400)
+  expect(await grown([200])).toBe(200)
+  expect(await grown([{ most: 200, least: 96, leave: 160 }])).toBe(200)
 })
 
 it('sizes the columns from the first rows it can read when a live view that had stopped starts again', async () => {

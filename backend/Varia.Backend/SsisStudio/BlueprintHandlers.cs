@@ -533,18 +533,31 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
             var expanded = BlueprintInstantiator.InstantiateDataFlow(
                 package, task, blueprint, options, sidecar, canonicalRoot);
 
-            if (expanded.AddedScriptBindings.Count > 0 || sidecar.BlueprintInstances is { Count: > 0 })
-            {
-                VariaLayoutSerializer.SaveFile(canonicalRoot, resolvedPkg, sidecar);
-            }
-
             var lineage = DataFlowLineageEngine.Analyze(task.DataFlow!);
             var dataFlowDto = DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage);
+
+            // The designer sends the components back as edits, which carry less than the blueprint's XML and spell ids their own
+            // way. The snapshot must be of what its first save writes, or an untouched insert reads as edited.
+            var (_, savedTask, _) = SchemaPropagationDtoMapper.LoadMergedInMemoryPipeline(
+                state,
+                canonicalRoot,
+                resolvedPkg,
+                args.TaskId!,
+                args.SolutionSessionId,
+                args.ProjectKey,
+                dataFlowDto.Components.Select(ToComponentEdit).ToList(),
+                dataFlowDto.Paths.Select(p => new SsisStudioDataFlowPathEditDto(p.Id, p.StartId, p.EndId, p.RefId, p.Name)).ToList());
+            var instanceRef = expanded.InstanceRef with
+            {
+                InstanceSnapshotHash = BlueprintUpdater.ComputeDataFlowInstanceSnapshotHash(savedTask, expanded.InstanceRef.MemberIds),
+            };
+            (sidecar.BlueprintInstances ??= new SortedDictionary<string, VariaBlueprintInstanceRef>(StringComparer.Ordinal))[expanded.InstanceId] = instanceRef;
+            VariaLayoutSerializer.SaveFile(canonicalRoot, resolvedPkg, sidecar);
 
             return new SsisStudioBlueprintsInstantiateResult(
                 Kind: BlueprintKinds.DataFlow,
                 InstanceId: expanded.InstanceId,
-                InstanceRef: BlueprintDtoMapper.ToInstanceRefDto(expanded.InstanceRef),
+                InstanceRef: BlueprintDtoMapper.ToInstanceRefDto(instanceRef),
                 AddedExecutables: null,
                 AddedConstraints: null,
                 AddedLayoutNodes: BlueprintDtoMapper.ToLayoutNodesDto(expanded.AddedLayoutNodes),
@@ -555,6 +568,9 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
                     .ToList());
         }
     }
+
+    private static SsisStudioDataFlowComponentEditDto ToComponentEdit(SsisStudioDataFlowComponentDto c) =>
+        new(c.Id, c.Name, c.ComponentClassId, c.RefId, c.Description, null, c.Properties, c.Connections, c.InputDetails, c.OutputDetails);
 
     private static Dictionary<string, string> ValidateStringBindings(Dictionary<string, string>? input, string fieldName)
     {

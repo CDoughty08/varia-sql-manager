@@ -1,5 +1,5 @@
 // Shared controlled SSIS Property Grid for the docked Properties pane and SsisEditorModal.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   MULTI_VALUE_PLACEHOLDER,
   canResetProperty,
@@ -14,6 +14,8 @@ import {
   type SsisPropertySortMode
 } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
+import SearchField from '../../kit/SearchField'
+import Segmented from '../../kit/Segmented'
 import type { SsisPropertyGridProps } from './grid-types'
 import './ssis-properties.css'
 
@@ -31,6 +33,7 @@ export default function SsisPropertyGrid({
   onFocusDescriptor
 }: SsisPropertyGridProps) {
   const [sortMode, setSortMode] = useState<SsisPropertySortMode>('categorized')
+  const filterId = useId()
   const [filterMode, setFilterMode] = useState<SsisPropertyFilterMode>('all')
   const [query, setQuery] = useState('')
   const [collapsedCategories, setCollapsedCategories] = useState<ReadonlySet<string>>(() => new Set())
@@ -289,50 +292,13 @@ export default function SsisPropertyGrid({
         </button>
       </div>
 
-      <div className="ssis-props-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          className="ssis-props-search-input"
-          aria-label="Search properties"
-          data-ssis-non-dirty="true"
-          placeholder="Search properties..."
-          value={query}
-          onChange={event => setQuery(event.target.value)}
-        />
-      </div>
+      <SearchField className="ssis-props-search" label="Search properties" placeholder="Search properties…" value={query} onChange={setQuery} data-ssis-non-dirty="true" />
 
-      <div className="ssis-props-chips" role="group" aria-label="Filter properties">
-        <button
-          type="button"
-          className={`ssis-props-chip${filterMode === 'all' ? ' is-active' : ''}`}
-          aria-pressed={filterMode === 'all'}
-          onClick={() => setFilterMode('all')}
-        >
-          <span>All</span>
-          <span className="ssis-props-chip-count">{badges.total}</span>
-        </button>
-        <button
-          type="button"
-          className={`ssis-props-chip${filterMode === 'modified' ? ' is-active' : ''}`}
-          aria-pressed={filterMode === 'modified'}
-          onClick={() => setFilterMode('modified')}
-        >
-          <span>Modified</span>
-          <span className="ssis-props-chip-count">{badges.modified}</span>
-        </button>
-        <button
-          type="button"
-          className={`ssis-props-chip${filterMode === 'fx' ? ' is-active' : ''}`}
-          aria-label={`Expressions (${badges.fx})`}
-          aria-pressed={filterMode === 'fx'}
-          title="Show properties with expressions"
-          onClick={() => setFilterMode('fx')}
-        >
-          <span className="ssis-props-chip-fx">fx</span>
-          <span className="ssis-props-chip-count">{badges.fx}</span>
-        </button>
-      </div>
+      <Segmented id={filterId} label="Filter properties" value={filterMode} onChange={next => setFilterMode(next as SsisPropertyFilterMode)} segments={[
+        { value: 'all', label: `All ${badges.total}` },
+        { value: 'modified', label: `Modified ${badges.modified}` },
+        { value: 'fx', label: `fx ${badges.fx}`, name: `Expressions (${badges.fx})`, title: 'Show properties with expressions' }
+      ]} />
     </div>
 
     <div className="ssis-props-scroll">

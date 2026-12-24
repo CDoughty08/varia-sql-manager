@@ -5,7 +5,7 @@ Varia SQL Manager renders SQL Server deadlock graphs on its shared PixiJS WebGL 
 ## Opening a deadlock graph
 
 - **`.xdl` files:** Use **File › Open**, drag and drop a `.xdl` file onto the workbench, pass it on the command line, or run **File: Open Deadlock Graph…** from the Command Palette (which defaults the file dialog filter to `Deadlock graphs (*.xdl)`). `.xml` files whose root element is `<deadlock>` or `<deadlock-list>` are also detected automatically. Multi-deadlock `<deadlock-list>` files (such as Profiler's Extract Deadlock Events) show an informational notice and a deadlock picker to step through every deadlock in the file. Each `.xdl` tab keeps its underlying Monaco XML text model for Save, AutoRecover, Hot Exit, and switching between **Graph** and **XML source**.
-- **Live recent deadlocks (`system_health`):** Click the **View Recent Deadlocks** icon button on Activity Monitor's **Memory Grants Pending** tile, choose **View › View Recent Deadlocks…**, right-click a SQL Server node in Object Explorer and select **View Recent Deadlocks…**, or run **Tools: View Recent Deadlocks…** from the Command Palette.
+- **Live recent deadlocks (`system_health`):** Click the **View Recent Deadlocks** icon button on Activity Monitor's **Memory Grants Pending** tile, choose **View › View Recent Deadlocks…**, right-click a SQL Server node in Object Explorer and select **View Recent Deadlocks…**, or run **Tools: View Recent Deadlocks…** from the Command Palette. Its tab, its commands and opened deadlock graphs share one icon.
 
 ## Live `system_health` collection & platform guards
 
@@ -19,7 +19,7 @@ Varia SQL Manager renders SQL Server deadlock graphs on its shared PixiJS WebGL 
 
 In narrow documents the event list moves above the graph. The inspector moves below it when there is too
 little room for two columns. The graph fits the available space as the document resizes until you pan or
-zoom. Choose **Fit** to restore automatic fitting. Arrows at the edges of crowded rows reveal more graph
+zoom. Choose **Fit to view** to restore automatic fitting. Arrows at the edges of crowded rows reveal more graph
 controls and nodes.
 
 - **Process nodes:** Show SPID, login, host, application, isolation level, wait time, open transactions, and a distinct **VICTIM** badge for the process SQL Server rolled back.

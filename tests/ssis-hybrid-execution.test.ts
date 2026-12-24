@@ -372,7 +372,7 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
           executableName: 'Load Excel Forecast'
         }, 128)
         await localRunGate
-        return makeSuccessResult({ ok: false, status: 'cancelled', message: 'Cancelled by user.' })
+        return makeSuccessResult({ ok: false, status: 'cancelled', message: 'Canceled by user.' })
       },
       completeHybridLeaf: async p => {
         finishLocal()
@@ -403,7 +403,7 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
         expect(params.dataViewers?.map(v => v.viewerId)).toEqual(['v-remote'])
         remoteLeafStarted()
         await remoteLeafGate
-        return makeSuccessResult({ ok: false, status: 'cancelled', message: 'Remote leaf cancelled.' })
+        return makeSuccessResult({ ok: false, status: 'cancelled', message: 'Remote leaf canceled.' })
       },
       controlDataViewer: async p => {
         remoteViewerCalls.push(p)
@@ -896,7 +896,7 @@ describe('PR 8F-1 — Live Hybrid UI Badges (ExecutionOutputLog, ExecutionTimeli
     expect(badges).toContain('[Remote: WIN-ETL-01]')
 
     // Toggle to Flat mode and verify per-entry host-origin pills render too.
-    const flatBtn = Array.from(host.querySelectorAll('button[role="tab"]'))
+    const flatBtn = Array.from(host.querySelectorAll('button[role="radio"]'))
       .find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
     expect(flatBtn).toBeTruthy()
     act(() => { flatBtn.click() })

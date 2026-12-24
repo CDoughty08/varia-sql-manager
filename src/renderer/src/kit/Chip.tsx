@@ -37,15 +37,17 @@ export function ChipTag({ label, title, onRemove, disabled, buttonRef }: {
   return <button ref={buttonRef} type="button" className="chip chip-tag" disabled={disabled} title={title} onClick={onRemove}><span>{label}</span><Icon name="close" /></button>
 }
 
+/** A plain wheel moves a row that scrolls sideways. */
+export function scrollRow(event: WheelEvent<HTMLDivElement>): void {
+  const row = event.currentTarget
+  if (row.scrollWidth > row.clientWidth && Math.abs(event.deltaY) > Math.abs(event.deltaX)) row.scrollLeft += event.deltaY
+}
+
 /** A labelled row of chips; each chip is its own button and tab stop, as a row of toggle buttons is. `dense` chips fit a
  *  pane's toolbar: shorter than its other controls, on one line. A `scroll` row gives way in a narrow toolbar rather than
  *  wrapping it: it scrolls sideways (the wheel too), its last chip cut at the edge, and a focused chip scrolls into view. So
  *  does a pressed one when the row gets narrower, or something other than the row presses it: what filters the rows shows. */
 export function ChipGroup({ label, dense, scroll, children }: { readonly label: string; readonly dense?: boolean; readonly scroll?: boolean; readonly children: ReactNode }) {
-  const wheel = (event: WheelEvent<HTMLDivElement>) => {
-    const row = event.currentTarget
-    if (row.scrollWidth > row.clientWidth && Math.abs(event.deltaY) > Math.abs(event.deltaX)) row.scrollLeft += event.deltaY
-  }
   const row = useRef<HTMLDivElement>(null), pressed = useRef('')
   const reveal = useCallback(() => {
     const group = row.current
@@ -69,5 +71,5 @@ export function ChipGroup({ label, dense, scroll, children }: { readonly label: 
     pressed.current = now
     if (!group.contains(group.ownerDocument.activeElement)) reveal()
   })
-  return <div ref={row} className={'chip-group' + (dense ? ' dense' : '') + (scroll ? ' scroll' : '')} role="group" aria-label={label} onWheel={scroll ? wheel : undefined}>{children}</div>
+  return <div ref={row} className={'chip-group' + (dense ? ' dense' : '') + (scroll ? ' scroll' : '')} role="group" aria-label={label} onWheel={scroll ? scrollRow : undefined}>{children}</div>
 }

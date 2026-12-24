@@ -475,7 +475,7 @@ try {
   await expect(categories.getByRole('gridcell', { name: 'Idle', exact: true })).toBeVisible(nextSample)
   // By type shows the other table of the same sample: no args change, so nothing is sent.
   const argsBefore = (await calls('live.update')).filter(call => call.params.args).length
-  await waitTools.getByRole('button', { name: 'By type', exact: true }).click()
+  await waitTools.getByRole('radio', { name: 'By type', exact: true }).click()
   const types = monitor().getByRole('grid', { name: /^Wait types/ })
   await expect(types.getByRole('gridcell', { name: 'LCK_M_S', exact: true })).toBeVisible()
   await expect(monitor().getByText('5 wait types', { exact: true })).toBeVisible()
@@ -486,7 +486,7 @@ try {
   await refreshNow.click()
   await expect(monitor().getByText('4 wait types · benign waits hidden', { exact: true })).toBeVisible(nextSample)
   await expect(types.getByRole('gridcell', { name: 'SLEEP_TASK', exact: true })).toHaveCount(0, nextSample)
-  await waitTools.getByRole('button', { name: 'By category', exact: true }).click()
+  await waitTools.getByRole('radio', { name: 'By category', exact: true }).click()
   await expect(monitor().getByText('4 wait categories · benign waits hidden', { exact: true })).toBeVisible()
   // Data File I/O reads the same probe, so showing it beside Resource Waits starts nothing new.
   const fileUpdates = (await calls('live.update')).length
@@ -497,22 +497,22 @@ try {
   expect((await calls('live.update')).slice(fileUpdates).flatMap(call => call.params.probes ?? []).filter(probe => probe.paused === false)).toEqual([])
   // Over threshold keeps the files the backend toned (SalesDb's log at 61.5 ms and data at 34 ms); Log keeps the logs.
   const fileTools = monitor().getByRole('toolbar', { name: 'Data File I/O filters', exact: true })
-  await fileTools.getByRole('button', { name: 'Over threshold', exact: true }).click()
+  await fileTools.getByRole('radio', { name: 'Over threshold', exact: true }).click()
   await expect.poll(async () => (await calls('live.update')).some(call => JSON.stringify(call.params.args ?? {}).includes('"fileView":"overThreshold"'))).toBe(true)
   await refreshNow.click()
   await expect(monitor().getByText('2 files · Over threshold only · warning at 20 ms, error at 50 ms', { exact: true })).toBeVisible(nextSample)
   await expect(fileGrid.getByRole('gridcell', { name: 'master', exact: true })).toHaveCount(0, nextSample)
   const overOffUpdates = (await calls('live.update')).length
-  await fileTools.getByRole('button', { name: 'Over threshold', exact: true }).click()
+  await fileTools.getByRole('radio', { name: 'All', exact: true }).click()
   await expect.poll(async () => (await calls('live.update')).length).toBeGreaterThan(overOffUpdates)
   await refreshNow.click()
   await expect(monitor().getByText('5 files · warning at 20 ms, error at 50 ms', { exact: true })).toBeVisible(nextSample)
-  // Paused, a chip or a threshold setting changes the args at once; while the rows predate the filter, the status line
+  // Paused, a view or a threshold setting changes the args at once; while the rows predate the filter, the status line
   // counts them and says they are updating. The settings reach an open monitor.
   const pause = monitor().getByRole('button', { name: 'Pause', exact: true })
   await pause.click()
   await expect(livePill(monitor())).toHaveText('Paused')
-  await fileTools.getByRole('button', { name: 'Log', exact: true }).click()
+  await fileTools.getByRole('radio', { name: 'Log', exact: true }).click()
   await expect(monitor().getByText('5 files · Log only · warning at 20 ms, error at 50 ms · updating…', { exact: true })).toBeVisible()
   await expect.poll(async () => (await calls('live.update')).some(call => JSON.stringify(call.params.args ?? {}).includes('"fileView":"log"'))).toBe(true)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'activityMonitor.fileLatencyWarningMs': 70 }))).toMatchObject({ ok: true })
@@ -530,7 +530,7 @@ try {
   await refreshNow.click()
   await expect(monitor().getByText('2 files · Log only · warning at 20 ms, error at 50 ms', { exact: true })).toBeVisible(nextSample)
   const logOffUpdates = (await calls('live.update')).length
-  await fileTools.getByRole('button', { name: 'Log', exact: true }).click()
+  await fileTools.getByRole('radio', { name: 'All', exact: true }).click()
   await expect.poll(async () => (await calls('live.update')).length).toBeGreaterThan(logOffUpdates)
   await refreshNow.click()
   await expect(monitor().getByText('5 files · warning at 20 ms, error at 50 ms', { exact: true })).toBeVisible(nextSample)
@@ -753,14 +753,14 @@ try {
   await expect(tempdbFilesGrid(monitor())).toBeVisible()
   await expect(tempdbFilesGrid(monitor()).getByRole('gridcell', { name: 'tempdev', exact: true })).toBeVisible()
   const memTools = tempdbMemoryTools(monitor())
-  await memTools.getByRole('button', { name: 'TempDB Sessions', exact: true }).click()
+  await memTools.getByRole('radio', { name: 'TempDB Sessions', exact: true }).click()
   await expect(tempdbSessionsGrid(monitor()).getByRole('gridcell', { name: 'app_billing', exact: true })).toBeVisible()
-  await memTools.getByRole('button', { name: 'Memory Clerks', exact: true }).click()
+  await memTools.getByRole('radio', { name: 'Memory Clerks', exact: true }).click()
   await expect(memoryClerksGrid(monitor()).getByRole('gridcell', { name: 'MEMORYCLERK_SQLBUFFERPOOL', exact: true })).toBeVisible()
 
   // Buffer Pool Snapshot: strictly manual one-shot (pauses activity.memory while shown), confirm -> Cancel runs nothing,
   // confirm -> Run Snapshot Now captures and renders the database breakdown.
-  await memTools.getByRole('button', { name: 'Buffer Pool', exact: true }).click()
+  await memTools.getByRole('radio', { name: 'Buffer Pool', exact: true }).click()
   await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'idle')
   await expect.poll(async () => (await memoryPatches()).at(-1)?.paused).toBe(true)
   expect(await calls('activity.bufferPoolSnapshot')).toEqual([])

@@ -141,7 +141,7 @@ describe('ScriptingService', () => {
     expect(api.cancelScripting.mock.calls).toEqual([[['id-1', 'id-2']]])
     // The backend answers anyway (here, before it saw the cancel): the result is dropped.
     requests[0].settle(ok('CREATE …'))
-    requests[1].settle({ ok: false, error: 'The operation was cancelled.' })
+    requests[1].settle({ ok: false, error: 'The operation was canceled.' })
     await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined])
     expect(documents.newQuery).not.toHaveBeenCalled()
     expect(api.writeClipboardText).not.toHaveBeenCalled()
@@ -154,7 +154,7 @@ describe('ScriptingService', () => {
     expect(scripting.getSnapshot().jobs.map(job => job.id)).toEqual(['id-2'])
     tick()
     expect(api.cancelScripting.mock.calls).toEqual([[['id-1']]])
-    requests[0].settle({ ok: false, error: 'The operation was cancelled.' })
+    requests[0].settle({ ok: false, error: 'The operation was canceled.' })
     await expect(onA).rejects.toThrow(scriptingMessages.disconnected)
     // A backend restart loses server-b; its answer, arriving later, is not used.
     connections.markLostBefore(2)
@@ -167,7 +167,7 @@ describe('ScriptingService', () => {
     const { scripting, documents, connections, requests } = setup()
     const running = scripting.run('create', 'newQuery', orders)
     // The backend answers its disconnect's cancellation first; App.disconnect removes the connection after.
-    requests[0].settle({ ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' })
+    requests[0].settle({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
     await expect(running).rejects.toThrow(scriptingMessages.disconnected)
     connections.remove('server-a')
     expect(documents.newQuery).not.toHaveBeenCalled()
@@ -254,7 +254,7 @@ describe('BigQuery Script As', () => {
     scripting.cancel(scripting.getSnapshot().jobs.map(job => job.id))
     tick()
     expect(api.cancelScripting).toHaveBeenCalledWith(['id-2'])
-    requests[1].settle({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })
+    requests[1].settle({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
     await running
     // Cancelled while the prompt is open: the prompt is told to close, and nothing runs.
     const second = scripting.run('create', 'newQuery', on(bqOrders))

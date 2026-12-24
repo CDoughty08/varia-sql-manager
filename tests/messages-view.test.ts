@@ -46,7 +46,7 @@ describe('Messages and the status line', () => {
     // Like SSMS, the batches after one that raised an error run, and the run completes with errors; one an error stopped failed.
     expect(statusSentence({ ...base, status: 'completedWithErrors', rows: 2, completedBatches: 3, totalBatches: 3 })).toBe('Query completed with errors. · 00:00:03 · 2 rows · 3/3 batches')
     expect(statusSentence({ ...base, status: 'failed', rows: 0, completedBatches: 1, totalBatches: 3 })).toBe('Query failed. · 00:00:03 · 0 rows · 1/3 batches')
-    expect(statusSentence({ ...base, status: 'cancelled', rows: 2 })).toBe('Query was cancelled. · 00:00:03 · 2 rows')
+    expect(statusSentence({ ...base, status: 'cancelled', rows: 2 })).toBe('Query was canceled. · 00:00:03 · 2 rows')
     expect(statusSentence({ ...base, status: 'timedOut', rows: 2 })).toBe('Query timed out. · 00:00:03 · 2 rows')
     expect(statusSentence({ ...base, status: 'lost', rows: 2 })).toBe('The SQL backend stopped while this query was running.')
   })
@@ -75,7 +75,7 @@ describe('Messages and the status line', () => {
     expect(runSummary({ ...base, status: 'running' })).toMatchObject({ tone: 'running', icon: 'loading' })
     expect(runSummary({ ...base, status: 'completedWithErrors', completedBatches: 3, totalBatches: 3 })).toMatchObject({ outcome: 'Completed with errors', tone: 'warning', icon: 'warning', facts: ['204 rows', '0.184 s', '22:44:51', '3/3 batches'] })
     expect(runSummary({ ...base, status: 'failed' })).toMatchObject({ outcome: 'Failed', tone: 'error', icon: 'error' })
-    expect(runSummary({ ...base, status: 'cancelled' })).toMatchObject({ outcome: 'Cancelled', tone: 'warning', icon: 'debug-stop' })
+    expect(runSummary({ ...base, status: 'cancelled' })).toMatchObject({ outcome: 'Canceled', tone: 'warning', icon: 'debug-stop' })
     expect(runSummary({ ...base, status: 'timedOut' })).toMatchObject({ outcome: 'Timed out', tone: 'error', icon: 'watch' })
     // Results closed to free memory keep how the run ended; a run the backend lost says only that.
     expect(text(runSummary({ ...base, status: 'closed', closedFrom: 'completedWithErrors' }))).toBe('Completed with errors · 204 rows · 0.184 s · 22:44:51')
@@ -94,7 +94,7 @@ describe('Messages and the status line', () => {
     // The first error's message without SSMS's "Msg …" line; one Varia wrote (lost, cancelled) whole.
     expect(messagesSummary([info('a'), { text: 'Msg 8134, Level 16, State 1, Line 3\nDivide by zero error encountered.', kind: 'error' }, { text: 'Msg 2', kind: 'error' }]))
       .toMatchObject({ text: '3 · 2 errors', label: 'Messages, 3 messages, 2 errors', firstError: 'Divide by zero error encountered.', readable: true })
-    expect(messagesSummary([{ text: 'The query was cancelled.', kind: 'error' }])).toMatchObject({ text: '1 · 1 error', label: 'Messages, 1 message, 1 error', firstError: 'The query was cancelled.' })
+    expect(messagesSummary([{ text: 'The query was canceled.', kind: 'error' }])).toMatchObject({ text: '1 · 1 error', label: 'Messages, 1 message, 1 error', firstError: 'The query was canceled.' })
   })
 })
 

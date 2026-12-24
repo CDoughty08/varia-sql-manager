@@ -3,6 +3,7 @@ import type { ColumnProfile, ProfileLengths } from '../../../shared/contracts'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { isElement } from '../core/focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useGridSetting } from './useGridSetting'
 import { sqlTypeLabel } from '../grid/measure'
 import { selectedColumns } from '../grid/selection'
 import { filterHiddenColumns } from '../grid/column-layout'
@@ -15,6 +16,7 @@ import { measureCards, playCardMoves, revealCard, type CardPlace } from './profi
 import { formatCount, plural } from './status'
 import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { diffKeyFlags } from '../grid/diff-gutter'
+import EmptyState from '../kit/EmptyState'
 import { SplitSash } from '../kit/ResizableSplit'
 import { clampSplitWidth } from '../kit/resizable-split'
 import { cellPreviewWidthBounds } from './cell-preview'
@@ -129,40 +131,16 @@ export const profileWidthBounds = { defaultWidth: 300, minWidth: 200, maxWidth: 
 const besidePreview = { ...profileWidthBounds, minOtherWidth: profileWidthBounds.minOtherWidth + cellPreviewWidthBounds.minWidth }
 export const profileWidthIn = (width: number, results: number | undefined, beside = 0, previewOpen = false): number =>
   clampSplitWidth(width, previewOpen ? besidePreview : profileWidthBounds, results === undefined ? undefined : Math.max(0, results - beside))
-/** How long the width waits after the last arrow key (or drag) before it is saved, so a held key writes settings once. */
-const widthSaveDelay = 300
 
 export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false, previewOpen = false, paneVisible = true }: {
   tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean; previewOpen?: boolean; paneVisible?: boolean
 }) {
-  const { results, commands, settings, profilePeek, gestures, compare, documents } = useWorkbench()
+  const { results, commands, output, settings, profilePeek, gestures, compare, documents } = useWorkbench()
   useServiceSnapshot(results)
-  // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth); a drag shows its width at once and
-  // saves it when it ends, so the setting is written once a gesture.
   const preferences = useServiceSnapshot(settings).values
   const docksLeft = preferences['queryResults.grid.columnProfilePosition'] === 'left'
-  const savedWidth = preferences['queryResults.grid.columnProfileWidth']
-  // A drag or the arrow keys show the new width at once; it is saved once they pause, and held until the saved width is it.
+  const preferredWidth = useGridSetting(tabId, 'columnProfileWidth')
   const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
-  // A saved width from elsewhere (Options, another window) replaces a held one unless a save of this panel's is waiting.
-  const pendingSave = useRef<{ width: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined)
-  const flushWidth = useCallback(() => {
-    const pending = pendingSave.current
-    if (!pending) return
-    clearTimeout(pending.timer)
-    pendingSave.current = undefined
-    // Let go of the held width once it is written (or the write failed), unless another change has been made since.
-    void settings.choose('queryResults.grid.columnProfileWidth', pending.width).finally(() => setDragWidth(held => held === pending.width && !pendingSave.current ? undefined : held))
-  }, [settings])
-  const saveWidth = (next: number) => {
-    setDragWidth(next)
-    if (pendingSave.current) clearTimeout(pendingSave.current.timer)
-    pendingSave.current = { width: next, timer: setTimeout(flushWidth, widthSaveDelay) }
-  }
-  useEffect(() => flushWidth, [flushWidth])
-  // Not during a drag, whose preview stands until it ends.
-  const dragging = useRef(false)
-  useEffect(() => { if (!pendingSave.current && !dragging.current) setDragWidth(undefined) }, [savedWidth])
   const panel = useRef<HTMLElement | null>(null)
   // The results' width and Pivot's beside it, so the panel and its sash's value keep to half of what is left, as drawn.
   const [room, setRoom] = useState<{ results: number; beside: number } | undefined>(undefined)
@@ -183,8 +161,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
   // Reserve Preview's minimum first. Preview measures the actual Profile width, so the two
   // sashes cannot chase each other and a constrained layout never writes back to preferences.
-  const bounds = previewOpen ? besidePreview : profileWidthBounds
-  const width = profileWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside, previewOpen)
+  const bounds = { ...(previewOpen ? besidePreview : profileWidthBounds), defaultWidth: preferences['queryResults.grid.columnProfileWidth'] }
+  const width = profileWidthIn(dragWidth ?? preferredWidth, room?.results, room?.beside, previewOpen)
   // Moving to the other side moves the panel's element or the grids' (React keeps one in place), and the page drops the
   // focus and scroll offsets of what it moved: they are read before the move and put back after it, the grids' included.
   const side = useRef(docksLeft), restore = useRef<{ focus: HTMLElement | null; scrolls: [Element, number, number][] } | undefined>(undefined)
@@ -362,7 +340,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     ? filterHiddenColumns(rawSelected, colLayout.hidden)
     : rawSelected
   const active = selection?.active.column
-  const selectedOnly = !!preferences['queryResults.grid.columnProfileSelectedOnly']
+  const selectedOnly = useGridSetting(tabId, 'columnProfileSelectedOnly')
   const peeking = useSyncExternalStore(profilePeek.subscribe, profilePeek.getSnapshot) === tabId
   useServiceSnapshot(gestures)
   const list = profileList(held ? columns : [], selected, selectedOnly, peeking)
@@ -470,9 +448,11 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   // On the edge that faces the grid, and in Tab order where it is seen: first docked right, last docked left.
   const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize column profile" value={width} bounds={bounds}
     containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
-    // A drag that ends where it began, or is cancelled, falls back to a width still being saved, not the older saved one.
-    onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }} onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }} onCommit={saveWidth}
-    onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.columnProfileWidth', profileWidthBounds.defaultWidth) }} />
+    onDragPreview={setDragWidth}
+    onCommit={next => output.setGridSetting(tabId, 'columnProfileWidth', next)}
+    onReset={() => output.setGridSetting(tabId, 'columnProfileWidth', undefined)} />
+  const nothingSelected = !!held && list.only && list.columns.length === 0
+  const noColumns = <EmptyState icon="graph" title="No columns selected" detail="Select cells or columns in the grid to see their profiles here." />
   return <aside ref={panelRef} className={'profile-panel column-profile' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={enabled && shown?.loading || undefined}
     onPointerMove={event => profilePeek.pointer(tabId, gestures.matches('output.profilePeekHover', event))} onPointerLeave={() => profilePeek.pointer(undefined)}>
     {!docksLeft && sash}
@@ -482,14 +462,14 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
       <button type="button" className="icon-button" aria-label={'Move to ' + moveTo} title={`Move Column Profile to the ${moveTo}`}
         onClick={() => void commands.execute('output.toggleProfileLeft', undefined, 'toolbar')}><Icon name={docksLeft ? 'dock-right' : 'dock-left'} /></button>
       <button type="button" className="icon-button" aria-label="Selected Columns Only" title={toggleTitle} aria-pressed={selectedOnly}
-        onClick={() => void commands.execute('output.toggleProfileSelectedColumns', undefined, 'toolbar')}><Icon name="filter" /></button>
+        onClick={() => void commands.execute('output.toggleProfileSelectedColumns', { tabId, outputQueryId: tab.queryId }, 'toolbar')}><Icon name="filter" /></button>
       <button type="button" className="icon-button" aria-label="Close Column Profile" title="Close Column Profile"
-        onClick={() => void commands.execute('output.closeColumnProfile', undefined, 'toolbar')}><Icon name="close" /></button>
+        onClick={() => void commands.execute('output.closeColumnProfile', { tabId, outputQueryId: tab.queryId }, 'toolbar')}><Icon name="close" /></button>
     </div>
     {subject && <div className="profile-subject" title={subject}>{subject}</div>}
     {strip && <div className={'profile-strip' + (peeking ? ' peek' : '')}>
       {peeking && <Icon name="eye" />}<span>{strip}</span>
-      {!peeking && <button type="button" className="profile-strip-action" onClick={() => void commands.execute('output.toggleProfileSelectedColumns', undefined, 'toolbar')}>Show all</button>}
+      {!peeking && <button type="button" className="profile-strip-action" onClick={() => void commands.execute('output.toggleProfileSelectedColumns', { tabId, outputQueryId: tab.queryId }, 'toolbar')}>Show all</button>}
     </div>}
     {grid && held && <div className="profile-statistics">
       <button type="button" className="profile-strip-action" aria-pressed={statistics} onClick={toggleStatistics}>Show value statistics</button>
@@ -497,8 +477,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     </div>}
     {sizes && needProfile && <div className="profile-note">{sizes}</div>}
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
-      : isRemoteBigQuery && entry && handle ? (list.only && list.columns.length === 0
-        ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div>
+      : isRemoteBigQuery && entry && handle ? (nothingSelected
+        ? noColumns
         : paneVisible ? <WindowedProfileView
           key={`${handle.key.generation}:${handle.key.resultId}`}
           connectionId={results.connectionForResult?.(tabId, entry.descriptor.resultId) ?? tabFallbackConnectionId}
@@ -512,8 +492,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
           onPickColumn={pick}
         /> : null)
       : needProfile && shown?.error ? <div className="profile-note error" role="status">The profile could not be computed: {shown.error}</div>
-      : list.only && list.columns.length === 0 ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div> : null}
-    {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} onKeyDown={cardKeys}
+      : nothingSelected ? noColumns : null}
+    {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} hidden={nothingSelected} onKeyDown={cardKeys}
       onFocus={() => { hadFocus.current = true }}
       onBlur={event => { if (!scroller.current?.contains(event.relatedTarget as Node | null)) hadFocus.current = false }}>
       <div className="profile-ghosts" ref={ghosts} aria-hidden="true" />
@@ -522,7 +502,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
         const profiled = shown?.columns.get(column), diff = diffColumns?.[column]
         return <ProfileCard key={column} column={column} name={info.name || '(No column name)'} type={sqlTypeLabel(info)} profile={profiled?.profile} rows={profiled?.rows ?? 0}
           selected={selected.has(column)} current={column === active} tabStop={column === tabStop} cardRef={cardRef(column)} onPick={pick} hint={hint}
-          {...diff ? { changes: diff.changes, isKey: diff.isKey } : {}} statistics={needProfile} pendingText={shown?.cancelled ? 'Cancelled' : shown?.failed ? 'Unavailable' : undefined} />
+          {...diff ? { changes: diff.changes, isKey: diff.isKey } : {}} statistics={needProfile} pendingText={shown?.cancelled ? 'Canceled' : shown?.failed ? 'Unavailable' : undefined} />
       })}
     </div>}
     <div className="visually-hidden" role="status">{said}</div>

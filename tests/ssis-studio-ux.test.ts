@@ -135,14 +135,12 @@ describe('SSIS Studio lexicographical project and package ordering', () => {
     const { host } = mount(createElement(WorkbenchProvider, {
       workbench: fixture as unknown as Workbench,
       children: createElement(SolutionExplorer, {
-        platform: 'win32',
         workspace: sampleWorkspace,
         recent: [],
         vault: { available: true, entries: [] },
         filter: '',
         selectedNodeKey: null,
         busy: false,
-        error: '',
         onFilterChange: () => {},
         onSelectNode: () => {},
         onOpenSolution: () => {},
@@ -154,8 +152,7 @@ describe('SSIS Studio lexicographical project and package ordering', () => {
         onUnloadProject: () => {},
         onUnlockProject: () => {},
         onTrustWorkspace: () => {},
-        onManageVault: () => {},
-        onDismissError: () => {}
+        onManageVault: () => {}
       })
     }))
 
@@ -271,6 +268,22 @@ describe('SSIS Studio Solution Explorer context menus and strict schemas', () =>
       'ssis.findAllReferences',
       'ssisStudio.deleteConnectionManager',
       'ssisStudio.openProperties'
+    ])
+
+    // A row's menu holds at least the actions the row itself offers.
+    expect(buildContextIds({ kind: 'ssisExplorer', nodeKind: 'script', rootId: 'sol-1', projectId: 'proj-z', projectState: 'loaded', relativePath: 'scripts/Load/Parse' })).toEqual([
+      'ssisStudio.openScript',
+      'ssis.findAllReferences',
+      'ssisStudio.compareGitDiff'
+    ])
+    expect(buildContextIds({ kind: 'ssisExplorer', nodeKind: 'script', rootId: 'sol-1', relativePath: 'shared-scripts/Audit' })).toEqual([
+      'ssisStudio.openScript',
+      'ssisStudio.compareGitDiff'
+    ])
+    expect(buildContextIds({ kind: 'ssisExplorer', nodeKind: 'blueprint', rootId: 'sol-1', blueprintName: 'AuditStage' })).toEqual([
+      'ssisStudio.insertBlueprint',
+      'ssisStudio.checkBlueprintUpdates',
+      'ssisStudio.deleteBlueprint'
     ])
 
     const paramIds = buildContextIds({

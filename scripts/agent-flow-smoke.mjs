@@ -8,7 +8,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, seeToast, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -165,7 +165,15 @@ try {
   if (unstackedW !== origW) await resizeContent(app, page, origW, origH)
   await showVitals.click()
   await expect(job.getByRole('button', { name: 'Hide Vitals panel', exact: true }).first()).toBeVisible()
-  await job.getByRole('button', { name: 'Fit', exact: true }).click()
+  // The percentage reads the graph's own zoom, and takes it back to 100%.
+  const percentage = job.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
+  await percentage.click()
+  await expect(percentage).toHaveText('100%')
+  await job.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await expect(percentage).not.toHaveText('100%')
+  await percentage.click()
+  await expect(percentage).toHaveText('100%')
+  await job.getByRole('button', { name: 'Fit to view', exact: true }).click()
   await tree.scrollIntoViewIfNeeded()
 
   step = 'drag'
@@ -205,7 +213,7 @@ try {
 
   step = 'save'
   await documentVerb(job, 'Nightly', /^Save/).click()
-  await expect(job.getByRole('status').filter({ hasText: 'The job was saved.' })).toBeVisible()
+  await seeToast(page, 'The job was saved.')
   await expect(documentVerb(job, 'Nightly', 'Save')).toBeDisabled()
   await expect.poll(async () => (await saves()).length).toBe(1)
   const writes = (await saves())[0].agentJob.steps.writes

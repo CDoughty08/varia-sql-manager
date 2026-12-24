@@ -100,6 +100,8 @@ export interface LocalGridProps {
   readonly toneLabel?: (tone: LiveTone) => string | undefined
   /** Stable per-row keys (matching `table.rows` indexes) so live swaps remap selection to the same row instead of positional index. */
   readonly rowKeys?: readonly string[]
+  /** The column (its index in the table) that takes the room the others leave: a log's message. Read when the grid is built. */
+  readonly fillColumn?: number
 }
 
 /** The most keys a local table sorts by, as a results view's. */
@@ -142,7 +144,7 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * work as in a results grid; Copy and Save write the same text through the TypeScript twin of ResultTextWriter (copy
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
-function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, widest, startMost, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys }: LocalGridProps) {
+function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, widest, startMost, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys, fillColumn }: LocalGridProps) {
   const { commands, platform, settings } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
@@ -174,8 +176,8 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const apiRef = useRef<GridShellApi | undefined>(undefined)
   const sourceRef = useRef<LocalSource | undefined>(undefined)
   const own = useMemo<GridViewState>(() => state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }, [state, bound])
-  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel })
-  latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel }
+  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel, fillColumn })
+  latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel, fillColumn }
   const rowKind = rowActions?.kind
   const rows = shown.rows.length, columns = shown.columns.length
   const dataColumns = visibleLocalColumnCount(shown.columns)
@@ -235,6 +237,8 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
       showTypes: false, clipboardKeys: false, sortable, outerScroll, onWide: setWide,
       ...widest ? { widest: shown.columns.map(column => Object.hasOwn(widest, column.name) ? widest[column.name] : undefined) } : {},
       ...startMost ? { startMost: shown.columns.map(column => Object.hasOwn(startMost, column.name) ? startMost[column.name] : undefined) } : {},
+      // Keyed rows are a live list's, whose later rows can hold wider values.
+      growColumns: !!sourceRowKeys.current, fillColumn: latest.current.fillColumn,
       ...latest.current.toneLabel ? { toneLabel: tone => latest.current.toneLabel?.(tone) } : {},
       onSelection: selection => { reportActiveRow(sourceRef.current, selection); if (showSummary) setLocalSummary(computeLocalSummary(sourceRef.current, selection)) },
       // Edit › Copy's copy event: output.copy, as in a results grid.

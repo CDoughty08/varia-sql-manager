@@ -52,8 +52,9 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // Both engines share the same wrapper and the same fixed-height query bar.
     expect(editorAreaSrc).toMatch(/className="document-view query-document">\s*\{bar\}\s*<QuerySplit[^]*?<CrossEngineEditor[^]*?: editor\}\s*<\/QuerySplit>/)
     const split = read('src', 'renderer', 'src', 'results', 'QuerySplit.tsx')
-    expect(split).toMatch(/\{state\.shown && <div ref=\{sash\} className="output-sash"/)
-    expect(split).toMatch(/\{state\.shown && <div className="query-output-slot">\s*\{visible && <OutputPane/)
+    expect(split).toContain('const shown = useServiceSelector(output, () => output.get(tabId).shown)')
+    expect(split).toMatch(/\{shown && <div ref=\{sash\} className="output-sash"/)
+    expect(split).toMatch(/\{shown && <div className="query-output-slot">\s*\{visible && <OutputPane/)
     expect(split).not.toMatch(/\{visible && <div className="query-(?:split|output-slot)/)
     const css = read('src', 'renderer', 'src', 'styles.css')
     expect(css).toMatch(/^\.query-bar \{[^}]*\bheight: var\(--varia-bar\);[^}]*\bflex-shrink: 0;/m)
@@ -224,7 +225,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // Every control of a row is centred in it, whatever a name wraps to, and every checkbox is the shared one.
     expect(css).toMatch(/\.ssis-exec-table td > \.checkbox-label \{ display: flex; \}/)
     expect(css).toMatch(/\.ssis-exec-table td > input\[type="checkbox"\] \{ display: block; \}/)
-    expect(css).toMatch(/\n\.checkbox-label input, \.ssis-exec-table td > input\[type="checkbox"\] \{ flex: none; width: 16px; height: 16px; margin: 0; accent-color:/)
+    expect(css).toMatch(/\n\.checkbox-label input, \.ssis-exec-table td > input\[type="checkbox"\] \{ flex: none; width: 16px; height: 16px; margin: 0; \}/)
     expect(css).not.toMatch(/\.ssis-exec-(?:table|name)[^{\n]*\{[^}]*vertical-align/)
     // Rows cut by the table's height end at a line, not in the air.
     expect(css).toMatch(/\n\.ssis-exec-table-wrap::after \{[^}]*position: sticky; bottom: 0; left: 0; height: 0; margin-top: -1px; border-bottom: 1px solid var\(--varia-resultsGrid-gridlines\);/)
@@ -235,16 +236,17 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/\.object-dialog-grid\.ssis-exec-table \{ border-collapse: separate; border-spacing: 0; \}/)
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{[^}]*scroll-padding-top:/)
     expect(css).toMatch(/\.ssis-exec-name \{ display: flex;[^}]*align-items: center;/)
-    expect(css).toMatch(/\.ssis-view-label::after \{ content: attr\(data-label\);[^}]*visibility: hidden; font-weight: 600; \}/)
+    expect(css).toMatch(/\.tab-label::after \{ content: attr\(data-label\) \/ '';[^}]*visibility: hidden; font-weight: 600; \}/)
     expect(css).toMatch(/\.ssis-exec-body:focus \{ outline: none; \}/)
     // What the header and the counts say while values are typed never decides where a line breaks (ssis-operations-smoke measures it).
     const page = read('src', 'renderer', 'src', 'ssis', 'SsisExecutePackage.tsx')
     expect(page).toContain('state={<span className="ssis-exec-state">{headerState}</span>}')
     expect(css).toMatch(/@container \(max-width: 640px\) \{\s*\.document-frame\[data-ssis-execute\] \.document-heading, \.ssis-exec-state \{ flex: 1 0 100%; min-width: 0; \}/)
     // Where the path and the longest state do not both fit, the state goes below them and the path keeps the room; and the
-    // path gives way without taking a fraction of the title's last letter with it.
-    expect(css).toMatch(/@container \(640px < width <= 960px\) \{[^@]*\.document-heading:has\(> \.ssis-exec-state\) \{ position: relative; padding-bottom: [^@]*\.ssis-exec-state \{ position: absolute; bottom: 0; left: 0; \}/)
-    expect(css).toMatch(/\n\.document-crumbs \{ flex: 0 1000000 auto;/)
+    // path gives way without taking a fraction of the title's last letter with it. The state is placed by way of the heading, or
+    // the rule that moves what follows a path would outrank it and leave it in the row.
+    expect(css).toMatch(/@container \(640px < width <= 960px\) \{[^@]*\.document-heading:has\(> \.ssis-exec-state\) \{ position: relative; padding-bottom: [^@]*\n  \.document-heading > \.ssis-exec-state \{ position: absolute; bottom: 0; left: 0; \}/)
+    expect(css).toMatch(/\n\.document-crumbs \{ flex: 0 1e15 auto;/)
     expect(css).toMatch(/\n\.ssis-exec-state \{ flex: 0 10 \d+px;[^}]*min-width: max-content;/)
     expect(sliceBetween(page, 'const facts: Fact[]', '] : []', 'SsisExecutePackage.tsx').trimEnd()).toMatch(/\{ label: 'Overrides', value: `\$\{overrideCount\}` \}$/)
     expect(css).toMatch(/\.document-frame\[data-ssis-execute\] \.document-facts > :last-child dd \{ min-width: \dch; \}/)

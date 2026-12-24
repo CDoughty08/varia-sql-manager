@@ -1,14 +1,24 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { act, createElement } from 'react'
+import { readdirSync, readFileSync } from 'node:fs'
+import { act, createElement, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SsisBlueprintSummaryView } from '../src/shared/ssis-studio/blueprints'
 import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import type { SsisSharedScriptIndexEntry } from '../src/shared/ssis-studio/scripts'
 import { isSsisPopoutPane } from '../src/shared/ssis-studio/layouts'
+import { ssisStudioContribution } from '../src/renderer/src/contributions/ssis-studio'
+import { CommandService } from '../src/renderer/src/core/commands'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { MenuTargetService, type SsisExplorerTarget } from '../src/renderer/src/menus/targets'
+import { registerSsisCanvasController, type SsisCanvasCommandHandler } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
+import { ssisHostStatusText } from '../src/renderer/src/ssis-studio/host-status'
 import SolutionExplorerPane, { type SolutionExplorerProps } from '../src/renderer/src/ssis-studio/explorer/SolutionExplorerPane'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { sharedScriptOpenRequest } from '../src/renderer/src/ssis-studio/services/workspace-collection'
+import { useSsisDocumentSync } from '../src/renderer/src/ssis-studio/useSsisDocumentSync'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -60,16 +70,30 @@ const sampleWorkspace: SsisWorkspaceSnapshot = {
   ]
 }
 
+const libraryWorkspace: SsisWorkspaceSnapshot = {
+  ...sampleWorkspace,
+  projects: [{
+    ...sampleWorkspace.projects[0]!,
+    externalScripts: [{ id: 'scr-1', name: 'Parse Rows', relativePath: 'scripts/CustomerLoad/Parse', packageName: 'CustomerLoad', taskName: 'Parse Rows' }]
+  }]
+}
+const sharedScript = {
+  name: 'AuditLogger', sourcePath: 'shared-scripts/AuditLogger', kind: 'scriptTask', tier: 'tierA', manifestIsShared: true,
+  packageCount: 0, projectCount: 0, usageSummary: 'Unused', contract: {}, usages: []
+} as unknown as SsisSharedScriptIndexEntry
+const blueprint: SsisBlueprintSummaryView = {
+  name: 'AuditStage', relativePath: 'blueprints/AuditStage', description: '', kind: 'controlFlow', version: '1.0.0', nodeCount: 1, edgeCount: 0,
+  slots: { connections: [], parameters: [], variables: [], inputColumns: [] }, scripts: []
+}
+
 function makeProps(overrides: Partial<SolutionExplorerProps> = {}): SolutionExplorerProps {
   return {
-    platform: 'win32',
     workspace: sampleWorkspace,
     recent: [],
     vault: { available: true, entries: [] },
     filter: '',
     selectedNodeKey: null,
     busy: false,
-    error: '',
     onFilterChange: vi.fn(),
     onSelectNode: vi.fn(),
     onOpenSolution: vi.fn(),
@@ -82,7 +106,6 @@ function makeProps(overrides: Partial<SolutionExplorerProps> = {}): SolutionExpl
     onUnlockProject: vi.fn(),
     onTrustWorkspace: vi.fn(),
     onManageVault: vi.fn(),
-    onDismissError: vi.fn(),
     onOpenPackage: vi.fn(),
     onOpenScript: vi.fn(),
     onDeploy: vi.fn(),
@@ -91,10 +114,10 @@ function makeProps(overrides: Partial<SolutionExplorerProps> = {}): SolutionExpl
   }
 }
 
-function makeMockWorkbench(): Workbench {
+function makeMockWorkbench(librariesLoading: readonly string[] = []): Workbench {
   const emptyListeners = () => () => {}
   const emptyObj = {}
-  const studioSnap = { sharedScripts: [], blueprints: [], folderToggleRequest: null }
+  const studioSnap = { sharedScripts: [], blueprints: [], folderToggleRequest: null, librariesLoading }
   return {
     menuTargets: { register: vi.fn() },
     menus: {
@@ -145,8 +168,67 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
 
     const footer = host.querySelector('.explorer-footer')
     expect(footer).not.toBeNull()
-    expect(footer?.textContent).toContain('Varia.SsisHost · Standby')
-    expect(footer?.textContent).toContain('v16.0')
+    // What the tree holds; the status bar has the host's state.
+    expect(footer?.textContent).toBe('1 of 1 project loaded')
+  })
+
+  it('says Restricted Mode and offers Unlock once above a single solution, and on each root when several are open', () => {
+    const project = sampleWorkspace.projects[0]!
+    const restricted = (id: string, name: string): SsisWorkspaceSnapshot => ({
+      ...sampleWorkspace, solutionId: id, name, trusted: false, projects: [{ ...project, id: `${id}-p`, name: `${name}Secure`, state: 'locked' }]
+    })
+    const first = restricted('sln-1', 'Retail'), second = restricted('sln-2', 'Finance')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    const render = (workspaces: readonly SsisWorkspaceSnapshot[]) => act(() => {
+      root.render(createElement(WorkbenchProvider, { workbench: makeMockWorkbench(), children: createElement(SolutionExplorerPane, makeProps({ workspace: first, workspaces, activeSolutionId: 'sln-1' })) }))
+    })
+    const count = (text: string) => host.textContent!.split(text).length - 1
+    const rootButtons = () => [...host.querySelectorAll('[data-ssis-node-kind="solution"] button')].map(b => b.getAttribute('aria-label') ?? b.getAttribute('title')).filter(label => /^Trust|locked/.test(label ?? ''))
+
+    render([first])
+    // Nothing is loaded: Build & Deploy keeps its place and says why it is off.
+    const deploy = host.querySelector<HTMLButtonElement>('button[aria-label="Build and Deploy to SSISDB"]')
+    expect([deploy?.disabled, deploy?.title]).toEqual([true, 'Load a project first.'])
+    const pill = host.querySelector('button[aria-label^="Unlock RetailSecure"]')!
+    expect([pill.classList.contains('ssis-inline-pill'), pill.classList.contains('is-accent')]).toEqual([true, false])
+    expect(count('Restricted Mode')).toBe(1)
+    expect([...host.querySelectorAll('button')].filter(b => /trust/i.test(b.textContent + (b.getAttribute('aria-label') ?? '')))).toHaveLength(1)
+    expect(rootButtons()).toEqual([])
+    expect(host.querySelector('.explorer-footer')?.textContent).toBe('0 of 1 project loaded')
+
+    render([first, second])
+    expect(rootButtons()).toEqual(['Trust Retail', '1 locked project — click to unlock', 'Trust Finance', '1 locked project — click to unlock'])
+  })
+
+  it('tells the SSIS host state in the status bar, failures and installed runtimes included', () => {
+    expect(ssisHostStatusText('win32', { supported: true, status: 'standby', installedBands: ['15.0', '16.0'] })).toEqual({ label: 'Varia.SsisHost · Standby', title: 'Installed SSIS runtimes: 15.0, 16.0' })
+    expect(ssisHostStatusText('win32', { supported: true, status: 'failed' }).label).toBe('Varia.SsisHost · Unavailable')
+    expect(ssisHostStatusText('linux', { supported: false, status: 'unsupported' }).label).toBe('Varia.Ssis.Core · Cross-Platform')
+  })
+
+  it('calls the trust action Trust Folder on every SSIS surface', () => {
+    const files = readdirSync('src/renderer/src/ssis-studio', { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.tsx'))
+    expect(files.length).toBeGreaterThan(50)
+    expect(files.filter(file => /\btrust (?:the |this )?workspace\b(?! folder)/i.test(readFileSync(`src/renderer/src/ssis-studio/${file}`, 'utf8')))).toEqual([])
+  })
+
+  it('holds the rows of a solution whose shared scripts and blueprints are still loading, so they appear in place at once', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    const render = (loading: readonly string[]) => act(() => {
+      root.render(createElement(WorkbenchProvider, { workbench: makeMockWorkbench(loading), children: createElement(SolutionExplorerPane, makeProps({ workspace: { ...sampleWorkspace, solutionId: 'sol-1' } })) }))
+    })
+    render(['sol-1'])
+    expect([...host.querySelectorAll('[role="treeitem"]')].map(row => row.getAttribute('data-ssis-node-kind'))).toEqual(['solution'])
+    expect(host.querySelector('.ssis-tree-scroll [role="status"]')?.textContent).toContain('Loading solution items')
+    render([])
+    expect(host.querySelector('.ssis-tree-scroll [role="status"]')).toBeNull()
+    expect(host.querySelector('[data-ssis-package-id="pkg-1"]')).not.toBeNull()
   })
 
   it('supports Collapse All, keyboard roving focus, and package double-click opening across decomposed SolutionTree & SolutionTreeRows', () => {
@@ -184,6 +266,293 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     const collapseBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Collapse All"]')!
     act(() => { collapseBtn.click() })
     expect(tree.querySelector('[data-ssis-package-id="pkg-1"]')).toBeNull()
+  })
+
+  it('gives every row its own context menu target, so the row is outlined and not the whole tree', () => {
+    const wb = makeMockWorkbench()
+    const menuTargets = new MenuTargetService()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: { ...wb, menuTargets } as unknown as Workbench,
+        children: createElement(SolutionExplorerPane, makeProps({ workspace: libraryWorkspace, sharedScriptsBySolution: { 'sln-1': [sharedScript] }, blueprintsBySolution: { 'sln-1': [blueprint] } }))
+      }))
+    })
+    for (const folder of ['scripts', 'connections']) {
+      const row = host.querySelector<HTMLElement>(`[data-ssis-folder-kind="${folder}"]`)!
+      if (row.getAttribute('aria-expanded') !== 'true') act(() => { row.click() })
+    }
+    const rows = [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+    expect(new Set(rows.map(row => row.getAttribute('data-ssis-node-kind')))).toEqual(new Set(['solution', 'folder', 'project', 'param', 'connection', 'package', 'script', 'blueprint']))
+    for (const row of rows) {
+      const hit = menuTargets.targetFor(row.querySelector('.ssis-tree-lbl'))
+      expect(hit?.mark, row.textContent ?? '').toBe(row)
+      expect(hit?.focus).toBe(row)
+      expect(hit?.target).toMatchObject({ kind: 'ssisExplorer', nodeKind: row.getAttribute('data-ssis-node-kind'), rootId: 'sln-1' })
+    }
+    const tree = host.querySelector<HTMLElement>('[role="tree"]')!
+    expect(menuTargets.targetFor(tree)?.target).toMatchObject({ nodeKind: 'solution', rootId: 'sln-1' })
+  })
+
+  it('opens a script, inserts a blueprint and asks before it deletes one, from the row menu', async () => {
+    const deleteBlueprint = vi.fn(async () => ({ ok: false, error: 'The blueprint folder is read-only.' }))
+    const studio = new SsisStudioService({ platform: 'win32', ssisStudio: { deleteBlueprint, onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    ;(studio as unknown as { publish(next: unknown): void }).publish({
+      ...studio.getSnapshot(), workspace: libraryWorkspace, workspaces: [libraryWorkspace], activeSolutionId: 'sln-1',
+      sharedScriptsBySolution: { 'sln-1': [sharedScript] }, blueprintsBySolution: { 'sln-1': [blueprint] }
+    })
+    const docs = new SsisDocumentService({ monaco: {} as never, ssisStudio: studio })
+    const commands = new CommandService()
+    const registered = ssisStudioContribution({ commands, ssisStudio: studio, ssisDocuments: docs })
+    cleanups.push(() => { registered.dispose(); docs.dispose(); studio.dispose() })
+    const openScriptTab = vi.fn(), openProjectParams = vi.fn()
+    const Sync = () => {
+      useSsisDocumentSync({ outerShellRef: useRef(null), openConnections: vi.fn(), openProjectParams, openScriptTab, openPackageVariables: vi.fn() })
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    cleanups.push(() => act(() => { root.unmount() }))
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio, ssisDocuments: docs } as unknown as Workbench, children: createElement(Sync) })) })
+    const target = (extra: Partial<SsisExplorerTarget>) => ({ target: { kind: 'ssisExplorer', nodeKind: 'script', rootId: 'sln-1', ...extra } as SsisExplorerTarget })
+    const run = (id: Parameters<typeof commands.run>[0], extra: Partial<SsisExplorerTarget>) => act(async () => { await commands.run(id, target(extra)) })
+
+    await run('ssisStudio.openScript', { projectId: 'proj-1', relativePath: 'scripts/CustomerLoad/Parse' })
+    expect(openScriptTab).toHaveBeenLastCalledWith('proj-1', { sourcePath: 'scripts/CustomerLoad/Parse', scriptName: 'Parse Rows', packageName: 'CustomerLoad' })
+    // Nothing uses the shared script, so it opens through a loaded project of its solution.
+    await run('ssisStudio.openScript', { relativePath: sharedScript.sourcePath })
+    expect(openScriptTab).toHaveBeenLastCalledWith('proj-1', expect.objectContaining({ sourcePath: sharedScript.sourcePath, scriptName: 'AuditLogger' }))
+    // One whose first user is not loaded opens through the loaded project that uses it, with that package.
+    const usage = (projectId: string, packageName: string) => ({ projectId, packageName })
+    const usedBy = (workspace: SsisWorkspaceSnapshot) => sharedScriptOpenRequest(workspace, { ...sharedScript, usages: [usage('proj-2', 'Locked'), usage('proj-1', 'CustomerLoad')] } as unknown as SsisSharedScriptIndexEntry)
+    const other = { ...sampleWorkspace.projects[0]!, id: 'proj-0' }
+    expect(usedBy({ ...libraryWorkspace, projects: [other, { ...other, id: 'proj-2', state: 'locked' }, ...libraryWorkspace.projects] })).toMatchObject({ projectId: 'proj-1', packageName: 'CustomerLoad' })
+    await run('ssisStudio.openProjectParams', { nodeKind: 'param', projectId: 'proj-1' })
+    expect(openProjectParams).toHaveBeenCalledWith('proj-1')
+    await run('ssis.findAllReferences', { projectId: 'proj-1', relativePath: 'scripts/CustomerLoad/Parse' })
+    expect(studio.getSnapshot()).toMatchObject({ searchMode: 'references', searchQuery: 'Parse Rows', searchSymbolKind: 'component' })
+
+    const blueprintRow = { nodeKind: 'blueprint', blueprintName: 'AuditStage' } as const
+    expect(commands.canRun('ssisStudio.insertBlueprint', target(blueprintRow))).toBe(false)
+    const insertBlueprint = vi.fn()
+    let inEventHandler = true
+    cleanups.push(registerSsisCanvasController({ packageId: 'pkg-1', insertBlueprint, isEventHandlerScope: () => inEventHandler } as unknown as SsisCanvasCommandHandler, { activate: true }))
+    expect(commands.canRun('ssisStudio.insertBlueprint', target(blueprintRow))).toBe(false)
+    inEventHandler = false
+    await run('ssisStudio.insertBlueprint', blueprintRow)
+    expect(insertBlueprint).toHaveBeenCalledWith('AuditStage')
+
+    await run('ssisStudio.deleteBlueprint', blueprintRow)
+    expect(deleteBlueprint).not.toHaveBeenCalled()
+    expect(studio.getSnapshot().deleteConfirmModal).toEqual({ kind: 'blueprint', input: { name: 'AuditStage', solutionId: 'sln-1' }, name: 'AuditStage' })
+    await act(async () => { await studio.confirmDeleteModal() })
+    expect(deleteBlueprint).toHaveBeenCalledWith({ name: 'AuditStage', solutionId: 'sln-1' })
+    expect(studio.getSnapshot().error).toBe('The blueprint folder is read-only.')
+  })
+
+  it('lists shared scripts and blueprints without a loaded project, with their actions disabled', () => {
+    const workspace = { ...libraryWorkspace, projects: libraryWorkspace.projects.map(project => ({ ...project, state: 'unloaded' as const })) }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const insertBlueprint = vi.fn()
+    cleanups.push(() => { act(() => { root.unmount() }) }, registerSsisCanvasController({ packageId: 'pkg-1', insertBlueprint } as unknown as SsisCanvasCommandHandler, { activate: true }))
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench() as unknown as Workbench,
+        children: createElement(SolutionExplorerPane, makeProps({ workspace, sharedScriptsBySolution: { 'sln-1': [sharedScript] }, blueprintsBySolution: { 'sln-1': [blueprint] } }))
+      }))
+    })
+    const libraryRows = [...host.querySelectorAll<HTMLElement>('.ssis-shared-scripts-group [role="treeitem"], .ssis-blueprints-group [role="treeitem"]')]
+    expect(libraryRows.map(row => row.querySelector('.ssis-tree-lbl')!.textContent)).toEqual(['Shared Scripts', 'AuditLogger', 'Blueprints', 'AuditStage'])
+    const buttons = libraryRows.flatMap(row => [...row.querySelectorAll('button')])
+    expect(buttons).toHaveLength(5)
+    expect(buttons.every(button => button.disabled && button.title === 'Load a project first.')).toBe(true)
+    act(() => { libraryRows[3]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(insertBlueprint).not.toHaveBeenCalled()
+
+    const studio = new SsisStudioService({ platform: 'win32', ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    ;(studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), workspace, workspaces: [workspace], activeSolutionId: 'sln-1', sharedScriptsBySolution: { 'sln-1': [sharedScript] } })
+    const docs = new SsisDocumentService({ monaco: {} as never, ssisStudio: studio })
+    const commands = new CommandService()
+    const registered = ssisStudioContribution({ commands, ssisStudio: studio, ssisDocuments: docs })
+    cleanups.push(() => { registered.dispose(); docs.dispose(); studio.dispose() })
+    const row = (extra: Partial<SsisExplorerTarget>) => ({ target: { kind: 'ssisExplorer', nodeKind: 'blueprint', rootId: 'sln-1', blueprintName: 'AuditStage', ...extra } as SsisExplorerTarget })
+    for (const id of ['ssisStudio.insertBlueprint', 'ssisStudio.deleteBlueprint', 'ssisStudio.checkBlueprintUpdates'] as const) expect(commands.canRun(id, row({})), id).toBe(false)
+    expect(commands.canRun('ssisStudio.openScript', row({ nodeKind: 'script', blueprintName: undefined, relativePath: sharedScript.sourcePath }))).toBe(false)
+  })
+
+  it('styles the filter strip and the Run bar with names no other surface uses, and gives rows the list focus outline', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    // A result row of Find in Solution sizes itself to its two lines, and only the row paints its hover.
+    expect([...css.matchAll(/^\.ssis-search-row \{([^}]*)\}/gm)].map(match => match[1]).join()).not.toContain('height')
+    expect(css).toMatch(/\.ssis-search-row-main:hover:not\(:disabled\) \{\s*background: transparent/)
+    expect(css.match(/^\.ssis-studio-run-bar\b[^{]*\{/gm)).toEqual(['.ssis-studio-run-bar {', '.ssis-studio-run-bar::-webkit-scrollbar {'])
+    expect(css).not.toMatch(/\.ssis-run-bar\b/)
+    expect(css).toMatch(/\.ssis-tree-row:focus-visible \{ outline: 1px solid var\(--varia-list-focusOutline\); outline-offset: -1px; \}/)
+  })
+
+  it('selects on a click and opens on a double-click or Enter; Enter on a folder only folds it', () => {
+    const onOpenPackage = vi.fn()
+    const onOpenNode = vi.fn()
+    const onSelectNode = vi.fn()
+    const onOpenOverview = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench(),
+        children: createElement(SolutionExplorerPane, makeProps({ onOpenPackage, onOpenNode, onSelectNode, onOpenOverview }))
+      }))
+    })
+    const row = (selector: string) => host.querySelector<HTMLElement>(`[role="tree"] ${selector}`)!
+    const press = (selector: string, key: string) => act(() => { row(selector).focus(); row(selector).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
+    const folder = '[data-ssis-folder-kind="connections"]'
+    if (row(folder).getAttribute('aria-expanded') !== 'true') act(() => { row(folder).click() })
+
+    for (const [selector, key] of [['[data-ssis-node-kind="param"]', 'params:proj-1'], ['[data-ssis-node-kind="connection"]', 'conn:proj-1:conn-1']] as const) {
+      act(() => { row(selector).click() })
+      expect(onSelectNode).toHaveBeenLastCalledWith(key)
+      press(selector, ' ')
+      expect(onOpenNode).not.toHaveBeenCalled()
+      press(selector, 'Enter')
+      expect(onOpenNode.mock.calls).toEqual([[key]])
+      act(() => { row(selector).dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+      expect(onOpenNode).toHaveBeenCalledTimes(2)
+      onOpenNode.mockClear()
+    }
+    act(() => { row('[data-ssis-package-id="pkg-1"]').click() })
+    expect(onOpenPackage).not.toHaveBeenCalled()
+    press('[data-ssis-package-id="pkg-1"]', 'Enter')
+    expect(onOpenPackage).toHaveBeenCalledTimes(1)
+
+    press(folder, 'Enter')
+    expect(row(folder).getAttribute('aria-expanded')).toBe('false')
+    expect(onOpenNode).not.toHaveBeenCalled()
+
+    // Enter on a solution opens its Overview and leaves the row unfolded; Space folds it, as a click does.
+    const solution = '[data-ssis-node-kind="solution"]'
+    press(solution, 'Enter')
+    expect(onOpenOverview).toHaveBeenCalledOnce()
+    expect(row(solution).getAttribute('aria-expanded')).toBe('true')
+    press(solution, ' ')
+    expect(row(solution).getAttribute('aria-expanded')).toBe('false')
+    expect(onOpenOverview).toHaveBeenCalledOnce()
+  })
+
+  it('opens a node\'s document only when the node is opened, and shows a selected one in Properties', () => {
+    const studio = new SsisStudioService({ platform: 'win32' } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    const standalone: SsisWorkspaceSnapshot = {
+      ...sampleWorkspace, kind: 'standalone', solutionId: 'file-1', name: 'Loose.dtsx', projects: [], standalonePackage: { ...sampleWorkspace.projects[0]!.packages[0]!, id: 'loose', name: 'Loose.dtsx' }
+    }
+    ;(studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), workspace: libraryWorkspace, workspaces: [libraryWorkspace, standalone] })
+    const docs = new SsisDocumentService({ monaco: {} as never, ssisStudio: studio })
+    cleanups.push(() => { docs.dispose(); studio.dispose() })
+    const openConnections = vi.fn()
+    const openProjectParams = vi.fn()
+    const openScriptTab = vi.fn()
+    const Sync = () => {
+      useSsisDocumentSync({ outerShellRef: useRef(null), openConnections, openProjectParams, openScriptTab, openPackageVariables: vi.fn() })
+      return null
+    }
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    cleanups.push(() => act(() => { root.unmount() }))
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio, ssisDocuments: docs } as unknown as Workbench, children: createElement(Sync) })) })
+    const before = docs.getSnapshot().documents.map(doc => doc.id)
+
+    const selectable = ['params:proj-1', 'folder:proj-1:connections', 'conn:proj-1:conn-1', 'script:proj-1:scr-1', 'pkg:loose', 'pkg:proj-1:pkg-1']
+    for (const key of selectable) act(() => { studio.selectNode(key) })
+    expect(openScriptTab).not.toHaveBeenCalled()
+    expect(openConnections).not.toHaveBeenCalled()
+    expect(openProjectParams).not.toHaveBeenCalled()
+    expect(docs.getSnapshot().documents.map(doc => doc.id)).toEqual(before)
+    expect(docs.properties.getSnapshot()).toMatchObject({ target: { kind: 'package', packageId: 'pkg-1' } })
+
+    act(() => { studio.openNode('params:proj-1') })
+    expect(openProjectParams).toHaveBeenCalledWith('proj-1')
+    act(() => { studio.openNode('conn:proj-1:conn-1') })
+    expect(openConnections).toHaveBeenCalledWith('proj-1')
+    act(() => { studio.openNode('script:proj-1:scr-1') })
+    expect(openScriptTab).toHaveBeenCalledWith('proj-1', { sourcePath: 'scripts/CustomerLoad/Parse', scriptName: 'Parse Rows', packageName: 'CustomerLoad' })
+    act(() => { studio.openNode('pkg:loose') })
+    act(() => { studio.openNode('pkg:proj-1:pkg-1') })
+    expect(docs.getSnapshot().documents.flatMap(doc => doc.packageId ?? [])).toEqual(['loose', 'pkg-1'])
+  })
+
+  it('asks before the Delete button on a blueprint row deletes one', async () => {
+    const deleteBlueprint = vi.fn(async () => ({ ok: true, value: undefined }))
+    const studio = new SsisStudioService({ platform: 'win32', ssisStudio: { deleteBlueprint, onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); studio.dispose() })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: { ...makeMockWorkbench(), ssisStudio: studio } as unknown as Workbench,
+        children: createElement(SolutionExplorerPane, makeProps({ blueprintsBySolution: { 'sln-1': [blueprint] } }))
+      }))
+    })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Delete blueprint AuditStage"]')!.click() })
+    expect(studio.getSnapshot().deleteConfirmModal).toMatchObject({ kind: 'blueprint', name: 'AuditStage' })
+    expect(deleteBlueprint).not.toHaveBeenCalled()
+  })
+
+  it('keeps the favorites star in one place, and drops a second click that lands on something else', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toContain('.ssis-sol-favorite:not(.is-starred) { visibility: hidden; }')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => { root.unmount() }))
+    const onToggleFavorite = vi.fn(), onCloseSolution = vi.fn(), onSelectNode = vi.fn(), onOpenPackage = vi.fn()
+    const render = (favorite: boolean) => act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench(),
+        children: createElement(SolutionExplorerPane, makeProps({ workspace: { ...sampleWorkspace, favorite }, onToggleFavorite, onCloseSolution, onSelectNode, onOpenPackage, onEditAppearance: vi.fn() }))
+      }))
+    })
+    const star = () => host.querySelector<HTMLElement>('.ssis-sol-root-row button[aria-label$="Favorites"]')!
+    render(false)
+    const off = star()
+    const place = () => [star().parentElement, [...star().parentElement!.children].indexOf(star()), star().parentElement!.children.length]
+    const before = place()
+    render(true)
+    expect(star()).toBe(off)
+    expect(place()).toEqual(before)
+    expect(star().classList.contains('is-starred')).toBe(true)
+
+    const click = (element: Element, detail: number, type = 'click') => act(() => { element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })) })
+    const close = host.querySelector('.ssis-sol-root-row button[aria-label^="Close"]')!, row = host.querySelector('[data-ssis-package-id="pkg-1"]')!
+    click(star(), 1)
+    onSelectNode.mockClear()
+    for (const element of [close, row]) { click(element, 2); click(element, 2, 'dblclick') }
+    expect([onToggleFavorite, onCloseSolution, onSelectNode, onOpenPackage].map(call => call.mock.calls.length)).toEqual([1, 0, 0, 0])
+    click(row, 1); click(row, 2); click(row, 2, 'dblclick')
+    expect(onOpenPackage).toHaveBeenCalledOnce()
+    click(close, 1)
+    expect(onCloseSolution).toHaveBeenCalledOnce()
+  })
+
+  it('keeps row buttons out of the badge row, so a name gets the width they do not use', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    const actions = /\.ssis-tree-acts \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(actions).toContain('position: absolute')
+    expect(actions).toContain('visibility: hidden')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, { workbench: makeMockWorkbench(), children: createElement(SolutionExplorerPane, makeProps()) }))
+    })
+    const unload = host.querySelector('button[aria-label="Unload DimLoad"]')
+    expect(unload?.closest('.ssis-tree-acts')).not.toBeNull()
+    expect(unload?.textContent).toBe('')
   })
 
   it('enables popouts for SSIS outer tool panes and all SSIS document tabs', () => {

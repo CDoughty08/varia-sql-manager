@@ -17,6 +17,8 @@ import Skeleton from '../kit/Skeleton'
 import TimeField from '../kit/TimeField'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { errorInDocument } from './document-feedback'
+import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
 import { operatorSections, type AgentObjectState, type OperatorDocumentService } from './AlertOperatorDocumentService'
 import { methodChoices } from './AlertDocument'
 
@@ -73,7 +75,7 @@ function GeneralSection({ state, model, draft, editable, problems, changed, serv
         <div className="agent-field-stack">
           <span className="agent-operator-email">
             <input id={ids.email} className="property-input" type="text" maxLength={agentLimits.addressChars + 1} spellCheck={false} value={draft.email} disabled={!editable} data-changed={isChanged('email') || undefined} {...fieldAria(ids.email, { ...email, changed: isChanged('email') })} onChange={event => update({ email: event.target.value })} />
-            <button type="button" title={blocked} disabled={!!blocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, model.operator!)}><Icon name="agent-operator" />Send test e-mail</button>
+            <button type="button" title={blocked} disabled={!!blocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, model.operator!)}><Icon name="mail" />Send test e-mail</button>
           </span>
           {blocked && model.operator && <p className="field-note">{blocked}</p>}
         </div>
@@ -180,16 +182,15 @@ export default function OperatorDocument({ documentId }: { documentId: string })
   const name = model?.operator?.name ?? (draft?.name || 'New Operator')
   const phaseLabel = state.phase === 'loading' ? 'Reading the operator…' : state.phase === 'saving' ? 'Saving the operator…' : state.busy
   const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => operatorDocuments.reload(state.id) }] : []
+  const failure = errorInDocument(state)
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
-    {state.error && <InlineError message={state.error.message} code={state.error.code} context={`Operator ${name} on ${state.server}`} actions={recovery} />}
-    {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
+    {failure && <InlineError message={failure.message} code={failure.code} context={`Operator ${name} on ${state.server}`} actions={recovery} />}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
   const pill = !model ? null : !model.operator ? <StatusPill tone="neutral" label="Not saved yet" /> : <StatusPill tone={model.operator.enabled ? 'success' : 'neutral'} label={model.operator.enabled ? 'Enabled' : 'Disabled'} />
   return <FieldHints resetKey={state.frame.section}><ObjectInspectorFrame id={`agent-operator-${state.id}`} surface="full" title={name} subtitle={model?.operator ? 'Operator Properties' : 'New Operator'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
-    state={pill} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
+    state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'operator', operatorDocuments.live(state.id))}>{pill}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
     onSelectTab={id => operatorDocuments.setFrame(state.id, selectSection(state.frame, operatorSections, id))}
     attributes={{ 'data-agent-operator': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorDocuments.deliver(state.id, destination) }}

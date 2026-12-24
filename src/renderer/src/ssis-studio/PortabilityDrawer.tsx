@@ -16,6 +16,10 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import Icon from '../Icon'
+import { isBackdropPress } from '../kit/backdrop'
+import ModalPortal from '../kit/ModalPortal'
+import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { trapFocus } from '../trap-focus'
 import MonacoDiffField from './MonacoDiffField'
 
@@ -424,7 +428,7 @@ export default function PortabilityDrawer({
 
       {loading && !report && <div className="ssis-port-empty" role="status">
         <Icon name="loading" spin />
-        <span>Analyzing tasks, connections, expressions, and script binaries...</span>
+        <span>Analyzing tasks, connections, expressions, and script binaries…</span>
       </div>}
 
       {report && summary && <>
@@ -542,17 +546,7 @@ export default function PortabilityDrawer({
         </div>}
 
         <div className="ssis-port-filters">
-          <label className="ssis-port-search-wrap">
-            <Icon name="search" />
-            <input
-              type="search"
-              className="ssis-port-search-input"
-              placeholder="Filter rule, node, or component..."
-              aria-label="Filter portability findings"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
-          </label>
+          <SearchField className="ssis-port-search" label="Filter portability findings" placeholder="Filter rule, node, or component…" value={searchQuery} onChange={setSearchQuery} />
           <select
             className="ssis-port-category-select"
             aria-label="Filter by portability category"
@@ -627,7 +621,7 @@ export default function PortabilityDrawer({
                   onClick={() => handleRemediationClick(rem, finding)}
                 >
                   <Icon name={isMigratingThis ? 'loading' : 'ssis-script'} spin={isMigratingThis} />
-                  <span>{isMigratingThis ? 'Analyzing C#...' : rem.label}</span>
+                  <span>{isMigratingThis ? 'Analyzing C#…' : rem.label}</span>
                 </button>}
 
                 {canSwitch && rem && <button
@@ -657,10 +651,10 @@ export default function PortabilityDrawer({
       </>}
     </aside>
 
-    {migrationPreview && <div
+    {migrationPreview && <ModalPortal><div
       className="ssis-port-migration-backdrop"
       role="presentation"
-      onClick={e => { if (e.target === e.currentTarget && !migrationApplying) setMigrationPreview(null) }}
+      onClick={e => { if (isBackdropPress(e) && !migrationApplying) setMigrationPreview(null) }}
     >
       <div
         ref={migrationModalRef}
@@ -745,11 +739,11 @@ export default function PortabilityDrawer({
                 type="button"
                 role="tab"
                 aria-selected={idx === migrationFileIdx}
-                className={`ssis-port-mig-file-tab${idx === migrationFileIdx ? ' is-active' : ''}`}
+                className={`ssis-sub-tab${idx === migrationFileIdx ? ' is-active' : ''}`}
                 onClick={() => setMigrationFileIdx(idx)}
               >
                 <Icon name="file-code" />
-                <span>{file.relativePath}</span>
+                <TabLabel text={file.relativePath} />
                 {file.changed && <span className="ssis-port-mig-changed-dot" title="Modified by Roslyn migrator" />}
               </button>
             ))}
@@ -778,15 +772,6 @@ export default function PortabilityDrawer({
           <div className="ssis-port-mig-ftr-actions">
             <button
               type="button"
-              className="ui-button"
-              data-control-variant="secondary"
-              disabled={migrationApplying}
-              onClick={() => setMigrationPreview(null)}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
               className="ui-button primary"
               disabled={migrationApplying || !migrationPreview.canMigrate || !workspaceTrusted || !onApplyTierBMigration}
               title={applyDisabledReason}
@@ -794,11 +779,20 @@ export default function PortabilityDrawer({
               onClick={() => { void handleApplyMigration() }}
             >
               <Icon name={migrationApplying ? 'loading' : workspaceTrusted ? 'check' : 'lock'} spin={migrationApplying} />
-              <span>{migrationApplying ? 'Applying Migration...' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Workspace to Apply'}</span>
+              <span>{migrationApplying ? 'Applying Migration…' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Folder to Apply'}</span>
+            </button>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              disabled={migrationApplying}
+              onClick={() => setMigrationPreview(null)}
+            >
+              Cancel
             </button>
           </div>
         </div>
       </div>
-    </div>}
+    </div></ModalPortal>}
   </>
 }

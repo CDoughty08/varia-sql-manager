@@ -18,6 +18,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import ResizableDock from '../kit/ResizableDock'
+import TabLabel from '../kit/TabLabel'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
@@ -143,7 +144,7 @@ function statusChipInfo(status: SsisExecutionStatus): { readonly label: string; 
     case 'running': return { label: 'Running', tone: 'accent', icon: 'loading', spin: true }
     case 'succeeded': return { label: 'Succeeded', tone: 'ok', icon: 'pass' }
     case 'failed': return { label: 'Failed', tone: 'err', icon: 'error' }
-    case 'cancelled': return { label: 'Cancelled', tone: 'neutral', icon: 'circle-slash' }
+    case 'cancelled': return { label: 'Canceled', tone: 'neutral', icon: 'circle-slash' }
     default: return { label: 'Idle', tone: 'neutral', icon: 'circle-outline' }
   }
 }
@@ -347,7 +348,7 @@ export default function RunBar({
 
   const showPortabilitySplitPill = !!(onTogglePortability || onSelectTarget)
 
-  return <div className="ssis-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
+  return <div className="ssis-studio-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
     <button
       type="button"
       className="ui-button primary ssis-run-btn"
@@ -377,12 +378,12 @@ export default function RunBar({
       className="ui-button ssis-run-btn ssis-validate-btn ssis-run-compactable-md"
       data-control-variant="secondary"
       disabled={validateBlocked}
-      aria-label={validating ? 'Validating...' : 'Validate Package'}
+      aria-label={validating ? 'Validating…' : 'Validate Package'}
       title={effectiveValidateDisabledReason ?? 'Validate this package via Windows SSIS COM Executable.Validate(...) without executing tasks'}
       onClick={onValidatePackage}
     >
       <Icon name={validating ? 'loading' : 'verified'} spin={validating} />
-      <span className="ssis-run-compact-label-md">{validating ? 'Validating...' : 'Validate Package'}</span>
+      <span className="ssis-run-compact-label-md">{validating ? 'Validating…' : 'Validate Package'}</span>
     </button>}
 
     <button
@@ -801,7 +802,7 @@ export function ExecutionOutputDock({
           onClick={() => selectTab('output')}
         >
           <Icon name="output" />
-          <span>Build &amp; Execution Output</span>
+          <TabLabel text="Build & Execution Output" />
           {errorCount > 0 && <span className="ssis-sub-tab-count is-err">{errorCount}</span>}
           {warningCount > 0 && <span className="ssis-sub-tab-count is-warn">{warningCount}</span>}
         </button>
@@ -813,7 +814,7 @@ export function ExecutionOutputDock({
           onClick={() => selectTab('problems')}
         >
           <Icon name="warning" />
-          <span>Problems</span>
+          <TabLabel text="Problems" />
           {problemCounts.errors > 0 && <span className="ssis-sub-tab-count is-err">{problemCounts.errors}</span>}
           {problemCounts.warnings > 0 && <span className="ssis-sub-tab-count is-warn">{problemCounts.warnings}</span>}
           {problemCounts.errors === 0 && problemCounts.warnings === 0 && problemCounts.total > 0 && <span className="ssis-sub-tab-count">{problemCounts.total}</span>}
@@ -826,7 +827,7 @@ export function ExecutionOutputDock({
           onClick={() => selectTab('timeline')}
         >
           <Icon name="graph" />
-          <span>Timeline</span>
+          <TabLabel text="Timeline" />
           {perfSnapshot?.isLive && <span className="ssis-sub-tab-count is-live">Live</span>}
           {perfSnapshot && perfSnapshot.spans.length > 0 && <span className="ssis-sub-tab-count">{perfSnapshot.spans.length}</span>}
         </button>

@@ -1,7 +1,7 @@
 // Unified Calm Pro Problems Panel displaying offline Best-Practices Linter rules (SSIS001-SSIS012)
 // alongside explicit on-demand live COM Validate Package diagnostics (PR 7G).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import type {
   SsisDiagnosticItem,
   SsisDiagnosticSeverity,
@@ -9,6 +9,8 @@ import type {
 } from '../../../shared/ssis-studio/diagnostics'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
 export type ProblemSourceFilter = 'all' | SsisDiagnosticSource
@@ -66,6 +68,7 @@ export default function ProblemsPanel({
   onClearValidation,
   onJumpToDiagnostic
 }: ProblemsPanelProps) {
+  const filterId = useId()
   const [severityFilter, setSeverityFilter] = useState<ProblemSeverityFilter>('all')
   const [sourceFilter, setSourceFilter] = useState<ProblemSourceFilter>('all')
   const [search, setSearch] = useState('')
@@ -108,76 +111,20 @@ export default function ProblemsPanel({
 
   return <div className="ssis-problems-panel" role="region" aria-label={`Problems for ${packageName}`}>
     <div className="ssis-problems-toolbar">
-      <div className="ssis-exec-filter-group" role="tablist" aria-label="Problem severity filters">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={severityFilter === 'all'}
-          className={`ssis-exec-filter-btn${severityFilter === 'all' ? ' is-active' : ''}`}
-          onClick={() => setSeverityFilter('all')}
-        >
-          All ({counts.total})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={severityFilter === 'error'}
-          className={`ssis-exec-filter-btn${severityFilter === 'error' ? ' is-active' : ''}`}
-          onClick={() => setSeverityFilter('error')}
-        >
-          Errors ({counts.errors})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={severityFilter === 'warning'}
-          className={`ssis-exec-filter-btn${severityFilter === 'warning' ? ' is-active' : ''}`}
-          onClick={() => setSeverityFilter('warning')}
-        >
-          Warnings ({counts.warnings})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={severityFilter === 'info'}
-          className={`ssis-exec-filter-btn${severityFilter === 'info' ? ' is-active' : ''}`}
-          onClick={() => setSeverityFilter('info')}
-        >
-          Info ({counts.infos})
-        </button>
-      </div>
+      <Segmented id={`${filterId}-severity`} label="Problem severity" scroll value={severityFilter} onChange={next => setSeverityFilter(next as ProblemSeverityFilter)} segments={[
+        { value: 'all', label: `All (${counts.total})` },
+        { value: 'error', label: `Errors (${counts.errors})` },
+        { value: 'warning', label: `Warnings (${counts.warnings})` },
+        { value: 'info', label: `Info (${counts.infos})` }
+      ]} />
 
       <span className="ssis-bar-sep" aria-hidden="true" />
 
-      <div className="ssis-exec-filter-group" role="tablist" aria-label="Problem source filters">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={sourceFilter === 'all'}
-          className={`ssis-exec-filter-btn${sourceFilter === 'all' ? ' is-active' : ''}`}
-          onClick={() => setSourceFilter('all')}
-        >
-          All Sources
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={sourceFilter === 'linter'}
-          className={`ssis-exec-filter-btn${sourceFilter === 'linter' ? ' is-active' : ''}`}
-          onClick={() => setSourceFilter('linter')}
-        >
-          Linter ({linterDiagnostics.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={sourceFilter === 'validate'}
-          className={`ssis-exec-filter-btn${sourceFilter === 'validate' ? ' is-active' : ''}`}
-          onClick={() => setSourceFilter('validate')}
-        >
-          Validate ({validationDiagnostics.length})
-        </button>
-      </div>
+      <Segmented id={`${filterId}-source`} label="Problem source" scroll value={sourceFilter} onChange={next => setSourceFilter(next as ProblemSourceFilter)} segments={[
+        { value: 'all', label: 'All Sources' },
+        { value: 'linter', label: `Linter (${linterDiagnostics.length})` },
+        { value: 'validate', label: `Validate (${validationDiagnostics.length})` }
+      ]} />
 
       <div className="ssis-bar-spacer" />
 
@@ -185,16 +132,7 @@ export default function ProblemsPanel({
         linter.json
       </span>}
 
-      <div className="ssis-exec-search-box">
-        <Icon name="filter" />
-        <input
-          type="search"
-          aria-label="Filter problems"
-          placeholder="Filter problems..."
-          value={search}
-          onChange={event => setSearch(event.target.value)}
-        />
-      </div>
+      <SearchField className="ssis-exec-search-box" label="Filter problems" placeholder="Filter problems…" value={search} onChange={setSearch} />
 
       <button
         type="button"
@@ -217,7 +155,7 @@ export default function ProblemsPanel({
         onClick={onValidatePackage}
       >
         <Icon name={validating ? 'loading' : 'verified'} spin={validating} />
-        <span>{validating ? 'Validating...' : 'Validate'}</span>
+        <span>{validating ? 'Validating…' : 'Validate'}</span>
       </button>
 
       {(validationDiagnostics.length > 0 || !!validationSummary) && onClearValidation && <button
@@ -256,7 +194,7 @@ export default function ProblemsPanel({
     <div className="ssis-problems-list" role="list" aria-label="Package diagnostics">
       {filtered.length === 0 ? <div className="ssis-exec-output-empty">
         {linting
-          ? 'Running offline SSIS Best-Practices Linter...'
+          ? 'Running offline SSIS Best-Practices Linter…'
           : combined.length === 0
             ? 'No problems detected by the offline Best-Practices Linter. Click Validate Package to run live SSIS COM validation on demand.'
             : 'No problems match the active severity, source, or text filter.'}

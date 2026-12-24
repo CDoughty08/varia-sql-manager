@@ -97,7 +97,7 @@ export const executableResults: readonly CodeLabel[] = [
   { code: 0, label: 'Success' },
   { code: 1, label: 'Failure' },
   { code: 2, label: 'Completion' },
-  { code: 3, label: 'Cancelled' }
+  { code: 3, label: 'Canceled' }
 ]
 /** The LOGGING_LEVEL system parameter and the catalog's SERVER_LOGGING_LEVEL; `since` is the first band that has it. */
 export const loggingLevels: readonly (CodeLabel & { readonly since?: number })[] = [

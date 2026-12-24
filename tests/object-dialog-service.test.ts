@@ -123,7 +123,7 @@ describe('ObjectDialogService', () => {
     const ok = dialogs.ok()
     dialogs.stop()
     expect(api.cancelObjectActions.mock.calls).toEqual([[['id-2']]])
-    execute.resolve({ ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' })
+    execute.resolve({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
     await ok
     expect(dialogs.current).toMatchObject({ phase: 'stopped', error: { message: dialogMessages.stopped } })
     expect(dialogs.close()).toBe(true)
@@ -135,7 +135,7 @@ describe('ObjectDialogService', () => {
     const ok = dialogs.ok()
     dialogs.stop()
     expect(api.cancelObjectActions).toHaveBeenCalledTimes(1)
-    const stopped = { code: 'CANCELLED' as const, message: 'The action was stopped at "Delete backup and restore history"; SQL Server cancelled that statement. Completed before Stop: Close existing connections, Drop the database.', retryable: true }
+    const stopped = { code: 'CANCELLED' as const, message: 'The action was stopped at "Delete backup and restore history"; SQL Server canceled that statement. Completed before Stop: Close existing connections, Drop the database.', retryable: true }
     execute.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Close existing connections' }, { status: 'done', title: 'Drop the database' }, { status: 'cancelled', title: 'Delete backup and restore history' }], messages: [], elapsedMs: 1, error: stopped } })
     await ok
     expect(dialogs.current).toMatchObject({ phase: 'stopped', error: stopped, steps: [{ status: 'done' }, { status: 'done' }, { status: 'cancelled' }] })

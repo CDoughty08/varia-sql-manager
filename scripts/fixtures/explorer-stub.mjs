@@ -47,7 +47,7 @@ export function installExplorerStub({ ipcMain }, { statics }) {
     const offset = params.cursor ? Number(params.cursor.split('.')[2].slice(1)) : 0
     if (params.cursor && params.node.folder === 'tables' && stub.holdTablePages) {
       const cancelled = await new Promise(resolve => stub.held.set(params.requestId, resolve))
-      if (cancelled) return { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }
+      if (cancelled) return { ok: false, error: 'The operation was canceled.', code: 'CANCELLED' }
     }
     if (params.cursor && stub.pageDelayMs) await new Promise(resolve => setTimeout(resolve, stub.pageDelayMs))
     const fixed = params.cursor ? [] : folders(owner, statics.folders[params.node.folder] ?? [])
@@ -99,14 +99,14 @@ export function installExplorerStub({ ipcMain }, { statics }) {
       case 'parameters': {
         if (stub.holdParameters) {
           const cancelled = await new Promise(resolve => { stub.held.set(params.requestId, resolve) })
-          if (cancelled) return { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }
+          if (cancelled) return { ok: false, error: 'The operation was canceled.', code: 'CANCELLED' }
         }
         return ok({ nodes: [], total: 0, elapsedMs: 1 })
       }
       case 'linkedServers': {
         if (stub.holdLinked) {
           const cancelled = await new Promise(resolve => { stub.held.set(params.requestId, resolve) })
-          if (cancelled) return { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }
+          if (cancelled) return { ok: false, error: 'The operation was canceled.', code: 'CANCELLED' }
         }
         return ok({ nodes: [object({ kind: 'linkedServer', name: 'REMOTE1' }, 'REMOTE1', 'remote', { hasChildren: false })], total: 1, elapsedMs: 1 })
       }

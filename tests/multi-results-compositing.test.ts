@@ -13,7 +13,7 @@ import type { ResultGridProps } from '../src/renderer/src/grid/ResultGrid'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
 import { minGridHeight, setFloors, stackLayout } from '../src/renderer/src/grid/stack'
 import ResultsTabs, { tabsFold, tabsNeed } from '../src/renderer/src/grid/ResultsTabs'
-import ResultsStack, { EntryNoticeBars, entryNotices, entryNoticesHeight, entryTotalBatches, multiNoticeHeight, multiStackHeaderHeight, multiSummaryMinHeight, scrollbarSize, settledContent, stackNeed } from '../src/renderer/src/grid/ResultsStack'
+import ResultsStack, { EntryNoticeBars, entryNotices, entryNoticesHeight, entryTotalBatches, multiNoticeHeight, multiStackHeaderHeight, multiStmtBarHeight, multiSummaryMinHeight, scrollbarSize, settledContent, stackNeed, stackRoom } from '../src/renderer/src/grid/ResultsStack'
 import { combinedTargetCount, comparisonTabLabel, jumpResult, pickerRequests, pickerRows, shortenDistinct, stackReveals, stepResult, topItems } from '../src/renderer/src/grid/result-picker'
 import { CompareService, isCrossEnginePair } from '../src/renderer/src/results/CompareService'
 import ComparePopover from '../src/renderer/src/results/ComparePopover'
@@ -436,6 +436,8 @@ describe('ResultsTabs, ResultsStack, and result-picker', () => {
     expect(settled[0]! - settled[2]!).toBeGreaterThanOrEqual(noticeHeight)
     expect(tabsNeed(tabOnCombined)).toBeGreaterThan(g.resultTabsHeight + noticeHeight)
     expect(stackNeed(tabOnCombined, new Set())).toBeGreaterThan(multiStackHeaderHeight + noticeHeight)
+    // The least a resized Messages strip leaves holds the summary's line, the statement bar and the notices over a whole grid.
+    expect(stackRoom(tabOnCombined, new Set()).least).toBeGreaterThanOrEqual(multiStackHeaderHeight + multiStmtBarHeight + noticeHeight + minGridHeight(scrollbarSize()))
 
     // Render ResultsTabs on prod-east (4 statements -> collapses to <select>).
     const eastEntry = tab.sets.find(entry => entry.descriptor.targetKey === 'prod-east')!
@@ -560,7 +562,7 @@ describe('CompareService & ComparePopover for multi-server & cross-engine runs',
       workbench: manyWorkbench,
       children: createElement('div', { 'data-output-owner': 'many' }, createElement(ComparePopover, { tabId: 'many', tab: manyResults.getSnapshot().many }))
     }))
-    const search = document.querySelector<HTMLInputElement>('input.compare-search')!
+    const search = document.querySelector<HTMLInputElement>('.compare-search input')!
     expect(search).not.toBeNull()
     expect(document.querySelectorAll('.compare-target')).toHaveLength(9)
     act(() => {
@@ -929,7 +931,7 @@ describe('Round 1 adversarial regression checks (Domain 4: Results & CSS)', () =
     }))
 
     // R1-5: Enter in .compare-search prevents submit and moves focus to first visible radio.
-    const search = document.querySelector<HTMLInputElement>('input.compare-search')!
+    const search = document.querySelector<HTMLInputElement>('.compare-search input')!
     search.focus()
     const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
     act(() => { search.dispatchEvent(enterEvent) })
@@ -1452,7 +1454,7 @@ describe('Round 2 adversarial regression checks (Domain 4: Results & CSS)', () =
     }))
 
     // 1. Enter in .compare-search focuses the checked radio first when visible.
-    const search = document.querySelector<HTMLInputElement>('input.compare-search')!
+    const search = document.querySelector<HTMLInputElement>('.compare-search input')!
     search.focus()
     act(() => { search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
     const checkedRadio = document.querySelector<HTMLInputElement>('.compare-targets input[type="radio"]:checked')!
@@ -1484,7 +1486,7 @@ describe('Round 2 adversarial regression checks (Domain 4: Results & CSS)', () =
     // 5. Switching picker.active while popover stays open resets the quick search filter.
     expect(search.value).toBe('node-9')
     act(() => { compare.open('t1', keys[1], 'grid') })
-    expect(document.querySelector<HTMLInputElement>('input.compare-search')!.value).toBe('')
+    expect(document.querySelector<HTMLInputElement>('.compare-search input')!.value).toBe('')
   })
 
   it('R2-8: ResultsTabs recovers focus inside the statement row (stmt tab -> .rt-stmt-select -> top result tab)', () => {
@@ -3176,8 +3178,8 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     const rules = stylesheetRules()
     const stmtFocus = rules.find(rule => rule.selector.split(',').map(part => part.trim()).includes('.rt-stmt-tab:focus-visible'))
     expect(stmtFocus?.declarations).toEqual(expect.arrayContaining([
-      { property: 'outline', value: '1px solid var(--varia-focusBorder)' },
-      { property: 'outline-offset', value: '-1px' }
+      { property: 'outline', value: '2px solid var(--varia-focusBorder)' },
+      { property: 'outline-offset', value: '-2px' }
     ]))
   })
 
@@ -3833,7 +3835,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     expect(results.removeEntry('t1', c1Entry.key)).toBe(true)
     expect(results.getSnapshot().t1.multi?.combineWarnings).toEqual([budgetWarning])
 
-    // #2, #3, #5: CSS compact select padding, .compare-search focus/padding, scoped .multi-target-db, and forced-colors fixes.
+    // #2, #3, #5: CSS compact select padding, scoped .multi-target-db, and forced-colors fixes.
     const rules = stylesheetRules()
     for (const sel of ['.rs-stmt-select', '.rt-stmt-select', '.messages-filter-select']) {
       expect(rules.find(r => r.selector === sel)?.declarations).toEqual(expect.arrayContaining([
@@ -3841,8 +3843,6 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
         { property: 'line-height', value: '20px' }
       ]))
     }
-    expect(rules.find(r => r.selector === '.compare-search')?.declarations).toEqual(expect.arrayContaining([{ property: 'padding', value: '0' }]))
-    expect(rules.find(r => r.selector === '.compare-search:focus-visible')?.declarations).toEqual(expect.arrayContaining([{ property: 'outline', value: 'none' }]))
     expect(rules.find(r => r.selector === '.multi-target-db')).toBeUndefined()
     expect(rules.find(r => r.selector === '.multi-target-row .multi-target-db')).toBeDefined()
     expect(rules.find(r => r.selector === '.multi-target-card .multi-target-db')?.declarations).toEqual(expect.arrayContaining([
@@ -4113,12 +4113,10 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     ]))
     expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector.includes('button.ui-button.cross-engine-view-btn[aria-pressed="true"]:focus-visible'))?.declarations)
       .toEqual(expect.arrayContaining([{ property: 'outline-color', value: 'HighlightText' }]))
-    expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector === '.compare-search-row:focus-within')?.declarations)
-      .toEqual(expect.arrayContaining([{ property: 'border-color', value: 'Highlight' }]))
     for (const sel of ['.multi-target-reconnect', '.multi-target-apply-btn', '.cross-engine-view-btn, .cross-engine-stack-btn']) {
       expect(rules.find(r => r.selector === sel)?.declarations).toEqual(expect.arrayContaining([{ property: 'min-height', value: '0' }]))
     }
-    expect(rules.find(r => r.selector === '.results-search:hover:not(:focus-within, [data-disabled])')).toBeDefined()
+    expect(rules.find(r => r.selector === '.search-field:hover:not(:focus-within, [data-disabled])')).toBeDefined()
   })
 
   it('R15 D4 #1–#5: excludes non-complete/remote sources from combinedTargetCount & stale marking, preserves resultTitle server names, and guards disabled forced-colors/open trigger hover', () => {
@@ -4241,7 +4239,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
       { property: 'outline-offset', value: '-2px' }
     ]))
     expect(rules.find(r => r.selector.includes('.rt-stmt-select:focus-visible'))?.declarations).toEqual(expect.arrayContaining([
-      { property: 'outline-offset', value: '-1px' }
+      { property: 'outline-offset', value: '-2px' }
     ]))
     expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector === 'button.messages-filter-pill[aria-pressed="true"] .messages-filter-err')?.declarations)
       .toEqual(expect.arrayContaining([
@@ -4321,7 +4319,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     // #1, #4, #5: CSS inset focus rings, forced-colors pressed outlines, target chip truncation, and guard button min-height: 0.
     const rules = stylesheetRules()
     expect(rules.find(r => r.selector.includes('.rs-stmt-btn:focus-visible') && r.selector.includes('.messages-filter-pill:focus-visible'))?.declarations)
-      .toEqual(expect.arrayContaining([{ property: 'outline-offset', value: '-1px' }]))
+      .toEqual(expect.arrayContaining([{ property: 'outline-offset', value: '-2px' }]))
     expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector.includes('.rs-stmt-btn[aria-pressed="true"]:focus-visible') && r.selector.includes('.messages-filter-pill[aria-pressed="true"]:focus-visible'))?.declarations)
       .toEqual(expect.arrayContaining([{ property: 'outline-color', value: 'HighlightText' }]))
     expect(rules.find(r => r.selector === '.multi-exec-target-chip')?.declarations).toEqual(expect.arrayContaining([

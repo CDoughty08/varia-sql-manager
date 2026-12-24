@@ -483,7 +483,7 @@ try {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
 
   expect(failures).toEqual([])
-  console.log('SSIS checks passed: Properties from the menu, the palette, Enter and a double-click; sections, facts and lists; tab state; F5; Close cancelling a read; a failed read and Retry from the keyboard; lists as grids copying and saving sensitive values masked; lists at the cap; a deleted object; Dark and Light (artifacts/ssis-project-dark.png, ssis-project-light.png).')
+  console.log('SSIS checks passed: Properties from the menu, the palette, Enter and a double-click; sections, facts and lists; tab state; F5; Close canceling a read; a failed read and Retry from the keyboard; lists as grids copying and saving sensitive values masked; lists at the cap; a deleted object; Dark and Light (artifacts/ssis-project-dark.png, ssis-project-light.png).')
 } catch (error) {
   await page?.screenshot({ path: resolve('artifacts', 'ssis-failure.png') }).catch(() => {})
   throw error

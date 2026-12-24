@@ -19,8 +19,10 @@ import type { SsisSemanticDiffItemDto, SsisSemanticDiffPropertyDto } from '../..
 import { formatDfConnectionManagerId } from '../../../shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto } from '../../../shared/ssis-studio/graph'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import { trapFocus } from '../trap-focus'
 import type { UpstreamColumnOption } from './BlueprintInstantiateModal'
 
@@ -655,7 +657,7 @@ export default function BlueprintUpdateModal({
   )
 
   return (
-    <div className="ssis-bp-backdrop ssis-bp-update-backdrop" onClick={event => { if (event.target === event.currentTarget) close() }}>
+    <div className="ssis-bp-backdrop ssis-bp-update-backdrop" onClick={event => { if (isBackdropPress(event)) close() }}>
       <div
         ref={dialogRef}
         tabIndex={-1}
@@ -818,10 +820,7 @@ export default function BlueprintUpdateModal({
 
           <div className="ssis-bp-update-detail" aria-label="Semantic Diff Preview">
             {!selectedInstance ? (
-              <div className="ssis-bp-update-empty">
-                <Icon name="git-compare" />
-                <span>Select a blueprint instance on the left to inspect its status and Semantic Diff preview.</span>
-              </div>
+              <EmptyState icon="git-compare" title="No instance selected" detail="Select a blueprint instance on the left to see its status and Semantic Diff preview." />
             ) : (
               <>
                 <div className="ssis-bp-update-detail-head">
@@ -1154,15 +1153,6 @@ export default function BlueprintUpdateModal({
               type="button"
               className="ui-button"
               data-control-variant="secondary"
-              disabled={busyApply}
-              onClick={close}
-            >
-              Close
-            </button>
-            <button
-              type="button"
-              className="ui-button"
-              data-control-variant="secondary"
               disabled={busyApply || loadingList || readyOutdatedInstances.length === 0}
               onClick={() => { void handleApplyAllOutdated() }}
             >
@@ -1184,6 +1174,15 @@ export default function BlueprintUpdateModal({
             >
               <Icon name={busyApply ? 'loading' : 'check'} spin={busyApply} />
               <span>{busyApply ? 'Re-applying…' : 'Re-apply Selected Blueprint'}</span>
+            </button>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              disabled={busyApply}
+              onClick={close}
+            >
+              Close
             </button>
           </div>
         </div>

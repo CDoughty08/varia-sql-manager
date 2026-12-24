@@ -361,7 +361,17 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
       onNavigate: () => {},
       onFindReferencesForSymbol: () => {}
     }))
-    expect(refsHtml).toContain('Find All References')
+    expect(refsHtml).toMatch(/role="radiogroup" aria-label="Search mode"/)
+    // Choosing a mode moves nothing in the bar: the control comes first, Find keeps its name, and each mode's filters have the row below.
+    for (const [html, filters] of [[searchHtml, 'Search category filters'], [refsHtml, 'Reference filters']] as const) {
+      const [bar, below] = html.split('</form>') as [string, string]
+      expect(bar).toMatch(/<form[^>]*><div[^>]*role="radiogroup"/)
+      expect(bar).toMatch(/type="submit"[^>]*><span[^>]*><\/span><span>Find<\/span>/)
+      expect(bar).not.toContain('<select')
+      expect(below.startsWith(`<div class="ssis-search-categories" role="group" aria-label="${filters}">`)).toBe(true)
+    }
+    expect(refsHtml.split('</form>')[1]).toContain('aria-label="Reference symbol kind"')
+    expect(refsHtml).toMatch(/data-value="references"[^>]* aria-checked="true"[^>]*>Find All References</)
     expect(refsHtml).toContain('User::BatchId')
     expect(refsHtml).toContain('Expression')
   })

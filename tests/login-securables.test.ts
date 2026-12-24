@@ -351,8 +351,8 @@ describe('Securables page', () => {
     expect(html).toMatch(/role="columnheader">Permission<.*role="columnheader">Grantor<.*>Grant<.*>With Grant<.*>Deny</)
     expect(html).toMatch(/aria-label="Grant VIEW SERVER STATE" checked=""/)
     expect(html).toMatch(/aria-label="Grant CONNECT SQL" aria-describedby="securables-reserved-note" disabled="" checked=""/)
-    expect(html).toMatch(/role="tab"[^>]*>Explicit</)
-    expect(html).not.toMatch(/role="tab"[^>]*disabled=""[^>]*>Effective</)
+    expect(html).toMatch(/role="tab"[^>]*><span[^>]*>Explicit</)
+    expect(html).not.toMatch(/role="tab"[^>]*disabled=""[^>]*><span[^>]*>Effective</)
     // Each cell carries its column; CONNECT SQL's greyed cells and boxes point assistive technology at the reason.
     expect(html).toMatch(/role="gridcell" aria-colindex="1" aria-describedby="securables-reserved-note"><span class="user-mapping-text" title="CONNECT SQL">/)
     expect(html).toMatch(/aria-colindex="5" aria-selected="false" aria-describedby="securables-reserved-note"/)
@@ -362,7 +362,7 @@ describe('Securables page', () => {
   })
   it('greys the Effective tab on New Login and says how to start, with no securable named', () => {
     const model = newModel(), html = render(opened('newLogin', model, newDraft()))
-    expect(html).toMatch(/role="tab"[^>]*disabled=""[^>]*>Effective</)
+    expect(html).toMatch(/role="tab"[^>]*disabled=""[^>]*><span[^>]*>Effective</)
     expect(html).toContain(securablesMessages.noSecurable)
     expect(html).toMatch(/<button type="button">Search…<\/button>/)
     expect(html).toContain('id="securables-permissions-label">Permissions:</p>')

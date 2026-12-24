@@ -124,10 +124,13 @@ export class TestEditor {
   revealedLine?: number
   setPosition(position: { lineNumber: number; column: number }): void { this.position = position }
   revealLineInCenter(line: number): void { this.revealedLine = line }
-  focus(): void { this.focused++ }
+  textFocus = false
+  focus(): void { this.focused++; this.textFocus = true }
+  hasTextFocus(): boolean { return this.textFocus }
   updateOptions(options: Record<string, unknown>): void { this.options.push(options) }
   getModel(): editor.ITextModel | null { return this.model }
-  setModel(model: editor.ITextModel | null): void { this.model = model; this.selection = null; this.viewState = null }
+  /** Like Monaco, keeps the text focus from one model to the next and loses it with none. */
+  setModel(model: editor.ITextModel | null): void { this.model = model; this.selection = null; this.viewState = null; if (!model) this.textFocus = false }
   getSelection() {
     const selection = this.selection
     return selection && { ...selection, isEmpty: () => selection.startLineNumber === selection.endLineNumber && selection.startColumn === selection.endColumn }

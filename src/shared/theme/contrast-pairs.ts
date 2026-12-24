@@ -221,6 +221,14 @@ export const contrastPairs: readonly ContrastPair[] = [
     ]),
   ...text(['resultsGrid.truncationForeground', 'resultsMessages.foreground', 'textPreformat.foreground', 'warningForeground'], panel),
   ...text([...sqlScopes.map(scope => `syntax:${scope}` as const), ...brackets], editor, ['editor.background', 'editor.lineHighlightBackground'], ['editor.background', 'editor.selectionHighlightBackground'], ['editor.background', 'editor.wordHighlightBackground']),
+  // A text comparison: all of the editor's text on the tint of its line and on the added or removed text over it, line
+  // numbers on the tinted margin, and the marks of the overview ruler and of a place where text went in or out.
+  ...(['inserted', 'removed'] as const).flatMap(kind => [
+    ...text([...sqlScopes.map(scope => `syntax:${scope}` as const), ...brackets, 'editor.foreground'], ['editor.background', `diffEditor.${kind}LineBackground`], ['editor.background', `diffEditor.${kind}LineBackground`, `diffEditor.${kind}TextBackground`]),
+    ...text(['editorLineNumber.foreground'], ['editor.background', `diffEditor.${kind}LineBackground`]),
+    ...text(['editorLineNumber.activeForeground'], ['editor.background', 'editor.lineHighlightBackground', `diffEditor.${kind}LineBackground`]),
+    ...graphic([`diffEditorOverview.${kind}Foreground`], editor, ['editor.background', `diffEditor.${kind}LineBackground`, `diffEditor.${kind}TextBackground`])
+  ]),
   // The readability audit: the remaining text each surface draws (styles.css and Monaco's widgets).
   // Title-bar menu labels at rest; a hovered button's text on every surface buttons sit on, banners and the status bar's
   // Script As buttons included.
@@ -306,6 +314,8 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...restingOutline(['button.border'], ...contentSurfaces),
   // Filter chips, off and on; the outline of an on chip marks its state with the fill and the check mark.
   ...text(['chip.foreground'], ...contentSurfaces.map(surface => [...surface, 'chip.background'] as ColorKey[])),
+  // The chosen card of a list of cards in Options and SSIS Studio keeps its title and description colors.
+  ...text(['foreground', 'settings.headerForeground', 'descriptionForeground'], ['editorWidget.background', 'chip.activeBackground']),
   ...text(['chip.activeForeground'], ...contentSurfaces.map(surface => [...surface, 'chip.activeBackground'] as ColorKey[])),
   ...graphic(['chip.activeBorder'], ...contentSurfaces),
   ...text(['button.secondaryHoverForeground'], ...contentSurfaces.map(surface => hovered(...surface))),

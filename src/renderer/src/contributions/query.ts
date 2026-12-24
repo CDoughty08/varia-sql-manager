@@ -18,7 +18,7 @@ export function serverItems(connections: readonly ConnectionInfo[], busy?: (id: 
     }
   })
 }
-const databaseGroups = ['system databases', 'databases', 'database snapshots'] as const
+const databaseGroups = ['System databases', 'Databases', 'Database snapshots'] as const
 /**
  * Database picker rows: system databases, then user databases, then snapshots, each in the server's order. The few
  * system databases come first (Object Explorer also lists them first), so a server with more databases than the picker
@@ -26,7 +26,7 @@ const databaseGroups = ['system databases', 'databases', 'database snapshots'] a
  */
 export function databaseItems(databases: readonly DatabaseInfo[], datasets = false): QuickPickItem[] {
   // A BigQuery query's datasets, with no default dataset first as a choice (the query bar's box offers it too).
-  if (datasets) return [{ id: '', label: noDefaultDataset, icon: 'circle-slash' }, ...databases.map((database): QuickPickItem => ({ id: database.name, label: database.name, icon: 'database', group: 'datasets' }))]
+  if (datasets) return [{ id: '', label: noDefaultDataset, icon: 'circle-slash' }, ...databases.map((database): QuickPickItem => ({ id: database.name, label: database.name, icon: 'database', group: 'Datasets' }))]
   const rank = (database: DatabaseInfo) => database.isSnapshot ? 2 : database.isSystem ? 0 : 1
   return [...databases].sort((a, b) => rank(a) - rank(b)).map(database => ({ id: database.name, label: database.name, icon: 'database', group: databaseGroups[rank(database)] }))
 }
@@ -186,8 +186,8 @@ export function queryContribution(
                     notifications?.notify({
                       severity: 'info',
                       message: bufferEditedDuringFormat || selectionCreatedDuringFormat
-                        ? 'Query execution was cancelled because the query or selection changed while formatting. Review the query and run it again.'
-                        : 'Query execution was cancelled because the connection or database changed while formatting. Review the query and run it again.'
+                        ? 'Query execution was canceled because the query or selection changed while formatting. Review the query and run it again.'
+                        : 'Query execution was canceled because the connection or database changed while formatting. Review the query and run it again.'
                     })
                   }
                   return
@@ -225,7 +225,7 @@ export function queryContribution(
         const status = choice.kind === 'statement' || choice.kind === 'selection' ? choice.status() : undefined
         if (status === 'superseded') return
         if (choice.kind === 'stale' || status === 'stale' || !executesAttached(tab.id)) {
-          notifications?.notify({ severity: 'info', message: 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.' })
+          notifications?.notify({ severity: 'info', message: 'Execute Current Statement was canceled because the query, target or statement settings changed. Review the query and run it again.' })
           return
         }
         if (choice.kind === 'selection') {
@@ -257,7 +257,7 @@ export function queryContribution(
           const model = documents.getModel(tab.id)
           const editor = documents.editorOf?.(tab.id)
           const r = resolved.primaryRange
-          const staleMessage = 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.'
+          const staleMessage = 'Execute Current Statement was canceled because the query, target or statement settings changed. Review the query and run it again.'
           const targetSnap = {
             connectionId: tab.connectionId,
             database: tab.database,
@@ -334,7 +334,7 @@ export function queryContribution(
             if (!nextResolved?.primaryRange || !isMonotonicStatementStart(nextResolved.primaryRange, r)) {
               notifications?.notify({
                 severity: 'warning',
-                message: 'Execute Current Statement was cancelled after formatting because the statement boundary could not be verified safely. Review the query and run it again.'
+                message: 'Execute Current Statement was canceled after formatting because the statement boundary could not be verified safely. Review the query and run it again.'
               })
               return
             }

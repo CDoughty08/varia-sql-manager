@@ -59,7 +59,8 @@ export interface AgentJobTile {
   readonly label: string
   /** Its index in agent.jobs.list's series. */
   readonly series: number
-  readonly tone: 'accent' | 'error' | 'warning' | 'muted'
+  /** Its count's color above zero. Disabled has none: a fainter count would look less than the zeros beside it. */
+  readonly tone?: 'accent' | 'error' | 'warning'
   /** What pressing it applies: its view chip, or (Between retries, which has no chip) a Status value filter. */
   readonly applies: { readonly view: Exclude<AgentJobView, 'all'> } | { readonly status: string }
   /** It counts what Agent is doing now, which no one can read while Agent cannot be used. */
@@ -70,7 +71,7 @@ export const agentJobTiles: readonly AgentJobTile[] = [
   { id: 'running', label: 'Running', series: 0, tone: 'accent', applies: { view: 'running' }, live: true },
   { id: 'failed', label: 'Last run failed', series: 1, tone: 'error', applies: { view: 'failed' }, live: false },
   { id: 'betweenRetries', label: 'Between retries', series: 2, tone: 'warning', applies: { status: statusLabel(3) }, live: true },
-  { id: 'disabled', label: 'Disabled', series: 3, tone: 'muted', applies: { view: 'disabled' }, live: false }
+  { id: 'disabled', label: 'Disabled', series: 3, applies: { view: 'disabled' }, live: false }
 ]
 
 // --- Agent's state ------------------------------------------------------------------------------------------------
@@ -95,19 +96,27 @@ export function agentAvailability(sample: AgentServiceSample | undefined): Agent
   return sample.serviceState === undefined ? 'unknown' : 'xpsOff'
 }
 
-export interface AgentBanner { readonly text: string; readonly start: boolean }
+/** `label` is the few words of a chip, whose popover says `text`. */
+export interface AgentBanner { readonly label: string; readonly text: string; readonly start: boolean }
+/** Where the text shows: beside the job list with its Next Run column, the job history, or the overview's checks. */
+export type AgentBannerSurface = 'jobs' | 'history' | 'overview'
+const stoppedBannerText: Record<AgentBannerSurface, string> = {
+  jobs: 'SQL Server Agent is not running, so no job starts on schedule. Last outcomes are from msdb; Next Run is not current while Agent is stopped.',
+  history: 'SQL Server Agent is not running, so no new job history is written.',
+  overview: 'SQL Server Agent is not running, so no job starts on schedule.'
+}
 /**
- * Job Activity Monitor's warning banner while Agent cannot run jobs (never an error), worded by the service's state; Start
+ * The warning while Agent cannot run jobs (never an error), worded by the service's state and by what the surface shows; Start
  * Agent… only for sysadmin on Windows (the service rules decide, `canStart`) and never for a Disabled service.
  */
-export function agentBanner(availability: AgentAvailability, sample: AgentServiceSample | undefined, canStart: boolean, linux: boolean): AgentBanner | undefined {
+export function agentBanner(availability: AgentAvailability, sample: AgentServiceSample | undefined, canStart: boolean, linux: boolean, surface: AgentBannerSurface = 'jobs'): AgentBanner | undefined {
   const configure = linux ? 'mssql-conf' : 'sp_configure'
   switch (availability) {
     case 'stopped': return sample?.startupType === startupDisabled
-      ? { text: 'SQL Server Agent is not running and its service is Disabled, so it cannot be started from Varia. A Windows administrator sets its startup type in SQL Server Configuration Manager.', start: false }
-      : { text: 'SQL Server Agent is not running, so no job starts on schedule. Last outcomes are from msdb; Next Run is not current while Agent is stopped.', start: canStart }
-    case 'xpsOff': return { text: `The Agent XPs option is 0, so msdb's Agent procedures cannot run while SQL Server Agent is running. A sysadmin turns it on with ${configure}; this view resumes by itself when it is on.`, start: false }
-    case 'unknown': return { text: 'SQL Server Agent is stopped or the Agent XPs option is 0, so job state cannot be read. This login cannot read the service state, so no Start is offered; this view resumes by itself when Agent can be used again.', start: false }
+      ? { label: 'Agent stopped', text: 'SQL Server Agent is not running and its service is Disabled, so it cannot be started from Varia. A Windows administrator sets its startup type in SQL Server Configuration Manager.', start: false }
+      : { label: 'Agent stopped', text: stoppedBannerText[surface], start: canStart }
+    case 'xpsOff': return { label: 'Agent XPs off', text: `The Agent XPs option is 0, so msdb's Agent procedures cannot run while SQL Server Agent is running. A sysadmin turns it on with ${configure}; this view resumes by itself when it is on.`, start: false }
+    case 'unknown': return { label: 'Agent unavailable', text: 'SQL Server Agent is stopped or the Agent XPs option is 0, so job state cannot be read. This login cannot read the service state, so no Start is offered; this view resumes by itself when Agent can be used again.', start: false }
     default: return undefined
   }
 }
@@ -142,9 +151,9 @@ export const agentBulkTitles: { readonly [V in AgentBulkVerb | AgentBulkFormVerb
   stopJob: { button: 'Stop', dialog: 'Stop Jobs', line: 'Stop' },
   enable: { button: 'Enable', dialog: 'Enable Jobs', line: 'Enable' },
   disable: { button: 'Disable', dialog: 'Disable Jobs', line: 'Disable' },
-  changeOwner: { button: 'Change owner…', dialog: 'Change Job Owner', line: 'Change owner' },
-  attachSchedule: { button: 'Attach schedule…', dialog: 'Attach Schedule', line: 'Attach schedule' },
-  changeCategory: { button: 'Change category…', dialog: 'Change Job Category', line: 'Change category' }
+  changeOwner: { button: 'Change Owner…', dialog: 'Change Job Owner', line: 'Change owner' },
+  attachSchedule: { button: 'Attach Schedule…', dialog: 'Attach Schedule', line: 'Attach schedule' },
+  changeCategory: { button: 'Change Category…', dialog: 'Change Job Category', line: 'Change category' }
 }
 /** The most jobs one bulk verb may name: Change category takes every job the list can hold (agentLimits.listRows); the others
  *  agentLimits.startJobs, as they start, stop or rewrite jobs. */
@@ -155,6 +164,12 @@ export function bulkUnavailable(selected: number, verb?: AgentBulkVerb | AgentBu
   if (selected === 0) return 'Select one or more jobs.'
   if (selected > cap) return `Select at most ${cap.toLocaleString('en-US')} jobs: each one is its own request.`
   return undefined
+}
+
+/** The toolbar's count past agentLimits.startJobs (it is known to one past the list's cap), naming the one command that takes so many. */
+export function overCapText(selected: number): string {
+  const count = selected > agentLimits.listRows ? `More than ${agentLimits.listRows.toLocaleString('en-US')}` : selected.toLocaleString('en-US')
+  return `${count} jobs selected: only ${agentBulkTitles.changeCategory.button.replace('…', '')} takes more than ${agentLimits.startJobs.toLocaleString('en-US')}`
 }
 
 // --- The status bar's watched job ---------------------------------------------------------------------------------
@@ -298,16 +313,22 @@ export interface JobActivityCommandEntry {
   readonly menus?: readonly { readonly menu: 'explorer.context' | 'view' | 'agent.jobs.context'; readonly title?: string; readonly group: string; readonly order: number; readonly mnemonic?: string; readonly when?: string }[]
   readonly keybindings?: readonly { readonly key: string; readonly when: string }[]
 }
-const openJobActivity = 'Open Job Activity Monitor first (SQL Server Agent: Job Activity Monitor).'
+/** A verb of the row menu Job Activity Monitor and Fleet Job Activity Monitor share. */
+export const inEitherMonitor = 'backendReady && (activeDocumentIsJobActivity || activeDocumentIsFleetJobActivity)'
+/** F5 in a monitor, away from Object Explorer, an editor and the documents with an F5 of their own (Job History's leaves the Fleet monitor's alone). */
+export const refreshMonitorKey = (monitor: 'activeDocumentIsJobActivity && !activeDocumentIsJobHistory' | 'activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity') => ({
+  key: 'f5', when: `${monitor} && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`
+})
 /**
  * Job Activity Monitor's commands: the
  * monitor on the Agent node's and the Job Activity Monitor node's menus and in the palette, and its Refresh and bulk verbs,
  * which act on the jobs selected in the active monitor.
  */
 export function jobActivityCommandEntries(): { readonly [K in JobActivityCommandId]: JobActivityCommandEntry } {
+  // Every verb runs from either monitor: the Fleet one opens a form in the Job Activity Monitor of the jobs' server.
   const bulk = (verb: AgentBulkVerb | AgentBulkFormVerb, icon: JobActivityCommandEntry['icon'], keywords: readonly string[], row?: { readonly title: string; readonly group: string; readonly order: number; readonly mnemonic: string }): JobActivityCommandEntry => ({
     title: agentBulkTitles[verb].dialog, category: 'SQL Server Agent', icon, keywords: ['agent', 'job', 'jobs', ...keywords],
-    precondition: 'backendReady && activeDocumentIsJobActivity', unavailableHint: 'Select jobs in Job Activity Monitor first.',
+    precondition: inEitherMonitor, unavailableHint: 'Select jobs in Job Activity Monitor first.',
     // AG-10: the list's row menu runs the bar's verb on the selected jobs, in SSMS's words for its Job Activity Monitor menu.
     ...row ? { menus: [{ menu: 'agent.jobs.context' as const, ...row }] } : {}
   })
@@ -321,12 +342,13 @@ export function jobActivityCommandEntries(): { readonly [K in JobActivityCommand
         { menu: 'view', group: '2_monitor', order: 3, mnemonic: 'b' }
       ]
     },
-    // F5 refreshes the active monitor (AG-10), as in SSMS's Job Activity Monitor and Varia's other live documents; Refresh ends the row menu.
+    // F5 refreshes the active monitor (AG-10), as in SSMS's Job Activity Monitor and Varia's other live documents; Refresh ends the row
+    // menu. The Fleet monitor's is agent.refreshFleetJobs (fleet.ts).
     'agent.refreshJobs': {
       title: 'Refresh Jobs', category: 'SQL Server Agent', icon: 'refresh', keywords: ['agent', 'jobs', 'activity', 'reload', 'now'],
-      precondition: 'backendReady && activeDocumentIsJobActivity', unavailableHint: openJobActivity,
-      keybindings: [{ key: 'f5', when: "activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus" }],
-      menus: [{ menu: 'agent.jobs.context', group: '9_view', order: 1, title: 'Refresh', mnemonic: 'f' }]
+      precondition: 'backendReady && activeDocumentIsJobActivity', unavailableHint: 'Open Job Activity Monitor first (SQL Server Agent: Job Activity Monitor).',
+      keybindings: [refreshMonitorKey('activeDocumentIsJobActivity && !activeDocumentIsJobHistory')],
+      menus: [{ menu: 'agent.jobs.context', group: '9_view', order: 1, title: 'Refresh', mnemonic: 'f', when: 'activeDocumentIsJobActivity' }]
     },
     'agent.startJobs': bulk('startJob', 'play', ['start', 'run', 'execute'], { title: 'Start Job', group: '2_run', order: 1, mnemonic: 's' }),
     'agent.stopJobs': bulk('stopJob', 'debug-stop', ['stop', 'cancel'], { title: 'Stop Job', group: '2_run', order: 2, mnemonic: 't' }),
@@ -335,7 +357,7 @@ export function jobActivityCommandEntries(): { readonly [K in JobActivityCommand
     // AG-10: the one job selected in the monitor, scripted as Object Explorer's Script Job as › CREATE To › New Query Editor Window does.
     'agent.scriptJob': {
       title: 'Script Job as CREATE', category: 'SQL Server Agent', icon: 'code', keywords: ['agent', 'job', 'script', 'create', 'sql', 'tsql'],
-      precondition: 'backendReady && activeDocumentIsJobActivity', unavailableHint: 'Select one job in Job Activity Monitor first.',
+      precondition: inEitherMonitor, unavailableHint: 'Select one job in Job Activity Monitor first.',
       menus: [{ menu: 'agent.jobs.context', group: '4_script', order: 1, mnemonic: 'r' }]
     },
     // AG-3b: each asks for its value in the monitor, then sends one request per job.

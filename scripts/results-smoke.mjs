@@ -9,11 +9,11 @@ import { basename, join, resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import { connectLive, liveColumns, liveRow, liveRowsSql } from './fixtures/live-rows.mjs'
 import { checkClientStatistics } from './fixtures/client-statistics.mjs'
-import { enlargeOutput, pinStackedResults, sizeResultStack } from './fixtures/results-pane.mjs'
+import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, inactiveGridState, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
-  jobProgress, kindIcon, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
+  jobProgress, kindIcon, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
@@ -27,9 +27,9 @@ const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profi
 delete env.ELECTRON_RUN_AS_NODE
 const linux = process.platform === 'linux', eol = process.platform === 'win32' ? '\r\n' : '\n'
 // Renderer tasks in the measured segments, from a trace of the renderer's main thread: none with 50 ms of CPU time on
-// Linux (100 ms elsewhere), and none of 250 ms by the clock; a segment over either runs once more before it fails. A
-// shared machine stretches short tasks by the clock (a 36 ms task had 7 ms of CPU time), which made clock-only limits
-// flaky; the CPU time is what the grid itself spends.
+// Linux (100 ms elsewhere; up to twice that on a slow runner, where a segment says so in plain blocks), and none of 250 ms
+// by the clock; a segment over either runs once more before it fails. A shared machine stretches short tasks by the clock
+// (a 36 ms task had 7 ms of CPU time), which made clock-only limits flaky; the CPU time is what the grid itself spends.
 const cpuLimit = linux ? 50 : 100, clockLimit = 250
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
 if (process.env.VARIA_TEST_SQL_SERVER && liveUser && process.env.VARIA_TEST_SQL_PASSWORD === undefined) throw new Error('VARIA_TEST_SQL_PASSWORD is required when VARIA_TEST_SQL_USER is set.')
@@ -131,7 +131,11 @@ const loadingInView = (name = 'Result 1') => grid(name).evaluate((root, gridPart
   }).length
 }, gridPart)
 let tracer
-/** Traces the renderer from now on; the returned function stops and gives each main-thread task's clock and CPU ms. */
+/**
+ * Traces the renderer from now on; the returned function stops and gives the main thread's `tasks` (clock and CPU ms, and
+ * what each did), the CPU ms its animation frames took after the page's last `console.timeStamp(mark)` (`framesAfter`), and
+ * the CPU ms between each `mark` and the next `mark end` (`spans`).
+ */
 async function startTrace() {
   if (tracer?.page !== page) tracer = { page, cdp: await page.context().newCDPSession(page) }
   const { cdp } = tracer, events = []
@@ -139,7 +143,7 @@ async function startTrace() {
   cdp.on('Tracing.dataCollected', collect)
   const complete = new Promise(done => cdp.once('Tracing.tracingComplete', done))
   // DevTools' timeline category names the main thread's tasks RunTask, with their thread (CPU) time.
-  await cdp.send('Tracing.start', { traceConfig: { includedCategories: ['toplevel', 'disabled-by-default-devtools.timeline'] }, transferMode: 'ReportEvents' })
+  await cdp.send('Tracing.start', { traceConfig: { includedCategories: ['toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline'] }, transferMode: 'ReportEvents' })
   return async () => {
     await cdp.send('Tracing.end')
     await complete
@@ -150,22 +154,46 @@ async function startTrace() {
     const main = threads.map(tasks).sort((a, b) => b.length - a.length)[0] ?? []
     // A segment runs thousands of tasks: none would mean the trace missed the page, not that the page was idle.
     if (main.length === 0) throw new Error('The trace holds no tasks of the renderer\'s main thread.')
-    return main.map(event => ({ clock: event.dur / 1000, cpu: (event.tdur ?? event.dur) / 1000 }))
+    const { pid, tid } = main[0]
+    // What a task did: the longest of the timeline's own events in it ("EventDispatch keydown", "FireAnimationFrame", "MajorGC").
+    const did = task => {
+      const inside = events.filter(event => event.ph === 'X' && event.pid === pid && event.tid === tid && event.name !== 'RunTask' && event.cat?.includes('devtools.timeline') && event.ts >= task.ts && event.ts + event.dur <= task.ts + task.dur)
+      const longest = inside.sort((a, b) => b.dur - a.dur)[0]
+      return longest ? [longest.name, longest.args?.data?.type].filter(Boolean).join(' ') : 'nothing traced'
+    }
+    const inThread = events.filter(event => event.pid === pid && event.tid === tid).sort((a, b) => a.ts - b.ts)
+    const marks = name => inThread.filter(event => event.name === 'TimeStamp' && event.args?.data?.message === name)
+    return {
+      tasks: main.map(event => ({ clock: event.dur / 1000, cpu: (event.tdur ?? event.dur) / 1000, did: () => did(event) })),
+      framesAfter: mark => {
+        const from = marks(mark).at(-1).ts
+        return inThread.filter(event => event.ph === 'X' && event.name === 'FireAnimationFrame' && event.ts >= from).reduce((sum, event) => sum + (event.tdur ?? event.dur) / 1000, 0)
+      },
+      spans: mark => { const ends = marks(`${mark} end`); return marks(mark).map((start, index) => (ends[index].tts - start.tts) / 1000) }
+    }
   }
 }
 /**
  * Runs `segment` with the renderer traced; a segment over a limit runs once more before it fails. `over` names a
- * segment's own timing limit it went over (its frames' p95, say), or returns '': it gets the same second run.
+ * segment's own timing limit it went over (its frames' p95, say) from its trace, or returns '': it gets the same second
+ * run. `blocks` lets a task have that many plain blocks of CPU time on a runner so slow that they take longer than the CPU
+ * limit, up to twice the limit.
  */
-async function measured(name, segment, over = () => '') {
+async function measured(name, segment, over = () => '', blocks = 0) {
   for (let attempt = 1; ; attempt++) {
     const stop = await startTrace()
     await segment()
-    const tasks = await stop(), long = tasks.filter(task => task.clock >= 50 || task.cpu >= 50)
-    const shown = JSON.stringify(long.map(task => `${Math.round(task.clock)}/${Math.round(task.cpu)}`))
+    const trace = await stop(), { tasks } = trace, long = tasks.filter(task => task.clock >= 50 || task.cpu >= 50)
+    const shown = JSON.stringify(long.map(task => `${Math.round(task.clock)}/${Math.round(task.cpu)} ${task.did()}`))
     console.log(`Results ${name}: of ${tasks.length} tasks, those of 50 ms by the clock / of CPU time: ${shown} (attempt ${attempt}).`)
-    const exceeded = long.some(task => task.cpu >= cpuLimit || task.clock >= clockLimit)
-      ? `renderer tasks ${shown} (limits ${cpuLimit} ms of CPU time, ${clockLimit} ms by the clock)` : await over()
+    let cpu = cpuLimit
+    if (blocks && long.some(task => task.cpu >= cpuLimit)) {
+      const plain = await plainBlock()
+      cpu = Math.round(Math.min(2 * cpuLimit, Math.max(cpuLimit, blocks * plain)))
+      console.log(`Results ${name}: a plain block takes ${plain.toFixed(2)} ms of CPU time here, so a task may take ${cpu} ms.`)
+    }
+    const exceeded = long.some(task => task.cpu >= cpu || task.clock >= clockLimit)
+      ? `renderer tasks ${shown} (limits ${cpu} ms of CPU time, ${clockLimit} ms by the clock)` : await over(trace)
     if (!exceeded) return
     if (attempt === 2) throw new Error(`${name}: ${exceeded}`)
     console.log(`Results ${name}: ${exceeded}; running it once more.`)
@@ -173,6 +201,38 @@ async function measured(name, segment, over = () => '') {
 }
 /** `over` for `measured`: the frames' p95 when it is over `limit` ms on Linux, where the limits apply. */
 const framesOver = (frames, limit) => linux && p95(frames) > limit ? `frames p95 ${p95(frames).toFixed(2)} ms (limit ${limit} ms)` : ''
+/**
+ * The median CPU ms this page takes to build and lay out a plain block of 800 cells: fixed work of the kind the grid and the
+ * editor do, which no product code can slow. A limit in ms fails on a slow runner; one in plain blocks holds on all of them.
+ */
+async function plainBlock() {
+  const stop = await startTrace()
+  await page.evaluate(async () => {
+    for (let round = 0; round < 15; round++) {
+      await new Promise(done => setTimeout(done))
+      console.timeStamp('plain block')
+      const block = document.createElement('div')
+      block.style.cssText = 'position: fixed; left: -5000px; top: 0; width: 2000px; height: 800px'
+      for (let row = 0; row < 40; row++) {
+        const line = block.appendChild(document.createElement('div'))
+        line.style.cssText = `position: absolute; top: ${row * 20}px; width: 2000px; height: 20px`
+        for (let column = 0; column < 20; column++) {
+          const item = line.appendChild(document.createElement('div'))
+          item.style.cssText = `position: absolute; left: ${column * 100}px; width: 100px; height: 20px; overflow: hidden`
+          item.textContent = `${round} ${row} ${column}`
+        }
+      }
+      document.body.append(block)
+      block.getBoundingClientRect()
+      console.timeStamp('plain block end')
+      block.remove()
+    }
+  })
+  const median = (await stop()).spans('plain block').sort((a, b) => a - b)[7]
+  // Every comparison with NaN passes.
+  if (!(median > 0)) throw new Error('The trace holds no CPU time for the plain block.')
+  return median
+}
 /** A theme token's color as computed styles report it, for comparison with an element's computed color. */
 const tokenColor = name => page.evaluate(value => {
   const probe = document.createElement('div')
@@ -338,12 +398,17 @@ try {
   // A sticky element inside a pooled row makes every row slot a composited layer, which made scroll bar jumps long tasks.
   const stickyInRows = () => grid().evaluate((root, row) => [...root.querySelectorAll(`${row}, ${row} *`)].filter(item => getComputedStyle(item).position === 'sticky').length, gridPart.row)
   const last = shapes.X1.row(0)[299]
-  for (const cap of [undefined, 50_000]) {
+  // The limits are on the frames' total CPU time, in plain blocks: the slowest of a dozen frames varies twofold from run to
+  // run, and time by the clock grows on a busy runner. On a quiet, a busy, a two-core and a half-speed machine, healthy runs
+  // took 1.8 to 3.9 with native scrolling and 2.1 to 7 with virtual (mostly 4 to 5.7); one forced layout for each row drawn
+  // takes 14 and 20 at the least.
+  for (const [cap, limit] of [[undefined, 6], [50_000, 9]]) {
+    let block = await plainBlock(), plain, drawn
     await page.evaluate(value => window.__variaGrid.setScrollCap(value), cap)
     await measured(`300 columns (${cap ? 'virtual' : 'native'})`, async () => {
       await run('-- varia-fake: sets=X1*5000')
       await cell(0, 0).click()
-      await page.evaluate(() => window.__variaGrid.reset())
+      await page.evaluate(() => { window.__variaGrid.reset(); console.timeStamp('wide grid') })
       await page.keyboard.press('End')
       await expect.poll(async () => (await active()).text).toBe(last)
       expect(await active()).toMatchObject({ row: 0, column: 299 })
@@ -360,9 +425,16 @@ try {
       await expect.poll(loadingInView).toBe(0)
       expect(await rowHeaderAtLeft()).toBe(true)
       expect(await stickyInRows()).toBe(0)
-    }, async () => framesOver((await stats()).frames, 16))
+    }, async trace => {
+      // A block timed on each side of the segment follows a runner whose speed changes under it.
+      const after = await plainBlock()
+      plain = (block + after) / 2
+      block = after
+      drawn = trace.framesAfter('wide grid') / plain
+      return linux && drawn > limit ? `frames took ${drawn.toFixed(2)} plain blocks of ${plain.toFixed(2)} ms (limit ${limit})` : ''
+    })
     const wide = await stats()
-    console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}.`)
+    console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}, all of them ${drawn.toFixed(2)} plain blocks of ${plain.toFixed(2)} ms.`)
     expect(wide.nodes).toBeLessThanOrEqual(4000)
   }
   await page.evaluate(() => window.__variaGrid.setScrollCap())
@@ -558,7 +630,7 @@ try {
   await expect.poll(async () => (await heights())[1]).toBeGreaterThan(before)
   // Beside a collapsed set the splitter only divides: it has no value, takes no focus, and a drag moves nothing.
   await expect(resultSplitters(page)).toHaveCount(0)
-  const divider = outputPane(page).getByRole('separator')
+  const divider = outputPane(page).locator(part.resultStack).getByRole('separator')
   await expect(divider).toHaveCount(1)
   await expect(divider).not.toHaveAttribute('tabindex', /./)
   const collapsedHeights = await heights(), line = await divider.boundingBox()
@@ -693,7 +765,7 @@ try {
   await planViewer(page).getByRole('searchbox', { name: 'Find plan operators' }).fill('Customers')
   await expect(planViewer(page).getByRole('treeitem')).toHaveCount(1)
   await planViewer(page).getByRole('searchbox', { name: 'Find plan operators' }).fill('')
-  const planZoom = planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })
+  const planZoom = planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true })
   await planZoom.click()
   await expect(planZoom).toHaveText('100%')
   const touch = await page.context().newCDPSession(page)
@@ -729,32 +801,32 @@ try {
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
   await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).click()
-  await planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true }).click()
-  await planViewer(page).getByRole('button', { name: 'Zoom in plan', exact: true }).click()
-  const documentZoom = await planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true }).innerText()
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
-  await page.getByRole('button', { name: 'Graph', exact: true }).click()
+  await planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true }).click()
+  await planViewer(page).getByRole('button', { name: 'Zoom in', exact: true }).click()
+  const documentZoom = await planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true }).innerText()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'Graph', exact: true }).click()
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
   await expect(planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' })).toHaveAttribute('aria-selected', 'true')
-  await expect(planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })).toHaveText(documentZoom)
+  await expect(planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(documentZoom)
   await page.emulateMedia({ forcedColors: 'active' })
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
-  await page.getByRole('button', { name: 'Graph', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'Graph', exact: true }).click()
   await expect(planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' })).toBeVisible()
   await expect(planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' })).toHaveAttribute('aria-selected', 'true')
   await expect(planViewer(page).getByRole('region', { name: 'Query plan canvas', exact: true, includeHidden: true }).locator('canvas')).toHaveCount(0)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
   await page.emulateMedia({ forcedColors: 'none' })
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
-  await expect(planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })).toHaveText(documentZoom)
+  await expect(planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(documentZoom)
   await queryTabs().first().click()
   await queryTabs().filter({ hasText: 'ExecutionPlan1.sqlplan' }).click()
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   await textbox().focus(); await page.keyboard.press('Control+End'); await page.keyboard.insertText('\n<!-- edited while XML is shown -->')
-  await page.getByRole('button', { name: 'Graph', exact: true }).click()
+  await page.getByRole('radio', { name: 'Graph', exact: true }).click()
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   await expect.poll(planParseCalls).toBe(parsesBeforePlan + 3)
   await page.keyboard.press('Control+W')
@@ -801,7 +873,82 @@ try {
   await enlargeOutput(page)
   console.log('Results checks: at the default split the Messages strip yields to the grids and shows the first error in its line.')
 
-  // 4d. Discard results after execution: while it is on the status bar says so, and its item opens Options on the setting.
+  // 4d. The divider over an open strip: it takes no room, resizes the strip past the 40 % it takes by itself while the grid
+  // keeps its header and four rows, and gives the height back to the strip on a double-click. The height stays with the
+  // query through closing the strip, other views, reruns and a pane too short for it.
+  {
+    const strip = async () => (await stripSize(page)).strip
+    const longLog = '-- varia-fake: sets=N1*50 messages=40'
+    await run(longLog)
+    await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
+    const automatic = await strip()
+    expect((await stripValues(page)).now).toBe(automatic)
+    expect(await messagesStrip(page).evaluate(line => line.offsetTop)).toBe(0)
+    // The divider's 1 px line covers the strip's top border: its 5 px start 2 px above it.
+    expect(await messagesSash(page).evaluate(sash => sash.getBoundingClientRect().top - sash.parentElement.getBoundingClientRect().top)).toBeCloseTo(-2, 1)
+    const logLines = () => messageLines(page).evaluateAll(lines => lines.filter(line => line.textContent.trim()).length)
+    const fewLines = await logLines()
+    await dragStrip(page, 2000)
+    const tall = await stripValues(page)
+    expect(tall.now).toBe(tall.max)
+    expect(tall.now).toBeGreaterThan((await stripSize(page)).view * 0.4 + 16)
+    await expect.poll(() => rowsShown()).toBeGreaterThanOrEqual(4)
+    expect(await inView(messagesStrip(page))).toBe(true)
+    await expect.poll(logLines).toBeGreaterThan(fewLines)
+    await messagesSash(page).focus()
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(strip).toBe(tall.now - 16)
+    await page.keyboard.press('Shift+ArrowDown')
+    await expect.poll(strip).toBe(tall.now - 64)
+    const chosen = await strip()
+    await messagesStrip(page).click()
+    await expect(messagesSash(page)).toHaveCount(0)
+    await expect.poll(strip).toBeLessThan(tall.min)
+    await messagesStrip(page).click()
+    await expect.poll(strip).toBe(chosen)
+    await outputTab(/^Messages/).click()
+    await outputTab(/^Results/).click()
+    await expect.poll(strip).toBe(chosen)
+    await run(longLog)
+    await expect.poll(strip).toBe(chosen)
+    for (const scheme of ['dark', 'light']) {
+      await page.emulateMedia({ colorScheme: scheme, forcedColors: scheme === 'light' ? 'active' : null })
+      await messagesSash(page).focus()
+      await page.screenshot({ path: resolve('artifacts', `results-strip-${scheme === 'light' ? 'contrast' : 'focus'}.png`) })
+    }
+    // High contrast draws the divider in the system's colours.
+    expect(await messagesSash(page).evaluate(sash => getComputedStyle(sash, '::after').backgroundColor)).toBe(await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement('i'))
+      probe.style.cssText = 'forced-color-adjust: none; color: Highlight'
+      const color = getComputedStyle(probe).color
+      probe.remove()
+      return color
+    }))
+    await page.emulateMedia({ colorScheme: null, forcedColors: null })
+    // A pane with less room shows less of it, still over a usable grid, and gives the height back with the room.
+    // This much still fits the grid and a few lines: in less, a strip the user did not open in this run closes.
+    await sizeOutput(page, 336)
+    await expect.poll(strip).toBeLessThan(chosen)
+    await stripValues(page)
+    await expect.poll(() => rowsShown()).toBeGreaterThanOrEqual(4)
+    await enlargeOutput(page)
+    await expect.poll(strip).toBe(chosen)
+    // Several results: the stack may shrink to its tallest set and scroll to the others.
+    await run('-- varia-fake: sets=N1*50,N1*50,N1*50 messages=40')
+    if (await messagesStrip(page).getAttribute('aria-expanded') === 'false') await messagesStrip(page).click()
+    await dragStrip(page, 2000)
+    await stripValues(page)
+    await expect.poll(() => rowsShown()).toBeGreaterThanOrEqual(4)
+    await messagesSash(page).dblclick()
+    await expect.poll(strip).toBe(automatic)
+    await stripValues(page)
+    // Later runs start with it closed again, as before this step.
+    await messagesStrip(page).click()
+    await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'false')
+    console.log('Results checks: the divider over the Messages strip resizes it by pointer and keyboard, keeps the grid usable, and its height stays with the query.')
+  }
+
+  // 4e. Discard results after execution: while it is on the status bar says so, and its item opens Options on the setting.
   // A run keeps no set, and the Results view says why, with the one step that turns it off; the next run keeps its rows.
   const discardItem = () => statusBar(page).getByRole('button', { name: 'Results discarded', exact: true })
   await expect(discardItem()).toHaveCount(0)
@@ -1127,7 +1274,7 @@ try {
   await expect(outputProgress(page)).toHaveCount(0)
   await grid().focus()
   await page.keyboard.press('Escape')
-  await expect(notice).toHaveText('Saving was cancelled. The file was not written.')
+  await expect(notice).toHaveText('Saving was canceled. The file was not written.')
   await expect.poll(files).toEqual(['result2.csv', 'totals1.csv', 'w1.csv', 'w1.json', 'w1.txt'])
   // Running the query again releases the result. The save keeps its progress strip, but its outcome belongs to the old run.
   const toast = toasts(page)
@@ -1579,7 +1726,7 @@ try {
   expect(await editorLanguage()).toBe('xml')
   await expect(queryStatus(page)).toHaveText('Execution plan')
   await expect(kindIcon(activeDocument(page), 'Execution plan')).toHaveAttribute('data-icon', 'execution-plan')
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   expect(await editorText()).toContain('SELECT SUM(Amount)')
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
@@ -1607,7 +1754,7 @@ try {
   await planViewer(page).getByRole('combobox', { name: 'Plan XML source' }).selectOption({ label: 'Plan 2 · Batch 2' })
   await planViewer(page).getByRole('button', { name: 'Open plan document', exact: true }).click()
   await expect(valueTab('ExecutionPlan4.sqlplan')).toHaveAttribute('aria-selected', 'true')
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   expect(await editorText()).toContain('<unavailable-plan')
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
@@ -1644,7 +1791,7 @@ try {
   await expect(planStatement.locator('option:checked')).toHaveText(/^5\. Est\. 31% of batch · SELECT SUM/)
   await expect(planStatement.getByRole('option').first()).toHaveText('1. Est. 31% of batch · SELECT · Batch 1, repetition 2')
   await planViewer(page).getByRole('button', { name: 'Open plan document', exact: true }).click()
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   expect(await editorText()).toContain('dbo.PickedPlan')
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
@@ -1666,7 +1813,9 @@ try {
   expect((await editorText()).startsWith('{\n  "items": [\n    {\n      "id": 1,\n      "name": "Item 1",\n')).toBe(true)
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
-  // A 2 MB XML value (about 2.9 million characters formatted) fills in a chunk a frame without blocking the window.
+  // A 2 MB XML value (about 2.9 million characters formatted) fills in a chunk a frame without blocking the window. Closing
+  // it draws the query's tab again in one task, whatever the value's size. That task takes 5 to 10 plain blocks, which came to
+  // 75 ms on a slow runner.
   const items = shapes.L1.row(2)[1].split('<item ').length - 1
   let opened = 0
   await measured('opening a 2 MB value', async () => {
@@ -1678,7 +1827,7 @@ try {
     await expect(unsavedMark(activeDocument(page))).toHaveCount(0)
     await page.keyboard.press('Control+W')
     await expect(queryTabs()).toHaveCount(1)
-  })
+  }, undefined, 12)
   await cellPreview(page).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
   await expect(cellPreview(page)).toHaveCount(0)
   expect(await calls('query.session.close')).toBe(sessionCloses)
@@ -1850,7 +1999,7 @@ try {
   await page.keyboard.press('Tab')
   await expect(stopQuery).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(status()).toContainText(/^Cancelled · /)
+  await expect(status()).toContainText(/^Canceled · /)
   await expect(stopQuery).toHaveCount(0)
   await expect(grid()).toBeFocused()
   await run('-- varia-fake: sets=W1*100 truncated=rowLimit hold', { running: true })
@@ -2172,9 +2321,7 @@ try {
   // The width is one for both sides, and the panel kept its cards through the move.
   await expect(sash).toHaveAttribute('aria-valuenow', '316')
   await expect(columnProfile(page)).toContainText('100 rows')
-  // Remembered: closed and opened again, it has the width (a width still waiting to be saved when it closes is saved then,
-  // tests/column-profile-panel.test.ts); a double-click on the sash
-  // goes back to 300 px, so later steps see the default.
+  // The query keeps the width when the panel closes. Double-clicking the sash restores the Options default.
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
   await show('Profile').click()
@@ -2947,7 +3094,7 @@ try {
   // Cancellation returns focus to the grid. Reopen its progress details to inspect the final notice.
   await openOutputProgress(page)
   await expect(sorting).toHaveCount(0)
-  await expect(operationNotice(page)).toHaveText('Sort cancelled. The grid kept its previous order.')
+  await expect(operationNotice(page)).toHaveText('Sort canceled. The grid kept its previous order.')
   await page.keyboard.press('Escape')
   await expect(numericHeader).not.toHaveAttribute('aria-sort', /./)
   await resizeNumeric(-112)
@@ -3715,7 +3862,7 @@ try {
   await expect(outputTab(/^Results/)).toBeFocused()
   await expect(showOutput(page)).toHaveCount(0)
   await queryBarButton(page, 'Cancel').click()
-  await expect(status()).toContainText(/^Cancelled · /)
+  await expect(status()).toContainText(/^Canceled · /)
   await outputTab(/^Results/).click()
   await expect(strip()).toContainText('This result is incomplete')
   // A grid holds only its rows: the strip (a status, here with no Retry) is outside the table structure.
@@ -3881,7 +4028,7 @@ try {
     await expect(status()).toContainText(/^Executing · /)
     await page.screenshot({ path: resolve('artifacts', 'results-live.png') })
     await queryBarButton(page, 'Cancel').click()
-    await expect(status()).toContainText(/^Cancelled · /, { timeout: 30000 })
+    await expect(status()).toContainText(/^Canceled · /, { timeout: 30000 })
     await outputTab(/^Results/).click()
     await expect(grid()).toHaveAttribute('aria-label', 'Result 1 of 1, 1,000,000 rows, 8 columns')
     await cell(0, 0).click()

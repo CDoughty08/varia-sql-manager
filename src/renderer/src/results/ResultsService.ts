@@ -13,6 +13,7 @@ import { MessagesViewState } from './messages-view-state'
 import { cellPreviewRequests } from './cell-preview'
 import { CellPreviews } from './CellPreviews'
 import { kindInfo } from '../documents'
+import type { QueryOutputService } from '../services/query-output'
 import type { DocumentService, TextDocument } from '../services/documents'
 import type { DistinctList, ResultClient, ResultHandle, ResultView } from './ResultClient'
 import type { ResultKey } from './worker-protocol'
@@ -397,7 +398,9 @@ export interface TabResults {
 /** One grid's view, outside React and never in a snapshot: it survives tab switches, Ctrl+R and unmounting. */
 export interface GridViewState {
   topRow: number; virtualTop: number; scrollLeft: number; widths?: Float64Array
-  userSized?: Set<number>; sized: boolean; selection?: GridSelection
+  userSized?: Set<number>; sized: boolean;
+  /** The width the values of the column that fills the grid (`fillColumn`) ask for, which it never goes under. */
+  fillBase?: number; selection?: GridSelection
   /** Opt-in for this comparison's statistics. A replacement result starts without it. */
   profileStatistics?: boolean
   /** A follow-tail grid (a live log): whether its last frame showed the last row. A grid built over a state with false
@@ -595,7 +598,7 @@ const isExpiredError = (error: unknown): boolean => (error as { code?: unknown }
 const sampleFull = `These results already show ${resultLimits.sets.toLocaleString('en-US')} sets, so no sample can be added. Close some results first.`
 // A view built while rows still arrived whose rebuild from every row was cancelled: nothing builds it again by itself.
 const partialView = 'The grid is sorted or filtered over only the rows that had arrived. Sort or filter it again to include every row, then save.'
-const saveCancelled = 'Saving was cancelled. The file was not written.'
+const saveCancelled = 'Saving was canceled. The file was not written.'
 /** Main's and the backend's own sentences for a save; anything else is prefixed. */
 const saveSentences: ReadonlySet<string> = new Set<ErrorCode>(['EXPORT_FAILED', 'JOB_BUSY', 'RESULT_OPEN', 'RESULT_UNAVAILABLE', 'RESULT_NOT_FOUND', 'REMOTE_RESULT'])
 const excelWindowedReason = 'Excel export requires results to be loaded in memory. Use Load into Memory or Save Results As (CSV/TSV/JSON) for windowed BigQuery results.'
@@ -684,7 +687,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   private readonly retainedPlans?: RetainedPlansService
   /** Sort, filter and value lists of results windowed in BigQuery (remote-views.ts); without it they are refused. */
   private readonly remote?: RemoteViews
-  /** How text columns sort (queryResults.grid.sortText). */
+  private readonly output?: Pick<QueryOutputService, 'get'>
+  /** Default sort mode for queries without an explicit choice. */
   private readonly sortText: () => ViewSortMode
   /** Current results grid layout (queryResults.grid.layout), for layout-aware `steppable` counts. */
   private readonly layout?: () => 'stacked' | 'tabs'
@@ -762,6 +766,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   constructor(o: {
     client: Pick<ResultClient, 'open' | 'onQueryEvent' | 'applySummary' | 'release' | 'onGeneration'> & Partial<Pick<ResultClient, 'combine'>>; api: Pick<VariaApi, 'copyResults' | 'saveResults' | 'cancelResultsJob' | 'onResultsJob'> & Partial<Pick<VariaApi, 'remoteQuery' | 'cancel'>>; events: EventBus
     documents?: Pick<DocumentService, 'openText'>; frame?: (callback: () => void) => void; timers?: Timers; now?: () => number; newId?: () => string; retainedPlans?: RetainedPlansService
+    output?: Pick<QueryOutputService, 'get'>
     sortText?: () => ViewSortMode
     remote?: RemoteViews
     /** Result memory's latest report (MemoryUsageService): Load into memory is offered only while a windowed result's
@@ -773,7 +778,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     layout?: () => 'stacked' | 'tabs'
     /** Calls the listener when settings change so `steppable` updates when the layout toggles. Returns the unsubscribe. */
     onLayoutChange?: (listener: () => void) => () => void
-    /** The window-wide Cell Preview setting, including changes while no drawer is mounted. */
+    /** A hidden drawer can still own a pin. Follow Options until its query explicitly opens or closes it. */
     cellPreview?: { get(): boolean; subscribe(listener: () => void): () => void }
   }) {
     super({})
@@ -783,26 +788,32 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.documents = o.documents
     this.retainedPlans = o.retainedPlans
     this.remote = o.remote
+    this.output = o.output
     this.sortText = o.sortText ?? (() => 'value')
     this.layout = o.layout
     this.memory = o.memory
     let sortText = this.sortText()
-    if (o.onSortTextChange) this.subscriptions.push(o.onSortTextChange(() => { const next = this.sortText(); if (next !== sortText) { sortText = next; this.resort() } }))
+    if (o.onSortTextChange) this.subscriptions.push(o.onSortTextChange(() => {
+      const next = this.sortText()
+      if (next === sortText) return
+      sortText = next
+      for (const id of this.runs.keys()) if (this.output?.get(id).grid?.sortText === undefined) this.resort(id)
+    }))
     let currentLayout = this.layout?.()
     if (o.onLayoutChange) this.subscriptions.push(o.onLayoutChange(() => { const next = this.layout?.(); if (next !== currentLayout) { currentLayout = next; this.updateContext() } }))
     const { cellPreview } = o
-    let previewOpen = cellPreview?.get() ?? true
+    let previewDefault = cellPreview?.get() ?? true
+    const previewOpen = (tabId: string) => this.output?.get(tabId).grid?.cellPreview ?? previewDefault
     this.previews = new CellPreviews((tabId, queryId, entry) => {
       const run = this.runs.get(tabId)
-      if (this.disposed || !previewOpen || !run || run.queryId !== queryId || run.status === 'closed' || run.status === 'lost') return
+      if (this.disposed || !previewOpen(tabId) || !run || run.queryId !== queryId || run.status === 'closed' || run.status === 'lost') return
       return run.entries.get(entry)?.handle
     })
     if (cellPreview) this.subscriptions.push(cellPreview.subscribe(() => {
       const next = cellPreview.get()
-      if (next === previewOpen) return
-      previewOpen = next
-      // An explicit request can be waiting for the drawer to open.
-      if (!previewOpen) this.resetPreviews()
+      if (next === previewDefault) return
+      previewDefault = next
+      if (!next) for (const id of this.runs.keys()) if (!previewOpen(id)) this.clearPreview(id)
     }))
     this.frame = o.frame ?? (callback => requestFrame(callback))
     this.timers = o.timers ?? browserTimers
@@ -814,7 +825,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const generations = this.client.onGeneration(generation => {
       // The first generation announcement may arrive after a result of that generation has opened.
       for (const [tabId, run] of this.runs) {
-        if (run.sets.some(entry => entry.handle.key.generation !== generation)) this.resetPreviews(tabId)
+        if (run.sets.some(entry => entry.handle.key.generation !== generation)) this.clearPreview(tabId)
       }
       this.updateContext()
       this.updateTurned()
@@ -1071,7 +1082,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       if (end.messages?.length) run.messages = [...run.messages, ...end.messages].slice(-resultLimits.messages)
       else run.messages = [...run.messages, { text: run.error, kind: 'error' as const }].slice(-resultLimits.messages)
     }
-    if (run.status === 'lost') this.resetPreviews(tabId)
+    if (run.status === 'lost') this.clearPreview(tabId)
     if (end.notice) run.notices = [{ text: end.notice, kind: 'info' }]
     run.endedAt = this.now()
     this.openStripFor(run, run.messages)
@@ -2804,13 +2815,16 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (run && set && sort?.filters.length && !this.heldOff(tabId, set.key)) this.applyView(tabId, run, set.key, sort.keys, [], 'filter')
   }
 
-  /** The text sort mode changed: every grid sorted by a column the mode orders (text, xml, json, binary) sorts again. */
-  resort(): void {
-    for (const [tabId, run] of this.runs) for (const [index, sort] of run.sorts) {
-      const columns = run.entries.get(index)?.descriptor.columns
-      // BigQuery orders text one way: its views do not depend on the mode, and sorting again would bill a query.
-      const handle = run.entries.get(index)?.handle
-      if (columns && !(handle && isRemoteHandle(handle)) && sort.keys.some(key => columns[key.column] && lengthSortable(columns[key.column]))) this.applySort(tabId, run, index, sort.keys)
+  /** Reapply this query's sorts when its text mode changes. */
+  resort(tabId: string): void {
+    const run = this.runs.get(tabId)
+    if (!run) return
+    for (const [index, sort] of run.sorts) {
+      const entry = run.entries.get(index)
+      // BigQuery orders text one way. Sorting a remote view again would bill a query.
+      if (!entry || entry.handle && isRemoteHandle(entry.handle)) continue
+      const { columns } = entry.descriptor
+      if (sort.keys.some(key => columns[key.column] && lengthSortable(columns[key.column]))) this.applySort(tabId, run, index, sort.keys)
     }
   }
 
@@ -2908,7 +2922,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.disposed = true
     this.panelRequests.dispose()
     for (const unsubscribe of this.subscriptions) unsubscribe()
-    this.resetPreviews()
+    cellPreviewRequests.clearAll()
+    this.previews.reset()
     for (const tabId of [...this.runs.keys()]) this.disposeRun(tabId)
     for (const save of this.saves.values()) this.cancelRunning(save)
     for (const timer of [...this.announcements.values(), ...this.noticeTimers.values()]) this.timers.clearTimeout(timer)
@@ -3396,7 +3411,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       this.closeHeld(run, index, previous)
       return
     }
-    const mode = this.sortText(), sort = keys.map(key => ({ column: key.column, descending: key.descending, mode }))
+    const mode = this.output?.get(tabId).grid?.sortText ?? this.sortText()
+    const sort = keys.map(key => ({ column: key.column, descending: key.descending, mode }))
     const controller = new AbortController()
     run.sorting.set(index, controller)
     const applied = current?.view ? current.applied : []
@@ -3410,7 +3426,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       // Cancelling while the view kept was built from the rows that had arrived, and they are all in now, keeps a view
       // nothing builds again (refreshSorts skipped it while this ran): the notice says so, as Save Results As does.
       const partial = !!current?.view && current.stale && set.handle.getSnapshot().state === 'complete'
-      ticket?.end(partial ? { cancelled: `${action === 'sort' ? 'Sort' : 'Filter'} cancelled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.` } : 'cancelled')
+      ticket?.end(partial ? { cancelled: `${action === 'sort' ? 'Sort' : 'Filter'} canceled. The grid kept the view of the rows that had arrived; sort or filter again to include every row.` } : 'cancelled')
       controller.abort(remoteStop)
       this.keepLastView(tabId, run, index, set)
     }
@@ -3634,7 +3650,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    */
   private drop(tabId: string, run: Run, entries: readonly ResultSetEntry[], plans: readonly ResultSetEntry[] = []): void {
     const gone = [...entries, ...plans]
-    if (gone.length === 0) return this.resetPreviews(tabId)
+    if (gone.length === 0) return this.clearPreview(tabId)
     const keys = new Set(gone.map(entry => entry.key))
     const view = this.views.get(tabId)
     let sorts: Map<EntryKey, GridSort> | undefined, collapsed: Set<EntryKey> | undefined, weights: Map<EntryKey, number> | undefined
@@ -3711,19 +3727,14 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     }
     if (plans.length) run.planSets = run.planSets.filter(entry => !keys.has(entry.key))
     if (this.copying && this.runs.get(this.copying.tabId) === run && keys.has(this.copying.job.entry)) this.cancelRunning(this.copying)
-    if (!run.sets.length) this.resetPreviews(tabId)
+    if (!run.sets.length) this.clearPreview(tabId)
     else for (const entry of entries) this.releasePreview(tabId, entry)
     this.releaseEntries(run, gone)
   }
 
-  private resetPreviews(tabId?: string): void {
-    if (tabId === undefined) {
-      cellPreviewRequests.clearAll()
-      this.previews.reset()
-    } else {
-      cellPreviewRequests.clear(tabId)
-      this.previews.clear(tabId)
-    }
+  clearPreview(tabId: string): void {
+    cellPreviewRequests.clear(tabId)
+    this.previews.clear(tabId)
   }
 
   private releasePreview(tabId: string, entry: ResultSetEntry): void {
@@ -3785,7 +3796,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
 
   private disposeRun(tabId: string): void {
     const run = this.runs.get(tabId)
-    if (!run) return this.resetPreviews(tabId)
+    if (!run) return this.clearPreview(tabId)
     run.subscription?.dispose()
     // A load ends with its result, which the backend stops on release: its events concern no one now.
     // A sample or re-run is given up too (no reason: its lines are not this tab's now), and its result, if one comes, released.
@@ -3881,11 +3892,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    *  backend; and `hasResultSets`: the same, counting only the sets a grid shows (rows, combined, plan sets and comparisons). */
   private updateContext(): void {
     const results: Record<string, true> = {}, sets: Record<string, true> = {}, steppable: Record<string, true> = {}
-    const stacked = this.layout?.() === 'stacked'
     for (const [tabId, run] of this.runs) {
       if (run.status === 'closed' || run.status === 'lost') continue
       const grids = run.sets.some(held)
       const multiSummary = hasMultiSummary(run)
+      const stacked = (this.output?.get(tabId).grid?.layout ?? this.layout?.()) === 'stacked'
       if (grids) sets[tabId] = true
       // In Tabs layout, Summary is a top-level tab; in Stacked layout, Summary is a band above the grids, so steppable
       // counts held non-pivot grids without adding Summary (preventing Ctrl+PageDown from deadlocking on 1-set runs).

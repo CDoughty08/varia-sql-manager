@@ -10,6 +10,7 @@ import type {
 import type { SsisConnectionManagerView } from '../../../shared/ssis-studio/connections'
 import { formatDfConnectionManagerId } from '../../../shared/ssis-studio/editor-codecs'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
 
@@ -279,7 +280,7 @@ export default function BlueprintInstantiateModal({
     + blueprint.slots.inputColumns.length
   const kindLabel = blueprint.kind === 'controlFlow' ? 'Control Flow' : 'Data Flow'
 
-  return <div className="ssis-bp-backdrop" onClick={event => { if (event.target === event.currentTarget) close() }}>
+  return <div className="ssis-bp-backdrop" onClick={event => { if (isBackdropPress(event)) close() }}>
     <form
       ref={formRef}
       tabIndex={-1}
@@ -543,9 +544,6 @@ export default function BlueprintInstantiateModal({
       </div>
 
       <div className="ssis-bp-footer">
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
-          Cancel
-        </button>
         <button
           type="submit"
           className="ui-button primary"
@@ -553,6 +551,9 @@ export default function BlueprintInstantiateModal({
         >
           <Icon name={busy ? 'loading' : 'insert'} spin={busy} />
           <span>{busy ? 'Inserting…' : 'Insert Blueprint'}</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
+          Cancel
         </button>
       </div>
     </form>

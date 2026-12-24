@@ -64,8 +64,9 @@ the Measurements below with the new baseline.
   placement in short panels and at viewport edges. `language-diagnostics-smoke.mjs` runs in the regular shards (rendered
   squiggles, messages, issue navigation, foreground scheduling with preserved markers, stale-result cleanup); the SQL
   language live suite validates real syntax and binding issues, qualified joined completions and diagnostic cache
-  refresh against marked fixtures. `grouped-results-smoke.mjs` covers the results' Tabs layout in its own launch because
-  `results-smoke.mjs` is near the split guideline; the other results suites pin the Stacked layout by setting.
+  refresh against marked fixtures. `grouped-results-smoke.mjs` covers the results' Tabs layout, and the output each query
+  keeps across groups and query windows, in its own launch because `results-smoke.mjs` is near the split guideline; the
+  other results suites pin the Stacked layout by setting.
   `query-popout-smoke.mjs` covers OS query popout editing, Dockview splits, Cross-Engine auto-stacking, popped-out
   Results coordination, and each query's cost, safety and Run Mode prompts in its own window in one fast stubbed
   launch beside `popout-smoke.mjs` and `hot-exit-smoke.mjs`.
@@ -288,6 +289,11 @@ Considered and rejected (do not re-propose without new numbers):
   stops can finish first, cancel from a dedicated thread (SearchChecks.Deadline). Vitest's CPU-bound tests take
   `heavyTimeout` (`tests/fixtures/work-meter.ts`; `tests/idle-waits.test.ts` requires it for every test of 50,000 rows
   or more).
+- **Time against the runner, not in ms.** A tight limit in ms fails on a slow runner and passes a regression on a fast
+  one. Time a fixed piece of the same kind of work beside it, in the same run, and limit the ratio
+  (`tests/selection-summary.test.ts`; `plainBlock` in `scripts/results-smoke.mjs`). The fixed work runs no product code, or
+  a regression slows both and passes. Compare CPU time with CPU time where a trace has it: a busy runner stretches the two
+  clock times differently.
 - **Offline .NET suites run in lanes.** Put a new suite in Program.cs's `offlineSuites` list with its measured seconds
   in `OfflineSuites.Weights` if 0.3 s or more (shorter suites count as 0.1 s), or in `OfflineSuites.Alone`, with no weight, if it touches process-wide state.
   Weights are Linux Check's `Offline suite <name>: <ms> ms` times; `OfflineSuites.OsScopeWeights` overrides a suite whose

@@ -56,6 +56,14 @@ export const useForcedColors = (): boolean => useSyncExternalStore(subscribeForc
 
 const noTable = { data: chartTable([], []), shown: 0, total: 0 }
 
+/** The sample of a chart's line in its legend: in its color or, with none (forced colors), in the dash the chart gives it. */
+export function ChartLineSwatch({ at, color, width = 2 }: { readonly at: number; readonly color?: ChartSeries['color']; readonly width?: number }) {
+  return <svg className="live-chart-swatch" viewBox="0 0 16 8" aria-hidden="true">
+    <line x1="0" y1="4" x2="16" y2="4" strokeWidth={width} strokeDasharray={color ? undefined : forcedColorsDashes[at % forcedColorsDashes.length].join(' ') || undefined}
+      style={color && { stroke: `var(${cssVariable(color)})` }} />
+  </svg>
+}
+
 export function LiveChart(props: LiveChartProps) {
   const { handle, probe, title, scale, window, variant = 'chart', labels, surface, link, tableRows, className, onView, onTableShownChange, tableToggle = true } = props
   const { theme, live } = useWorkbench()
@@ -142,10 +150,7 @@ export function LiveChart(props: LiveChartProps) {
   return <div ref={rootRef} className={`live-chart${className ? ' ' + className : ''}`} data-variant={variant} data-table={tableOn ? '' : undefined}>
     {chart && series.length > 1 && <ul className="live-chart-legend" aria-label={`${title} series`}>
       {legend.map(entry => <li key={entry.index}>
-        <svg className="live-chart-swatch" viewBox="0 0 16 8" aria-hidden="true">
-          <line x1="0" y1="4" x2="16" y2="4" strokeWidth={entry.style === 'stacked' ? 6 : 2} strokeDasharray={forced ? forcedColorsDashes[entry.at % forcedColorsDashes.length].join(' ') || undefined : undefined}
-            style={forced ? undefined : { stroke: `var(${cssVariable(entry.color)})` }} />
-        </svg>{entry.label}
+        <ChartLineSwatch at={entry.at} color={forced ? undefined : entry.color} width={entry.style === 'stacked' ? 6 : 2} />{entry.label}
       </li>)}
     </ul>}
     <canvas ref={canvasRef} className="live-chart-canvas" tabIndex={chart ? 0 : undefined} onKeyDown={chart ? keyDown : undefined} />

@@ -488,7 +488,7 @@ internal static partial class BigQuerySessionChecks
         bq.AlsoHang = null;
         bq.ListDenied = false;
         check(unsureChecking.Task.IsCompleted && unsureClose.Result is SessionCloseResult { Closed: true, Note: { Code: "outcomeUnknown" } unsureNote } && unsureNote.JobId == unsureJob
-            && !bq.Cancels.Contains(unsureJob) && Says(unsureRun, "so it was not cancelled; it may still be running"),
+            && !bq.Cancels.Contains(unsureJob) && Says(unsureRun, "so it was not canceled; it may still be running"),
             $"Cancel the job during an identity check that cannot pass leaves the job and says so: {unsureClose.Code} {unsureClose.Result} cancelled {bq.Cancels.Contains(unsureJob)} {Texts(unsureRun?.Messages ?? [])}");
         bq.Release(bq.Jobs[unsureJob]);
 
@@ -532,7 +532,7 @@ internal static partial class BigQuerySessionChecks
         bq.ListDenied = false;
         await harness.Execute(staleTab, "SELECT 1");
         var staleClose = await harness.Close(staleTab);
-        check(Says(staleRun, "so it was not cancelled") && staleClose.Result is { Closed: true, Note: null },
+        check(Says(staleRun, "so it was not canceled") && staleClose.Result is { Closed: true, Note: null },
             $"an unconfirmed cancel is said once, not again at a later run's close: {Texts(staleRun?.Messages ?? [])} {staleClose.Result?.Note}");
         bq.Release(bq.Jobs[staleJob]);
 

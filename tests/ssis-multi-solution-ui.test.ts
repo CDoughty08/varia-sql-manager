@@ -411,7 +411,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       root.render(createElement(WorkbenchProvider, {
         workbench: makeMockWorkbench('dark'),
         children: createElement(SolutionExplorerPane, {
-          platform: 'win32',
           workspace: solA,
           workspaces: [solA, solB],
           activeSolutionId: 'sln-a',
@@ -421,7 +420,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
           filter: '',
           selectedNodeKey: null,
           busy: false,
-          error: '',
           onFilterChange: vi.fn(),
           onSelectNode: vi.fn(),
           onOpenSolution: vi.fn(),
@@ -434,7 +432,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
           onUnlockProject: vi.fn(),
           onTrustWorkspace: vi.fn(),
           onManageVault: vi.fn(),
-          onDismissError: vi.fn(),
           onDeleteBlueprint,
           onCheckBlueprintUpdates
         })
@@ -474,7 +471,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       root.render(createElement(WorkbenchProvider, {
         workbench: makeMockWorkbench('dark'),
         children: createElement(SolutionExplorerPane, {
-          platform: 'win32',
           workspace: prodOpen,
           workspaces: [prodOpen],
           activeSolutionId: 'sln-prod',
@@ -483,7 +479,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
           filter: '',
           selectedNodeKey: null,
           busy: false,
-          error: '',
           onFilterChange: vi.fn(),
           onSelectNode: vi.fn(),
           onOpenSolution: vi.fn(),
@@ -498,8 +493,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
           onUnloadProject: vi.fn(),
           onUnlockProject: vi.fn(),
           onTrustWorkspace: vi.fn(),
-          onManageVault: vi.fn(),
-          onDismissError: vi.fn()
+          onManageVault: vi.fn()
         })
       }))
     })
@@ -544,7 +538,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     const onCloseSolution = vi.fn()
 
     const props: SolutionExplorerProps = {
-      platform: 'win32',
       workspace: solA,
       workspaces: [solA, solB],
       activeSolutionId: 'sln-a',
@@ -553,7 +546,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       filter: '',
       selectedNodeKey: null,
       busy: false,
-      error: '',
       onFilterChange: vi.fn(),
       onSelectNode: vi.fn(),
       onOpenSolution: vi.fn(),
@@ -569,7 +561,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       onUnlockProject: vi.fn(),
       onTrustWorkspace: vi.fn(),
       onManageVault: vi.fn(),
-      onDismissError: vi.fn(),
       onOpenPackage: vi.fn(),
       onOpenScript: vi.fn(),
       onDeploy: vi.fn(),
@@ -669,6 +660,8 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       favCheckbox.click()
     })
     expect(host.querySelector('.ssis-appearance-preview-name')?.textContent).toBe('Finance Prod')
+    // The chosen color alone holds a check mark, its only visible sign.
+    expect(presetButtons.filter(button => button.querySelector('[data-icon="check"]'))).toEqual([presetButtons[1]])
 
     await act(async () => {
       host.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))

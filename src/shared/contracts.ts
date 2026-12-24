@@ -27,6 +27,7 @@ import type { CommandId, RendererRole } from './commands/catalog'
 import type { ContextMenuCommand, ContextMenuRequest, MenuState } from './commands/menus'
 import type { MenuStyle } from './menu-style'
 import type { ErrorCode, ErrorReason } from './ipc/wire/protocol'
+import type { SsisChangedFileRef, SsisCheckPackageFilesInput, SsisFileOverwriteAnswer, SsisPackageFileCheck, SsisPackageReloadPrompt } from './ssis-studio/package-files'
 import type { AuthenticationMode, BigQueryAuthenticationMode } from './auth'
 import type { ProviderId } from './providers'
 import type { ExplorerChildrenParams, ExplorerNodeRef } from './explorer/refs.ts'
@@ -2057,6 +2058,9 @@ export interface SsisStudioApi {
   loadPackageGraph(packageId: string): Promise<ApiResult<SsisPackageGraphDto>>
   savePackageGraph(input: SsisSavePackageGraphInput): Promise<ApiResult<SsisSavePackageGraphResult>>
   savePackageLayout(input: SsisSavePackageLayoutInput): Promise<ApiResult<SsisSavePackageLayoutResult>>
+  checkPackageFiles?(input: SsisCheckPackageFilesInput): Promise<ApiResult<readonly SsisPackageFileCheck[]>>
+  confirmFileOverwrite?(file: SsisChangedFileRef): Promise<ApiResult<SsisFileOverwriteAnswer>>
+  confirmPackageReload?(prompt: SsisPackageReloadPrompt): Promise<ApiResult<ReloadAnswer>>
   getProjectProperties?(projectId: string): Promise<ApiResult<SsisProjectPropertiesDto>>
   saveProjectProperties?(input: SsisSaveProjectPropertiesInput): Promise<ApiResult<SsisSaveProjectPropertiesResult>>
   getPackageProperties?(packageId: string): Promise<ApiResult<SsisPackagePropertiesSnapshot>>

@@ -37,7 +37,8 @@ See [query hints](language-services.md#query-hints) for result navigation and wh
 ## Connect dialog
 
 **Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to
-last (across both libraries; SQL Server when there is none). Switching keeps each type's fields, and the note under it
+last (across both libraries; SQL Server when there is none). The arrow keys only move between the two types; Enter, Space or a
+click picks one, because picking BigQuery checks the sign-in. Switching keeps each type's fields, and the note under it
 offers **Undo** back to the previous type. Choosing a history row switches to its type. BigQuery has no Connection String
 tab, no Encrypt, TLS or SqlClient options and no Register server.
 
@@ -1079,7 +1080,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   and shown whatever the filters say (pinning clears the search); a hidden document pauses, and Refresh (F5) and
   Pause are in its header. The status line counts the jobs and open jobs, says how far a loading range has come and when
   the range holds more than the view keeps, and names locations BigQuery could not read.
-- **Columns.** State (Running, Pending, Done, Failed, Cancelled, with row tones: failed and cancelled are DONE jobs with an
+- **Columns.** State (Running, Pending, Done, Failed, Canceled, with row tones: failed and cancelled are DONE jobs with an
   error, cancelled when its reason is `stopped` and it did not time out), Job ID, Type, Statement, User, Created, Duration,
   Processed, Billed, Cost (on demand, from bytes billed; empty with Show cost as Bytes only), Slot time, Cache, Location,
   Varia (jobs with the `varia_client` label), Destination, Error and SQL. Each row also carries the identity columns the

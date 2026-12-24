@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorSlotMismatches, outputPane, outputView, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -243,8 +243,13 @@ try {
       await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('diagnostics.sqlplan')
       // A saved plan owns its whole document area. Query shortcuts leave that document in place.
       await expect(outputPane(page)).toHaveCount(0)
-      await page.keyboard.press(`${mod}+r`)
-      await page.keyboard.press('F6')
+      // Each says why, in a notification that would lie over the end of the plan's properties read below.
+      const queryRequired = toasts(page).filter({ hasText: 'Open a query first.' })
+      for (const key of [`${mod}+r`, 'F6']) {
+        await page.keyboard.press(key)
+        await queryRequired.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+        await expect(queryRequired).toHaveCount(0)
+      }
       await expect(outputPane(page)).toHaveCount(0)
       await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('diagnostics.sqlplan')
       const viewer = planViewer(page), properties = viewer.getByRole('complementary', { name: 'Plan properties' })
@@ -267,24 +272,24 @@ try {
       await viewer.getByRole('combobox', { name: 'Operator ranking' }).selectOption('rows')
       await expect(viewer.getByRole('treeitem').first()).toContainText('5× underestimate')
       await page.screenshot({ path: resolve('artifacts', 'plan-diagnostics.png') })
-      await page.getByRole('group', { name: 'Execution plan document views' }).getByRole('button', { name: 'XML source', exact: true }).click()
+      await page.getByRole('group', { name: 'Execution plan document views' }).getByRole('radio', { name: 'XML source', exact: true }).click()
       await expect(page.getByRole('code')).toContainText('ShowPlanXML')
       await page.screenshot({ path: resolve('artifacts', 'plan-diagnostics-source.png') })
-      await page.getByRole('button', { name: 'Graph', exact: true }).click()
+      await page.getByRole('radio', { name: 'Graph', exact: true }).click()
       // A document-tab round trip while XML source is showing leaves the graph selection independent of the unmoved XML caret.
       const views = page.getByRole('group', { name: 'Execution plan document views' })
       await viewer.getByRole('treeitem').filter({ hasText: 'Sort' }).first().click()
       await viewer.getByRole('button', { name: 'Go to XML', exact: true }).click()
-      await expect(views.getByRole('button', { name: 'XML source', exact: true })).toHaveAttribute('aria-pressed', 'true')
-      await views.getByRole('button', { name: 'Graph', exact: true }).click()
+      await expect(views.getByRole('radio', { name: 'XML source', exact: true })).toHaveAttribute('aria-checked', 'true')
+      await views.getByRole('radio', { name: 'Graph', exact: true }).click()
       await expect(viewer.getByRole('treeitem', { selected: true })).toContainText('Sort')
       await viewer.getByRole('treeitem').filter({ hasText: 'Index Seek' }).first().click()
-      await views.getByRole('button', { name: 'XML source', exact: true }).click()
+      await views.getByRole('radio', { name: 'XML source', exact: true }).click()
       await page.keyboard.press(`${mod}+n`)
       await expect(documentTabs(page).getByRole('tab', { selected: true })).not.toContainText('diagnostics.sqlplan')
       await selectOpenDocument(page, /diagnostics\.sqlplan/)
-      await expect(views.getByRole('button', { name: 'XML source', exact: true })).toHaveAttribute('aria-pressed', 'true')
-      await views.getByRole('button', { name: 'Graph', exact: true }).click()
+      await expect(views.getByRole('radio', { name: 'XML source', exact: true })).toHaveAttribute('aria-checked', 'true')
+      await views.getByRole('radio', { name: 'Graph', exact: true }).click()
       await expect(viewer.getByRole('treeitem', { selected: true })).toContainText('Index Seek')
       await checkCanvasUx({ application, page, expect })
     }
@@ -299,11 +304,11 @@ try {
         await page.keyboard.press(`${mod}+o`)
       }
       await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText(file)
-      await planViews.getByRole('button', { name: 'XML source', exact: true }).click()
+      await planViews.getByRole('radio', { name: 'XML source', exact: true }).click()
       await expect(page.getByRole('code')).toContainText('ShowPlanXML')
     }
     await selectOpenDocument(page, /diagnostics\.sqlplan/)
-    await expect(planViews.getByRole('button', { name: 'XML source', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(planViews.getByRole('radio', { name: 'XML source', exact: true })).toHaveAttribute('aria-checked', 'true')
     await expect.poll(() => editorSlotMismatches(page)).toEqual([])
     await close()
     console.log(`Estimated plan Electron checks passed (${live ? 'SQL Server' : 'fake backend'}).`)

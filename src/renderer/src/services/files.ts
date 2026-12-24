@@ -17,6 +17,8 @@ export interface SsisDirtyDocument {
   readonly name: string
   readonly revision: number
   readonly projectId?: string
+  /** The connection manager the edits are for, by its listed id. One inside a package belongs to that package's file. */
+  readonly connection?: { readonly id: string; readonly packageId?: string }
 }
 export interface SsisDirtyCloseGuard {
   /** Dirty SSIS Studio documents to confirm before the window closes. */
@@ -512,7 +514,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       // reported something (a commit before the cancel, a job not cancelled) that a closing app could not show.
       const cancelSaid = await this.queries.restoredCancelsSettled?.()
       if (this.disposed) return
-      if (cancelSaid && !stopping.length) throw new Error('Varia SQL Manager stayed open so you can read what became of the cancelled BigQuery jobs; close it again to quit.')
+      if (cancelSaid && !stopping.length) throw new Error('Varia SQL Manager stayed open so you can read what became of the canceled BigQuery jobs; close it again to quit.')
       if (stopping.length) {
         for (const [id, note] of stopping) this.queries.sessionNote?.(id, note)
         throw new Error(`Varia SQL Manager stayed open so you can read this; close it again to quit. ${stopping.map(([id, note]) => sessionCloseNoteText(this.documents.get(id)?.name ?? 'A query', note)).join(' ')}`)

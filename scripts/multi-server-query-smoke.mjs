@@ -11,7 +11,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import {
   anyResultGrid, backendReady, connectDialogWindow, crossEngineBar, crossEngineGuardStrip, crossEnginePane,
   expectEditorShown, explorerMultiBar, editorTextbox, gridCell, messages, messagesFilterBar, outputPane, outputPosition, multiExecuteDialog, multiRunSummary, multiTargetPopover,
-  multiTargetTrigger, outputView, queryBarButton, quickInputBox, resultTab, submitConnect, toolbarButton,
+  multiTargetTrigger, outputView, queryBarButton, quickInputBox, resultTab, serverTypeChoice, submitConnect, toolbarButton,
   queryCostPrompt
 } from './fixtures/ui.mjs'
 
@@ -257,7 +257,7 @@ try {
   async function connectBq(project) {
     await toolbarButton(page, 'Connect').click()
     const { window: connectWin, dialog } = await connectDialogWindow(application)
-    await dialog.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true }).click()
+    await serverTypeChoice(dialog, 'BigQuery').click()
     await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 15000 })
     await dialog.getByLabel('Project', { exact: true }).fill(project)
     await submitConnect(connectWin, dialog, { timeout: 15000 })
@@ -391,7 +391,7 @@ try {
 
   // Layer 2 Read-Only Guard blocks DELETE with zero IPC sent and logs READ_ONLY_VIOLATION.
   const callsBeforeBlocked = await application.evaluate(() => globalThis.__multiSmokeCalls.length)
-  await setEditorValue("DELETE FROM dbo.Orders WHERE Status = 'Cancelled';", sqlPane)
+  await setEditorValue("DELETE FROM dbo.Orders WHERE Status = 'Canceled';", sqlPane)
   const guardStrip = crossEngineGuardStrip(sqlPane)
   await expect(guardStrip).toBeVisible()
   await expect(guardStrip).toContainText('Read-only guard')

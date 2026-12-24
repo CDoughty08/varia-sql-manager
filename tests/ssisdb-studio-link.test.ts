@@ -528,7 +528,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     expect(bridge.getSnapshot().prompt?.target).toEqual(targetB)
 
     // Now the stale first picker rejects: it must NOT clear prompt B!
-    rejectPicker(new Error('Cancelled'))
+    rejectPicker(new Error('Canceled'))
     await locatePromise
     expect(bridge.getSnapshot().prompt?.target).toEqual(targetB)
     bridge.dispose()

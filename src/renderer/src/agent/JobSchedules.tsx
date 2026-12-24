@@ -10,7 +10,9 @@ import {
   agentNextRun, formatRun, linkAnchor, freeSlotCheck, freeSlotText, freq, nextRuns, noRunsReason, sameTiming, scheduleMatches, scheduleProblems, scheduleSentence, scheduleText, scheduleWhen, type AgentMoment, type ScheduledJob
 } from '../../../shared/agent/schedule.ts'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import ResizableSplit from '../kit/ResizableSplit'
+import SearchField from '../kit/SearchField'
 import ScheduleEditor from './ScheduleEditor'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 
@@ -237,8 +239,8 @@ export default function JobSchedules(props: Props) {
         <button type="button" className="agent-schedule-add" disabled={!editable} onClick={() => service.newSchedule(state.id, search)}><Icon name="add" />{search.trim() ? `New schedule “${search.trim()}”` : 'New schedule'}</button>
       </div>
       <div className="agent-job-schedules-search">
-        <input id={searchId} className="property-input" type="search" placeholder="Search shared schedules" aria-label="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
-          disabled={!editable} onChange={event => service.setScheduleSearch(state.id, event.target.value)} />
+        <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
+          disabled={!editable} onChange={text => service.setScheduleSearch(state.id, text)} />
       </div>
       <div className="agent-job-schedules-scroll">
         {draft.schedules.length ? <ul aria-labelledby={`${searchId}-on`}>
@@ -267,7 +269,8 @@ export default function JobSchedules(props: Props) {
       {picked ? <PickPreview {...props} record={picked} />
         : entry?.remove ? <RemovedPanel {...props} entry={entry} {...record ? { record } : {}} />
         : entry ? <EntryEditor {...props} entry={entry} {...record ? { record } : {}} />
-        : <p className="field-note">{draft.schedules.length ? 'Choose a schedule to edit it here.' : jobScheduleText.noneYet}</p>}
+        : draft.schedules.length ? <EmptyState icon="agent-schedule" title="No schedule selected" detail="Choose a schedule to edit it here." />
+        : <EmptyState icon="agent-schedule" title="No schedules yet" detail={jobScheduleText.noneYet} />}
     </div>
   </ResizableSplit>
 }

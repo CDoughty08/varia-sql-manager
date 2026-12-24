@@ -8,7 +8,7 @@ import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, backendReady, clickToClose, connectDialogWindow, connectErrorDetails, connectFailure, connectFailureCopyStatus, connectFailureNote, connectFailureSentence, connectOutcome, databaseErrorDetails,
   dialogClosed, documentTab, editorGroups, editorTextbox, environmentPill, explorerLabel, localGrid, objectSearchBox, objectSearchHits, part, pressToClose, queryBar, queryServer, queryStatus, quickInput, savedConnections, selectOpenDocument,
-  memoryIndicator, memorySaved, serverRows, statusBar, submitConnect, toolbarButton, warningBanner, expectEditorShown
+  memoryIndicator, memorySaved, serverRows, statusBar, searchFieldOf, serverTypeChoice, submitConnect, toolbarButton, warningBanner, expectEditorShown
 } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { connectionLifecycle } from './fixtures/connection-lifecycle.mjs'
@@ -82,8 +82,8 @@ const footerFit = dialog => dialog.locator(part.connectionFooter).evaluate(foote
       return [...range.getClientRects()].every(text =>
         text.left >= rect.left - 0.5 && text.right <= rect.right + 0.5 && text.top >= rect.top - 0.5 && text.bottom <= rect.bottom + 0.5)
     }),
-    inset: insets.every(inset => Math.abs(inset - 8) < 1),
-    inside: bounds.every(button => button.left >= box.left + 7 && button.right <= box.right - 7 && button.bottom <= box.bottom + 0.5),
+    inset: insets.every(inset => Math.abs(inset - 16) < 1),
+    inside: bounds.every(button => button.left >= box.left + 15 && button.right <= box.right - 15 && button.bottom <= box.bottom + 0.5),
     grouped: [...footer.children].every(group => {
       const groupButtons = [...group.querySelectorAll('button')]
       return groupButtons.length > 0 && groupButtons.every(button => Math.abs(button.getBoundingClientRect().bottom - groupButtons[0].getBoundingClientRect().bottom) < 1)
@@ -304,6 +304,9 @@ try {
   const redSwatch = dialog.getByRole('button', { name: 'Red connection color', exact: true })
   await redSwatch.click()
   await expect(redSwatch).toHaveAttribute('aria-pressed', 'true')
+  // The chosen swatch alone holds a check mark, its only visible sign.
+  const swatches = dialog.getByRole('button', { name: / connection color$/ })
+  expect(await swatches.evaluateAll(items => items.filter(item => item.querySelector('[data-icon="check"]')).map(item => item.getAttribute('aria-label')))).toEqual(['Red connection color'])
   const expectedRedHex = await redSwatch.evaluate(el => {
     const match = /^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/i.exec(getComputedStyle(el).backgroundColor)
     if (!match) return ''
@@ -379,7 +382,7 @@ try {
   await expect(dialog.getByRole('button', { name: 'Red connection color', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await dialog.getByRole('tab', { name: 'History', exact: true }).click()
   const authControl = dialog.getByLabel('Authentication', { exact: true })
-  for (const control of [dialog.getByLabel('Filter connections'), authControl, dialog.getByLabel('Database Name', { exact: true }),
+  for (const control of [searchFieldOf(dialog.getByLabel('Filter connections')), authControl, dialog.getByLabel('Database Name', { exact: true }),
     dialog.getByRole('button', { name: 'Load databases', exact: true }), dialog.getByRole('button', { name: 'Test Connection', exact: true })]) {
     await expectControlHeight(control)
   }
@@ -512,7 +515,7 @@ try {
         if (!resolve) continue
         globalThis.entraPending.delete(id)
         cancelled++
-        resolve({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
+        resolve({ ok: false, code: 'CANCELLED', error: 'The operation was canceled.' })
       }
       return { ok: true, value: { cancelled } }
     })
@@ -680,7 +683,7 @@ try {
   expect(await footerPlace(dialog)).toEqual(testFooter)
   await expect(dialog.getByLabel('Server Name', { exact: true })).toBeDisabled()
   await connectWin.keyboard.press('Escape')
-  await expect(dialog.getByText('Test cancelled.', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Test canceled.', { exact: true })).toBeVisible()
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Test Connection', exact: true })).toBeFocused()
   // Cancel stops a running test too, as Stop does while connecting; it neither closes the dialog nor asks to save.
@@ -704,7 +707,7 @@ try {
     // Save is disabled while it checks; focus is already on Cancel, so the Escape below reaches the dialog.
     await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
     await connectWin.keyboard.press('Escape')
-    await expect(dialog.getByText('Save cancelled. Nothing was saved.', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('Save canceled. Nothing was saved.', { exact: true })).toBeVisible()
     expect(JSON.parse(await readFile(workbenchProfile(profile, 'mssql-connections.json'), 'utf8')).profiles.some(item => item.options.server === 'entra-wait')).toBe(false)
     await rememberBox.uncheck()
   }
@@ -981,7 +984,7 @@ async function entraChecks(dialog, windowsIdentity) {
   await expect(dialog.getByLabel('Server Name', { exact: true })).toBeDisabled()
   await dialog.screenshot({ path: resolve('artifacts', 'connect-dialog-entra.png') })
   await stopButton.click()
-  await expect(dialog.getByText('Connection cancelled.', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Connection canceled.', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('alert')).toHaveCount(0)
   expect(await footerPlace(dialog)).toEqual(footerBefore)
   await expect(dialog.getByLabel('Server Name', { exact: true })).toBeEnabled()
@@ -993,7 +996,7 @@ async function entraChecks(dialog, windowsIdentity) {
   await connect.click()
   await expect(stopButton).toBeFocused()
   await connectWin.keyboard.press('Escape')
-  await expect(dialog.getByText('Connection cancelled.', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Connection canceled.', { exact: true })).toBeVisible()
   await expect(dialog).toBeVisible()
   ids = await connectIds()
   expect(ids).toHaveLength(2)
@@ -1256,7 +1259,7 @@ async function rememberPassword() {
   // and the request may never reach the backend. Stop once the backend has it.
   await expect.poll(async () => (await calls()).filter(call => call.method === 'connections.connect' && call.params.server === 'entra-wait').length).toBe(1)
   await dialog.getByRole('button', { name: 'Stop', exact: true }).click()
-  await expect(dialog.getByText('Connection cancelled.', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Connection canceled.', { exact: true })).toBeVisible()
   // Main answers Stop at once and sends the CANCEL frame beside it: the backend logs it a moment after the dialog says so.
   await expect.poll(cancels).toEqual(['connections.databases', 'connections.connect'])
   // Closing the dialog stops Load databases too.
@@ -1738,12 +1741,9 @@ async function bigQueryEmulator() {
   await launch({ ...launchOptions, env: { ...env, VARIA_TEST_USER_DATA: bigQueryProfile, VARIA_TEST_BIGQUERY_ENDPOINT: endpoint, ...process.platform === 'win32' ? {} : { VARIA_TEST_SAFE_STORAGE: 'test' } } })
   try {
     const dialog = await open()
-    const serverTypeGroup = dialog.getByRole('group', { name: 'Server type', exact: true })
-    const sqlServerButton = serverTypeGroup.getByRole('button', { name: 'SQL Server', exact: true })
-    const bigQueryButton = serverTypeGroup.getByRole('button', { name: 'BigQuery', exact: true })
-    await expect(sqlServerButton).toHaveAttribute('aria-pressed', 'true')
-    await bigQueryButton.click()
-    await expect(bigQueryButton).toHaveAttribute('aria-pressed', 'true')
+    await expect(serverTypeChoice(dialog, 'SQL Server')).toBeChecked()
+    await serverTypeChoice(dialog, 'BigQuery').click()
+    await expect(serverTypeChoice(dialog, 'BigQuery')).toBeChecked()
     expect(await footerFit(dialog)).toEqual(fittingFooter)
     // SQL Server's fields give way to BigQuery's, and Undo is offered.
     await expect(dialog.getByLabel('Server Name', { exact: true })).toHaveCount(0)
@@ -1776,7 +1776,7 @@ async function bigQueryEmulator() {
     await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
     // Next time, the dialog opens on the type used last, and history lists the project.
     const again = await open()
-    await expect(again.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(serverTypeChoice(again, 'BigQuery')).toBeChecked()
     await expect(savedConnections(again, 'varia-emulator').first()).toBeVisible()
     await clickToClose(again.getByRole('button', { name: 'Cancel', exact: true }))
     await dialogClosed(connectWin, 'Connect')

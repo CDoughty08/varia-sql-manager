@@ -12,7 +12,7 @@ import { resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { databaseLook } from './fixtures/saved-index.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerRow } from './fixtures/explorer-tree.mjs'
-import { backendReady, connectDialogWindow, documentFrame, editorText, explorerSearchBox, explorerSearchHits, explorerSearchIndexLine, gridCell, objectSearchBox, objectSearchHits, objectSearchIndexLines, outputStatus, quickInput, resultGrid, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, documentFrame, editorText, explorerSearchBox, explorerSearchHits, explorerSearchIndexLine, gridCell, objectSearchBox, objectSearchHits, objectSearchIndexLines, outputStatus, quickInput, resultGrid, serverTypeChoice, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir(resolve('artifacts', 'review-screenshots', 'pr-4'), { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-explorer-profile-'))
@@ -40,7 +40,7 @@ const connectProject = async () => {
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await toolbarButton(page, 'Connect').click()
   const { window: connectWindow, dialog: connect } = await connectDialogWindow(application)
-  const bigQueryType = connect.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true })
+  const bigQueryType = serverTypeChoice(connect, 'BigQuery')
   await bigQueryType.click()
   await expect(connect.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
   await connect.getByLabel('Project', { exact: true }).fill(project)

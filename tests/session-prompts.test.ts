@@ -77,7 +77,7 @@ describe('session prompts', () => {
     })
     expect(sessionPrompt({ action: 'disconnect', tabs: [open('a.sql'), open('b.sql', 2)] })?.message).toBe('There are uncommitted transactions in 2 queries. Do you wish to commit these transactions before disconnecting the server?')
     expect(sessionPrompt({ action: 'exit', tabs: [open('a.sql'), running('b.sql')] })).toMatchObject({ detail: '• a.sql\n\nYes commits every nesting level; No rolls back.\n\n'
-      + 'Still executing:\n• b.sql\nThe executing query is cancelled, and anything it left uncommitted is rolled back.', defaultId: 2, cancelId: 2 })
+      + 'Still executing:\n• b.sql\nThe executing query is canceled, and anything it left uncommitted is rolled back.', defaultId: 2, cancelId: 2 })
     expect(sessionPrompt({ action: 'close', tabs: [running('a.sql')] })).toMatchObject({
       title: 'Query executing', message: 'a.sql is still executing.', detail: 'Cancel it and close the query? Anything it left uncommitted is rolled back.', defaultId: 1, cancelId: 1
     })

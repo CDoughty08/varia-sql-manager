@@ -12,6 +12,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import CrossEngineEditor from '../src/renderer/src/CrossEngineEditor'
 import EditorStatus from '../src/renderer/src/EditorStatus'
 import RecoveryDialog from '../src/renderer/src/RecoveryDialog'
+import { DocumentHeader } from '../src/renderer/src/kit/DocumentFrame'
 import ResizableSplit from '../src/renderer/src/kit/ResizableSplit'
 import TimeField from '../src/renderer/src/kit/TimeField'
 import TabShelves from '../src/renderer/src/editor-groups/TabShelves'
@@ -157,6 +158,13 @@ describe('H21: popout ResizeObserver and ownerDocument fixes', () => {
     // observeResize used the child window's ResizeObserver on the room element, never main window's ResizeObserver.
     expect(resizeObservers.some(ro => ro.observed.includes(room!))).toBe(true)
     expect(mainRoSpy).not.toHaveBeenCalled()
+  })
+
+  it('DocumentHeader watches its path with the child window ResizeObserver, so what follows the path keeps its place in popouts', () => {
+    const { childDoc, resizeObservers } = makeFakeChildWindow()
+    const view = mountIn(createElement(DocumentHeader, { id: 'd', title: 'Job', crumbs: [{ label: 'server-a' }] }), childDoc.body)
+    const path = view.host.querySelector<HTMLElement>('.document-crumbs')!
+    expect(resizeObservers.some(observer => observer.observed.includes(path))).toBe(true)
   })
 
   it('RunHistoryChart uses observeResize and ownerDocument.activeElement in popouts', () => {
@@ -600,24 +608,53 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     const view = mountIn(createElement(WorkbenchProvider, { workbench, children: createElement(RecoveryDialog) }))
     const discardSelected = [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Discard Selected')!
     act(() => { discardSelected.click() })
+    // The filled choice, and the one Enter takes, keeps the queries.
+    expect([document.activeElement?.textContent, view.host.querySelector('.primary')?.textContent]).toEqual(['Cancel', 'Cancel'])
     const confirmDiscard = [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Discard')!
     act(() => { confirmDiscard.click() })
 
     expect(discard).toHaveBeenCalledTimes(1)
     const closeBtn = view.host.querySelector<HTMLButtonElement>('button[aria-label="Close Recover Unsaved Queries"]')!
-    const laterBtn = [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Later')!
-    expect(closeBtn.disabled).toBe(true)
-    expect(laterBtn.disabled).toBe(true)
+    const button = (label: string) => [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label)!
+    expect([closeBtn, button('Cancel'), button('Discard')].map(item => item.disabled)).toEqual([true, true, true])
 
     // Pressing Escape while busy must neither dismiss confirming nor call closeDialog.
     const dialog = view.host.querySelector<HTMLElement>('[role="dialog"]')!
     act(() => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(closeDialog).not.toHaveBeenCalled()
-    expect(view.host.querySelector('.recovery-confirm')).not.toBeNull()
+    expect(button('Discard')).toBeDefined()
 
     await act(async () => { resolveDiscard() })
     expect(closeBtn.disabled).toBe(false)
-    expect(laterBtn.disabled).toBe(false)
+    expect(button('Later').disabled).toBe(false)
+  })
+
+  it('returns focus to Discard Selected when the Recovery confirmation closes, and leaves it on a check box that closed it', async () => {
+    const recovery = Object.assign(
+      new SnapshotStore({ open: true, entries: [{ id: 'r1', name: 'One.sql', savedAt: new Date().toISOString() }, { id: 'r2', name: 'Two.sql', savedAt: new Date().toISOString() }] }),
+      // While it runs, the dialog holds the focus its disabled buttons lost.
+      { discard: vi.fn(async () => { view.host.querySelector<HTMLElement>('[role="dialog"]')!.focus() }), closeDialog: vi.fn(), recover: vi.fn() }
+    )
+    const workbench = { ...workbenchFixture({ platform: 'win32' }), recovery } as unknown as Workbench
+    const view = mountIn(createElement(WorkbenchProvider, { workbench, children: createElement(RecoveryDialog) }))
+    const button = (name: string) => [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === name)!
+    const ask = () => { act(() => { button('Discard Selected').focus(); button('Discard Selected').click() }); expect(document.activeElement).toBe(button('Cancel')) }
+
+    ask()
+    act(() => { button('Cancel').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(view.host.querySelector('.is-confirming')).toBeNull()
+    expect(document.activeElement).toBe(button('Discard Selected'))
+    ask()
+    act(() => { button('Cancel').click() })
+    expect(document.activeElement).toBe(button('Discard Selected'))
+    ask()
+    await act(async () => { button('Discard').click() })
+    expect(document.activeElement).toBe(button('Discard Selected'))
+    ask()
+    const box = view.host.querySelector<HTMLInputElement>('tbody input')!
+    act(() => { box.focus(); box.click() })
+    expect(view.host.querySelector('.is-confirming')).toBeNull()
+    expect(document.activeElement).toBe(box)
   })
 
   it('M26: TimeField removes outside pointerup/pointercancel listeners on unmount', () => {

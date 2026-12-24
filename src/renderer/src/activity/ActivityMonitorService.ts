@@ -58,7 +58,7 @@ export interface MonitorState {
   readonly processes: ProcessesFilter
   /** Resource Waits: by category or by type, and Hide benign waits (both tables), sent as the source's args. */
   readonly waits: WaitsFilter
-  /** Data File I/O: its view chip, and the latency thresholds (the activityMonitor.fileLatency* settings) that tone rows. */
+  /** Data File I/O: its view, and the latency thresholds (the activityMonitor.fileLatency* settings) that tone rows. */
   readonly files: FilesFilter
   /** TempDB & Memory pane sub-view: live TempDB files, live TempDB sessions, live top 30 memory clerks, or manual one-shot buffer pool snapshot. */
   readonly tempdbMemory: TempDbMemoryView
@@ -292,7 +292,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const table = change.table === 'waitCategories' || change.table === 'waitTypes' ? change.table : state.waits.table
     this.filter(state, { ...state, waits: { table, hideBenign: change.hideBenign ?? state.waits.hideBenign } })
   }
-  /** Data File I/O's view chip, and its thresholds as the settings change them. */
+  /** Data File I/O's view, and its thresholds as the settings change them. */
   setFilesFilter(id: string, change: Partial<FilesFilter>): void {
     const state = this.get(id)
     if (!state) return
@@ -554,7 +554,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     if (!now) return
     const stopping = (now.stopping ?? []).filter(item => item !== job.jobId)
     const report: KillReport = failure === undefined
-      ? { tone: 'success', title: `Stop requested for job ${name}.`, detail: 'SQL Server Agent stops the job at its current step; the session ends when the step does, and the job\'s history records it as cancelled.' }
+      ? { tone: 'success', title: `Stop requested for job ${name}.`, detail: 'SQL Server Agent stops the job at its current step; the session ends when the step does, and the job\'s history records it as canceled.' }
       : unknown ? { tone: 'error', title: `Whether job ${name} stopped is unknown.`, detail: 'The connection or the SQL backend was lost while the stop ran. The job\'s History shows whether it stopped.' }
       : { tone: 'error', title: `Job ${name} was not stopped.`, detail: failure }
     this.put({ ...now, ...stopping.length ? { stopping } : { stopping: undefined }, killReport: { ...report, id: ++this.reports } })

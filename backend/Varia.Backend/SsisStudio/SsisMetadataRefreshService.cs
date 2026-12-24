@@ -644,6 +644,7 @@ internal sealed class LoadDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
+        var fileSha256 = SsisFileRevisions.HashFile(resolvedPkg);
         var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
         var task = DataFlowPipelineEditor.FindDataFlowTask(package, args.TaskId)
             ?? throw new RequestException("NOT_FOUND", $"Data Flow task '{args.TaskId}' was not found in package '{package.ObjectName}'.");
@@ -652,7 +653,7 @@ internal sealed class LoadDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
         var lineage = DataFlowLineageEngine.Analyze(task.DataFlow);
 
-        return DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage);
+        return DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage) with { FileSha256 = fileSha256 };
     }
 }
 
@@ -683,6 +684,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
 
         var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+        PackageFileGuard.RequireUnchanged(resolvedPkg, args.BaseSha256);
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
         if (package.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
@@ -760,7 +762,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
             Saved: true,
             LayoutSaved: layoutSaved,
             ComponentCount: task.DataFlow!.Components.Count,
-            DataFlow: reloaded);
+            DataFlow: reloaded with { FileSha256 = SsisFileRevisions.HashText(xml) });
     }
 
     internal static List<DataFlowComponentEdit> MapComponentEdits(List<SsisStudioDataFlowComponentEditDto> components)
