@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExplorerNodeRef } from '../src/shared/explorer/refs'
 import ExplorerRow, { rowClick, changedSentence, connectionState, itemCount, Label, liveDatabase, liveJob, recoveryLabel, RowEnd, rowDescription, rowName, rowTooltip, schemaPrefix, shownSublabel, waitingNote, type RowActions, type RowProps } from '../src/renderer/src/explorer/ExplorerRow'
+import ExplorerPinnedBand from '../src/renderer/src/explorer/ExplorerPinnedBand'
 import { onlineStatus, type RowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { agentChips, agentJobChips, databaseChips, serverChips } from '../src/shared/explorer/status'
 import { RowKind } from '../src/renderer/src/explorer/tree-model'
@@ -202,7 +203,7 @@ describe('Object Explorer row visuals', () => {
     expect(markup).toContain('<span class="status-pill-label">RESTORING </span><span class="status-pill-value">42 %</span>')
     expect(markup).toContain('<span class="status-pill-label">SINGLE USER</span>')
     expect(markup).not.toContain('oe-sublabel')
-    expect(markup).toContain('class="explorer-row dimmed"')
+    expect(markup).toContain('class="explorer-row dimmed has-chips"')
     expect(markup).toContain('aria-label="Sales (Restoring 42 %, Single user), unavailable"')
     expect(markup).toContain(`aria-description="Database\nThe database is not available. Bring it online, then refresh Databases.\n${changedSentence}"`)
     // Listed offline, now online: no chips, no sublabel, not dimmed, and the note says to refresh.
@@ -287,8 +288,8 @@ describe('Object Explorer row visuals', () => {
     expect(deniedRow).toContain('<span class="status-pill-label">CONNECT DENIED</span>')
     expect(deniedRow).toContain('data-badge="noAccess"')
     // A row with static chips keeps its name whole up to 65 % of the row while the chips give way (styles.css, M5).
-    for (const markup of [disabledRow, deniedRow]) expect(markup).toContain('class="explorer-row dimmed static-chips"')
-    expect(plainRow).not.toMatch(/oe-chips|dimmed|data-badge|static-chips/)
+    for (const markup of [disabledRow, deniedRow]) expect(markup).toContain('class="explorer-row dimmed has-chips static-chips"')
+    expect(plainRow).not.toMatch(/oe-chips|dimmed|data-badge|static-chips|has-chips/)
     expect(plainRow).toContain('aria-label="AppUser"')
     // Disabled and denied permission to connect: the disabled badge, both chips and both phrases, since Enable alone would
     // leave it unable to connect.
@@ -385,8 +386,10 @@ describe('Object Explorer row styles', () => {
   it('show a one-line row\'s chip whole, or as its glyph and count: never part of its word', () => {
     // Its most is its own width or the glyph's, by the room the chips have; live-smoke sweeps the widths.
     expect(declared('.oe-end > .oe-chips > .status-pill', 'max-width')).toEqual(['calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size))'])
+    // Where the word does not fit, the end wraps over the room the name leaves for the glyph and count, so no other space is left.
+    const row = '.explorer-row.has-chips'
+    expect([declared(row, 'flex-wrap'), declared(row, 'overflow'), declared('.oe-chips-room', 'width'), declared(row + ' > .oe-end', 'margin')]).toEqual([['wrap'], ['clip'], ['var(--oe-room)'], ['calc(-1 * var(--varia-row)) 0 0 calc(-1 * var(--oe-room) - var(--varia-space-1))']])
     expect([declared('.oe-chips > .status-pill', 'flex'), declared('.oe-end > .oe-chips', 'flex-wrap')]).toEqual([['none'], ['wrap']])
-    expect(declared('.oe-end > .oe-chips > .status-pill:has(> .status-pill-value)', '--oe-chip-least')).toEqual(['var(--oe-chip-count)'])
   })
   it('leave out a pinned row\'s chip glyph beside its word in a narrow pane, where its pin button takes that room from the name', () => {
     const narrow = stylesheetRules().filter(rule => rule.at.length === 1 && rule.at[0].startsWith('@container') && rule.selector.startsWith('.oe-pinned-item .oe-chips'))
@@ -399,6 +402,8 @@ describe('Object Explorer row styles', () => {
   it('put a live status notice before the listing\'s name and age in the footer, which wrap away from it', () => {
     const footer = '.explorer-footer:has(> .explorer-live)'
     expect([declared('.explorer-footer', 'flex-wrap'), declared(footer, 'flex-wrap'), declared(footer, 'align-content')]).toEqual([['wrap'], ['wrap-reverse'], ['flex-end']])
+    // Beside it the listing's age asks for its least, so it wraps away whole rather than pushing the notice.
+    expect(declared(footer + ' .explorer-freshness', 'flex-basis')).toEqual(['min-content'])
   })
   it('keep a preset environment whole at any width: the server\'s name gives way beside it', () => {
     expect([declared('.oe-end > .environment-tag:not([data-custom])', 'flex'), declared('.oe-end > .environment-tag:not([data-custom])', 'max-width')]).toEqual([['none'], ['none']])
@@ -426,7 +431,15 @@ describe('Object Explorer row styles', () => {
     expect(declared('.explorer-row.server[data-accent]::after', 'border-color')).toEqual(['var(--server-accent)'])
     // The row's own outline, its focus ring, is painted over them and the color's wash, so the ring keeps one color.
     expect([declared(line, 'z-index'), declared('.explorer-row.server[data-accent]::before', 'z-index'), declared('.explorer-row.server', 'isolation')]).toEqual([['-1'], ['-1'], ['isolate']])
-    // No rule beside these draws another line on a server's band.
+    // In high contrast the lines are the system's text color, a connection's too, and the Rename box keeps the system's colors.
+    const forced = (selector: string) => stylesheetRules().filter(rule => rule.at.join(' ') === '@media (forced-colors: active)' && selectorParts(rule.selector).includes(selector)).flatMap(rule => rule.declarations)
+    for (const server of [line, ':root[data-theme-type] .explorer-row.server[data-accent]::after']) expect(forced(server)).toEqual([{ property: 'border-color', value: 'CanvasText' }, { property: 'opacity', value: '1' }])
+    expect(forced('.explorer-rename')).toEqual([{ property: 'forced-color-adjust', value: 'auto' }])
+    // The row over further pinned servers draws its line only where no server beside it draws one.
+    expect(rules.filter(rule => /\.explorer-pin-(more|overflow)/.test(rule.selector) && rule.declarations.some(({ property, value }) => property === 'box-shadow' && value !== 'none' || /^border-(top|bottom)/.test(property))).map(rule => rule.selector))
+      .toEqual(['.explorer-pin-more[data-lined]', '.explorer-pin-band[data-edge="bottom"] .explorer-pin-more[data-lined]'])
+    const lined = (edge: 'top' | 'bottom', first: number) => renderToStaticMarkup(createElement(ExplorerPinnedBand, { edge, band: { headers: [1], offsets: [first], overflow: [0], overflowHeight: 22, height: 66 }, onWheel: () => {}, renderServer: () => null })).includes('data-lined')
+    expect([lined('top', 22), lined('top', 10), lined('bottom', 0)]).toEqual([false, true, true])
     const others = rules.filter(rule => /\.explorer-pinned-server|\.explorer-row\.server(?!::after)/.test(rule.selector) && !rule.selector.includes('::after') && rule.declarations.some(({ property, value }) => property === 'box-shadow' && value !== 'none' || /^border-(top|bottom)/.test(property)))
     expect(others.map(rule => rule.selector)).toEqual([])
     const html = renderToStaticMarkup(createElement(ExplorerRow, { rowId: 1, kind: RowKind.Node, top: 0, level: 1, posinset: 1, setsize: 1, lines: 'above below', node: node({ id: 1, kind: 'server', ref: { type: 'object', object: { kind: 'server' } }, label: 'server-a', level: 1 }), rev: 0, text: '',
@@ -485,9 +498,8 @@ describe('Object Explorer row styles', () => {
     expect(forced?.declarations).toContainEqual({ property: 'background', value: 'Highlight' })
   })
   it('keep a login\'s name whole up to 65 % of its row while its static chips give way first (M5)', () => {
-    expect(declared('.explorer-row.static-chips .oe-label', 'max-width')).toEqual(['65cqw'])
-    expect(declared('.explorer-row.static-chips .oe-label', 'flex')).toEqual(['0 1 auto'])
-    expect(declared('.explorer-row.static-chips .oe-label', 'min-width')).toEqual(['0'])
-    expect(Number(declared('.explorer-row.static-chips .oe-end', 'flex-shrink')[0])).toBeGreaterThanOrEqual(1000)
+    expect(declared('.explorer-row.static-chips', '--oe-label-share')).toEqual(['65cqw'])
+    expect(declared('.explorer-row.has-chips > .oe-label', 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most))))'])
+    expect(declared('.explorer-row.has-chips > .oe-label', 'min-width')).toEqual(['0'])
   })
 })

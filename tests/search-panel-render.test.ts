@@ -737,8 +737,19 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     // Nor while another server has yet to answer.
     await put({ servers: [servers[0], { connectionId: 'c2', label: 'srv-2', pending: true }] })
     expect(host.querySelector('.object-search-summary')!.textContent).toBe(problem)
+    // Corrected, the text is not marked for the last answer: while its search is on its way, and when that fails.
+    await put({ text: 'Orders', requestId: 'r2' })
+    expect(input().hasAttribute('aria-invalid')).toBe(false)
+    await put({ requestId: undefined, error: 'No server is connected.' })
+    expect([input().hasAttribute('aria-invalid'), host.querySelector('.object-search-summary')!.textContent]).toEqual([false, 'No server is connected.'])
+    await put({ text: '([', error: undefined })
+    expect(input().getAttribute('aria-invalid')).toBe('true')
+    // Nor is the same text once it is no longer a regular expression.
+    await put({ regex: false })
+    expect(input().hasAttribute('aria-invalid')).toBe(false)
+    await put({ regex: true })
     const right = { ...invalid, problem: undefined }
-    await put({ text: 'x', servers: servers.map(server => ({ ...server, result: right })), result: right })
+    await put({ text: 'x', asked: { ...asked, text: 'x', regex: true }, servers: servers.map(server => ({ ...server, result: right })), result: right })
     expect(input().hasAttribute('aria-invalid')).toBe(false)
   })
 

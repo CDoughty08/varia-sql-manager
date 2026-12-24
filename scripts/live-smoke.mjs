@@ -183,17 +183,16 @@ try {
     + ` (row ${Math.round(row.getBoundingClientRect().width)} px)`, parts)
   // Whether an element's text is whole and it ends inside the box that clips it.
   const shown = (locator, clip) => locator.evaluate((element, clip) => element.scrollWidth <= element.clientWidth && element.getBoundingClientRect().right <= element.closest(clip).getBoundingClientRect().right + 0.5, clip)
-  // How a row shares out its room, as fractional layout widths: what its name, its chips and its first chip's glyph and
-  // count need out of the row's flow; the name's share (.oe-label: short of room, the name keeps the smaller of its text and
-  // min(35cqw, 10em)); and the room that share leaves the chips: the row's content less what comes before the name, the
-  // share, the gaps up to the row's end, the end's padding, and the end's other parts (the tag, the active query's glyph,
-  // the dot) with their gaps.
+  // How a one-line row shares out its room, as fractional layout widths: what its name, its first chip and that chip's glyph
+  // and count need; the name's share (.oe-label: short of room, the name keeps the smaller of its text and min(35cqw, 10em));
+  // and the room that share leaves the chip: the row's content less what comes before the name, the share, the gaps up to
+  // the row's end, and the end's padding.
   const fit = row => row.evaluate((row, part) => {
     const width = element => element.getBoundingClientRect().width
     const outer = element => { const box = getComputedStyle(element); return width(element) + parseFloat(box.marginLeft) + parseFloat(box.marginRight) }
-    const unconstrained = element => {
+    const unconstrained = (element, parent) => {
       Object.assign(element.style, { position: 'absolute', left: '0', top: '0', width: 'auto', maxWidth: 'none', visibility: 'hidden' })
-      row.append(element)
+      parent.append(element)
       const size = width(element)
       element.remove()
       return size
@@ -202,29 +201,27 @@ try {
     const first = chips.querySelector(part.statusPill), bare = first.cloneNode(true)
     bare.querySelector(part.statusPillLabel).remove()
     const content = width(row) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-    const nameNeeded = unconstrained(name.cloneNode(true)), share = Math.min(0.35 * content, 10 * parseFloat(getComputedStyle(name).fontSize)), kept = Math.min(nameNeeded, share)
-    const inFlow = [...row.children].filter(element => getComputedStyle(element).position !== 'absolute'), from = inFlow.indexOf(name), to = inFlow.indexOf(end)
-    const gap = parseFloat(style.columnGap), endStyle = getComputedStyle(end), endGap = parseFloat(endStyle.columnGap)
+    const nameNeeded = unconstrained(name.cloneNode(true), row), share = Math.min(0.35 * content, 10 * parseFloat(getComputedStyle(name).fontSize)), kept = Math.min(nameNeeded, share)
+    const inFlow = [...row.children].filter(element => getComputedStyle(element).position !== 'absolute' && !element.matches(part.explorerChipsRoom)), from = inFlow.indexOf(name), to = inFlow.indexOf(end)
+    const gap = parseFloat(style.columnGap), endStyle = getComputedStyle(end)
     const before = name.getBoundingClientRect().left - row.getBoundingClientRect().left - parseFloat(style.paddingLeft)
     const between = inFlow.slice(from + 1, to).reduce((sum, element) => sum + (element.matches(part.explorerSublabel) ? 0 : outer(element)), gap * (to - from))
-    const others = [...end.children].filter(element => element !== chips).reduce((sum, element) => sum + outer(element) + endGap, 0)
-    const value = first.querySelector(part.statusPillValue)
+    const value = first.querySelector(part.statusPillValue), chip = first.getBoundingClientRect()
     return {
-      name: width(name), nameNeeded, share, kept, room: content - before - kept - between - parseFloat(endStyle.paddingLeft) - others,
-      chips: width(chips), chipsNeeded: unconstrained(chips.cloneNode(true)), countNeeds: unconstrained(bare),
+      name: width(name), nameNeeded, share, kept, room: content - before - kept - between - parseFloat(endStyle.paddingLeft),
+      chip: chip.width, chipNeeds: unconstrained(first.cloneNode(true), chips), countNeeds: unconstrained(bare, chips), space: chip.left - name.getBoundingClientRect().right,
       countInside: !!value && value.getBoundingClientRect().right <= chips.getBoundingClientRect().right + 0.5
     }
   }, part)
-  // Short of room on a 1-line row, the name keeps its share (whole where its text fits it) and the chips take all the room
-  // that share leaves, up to what they need, so no empty space is left while they give way; a chip's word gives way
-  // before its count, which is whole wherever that room holds it with its glyph. On the 2-line server band, Line 1 keeps
-  // the server name, PROD and the dot unclipped, while Line 2 gives live chips dedicated room beside the sublabel.
+  // On a one-line row the chip has its word where the name's share leaves it room, and else its glyph and count, with no
+  // empty space between it and a cut name. On the 2-line server band, Line 1 keeps the server name, PROD and the dot
+  // unclipped, while Line 2 gives live chips dedicated room beside the sublabel.
   await expect(statusChips(appData).first()).toHaveText('RESTORING 42 %')
   await expect(statusChips(statusServer).first().locator(part.statusPillValue)).toHaveText('2')
   const appRoom = await fit(appData), appMessage = `AppData: ${JSON.stringify(appRoom)}; server row: ${layout}`
-  expect(appRoom.chips, appMessage).toBeCloseTo(Math.min(appRoom.chipsNeeded, appRoom.room), 0)
-  if (appRoom.room < appRoom.chipsNeeded) expect(appRoom.name, appMessage).toBeCloseTo(appRoom.kept, 0)
-  else expect(appRoom.name, appMessage).toBeGreaterThan(appRoom.kept - 0.5)
+  expect(Math.abs(appRoom.chip - (appRoom.room >= appRoom.chipNeeds ? appRoom.chipNeeds : appRoom.countNeeds)), appMessage).toBeLessThan(2)
+  expect(appRoom.name, appMessage).toBeGreaterThan(appRoom.kept - 0.5)
+  if (appRoom.name < appRoom.nameNeeded - 0.5) expect(appRoom.space, appMessage).toBeLessThan(9)
   if (appRoom.room >= appRoom.countNeeds) expect(appRoom.countInside, appMessage).toBe(true)
   // Both rows' counts stay whole, and the 2-line server band keeps chips inside Line 2 and PROD + dot whole on Line 1.
   expect(await shown(statusChips(appData).first().locator(part.statusPillValue), part.explorerChips), layout).toBe(true)
@@ -254,33 +251,43 @@ try {
   }, part)
   expect(words.cut).toEqual([])
   expect(Math.min(words.whole, words.gone), JSON.stringify(words)).toBeGreaterThan(0)
-  // So has the chip of a one-line row: a database's, pinned or not, and a login's, whose name keeps more of the row.
+  // So has the chip of a one-line row: a database's, pinned or not, and a login's, whose name keeps more of the row. A cut
+  // name reaches up to its chip, or to the row's end without one, at every width.
   for (const kind of ['', part.explorerPinnedItem, part.explorerStaticChips]) {
     const swept = await appData.evaluate((row, { part, kind }) => {
       const pill = row.querySelector(part.statusPill), label = pill.querySelector(part.statusPillLabel), value = pill.querySelector(part.statusPillValue), glyph = pill.firstElementChild
       const end = row.querySelector(part.explorerEnd), name = row.querySelector(part.explorerLabel), text = name.textContent, before = row.style.width
-      const range = row.ownerDocument.createRange(), seen = { whole: 0, gone: 0, cut: [], again: [] }
-      const added = kind && !row.matches(kind) ? kind.slice(1) : undefined
+      const range = row.ownerDocument.createRange(), seen = { whole: 0, gone: 0, cut: [], again: [], apart: [] }
+      const added = kind && !row.matches(kind) ? kind.slice(1) : undefined, button = row.ownerDocument.createElement('span')
       range.selectNodeContents(label)
       if (added) row.classList.add(added)
+      // A pinned row's button.
+      button.className = part.explorerActions.slice(1)
+      button.append(row.ownerDocument.createElement('button'))
+      if (kind === part.explorerPinnedItem) end.append(button)
       name.textContent = 'Customer_Orders_Archive_2009'
       for (let width = 170; width <= 480; width += 3) {
         row.style.width = `${width}px`
         const box = pill.getBoundingClientRect(), outer = end.getBoundingClientRect(), inside = element => { const { left, right } = element.getBoundingClientRect(); return left >= box.left - 0.5 && right <= box.right + 0.5 }
         // The word's box holds the gap before it, which its text is indented by.
         const words = range.getBoundingClientRect(), shown = label.getBoundingClientRect(), fits = inside(value) && box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5
-        // Without room for the glyph and the count the whole chip wraps out of the row's end.
-        if (box.top >= outer.bottom - 0.5 || box.bottom <= outer.top + 0.5) continue
+        const line = row.getBoundingClientRect(), shownName = name.getBoundingClientRect(), gone = box.top >= line.bottom - 0.5
+        const space = (gone ? line.right - parseFloat(getComputedStyle(row).paddingRight) : box.left) - shownName.right
+        if (name.scrollWidth > name.clientWidth + 1 && space > (gone ? 1.5 : 9)) seen.apart.push([width, space])
+        // Without room for the glyph and the count the whole chip wraps out of the row, but never a button.
+        if (gone) { if (kind === part.explorerPinnedItem) seen.cut.push([width, 'gone']); continue }
         if (fits && shown.width <= parseFloat(getComputedStyle(label).textIndent) + 1 && inside(glyph)) { seen.gone++; if (seen.whole) seen.again.push(width) }
         else if (fits && shown.width >= words.width - 0.5 && words.right <= shown.right + 0.5) seen.whole++
         else seen.cut.push([width, box.width, shown.width, words.width])
       }
+      button.remove()
       name.textContent = text
       if (added) row.classList.remove(added)
       row.style.width = before
       return seen
     }, { part, kind })
     expect(swept.cut, kind).toEqual([])
+    expect(swept.apart, kind).toEqual([])
     // Nor does a wider pane take a word away again.
     expect(swept.again, kind).toEqual([])
     expect(Math.min(swept.whole, swept.gone), `${kind} ${JSON.stringify(swept)}`).toBeGreaterThan(0)

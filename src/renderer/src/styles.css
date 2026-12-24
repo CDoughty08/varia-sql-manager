@@ -500,7 +500,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
  * The label grows from nothing to its text (basis 0, max-width max-content), ahead of the sublabel (its grow factor), and
  * the row's end takes the rest; when the row is short of room the label keeps the smaller of its text and its width, min(35
  * cqw, 10em): the automatic minimum of a flex item that clips rather than scrolls (overflow: clip) is the smaller of its
- * min-content and its specified width. So the end's chips show whole beside a short name, and a long name keeps a share.
+ * min-content and its specified width. So a server's tag shows whole beside a short name, and a long name keeps a share.
  */
 .oe-label { flex: 1000 1 0; width: min(35cqw, 10em); max-width: max-content; overflow: clip; text-overflow: ellipsis; unicode-bidi: isolate; }
 .explorer-row.folder .oe-label { color: var(--varia-objectExplorer-headingForeground); }
@@ -512,10 +512,35 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.column .oe-label { flex: 0 1 auto; width: auto; max-width: max-content; min-width: 0; }
 .explorer-row.column .oe-sublabel { flex: 1 1000 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .oe-pk-badge { display: inline-flex; align-items: center; flex: none; height: 15px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-size: var(--varia-size-xs); line-height: 1; font-weight: 600; }
-/* A login's static chips (M5): its name stays whole up to 65 % of the row, and the chips give way first (the end's shrink
-   factor dwarfs the label's), each losing its word and then its glyph; only a name longer than the room left after them shrinks. */
-.explorer-row.static-chips .oe-label { flex: 0 1 auto; width: auto; max-width: 65cqw; min-width: 0; }
-.explorer-row.static-chips .oe-end { flex-shrink: 1000; }
+/*
+ * A one-line row with chips. The label starts at its share, a login's or another static chip's up to 65 % of the row (M5),
+ * and the end at its first chip whole. Where both fit they share a line, and the label takes what is left before a second
+ * chip does. Where they do not, the end wraps: the label then has the first line to itself but for .oe-chips-room, as wide
+ * as the end with that chip's glyph and count alone, and the end lies over that room. So a cut name reaches up to its chip.
+ * The end adds no height and stands on the bottom of the lines: the room makes the first a row high and a second one
+ * nothing, unless the room itself wrapped, when the end falls below the row, which clips it.
+ */
+/* The most is the row less its indent, arrow, icon, gaps and padding (54 px), so the name never leaves its icon's line,
+   and less about what .oe-chips-room takes: only a login's chip, never a pinned row's button, goes away for the name. */
+.explorer-row.has-chips { --oe-label-spared: calc(34px + var(--oe-first-digits, 0) * 0.65em); --oe-label-most: calc(100cqw - var(--oe-indent) - 55px - var(--oe-label-spared)); --oe-label-share: min(35cqw, 10em); flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: clip; }
+.explorer-row.static-chips { --oe-label-share: 65cqw; --oe-label-spared: 0px; }
+.explorer-row.has-chips.oe-pinned-item { --oe-label-spared: calc(58px + var(--oe-first-digits, 0) * 0.65em); }
+.explorer-row.has-chips > .oe-twistie { margin-block: calc((var(--varia-row) - 16px) / 2); }
+.explorer-row.has-chips > .oe-label { flex: 1000 1 auto; width: calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most)))); min-width: 0; }
+.explorer-row.has-chips > .explorer-rename { flex: 1000 1 clamp(0px, var(--oe-label-most), 9em); }
+.explorer-row.has-chips > .oe-sublabel { flex-grow: 100; max-width: max-content; }
+/* The first chip's least: its glyph, and its count when it has one. The room and the end share the chips' font, so its ch is the
+   same length in both, and what is inside the end inherits it. */
+.oe-chips-room, .explorer-row.has-chips > .oe-end {
+  --oe-chip-pad: clamp(3px, 12cqw - 25px, 6px); --oe-chip-least: calc(2 * var(--oe-chip-pad) + var(--varia-glyph-sm) + min(1, var(--oe-first-digits, 0)) * (var(--varia-space-1) + 1px) + var(--oe-first-digits, 0) * 1ch);
+  --oe-room: calc(var(--varia-space-1) + var(--oe-chip-least));
+  font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+/* A pinned row's button takes its 20 px and a gap there too. */
+.explorer-row.oe-pinned-item > :is(.oe-chips-room, .oe-end) { --oe-room: calc(2 * var(--varia-space-1) + var(--oe-chip-least) + 20px); }
+.oe-chips-room { flex: none; box-sizing: border-box; width: var(--oe-room); height: var(--varia-row); visibility: hidden; }
+.explorer-row.has-chips > .oe-end { flex: 1 0 auto; align-self: flex-end; height: var(--varia-row); margin: calc(-1 * var(--varia-row)) 0 0 calc(-1 * var(--oe-room) - var(--varia-space-1)); justify-content: flex-end; pointer-events: none; }
+.explorer-row.has-chips > .oe-end :is(.status-pill, .oe-actions) { pointer-events: auto; }
 /* The sublabel takes only the space the label leaves (basis 0), so a label that fits never ellipsizes for its sublabel. */
 .oe-sublabel { min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--varia-size-sm); color: var(--varia-objectExplorer-sublabelForeground); }
 .oe-filtered, .explorer-row.progress .oe-text { color: var(--varia-objectExplorer-countForeground); }
@@ -525,16 +550,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-row.error .oe-icon { color: var(--varia-errorForeground); }
 /*
  * The row's end: chips and tags (E2, E3), the item count and the connection dot, then a lost server's buttons. It takes all
- * the row the label leaves (see .oe-label). The chips in it give way first (their shrink factor dwarfs the tag's), then the
- * tag, so the count and dot stay; an item's cap is an em size or a share of the row in cqw (each row is an inline-size
- * container), since a percentage would resolve against this content-sized box and clamp an item to a share of its width.
+ * the row the label leaves (see .oe-label). The chips in it give way first, then the tag, so the count and dot stay; an
+ * item's cap is an em size or a share of the row in cqw (each row is an inline-size container), since a percentage would
+ * resolve against this content-sized box and clamp an item to a share of its width.
  */
 .oe-end { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: var(--varia-space-1); margin-left: auto; padding-left: var(--varia-space-1); }
 .oe-end:empty { display: none; }
-/* Chips without room for a glyph go away whole: they wrap to a line of their own, which the end's height hides. The empty
-   last part gives chips that stand alone something to wrap from. */
-.oe-end:has(> .oe-chips) { flex-wrap: wrap-reverse; align-content: flex-end; justify-content: flex-end; height: 20px; row-gap: 20px; overflow: hidden; }
-.oe-end:has(> .oe-chips)::after { content: ''; width: 0; height: 20px; margin-left: calc(-1 * var(--varia-space-1)); }
 /* A preset environment is a word of four to seven letters, whole at any width: the server's name gives way beside it. */
 .oe-end > .environment-tag:not([data-custom]) { flex: none; max-width: none; }
 .oe-server-top:has(> .oe-end > .environment-tag:not([data-custom])) > .oe-end { flex-shrink: 0; }
@@ -552,18 +573,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-chips > .status-pill { flex: none; }
 /* A length, so its ch is the chip's font's wherever it is read, the glyph's included. */
 @property --oe-chip-least { syntax: '<length>'; inherits: true; initial-value: 0px; }
-/* On a one-line row a chip shows its word whole, or only its glyph and count (--oe-chip-least) where the end has no room for
-   the word; a chip after the first then wraps away. While the end measures what it needs, 100% is nothing, and the chip then
-   asks for its whole word. In a narrow pane its padding shrinks, more slowly than the row, so a wider pane never takes a word
-   away again. */
+/* On a one-line row a chip shows its word whole, or only its glyph and count. An end as wide as the row has wrapped for want
+   of room, so its chips are held to that least; a chip after the first then wraps away. In a narrow pane a chip's padding
+   shrinks, more slowly than the row, so a wider pane never takes a word away again. */
 .oe-end > .oe-chips {
-  --oe-chip-pad: clamp(3px, 12cqw - 25px, 6px); --oe-chip-glyph: calc(2 * var(--oe-chip-pad) + var(--varia-glyph-sm)); --oe-chip-count: calc(var(--oe-chip-glyph) + var(--varia-space-1) + var(--oe-chip-digits, 0) * 1ch + 1px);
-  flex: 1 1 var(--oe-chip-glyph); flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; height: 18px; max-width: max-content;
-  font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+  flex: 1 1 auto; flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; height: 18px;
+  max-width: clamp(var(--oe-chip-least), (100cqw - 30px - 100%) * 9999, 100cqw);
 }
-.oe-end > .oe-chips:has(> .status-pill:first-child > .status-pill-value) { flex-basis: var(--oe-chip-count); }
-.oe-end > .oe-chips > .status-pill { --oe-chip-least: var(--oe-chip-glyph); padding: 0 var(--oe-chip-pad); max-width: calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size)); }
-.oe-end > .oe-chips > .status-pill:has(> .status-pill-value) { --oe-chip-least: var(--oe-chip-count); }
+.oe-end > .oe-chips > .status-pill { padding: 0 var(--oe-chip-pad); max-width: calc-size(max-content, clamp(var(--oe-chip-least), max(100% + 0.5px - size, 1px - 100%) * 9999, size)); }
+/* While the end measures what it needs, 100% is nothing: the first chip then asks for its whole word, and a later one for no room. */
+.oe-end > .oe-chips > .status-pill:not(:first-child) { max-width: calc-size(max-content, min(size, 100% * 9999)); }
 /* The word's gap goes with it. */
 .oe-end > .oe-chips > .status-pill > .status-pill-label { margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; }
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running

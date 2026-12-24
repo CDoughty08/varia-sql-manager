@@ -1898,8 +1898,14 @@ try {
   const narrow = await tagFit('PRODUCTION EU WEST')
   // A preset's word is never cut, and a database's chip has its whole word there where that fits, or its glyph, or is gone, never a slice.
   expect(await tagFit('STAGING')).toMatchObject({ whole: true, dotInside: true })
-  const chipFit = await (await explorerRow(page, 'server-a', 'Databases', 'AppData')).evaluate((row, part) => [['RO', ''], ['OFFLINE', '30px'], ['OFFLINE', '15px']].map(([word, room]) => {
-    const end = row.querySelector(part.explorerEnd), chips = document.createElement('span'), pill = document.createElement('span'), glyph = document.createElement('span'), label = document.createElement('span')
+  const chipFit = await (await explorerRow(page, 'server-a', 'Databases', 'AppData')).evaluate((row, part) => [['RO', ''], ['OFFLINE', '180px'], ['OFFLINE', '90px']].map(([word, width]) => {
+    const end = row.querySelector(part.explorerEnd), chips = document.createElement('span'), pill = document.createElement('span'), glyph = document.createElement('span'), label = document.createElement('span'), space = document.createElement('span')
+    space.className = part.explorerChipsRoom.slice(1)
+    row.classList.add(part.explorerChipsRow.slice(1))
+    // As the row's own chips set them: where its name starts, less its arrow, icon and gaps.
+    row.style.setProperty('--oe-indent', `${row.firstElementChild.getBoundingClientRect().width}px`)
+    row.style.width = width
+    end.before(space)
     chips.className = part.explorerChips.slice(1)
     pill.className = part.statusPill.slice(1) + ' small'
     glyph.className = 'codicon codicon-warning'
@@ -1908,9 +1914,7 @@ try {
     pill.append(glyph, label)
     chips.append(pill)
     end.append(chips)
-    // A deeper row leaves its end less room.
-    end.style.maxWidth = room
-    const box = end.getBoundingClientRect(), shown = pill.getBoundingClientRect(), mark = glyph.getBoundingClientRect()
+    const box = row.getBoundingClientRect(), shown = pill.getBoundingClientRect(), mark = glyph.getBoundingClientRect()
     // The word's box holds the gap before it, which its text is indented by.
     const range = row.ownerDocument.createRange()
     range.selectNodeContents(label)
@@ -1918,7 +1922,10 @@ try {
     const state = shown.top >= box.bottom || shown.bottom <= box.top ? 'gone' : !whole ? 'slice' : wordBox.width <= parseFloat(getComputedStyle(label).textIndent) + 1 ? 'glyph'
       : letters.right <= Math.min(wordBox.right, box.right) + 0.5 ? 'word' : 'slice'
     chips.remove()
-    end.style.maxWidth = ''
+    space.remove()
+    row.classList.remove(part.explorerChipsRow.slice(1))
+    row.style.removeProperty('--oe-indent')
+    row.style.width = ''
     return state
   }), part)
   expect(chipFit).toEqual(['word', 'glyph', 'gone'])

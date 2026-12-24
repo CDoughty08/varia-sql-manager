@@ -1229,6 +1229,8 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   // An All servers search on its way shows what has landed, its pending servers named, once one server has answered.
   const landing = spanning && !!state.servers?.some(answer => answer.pending) && state.servers.some(answer => !answer.pending)
   const refused = refusedQuery(result)
+  // The box is marked only for the text in it, not for the last answer's once that is corrected.
+  const invalid = !!refused && !state.error && state.asked?.text === state.text && state.asked.regex === state.regex
   const summary = landing && !state.error ? refused ?? allServersSummary(state, indexes)
     : state.requestId ? 'Searching…'
     : state.error ? state.error
@@ -1421,7 +1423,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     <div className="object-search-query">
       <div className="object-search-bar">
         <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
-          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} aria-invalid={!!refused || undefined} onChange={text => set({ text })} onKeyDown={onInputKey}>
+          maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} aria-invalid={invalid || undefined} onChange={text => set({ text })} onKeyDown={onInputKey}>
           {pane ? <SearchPopover label={`Search options${optionsActive ? ': active' : ''}`} title="Search options" icon="settings-gear" compact active={optionsActive}>
             {(['caseSensitive', 'wholeWord', 'regex'] as const).map((key, index) => <label key={key} className="object-search-check">
               <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match Case', 'Match Whole Word', 'Use Regular Expression'][index]}</span>

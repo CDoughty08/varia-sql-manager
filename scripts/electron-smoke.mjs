@@ -896,8 +896,8 @@ try {
     const { actual, expected } = await badgeColor(name, key)
     expect(actual, name).toBe(expected)
   }
-  // M5: beside its chips a login's name stays whole up to 65 % of the row (65cqw: the row is the container), and the chips
-  // give way first; whatever the font, the chips show only once the name has that share, and the row's end stays inside it.
+  // M5: beside its chips a login's name stays whole up to 65 % of the row (65cqw: the row is the container), and more where
+  // the chips leave room, and the chips give way first; whatever the font, the chips show only once the name has that share, and the row's end stays inside it.
   const loginFit = async name => (await login(name)).evaluate((row, part) => {
     const width = element => element.getBoundingClientRect().width
     const unconstrained = element => {
@@ -911,7 +911,7 @@ try {
     const label = row.querySelector(part.explorerLabel), chips = row.querySelector(part.explorerChips), end = row.querySelector(part.explorerEnd), style = getComputedStyle(row)
     const content = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
     return {
-      label: width(label), needed: unconstrained(label), cap: 0.65 * content, chips: width(chips), endInside: end.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5,
+      label: width(label), needed: unconstrained(label), cap: 0.65 * content, chips: chips.getBoundingClientRect().top < row.getBoundingClientRect().bottom - 0.5 ? width(chips) : 0, endInside: end.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5,
       pills: [...chips.querySelectorAll(part.statusPill)].map(pill => ({ shown: width(pill), needed: unconstrained(pill) }))
     }
   }, part)
@@ -921,7 +921,7 @@ try {
     for (const name of ['##MS_PolicyTsqlExecutionLogin##', 'Denied', 'Retired']) {
       const fit = await loginFit(name), share = Math.min(fit.needed, fit.cap)
       const shown = `${name} at ${width ?? 'the default width'}: ${JSON.stringify(fit)}`
-      expect(fit.label, shown).toBeLessThanOrEqual(share + 0.5)
+      expect(fit.label, shown).toBeLessThanOrEqual(fit.needed + 0.5)
       if (fit.chips > 0.5) expect(fit.label, shown).toBeGreaterThanOrEqual(share - 0.5)
       expect(fit.endInside, shown).toBe(true)
       // In a wide pane every name and chip shows whole.

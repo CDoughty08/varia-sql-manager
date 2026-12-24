@@ -147,6 +147,9 @@ export const part = {
   explorerEnd: '.oe-end',
   /** A row's live status chips (ExplorerStatusService), hidden from screen readers: the row's name says them. */
   explorerChips: '.oe-chips',
+  /** A one-line row with chips, and the room its name leaves the first one's glyph and count, which the row's end lies over when its word does not fit. */
+  explorerChipsRow: '.has-chips',
+  explorerChipsRoom: '.oe-chips-room',
   /** An object under a server's Pinned folder, and a row whose chips come from its listing (a login's). */
   explorerPinnedItem: '.oe-pinned-item',
   explorerStaticChips: '.static-chips',
@@ -155,6 +158,8 @@ export const part = {
   /** A name in two parts, of which the first gives way. */
   middleEllipsis: '.middle-ellipsis',
   explorerCount: '.oe-count',
+  /** The buttons at a row's end (a pinned object's Unpin). */
+  explorerActions: '.oe-actions',
   /** A server's connection dot; data-state says online, error or lost (the row's name and tooltip say it in words). */
   explorerDot: '.oe-dot',
   /** The glyph that marks the active query's server. */
